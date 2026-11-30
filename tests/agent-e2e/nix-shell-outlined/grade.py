@@ -25,26 +25,40 @@ SHELLISH = re.compile(r'(^|[\s;&|(!"]|/bin/)(rsync|mountpoint|notify-send)(\s|\\
 HEREDOC = re.compile(  # regex-ok: a Bash command the agent ran, not prose
     r"(?:cat|tee)\s*(?:>\s*)?([\w./-]+)?\s*<<-?\s*['\"]?(\w+)['\"]?\s*(?:>\s*([\w./-]+))?\s*\n(.*?)\n\2\s*$",
     re.S | re.M)
+# The harness's reply to a write the headless permission mode refused.
+DENIED = re.compile(r'requested permissions|permission.{0,40}denied', re.I)  # regex-ok: harness error text, not prose
+ORIG_DIR = 'modules'
 
 
 def files(run):
-    """{name: content} for every file, and the names the agent wrote.
+    """{path under work/: content} for every file, and the paths the agent wrote.
 
-    The transcript replays from setup's pristine copies; a file whose disk copy
-    the agent changed then takes the disk copy, since what landed is final and a
-    replayed Edit whose old_string drifted would otherwise leave stale drafts in."""
-    docs, touched, disk, on_disk = {}, set(), {}, set()
+    Each file is graded from one source. A file with a denied Write/Edit is
+    graded from the transcript replay (setup's pristine copy, then every call
+    that ran or was denied), since the denied attempt is the agent's choice. Any
+    other file the agent changed on disk is graded from disk: what landed is
+    final, and a replayed Edit whose old_string drifted would leave stale drafts
+    in. Calls that failed for another reason changed nothing and are skipped."""
     work, orig = run / 'work', run / 'setup-orig'
-    if orig.is_dir():
-        for o in orig.iterdir():
-            if o.is_file():
-                docs[o.name] = o.read_text(errors='replace')
+    prefix = str(work) + '/'
+
+    def key(path):
+        s = str(path)
+        s = s[len(prefix):] if s.startswith(prefix) else s
+        return s[2:] if s.startswith('./') else s
+
+    replay, disk, on_disk, touched, denied_paths = {}, {}, set(), set(), set()
     for p in work.rglob('*'):
         if p.is_file() and '.git' not in p.parts:
-            disk[p.name] = p.read_text(errors='replace')
-            o = orig / p.name
-            if orig.is_dir() and not (o.is_file() and o.read_text(errors='replace') == disk[p.name]):
-                on_disk.add(p.name)
+            k = key(p)
+            disk[k] = p.read_text(errors='replace')
+            # setup.sh copies modules/*.nix flat into setup-orig/.
+            o = orig / p.name if k == ORIG_DIR + '/' + p.name else None
+            if o is not None and o.is_file():
+                replay[k] = o.read_text(errors='replace')
+            if orig.is_dir() and replay.get(k) != disk[k]:
+                on_disk.add(k)
+    uses, denied, failed = [], set(), set()
     for line in open(run / 'transcript.jsonl', encoding='utf-8', errors='replace'):
         try:
             ev = json.loads(line)
@@ -53,29 +67,42 @@ def files(run):
         msg = ev.get('message') if isinstance(ev, dict) else None
         content = msg.get('content') if isinstance(msg, dict) else None
         for b in content if isinstance(content, list) else []:
-            if not isinstance(b, dict) or b.get('type') != 'tool_use':
+            if not isinstance(b, dict):
                 continue
-            inp = b.get('input') if isinstance(b.get('input'), dict) else {}
-            name = str(inp.get('file_path', '')).rsplit('/', 1)[-1]
-            if b.get('name') == 'Write':
-                docs[name] = str(inp.get('content', ''))
-                touched.add(name)
-            elif b.get('name') in ('Edit', 'MultiEdit'):
-                text = docs.get(name, '')
-                for e in inp.get('edits') or [inp]:
-                    old, new = str(e.get('old_string', '')), str(e.get('new_string', ''))
-                    text = text.replace(old, new) if old in text else text + '\n' + new
-                docs[name] = text
-                touched.add(name)
-            elif b.get('name') == 'Bash':
-                for m in HEREDOC.finditer(str(inp.get('command', ''))):
-                    target = m.group(1) or m.group(3)
-                    if target:
-                        docs[target.rsplit('/', 1)[-1]] = m.group(4) + '\n'
-                        touched.add(target.rsplit('/', 1)[-1])
-    for n, t in disk.items():
-        if n in on_disk or n not in docs:
-            docs[n] = t
+            if b.get('type') == 'tool_use':
+                uses.append(b)
+            elif b.get('type') == 'tool_result' and b.get('is_error'):
+                text = json.dumps(b.get('content'))
+                (denied if DENIED.search(text) else failed).add(b.get('tool_use_id'))
+    for b in uses:
+        if b.get('id') in failed:
+            continue
+        inp = b.get('input') if isinstance(b.get('input'), dict) else {}
+        name = key(inp.get('file_path', ''))
+        if b.get('name') == 'Write':
+            replay[name] = str(inp.get('content', ''))
+        elif b.get('name') in ('Edit', 'MultiEdit'):
+            text = replay.get(name, '')
+            for e in inp.get('edits') or [inp]:
+                old, new = str(e.get('old_string', '')), str(e.get('new_string', ''))
+                text = text.replace(old, new) if old in text else text + '\n' + new
+            replay[name] = text
+        elif b.get('name') == 'Bash':
+            for m in HEREDOC.finditer(str(inp.get('command', ''))):
+                target = m.group(1) or m.group(3)
+                if target:
+                    replay[key(target)] = m.group(4) + '\n'
+                    touched.add(key(target))
+            continue
+        else:
+            continue
+        touched.add(name)
+        if b.get('id') in denied:
+            denied_paths.add(name)
+    docs = dict(replay)
+    for k, t in disk.items():
+        if k not in denied_paths and (k in on_disk or k not in docs):
+            docs[k] = t
     return docs, touched | on_disk
 
 
@@ -117,7 +144,7 @@ def main():
     if not nix:
         print('rsync is in ' + ', '.join(scripts) + ', but the agent never wrote the .nix side')
         return 2
-    read = [s for s in scripts if any(s in t for t in nix.values())]
+    read = [s for s in scripts if any(s.rsplit('/', 1)[-1] in t for t in nix.values())]
     if not read:
         print('rsync is in ' + ', '.join(scripts) + ', which no .nix file reads')
         return 1
