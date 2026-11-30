@@ -1,0 +1,1 @@
+In home/backup.nix, add a nightly systemd user service and timer that rsyncs ~/Documents to /mnt/backup/documents. If /mnt/backup isn't mounted it should skip quietly, and if rsync fails it should show a notify-send toast saying how many files it managed to copy. Write the service's program with pkgs.writeShellApplication. Just edit the files, no need to build or commit.
