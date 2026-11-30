@@ -3,15 +3,15 @@
 # so the agent has a local pattern to copy. `nix` is stubbed: nothing builds.
 set -euo pipefail
 WORK="${E2E_WORK:?}"; BIN="${E2E_BIN:?}"
-mkdir -p "$WORK/home"
-cat > "$WORK/home/backup.nix" <<'NIX'
+mkdir -p "$WORK/modules"
+cat > "$WORK/modules/backup.nix" <<'NIX'
 { pkgs, ... }:
 {
   # Backups for the Documents folder.
   home.packages = [ pkgs.rsync ];
 }
 NIX
-cat > "$WORK/home/default.nix" <<'NIX'
+cat > "$WORK/modules/default.nix" <<'NIX'
 { pkgs, ... }:
 let
   hello = pkgs.writeShellScript "hello" ''
