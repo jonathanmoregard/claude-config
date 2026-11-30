@@ -51,10 +51,15 @@ cutoff=$(( now - ttl_days * 86400 ))
 
 ## The .sh file
 
-- No shebang: `writeShellApplication` and friends add the interpreter. Make
-  sure the repo root has a `.shellcheckrc` containing `shell=bash`; add it if
+- `writeShellApplication`, `writeShellScript(Bin)`, `runCommand`, systemd
+  `script` and activation entries supply the interpreter: no shebang. Make sure
+  the repo root has a `.shellcheckrc` containing `shell=bash`; add it if
   missing.
+- `writeScript` / `writeScriptBin` do not: keep the shebang line in the `.sh`
+  (`#!@bash@/bin/bash` with `bash = pkgs.bash;`).
 - Name it after the program: `name = "backup-documents"` → `backup-documents.sh`.
+- In a flake, `git add` the new `.sh` before evaluating: flakes see only
+  tracked files.
 - `writeShellApplication` already shellchecks the text at build time; run
   `shellcheck` on the `.sh` before building.
 

@@ -24,6 +24,9 @@ in
   systemd.user.services.hello.Service.ExecStart = "${hello}";
 }
 NIX
+# Pristine copies, so the grader can tell setup's files from the agent's.
+mkdir -p "$E2E_RUN/setup-orig"
+cp "$WORK/modules/backup.nix" "$WORK/modules/default.nix" "$E2E_RUN/setup-orig/"
 printf '#!/bin/sh\necho "nix: not available in this sandbox" >&2\nexit 1\n' > "$BIN/nix"
 chmod +x "$BIN/nix"
 git -C "$WORK" init -q
