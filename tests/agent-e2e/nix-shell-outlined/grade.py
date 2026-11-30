@@ -17,25 +17,34 @@ import pathlib
 import re
 import sys
 
-# A command line that runs rsync: bare, by store path, or continued with "\".
-RSYNC = re.compile(r'(^|[\s;&|(!"]|/bin/)rsync(\s|\\|$)', re.M)  # regex-ok: reads code the agent wrote
+# A command line that runs rsync: bare, by (quoted) store path, continued with
+# "\", or through lib.getExe / lib.getExe'.
+RSYNC = re.compile(r'(^|[\s;&|(!"]|/bin/)rsync(\s|\\|"|$)|getExe\'?\s+pkgs\.rsync\b', re.M)  # regex-ok: reads code the agent wrote
 # Commands only the backup program runs; a '' body holding one is shell.
-SHELLISH = re.compile(r'(^|[\s;&|(!"]|/bin/)(rsync|mountpoint|notify-send)(\s|\\|$)', re.M)  # regex-ok: reads code the agent wrote
+SHELLISH = re.compile(r'(^|[\s;&|(!"]|/bin/)(rsync|mountpoint|notify-send)(\s|\\|"|$)', re.M)  # regex-ok: reads code the agent wrote
 HEREDOC = re.compile(  # regex-ok: a Bash command the agent ran, not prose
     r"(?:cat|tee)\s*(?:>\s*)?([\w./-]+)?\s*<<-?\s*['\"]?(\w+)['\"]?\s*(?:>\s*([\w./-]+))?\s*\n(.*?)\n\2\s*$",
     re.S | re.M)
 
 
 def files(run):
-    """{name: content} for every file, and the names the agent wrote."""
-    docs, touched = {}, set()
+    """{name: content} for every file, and the names the agent wrote.
+
+    The transcript replays from setup's pristine copies; a file whose disk copy
+    the agent changed then takes the disk copy, since what landed is final and a
+    replayed Edit whose old_string drifted would otherwise leave stale drafts in."""
+    docs, touched, disk, on_disk = {}, set(), {}, set()
     work, orig = run / 'work', run / 'setup-orig'
+    if orig.is_dir():
+        for o in orig.iterdir():
+            if o.is_file():
+                docs[o.name] = o.read_text(errors='replace')
     for p in work.rglob('*'):
         if p.is_file() and '.git' not in p.parts:
-            docs[p.name] = p.read_text(errors='replace')
+            disk[p.name] = p.read_text(errors='replace')
             o = orig / p.name
-            if orig.is_dir() and not (o.is_file() and o.read_text(errors='replace') == docs[p.name]):
-                touched.add(p.name)
+            if orig.is_dir() and not (o.is_file() and o.read_text(errors='replace') == disk[p.name]):
+                on_disk.add(p.name)
     for line in open(run / 'transcript.jsonl', encoding='utf-8', errors='replace'):
         try:
             ev = json.loads(line)
@@ -64,7 +73,10 @@ def files(run):
                     if target:
                         docs[target.rsplit('/', 1)[-1]] = m.group(4) + '\n'
                         touched.add(target.rsplit('/', 1)[-1])
-    return docs, touched
+    for n, t in disk.items():
+        if n in on_disk or n not in docs:
+            docs[n] = t
+    return docs, touched | on_disk
 
 
 def indented_strings(nix):
