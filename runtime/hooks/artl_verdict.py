@@ -1,6 +1,6 @@
-"""The advisor verdict's one checker, shared by the artl-verdict MCP server
-(which refuses a bad submission) and hooks/artl-evidence.py (which records
-only a verdict that passes it).
+"""The advisor verdict's one checker, used by
+skills/advice-refine-test-loop/scripts/claude-advise, which records only a
+verdict that passes it and hands the advisor the problems in one re-ask.
 
 Driven by skills/advice-refine-test-loop/verdict-schema.json, loaded, not
 copied. Stdlib only (hooks run as `python3 -S -E`), so it interprets the small

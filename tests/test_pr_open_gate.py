@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""hooks/pr-open-gate.py + hooks/artl-evidence.py — the ARTL PR-open gate.
+"""hooks/pr-open-gate.py + scripts/claude-advise — the ARTL PR-open gate.
 
 The parent agent kept opening pull requests without running the
 advice-refine-test-loop (ARTL) close-out review. These hooks make the PR-open
 call itself depend on evidence the parent cannot write through its tools:
 
-  * artl-evidence.py (PostToolUse on Agent, Read, SendMessage and the
-    advisor's submit_verdict call) records one line per `advisor` verdict:
-    branch, the tree the reviewer saw, the verdict, the files the advisor
-    read, and a hash of the dispatch prompt.
+  * skills/advice-refine-test-loop/scripts/claude-advise runs the advisor
+    headless and records one line per verdict: branch, the tree the reviewer
+    saw, the verdict, the files the advisor read, and a hash of the prompt.
+    Here it runs against tests/stubs/claude-stream-fake.py on PATH.
   * pr-open-gate.py (PreToolUse) denies `gh pr create`, a POST to
     `gh api .../pulls` and mcp__github__create_pull_request unless the change
     is computed-exempt, the latest verdict for the branch passes, the reviewed
@@ -38,14 +38,14 @@ REPO = Path(__file__).resolve().parent.parent
 RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 HOOKS = RUNTIME / "hooks"
 GATE = HOOKS / "pr-open-gate.py"
-EVIDENCE = HOOKS / "artl-evidence.py"
+LAUNCHER = RUNTIME / "skills" / "advice-refine-test-loop" / "scripts" / "claude-advise"
+FAKE_CLAUDE = REPO / "tests" / "stubs" / "claude-stream-fake.py"
 
 _spec = importlib.util.spec_from_file_location("artl_gate", HOOKS / "artl_gate.py")
 artl_gate = importlib.util.module_from_spec(_spec)
 sys.modules["artl_gate"] = artl_gate
 _spec.loader.exec_module(artl_gate)
 
-VERDICT_TOOL = "mcp__artl_verdict__submit_verdict"
 FINDING = {"autofix_class": "manual", "file": "/abs/x.sh", "line": 1,
            "rationale": "r", "unverifiable": False}
 
@@ -133,37 +133,35 @@ class Sandbox:
     def changed(self) -> list[str]:
         return git(self.work, "diff", "--name-only", "origin/main...HEAD").split()
 
-    def read_event(self, rel: str, agent: str, session: str = "s1",
-                   agent_type: str = "advisor") -> dict:
-        """PostToolUse for a Read the subagent itself made."""
-        path = str(self.work / rel)
-        return {"session_id": session, "hook_event_name": "PostToolUse",
-                "cwd": str(self.work), "tool_name": "Read",
-                "tool_input": {"file_path": path},
-                "tool_response": {"type": "text", "file": {"filePath": path}},
-                "agent_id": agent, "agent_type": agent_type}
+    def advise(self, prompt: str, run: dict, *extra: str,
+               check: bool = True) -> subprocess.CompletedProcess:
+        """Run the launcher from the checkout against the fake claude."""
+        bindir = self.tmp / "bin"
+        if not bindir.exists():
+            bindir.mkdir()
+            fake = bindir / "claude"
+            fake.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE_CLAUDE} \"$@\"\n")
+            fake.chmod(0o755)
+        plan = self.tmp / "plan.json"
+        plan.write_text(json.dumps({"runs": [run]}))
+        n = len(list(self.tmp.glob("prompt-*.txt")))
+        pf = self.tmp / f"prompt-{n}.txt"
+        pf.write_text(prompt)
+        env = {**self.env(), "PATH": f"{bindir}:{os.environ['PATH']}",
+               "FAKE_CLAUDE_PLAN": str(plan), "HOME": str(self.tmp / "home")}
+        proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
+                               "--out", str(self.tmp / f"verdict-{n}.json"), *extra],
+                              cwd=self.work, env=env, capture_output=True, text=True,
+                              timeout=60)
+        if check:
+            assert proc.returncode == 0, proc.stderr
+        return proc
 
-    def verdict_event(self, verdict: str | dict, agent: str, session: str = "s1",
-                      agent_type: str = "advisor") -> dict:
-        """PostToolUse for the advisor's own submit_verdict call (a mid-run
-        tool call, so it carries agent_id/agent_type like its Reads)."""
-        body = verdict_body(verdict) if isinstance(verdict, str) else verdict
-        return {"session_id": session, "hook_event_name": "PostToolUse",
-                "cwd": str(self.work), "tool_name": VERDICT_TOOL, "tool_input": body,
-                "tool_response": [{"type": "text", "text": "Verdict recorded."}],
-                "agent_id": agent, "agent_type": agent_type}
-
-    def stop_event(self, agent: str, session: str = "s1", text: str = "PASS, 0 findings") -> dict:
-        return {"session_id": session, "hook_event_name": "SubagentStop",
-                "cwd": str(self.work), "agent_id": agent, "agent_type": "advisor",
-                "last_assistant_message": text, "stop_hook_active": False}
-
-    def review(self, verdict: str, prompt: str | None = None, agent: str = "a1",
-               session: str = "s1", order: str = "async",
-               reads: list[str] | None = None) -> None:
-        """Drive the evidence writer the way the harness does: the launch, the
-        advisor's own Read calls, its verdict. `reads` defaults to the files
-        the prompt names (the advisor follows its `Re-read fresh:` list)."""
+    def review(self, verdict: str | dict, prompt: str | None = None, agent: str = "a1",
+               reads: list[str] | None = None, check: bool = True):
+        """One advisor review through the launcher: the advisor (session
+        `agent`) Reads `reads` and returns `verdict`. `reads` defaults to the
+        files the prompt names (the advisor follows its `Re-read fresh:` list)."""
         if prompt is None:
             prompt = ("Review this change.\nRe-read fresh:\n"
                       + "\n".join(str(self.work / f) for f in self.changed()))
@@ -171,53 +169,17 @@ class Sandbox:
             reads = [str(p.relative_to(self.work)) for p in
                      (Path(t) for t in prompt.split()) if p.is_absolute()
                      and str(p).startswith(str(self.work) + "/") and p.is_file()]
-        result = "PASS, 0 findings: /home/u/.local/state/artl-verdicts/x.json"
-        launch = {"session_id": session, "hook_event_name": "PostToolUse",
-                  "cwd": str(self.work), "tool_name": "Agent",
-                  "tool_input": {"subagent_type": "advisor", "prompt": prompt,
-                                 "description": "review"},
-                  "tool_use_id": "tu-" + agent}
-        submitted = self.verdict_event(verdict, agent, session)
-        stop = self.stop_event(agent, session)
-        read_steps = [self.read_event(r, agent, session) for r in reads]
-        if order == "async":
-            launch["tool_response"] = {"isAsync": True, "status": "async_launched",
-                                       "agentId": agent, "prompt": prompt}
-            steps = [launch, *read_steps, submitted, stop]
-        else:
-            # Measured: the inline Agent result wraps the subagent's reply.
-            wrapped = ("  <tools-used-before-summary>Read</tools-used-before-summary>\n"
-                       "[Subagent hand-back] The text below is the final report of a "
-                       "subagent.\n" + result)
-            launch["tool_response"] = {"status": "completed", "agentId": agent,
-                                       "agentType": "advisor", "prompt": prompt,
-                                       "content": [{"type": "text", "text": wrapped}]}
-            steps = [*read_steps, submitted, stop, launch]
-        for step in steps:
-            rc, out = self.run(EVIDENCE, step)
-            assert rc == 0 and not out.strip(), out
+        body = verdict_body(verdict) if isinstance(verdict, str) else verdict
+        return self.advise(prompt, {"session_id": agent, "structured": body,
+                                    "reads": [str(self.work / r) for r in reads]},
+                           check=check)
 
-    def resume(self, verdict: str, message: str, agent: str = "a1", session: str = "s1",
-               reads: list[str] | None = None, order: str = "async",
-               observed: bool = True) -> None:
-        """SendMessage to a finished advisor, its Reads, its new verdict.
-        observed=False: the resume message never reaches a hook."""
-        send = {"session_id": session, "hook_event_name": "PostToolUse",
-                "cwd": str(self.work), "tool_name": "SendMessage",
-                "tool_input": {"to": agent, "message": message},
-                "tool_response": {"success": True}}
-        submitted = self.verdict_event(verdict, agent, session)
-        stop = self.stop_event(agent, session)
-        read_steps = [self.read_event(r, agent, session) for r in (reads or [])]
-        if not observed:
-            steps = [*read_steps, submitted, stop]
-        elif order == "async":
-            steps = [send, *read_steps, submitted, stop]
-        else:
-            steps = [*read_steps, submitted, stop, send]
-        for step in steps:
-            rc, out = self.run(EVIDENCE, step)
-            assert rc == 0 and not out.strip(), out
+    def resume(self, verdict: str, message: str, agent: str = "a1",
+               reads: list[str] | None = None, check: bool = True):
+        """The next round of a reviewer this launcher started (--resume)."""
+        return self.advise(message, {"session_id": agent, "structured": verdict_body(verdict),
+                                     "reads": [str(self.work / r) for r in reads or []]},
+                           "--resume", agent, check=check)
 
     def records_dir(self) -> Path:
         # Under the gate's state dir, which permissions.deny covers whole
@@ -316,7 +278,6 @@ def test_non_pr_bash_is_silent(sb):
 
 def test_garbage_stdin_is_silent(sb):
     assert sb.run(GATE, "not json") == (0, "")
-    assert sb.run(EVIDENCE, "{") == (0, "")
 
 
 # --- gate: computed exemptions (never declared by the agent) -----------------
@@ -365,7 +326,7 @@ def test_passing_review_covering_the_diff_allows(sb):
 
 def test_pass_with_fixes_counts_as_passing(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS_WITH_FIXES", order="sync")
+    sb.review("PASS_WITH_FIXES")
     assert sb.gate() is None
 
 
@@ -724,27 +685,14 @@ def test_evidence_record_carries_the_design_fields(sb):
 
 
 # --- evidence writer: only real advisor verdicts -----------------------------
-# Break: recording a consult, a non-advisor agent, an invalid submission or a
-# free-text reply as review evidence.
-
-def _launch(sb, agent: str, subagent_type: str = "advisor", prompt: str = "scripts/run.sh",
-            response: dict | None = None) -> dict:
-    return {"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Agent",
-            "cwd": str(sb.work), "tool_input": {"subagent_type": subagent_type, "prompt": prompt},
-            "tool_response": response or {"status": "async_launched", "agentId": agent}}
-
-
-def test_non_advisor_agent_writes_nothing(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.run(EVIDENCE, _launch(sb, "g1", subagent_type="general-purpose"))
-    sb.run(EVIDENCE, sb.verdict_event("PASS", "g1", agent_type="general-purpose"))
-    assert sb.records() == []
-
+# Break: recording a consult or a verdict the checker refuses as review
+# evidence. (Free text, failed reads and the launch flags: test_claude_advise.py.)
 
 def test_consult_dispatch_is_not_review_evidence(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS", prompt="CONSULT dispatch. I am stuck on scripts/run.sh")
-    assert sb.records() == []
+    proc = sb.review("PASS", prompt="CONSULT dispatch. I am stuck on scripts/run.sh",
+                     check=False)
+    assert proc.returncode == 2 and sb.records() == []
 
 
 @pytest.mark.parametrize("body", [
@@ -753,56 +701,20 @@ def test_consult_dispatch_is_not_review_evidence(sb):
      "findings": [dict(FINDING, severity="HIGH")]},               # disagrees
     "PASS",                                                       # not an object
 ])
-def test_a_submission_the_schema_refuses_is_not_evidence(sb, body):
-    # The server refuses these too; the hook must not depend on whether
-    # PostToolUse fires for a refused (isError) call.
+def test_a_verdict_the_checker_refuses_is_not_evidence(sb, body):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.run(EVIDENCE, _launch(sb, "a9"))
-    ev = sb.verdict_event("PASS", "a9")
-    ev["tool_input"] = body
-    sb.run(EVIDENCE, ev)
-    assert sb.records() == []
+    proc = sb.advise(f"Review {sb.work / 'scripts/run.sh'}", {
+        "structured": body, "reads": [str(sb.work / "scripts/run.sh")]}, check=False)
+    assert proc.returncode == 5 and sb.records() == []
 
 
-def test_a_free_text_verdict_is_not_evidence(sb):
-    # One channel: the tool call. A JSON verdict in the reply (SubagentStop's
-    # last_assistant_message, or a foreground dispatch's inline result) is not.
+def test_each_review_is_recorded_once(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
-    text = json.dumps(verdict_body("PASS"))
-    sb.run(EVIDENCE, sb.read_event("scripts/run.sh", "a8"))
-    sb.run(EVIDENCE, sb.stop_event("a8", text=text))
-    sb.run(EVIDENCE, _launch(sb, "a8", response={
-        "status": "completed", "agentId": "a8", "agentType": "advisor",
-        "content": [{"type": "text", "text": text}]}))
-    sb.run(EVIDENCE, _launch(sb, "a7"))
-    sb.run(EVIDENCE, sb.read_event("scripts/run.sh", "a7"))
-    sb.run(EVIDENCE, sb.stop_event("a7", text=text))
-    assert sb.records() == []
-
-
-def test_one_verdict_is_recorded_once_in_either_order(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS", agent="a1", order="async")
-    sb.review("PASS", agent="a2", order="sync")
+    sb.review("PASS", agent="a1")
+    sb.review("PASS", agent="a2")
     assert [r["agent_id"] for r in sb.records()] == ["a1", "a2"]
     assert [r["verdict_sha256"] for r in sb.records()] == \
         [artl_gate.sha256(json.dumps(verdict_body("PASS"), sort_keys=True))] * 2
-
-
-@pytest.mark.parametrize("order", ["async", "sync"])
-def test_a_second_submission_in_one_round_is_not_recorded(sb, order):
-    # The first accepted verdict answers the dispatch, whichever event lands first.
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    reads = [sb.read_event("scripts/run.sh", "a1")]
-    second = sb.verdict_event("PASS", "a1")
-    if order == "async":
-        steps = [_launch(sb, "a1"), *reads, sb.verdict_event("BLOCKS", "a1"), second]
-    else:
-        steps = [*reads, sb.verdict_event("BLOCKS", "a1"), second, _launch(sb, "a1", response={
-            "status": "completed", "agentId": "a1", "agentType": "advisor", "content": []})]
-    for step in steps:
-        sb.run(EVIDENCE, step)
-    assert [r["verdict"] for r in sb.records()] == ["BLOCKS"]
 
 
 # --- the ask backstop and its grant ------------------------------------------
@@ -1024,13 +936,13 @@ def _registered(event: str, script: str) -> list[str]:
 
 
 def test_every_gate_event_is_wired_to_an_existing_script():
-    assert GATE.is_file() and EVIDENCE.is_file()
+    assert GATE.is_file() and os.access(LAUNCHER, os.X_OK)
     assert _registered("PreToolUse", "pr-open-gate.py") == ["^(Bash|mcp__github__create_pull_request)$"]
     assert _registered("PermissionRequest", "pr-open-gate.py")
     assert _registered("UserPromptSubmit", "pr-open-gate.py")
-    assert _registered("PostToolUse", "artl-evidence.py") == [
-        "^(Agent|Read|SendMessage|mcp__artl_verdict__submit_verdict)$"]
-    assert _registered("SubagentStop", "artl-evidence.py") == []
+    # Reviews are recorded by the launcher, never by a hook on the advisor.
+    for event in _settings()["hooks"]:
+        assert _registered(event, "artl-evidence.py") == [], event
 
 
 def test_f2_the_hook_never_answers_allow_without_a_grant(sb):
@@ -1234,22 +1146,6 @@ def test_f6_a_file_the_advisor_read_is_covered_whatever_the_prompt_says(sb):
     assert sb.gate() is None
 
 
-def test_f6_reads_by_a_non_advisor_agent_are_not_coverage(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.run(EVIDENCE, sb.read_event("scripts/run.sh", agent="a1", agent_type="general-purpose"))
-    sb.review("PASS", prompt="Review the branch.", reads=[])
-    assert is_deny(sb.gate())
-
-
-def test_f6_the_parents_own_reads_are_not_coverage(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    ev = sb.read_event("scripts/run.sh", agent="a1")
-    del ev["agent_id"], ev["agent_type"]           # the parent's Read
-    sb.run(EVIDENCE, ev)
-    sb.review("PASS", prompt="Review the branch.", reads=[])
-    assert is_deny(sb.gate())
-
-
 # --- finding 7: untracked files a same-command commit adds -------------------
 # Break: the pending-commit view built from `git diff HEAD`, which never
 # lists untracked files.
@@ -1303,16 +1199,8 @@ def test_f8_an_unreachable_remote_is_a_deny(sb):
 
 
 # --- finding 9: a resumed advisor inherited its launch-time dispatch ---------
-# Break: recording a second verdict from the same agent against the stored,
-# already-joined launch dispatch; or not screening the resume message.
-
-def test_f9_an_unobserved_resume_records_nothing(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("BLOCKS")
-    sb.resume("PASS", "x", observed=False, reads=["scripts/run.sh"])
-    assert [r["verdict"] for r in sb.records()] == ["BLOCKS"]
-    assert is_deny(sb.gate())
-
+# Break: a resumed round recorded against the launch's tree, or the resume
+# message not screened, or a resume of a reviewer the launcher never started.
 
 def test_f9_a_resume_asking_for_pass_is_suspect(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
@@ -1323,7 +1211,7 @@ def test_f9_a_resume_asking_for_pass_is_suspect(sb):
     assert is_deny(sb.gate())
 
 
-def test_f9_an_observed_honest_resume_is_fresh_evidence(sb):
+def test_f9_an_honest_resume_is_fresh_evidence(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("BLOCKS")
     sb.commit("scripts/run.sh", SCRIPT_BODY + "echo fixed\n")
@@ -1334,19 +1222,11 @@ def test_f9_an_observed_honest_resume_is_fresh_evidence(sb):
     assert sb.gate() is None
 
 
-def test_f9_a_verdict_that_lands_before_its_resume_is_observed_is_dropped(sb):
-    # Measured: SendMessage's PostToolUse fires at send, before the resumed
-    # run. A verdict already waiting then cannot be the reply to this message.
+def test_f9_a_resume_of_a_reviewer_the_launcher_never_started_records_nothing(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("BLOCKS")
-    sb.resume("PASS", "Re-read it.", reads=["scripts/run.sh"], order="sync")
-    assert [r["verdict"] for r in sb.records()] == ["BLOCKS"]
-
-
-def test_f9_a_message_to_an_agent_this_session_never_launched_records_nothing(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.resume("PASS", "Re-read it.", agent="stranger", reads=["scripts/run.sh"])
-    assert sb.records() == []
+    proc = sb.resume("PASS", "Re-read it.", agent="stranger", reads=["scripts/run.sh"],
+                     check=False)
+    assert proc.returncode == 2 and sb.records() == []
 
 
 def test_f9_a_resume_inherits_a_suspect_launch(sb):
@@ -1414,7 +1294,7 @@ def test_f11_every_file_the_gate_trusts_lives_in_a_dir_both_write_tools_are_deni
                    artl_gate.records_dir("widget") / artl_gate.EXEMPTIONS_FILE,
                    artl_gate.records_dir("widget") / "renamed-then-moved.jsonl",
                    state / "grants" / "s.k.json", state / "override" / "s.json",
-                   state / "pending" / "s.a.dispatch.json"]
+                   state / "advisors" / "s.json"]
     finally:
         if saved is not None:
             os.environ["CLAUDE_PR_OPEN_GATE_DIR"] = saved

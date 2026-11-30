@@ -160,7 +160,6 @@
       "mcp__klaffat-app-runner__*",
       "mcp__git_broker__*",
       "mcp__agent_e2e_broker__run",
-      "mcp__artl_verdict__submit_verdict",
       "mcp__jobs_broker__*",
       "mcp__github__*",
       "mcp__home-assistant__ha_call_service",
@@ -486,16 +485,6 @@
             "type": "command",
             "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; command -v agent-activity >/dev/null || exit 0; agent-activity mark PostToolUse",
             "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "^(Agent|Read|SendMessage|mcp__artl_verdict__submit_verdict)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/artl-evidence.py",
-            "timeout": 30
           }
         ]
       }

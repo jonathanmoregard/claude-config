@@ -1,9 +1,9 @@
 """Shared logic for the ARTL PR-open gate.
 
 Imported by hooks/pr-open-gate.py (PreToolUse, PermissionRequest,
-UserPromptSubmit) and hooks/artl-evidence.py (PostToolUse on Agent, Read,
-SendMessage and the advisor's submit_verdict). Stdlib only; every git call is
-bounded.
+UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
+(the headless advisor launcher that records review evidence). Stdlib only;
+every git call is bounded.
 
 ENFORCEMENT MODEL
   The gate is FRICTION, not a security boundary. Its job is to make the
@@ -53,7 +53,7 @@ by the same rule):
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
                                         the user's skip-artl, nixos `n/a`
-  pending/   advisor dispatch halves, and the files each advisor Read
+  advisors/  per advisor session claude-advise launched: round, suspicion
   grants/    one-shot answers for the permissions.ask prompt
   override/  a user-typed skip-artl, per session, until consumed
 

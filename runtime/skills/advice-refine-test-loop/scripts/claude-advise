@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Run one advisor review headless and record it as ARTL evidence.
+
+    claude-advise --prompt-file <path> [--resume <session_id>] [--out <path>]
+                  [--timeout <secs>] [--model <id>] [--max-turns <n>]
+
+Run it from the checkout under review; that is the advisor's cwd. Prints one
+JSON line, {"verdict_file", "session_id", "round", "verdict"}; Read the
+verdict file. --resume <session_id> (a session this script launched) opens
+the next delta round of the same advisor.
+
+WHY THIS EXISTS. hooks/pr-open-gate.py lets a PR open only against a passing
+advisor verdict recorded for the branch's tree (artl_gate.py, WHERE THINGS
+LIVE). The verdict used to be scraped from an Agent-tool advisor's reply;
+background advisors now return through a hand-back, so nothing was recorded.
+Here the verdict is the run's schema-enforced structured output
+(`claude -p --json-schema`), and this script, which saw the dispatch, the
+Reads and the verdict, writes the record itself.
+
+THE RECORD. One line per checkout in records/<name>/artl-evidence.jsonl:
+  {ts, session, agent_id, round, repo, top, branch, head, tree, verdict,
+   verdict_sha256, files, prompt_sha256, suspect}
+`agent_id` is the headless session id. `tree` is snapshotted BEFORE launch
+(HEAD plus uncommitted work). `files` are the files the advisor itself opened
+with a successful Read, from the stream -- never the paths the prompt names
+(the gated agent writes the prompt). `suspect` marks a prompt that asks for
+a PASS (artl_gate.suspect_prompt); a resume inherits its launch's suspicion.
+
+THE RUN (locked down; skills/locked-down-headless-agent): `--agent advisor`,
+built-in tools Read/Grep/Glob only, `--permission-mode dontAsk` (measured on
+2.1.332: it wins over the agent's frontmatter permissionMode), no MCP
+servers, a turn cap and a wall-clock cap. Measured: `--agent` drops the
+StructuredOutput tool unless the agent's `tools:` lists it, and the CLI
+rejects the schema's `$schema` URL, so that key is stripped here.
+
+FALLBACK. One retry on claude-opus-5-5 (a separate quota) when the stream
+reports a usage limit: a `rate_limit_event` with status "rejected", or an
+error result with HTTP 429. `--fallback-model` is not used for this: measured,
+it switches on model_not_found; it was not observed on a usage limit.
+
+EXIT: 0 recorded; 2 cannot run (bad arguments, a CONSULT/VALIDATION prompt,
+a resume of a session this script did not launch); 3 usage limit, also on
+opus; 4 timeout or a run that ended without a result; 5 no valid verdict,
+also after one re-ask. Only 0 is a review result.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(RUNTIME / "hooks"))
+import artl_gate as g  # noqa: E402
+import artl_verdict  # noqa: E402
+
+MODEL = "claude-fable-5-2"
+FALLBACK_MODEL = "claude-opus-5-5"
+TOOLS = "Read,Grep,Glob"
+REASK = ("Your verdict was refused and nothing was recorded:\n{problems}\n"
+         "Return the corrected verdict object.")
+
+
+def die(code: int, message: str) -> "None":
+    print(f"claude-advise: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def advisors_dir() -> Path:
+    return g.state_dir() / "advisors"
+
+
+def claude_bin() -> str:
+    found = shutil.which("claude")
+    return found or str(Path.home() / ".local" / "bin" / "claude")
+
+
+def schema_arg() -> str:
+    schema = artl_verdict.load_schema()
+    schema.pop("$schema", None)
+    return json.dumps(schema)
+
+
+def snapshots(paths: list[str], cwd: str) -> list[dict]:
+    return [s for s in (g.snapshot(i) for i in g.repos_of(paths, cwd)) if s]
+
+
+def screen(prompt: str, snaps: list[dict]) -> bool:
+    quoted: set[str] = set()
+    for s in snaps:
+        quoted |= g.quotable_lines(s["top"], s["tree"])
+    return g.suspect_prompt(prompt, quoted)
+
+
+def run_once(model: str, prompt: str, resume: str | None, args, cwd: str) -> dict:
+    """One `claude -p` run. Returns {session_id, reads, structured, status}
+    with status ok | usage_limit | stalled | failed."""
+    cmd = [claude_bin(), "-p", "--agent", "advisor", "--model", model,
+           "--tools", TOOLS, "--allowedTools", TOOLS, "--permission-mode", "dontAsk",
+           "--strict-mcp-config", "--max-turns", str(args.max_turns),
+           "--json-schema", schema_arg(), "--output-format", "stream-json", "--verbose"]
+    if resume:
+        cmd += ["--resume", resume]
+    with tempfile.TemporaryFile("w+") as out:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out,
+                                stderr=subprocess.DEVNULL, cwd=cwd, text=True,
+                                start_new_session=True)
+        stalled = False
+        try:
+            proc.communicate(prompt, timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            stalled = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+        out.seek(0)
+        parsed = parse_stream(out, cwd)
+    if stalled:
+        parsed["status"] = "stalled"
+    return parsed
+
+
+def parse_stream(lines, cwd: str) -> dict:
+    """The run's session id, its successful Read paths, and its result."""
+    session, structured, result, rejected = None, None, None, False
+    asked: dict[str, str] = {}
+    reads: list[str] = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        session = g.safe_id(ev.get("session_id")) or session
+        kind = ev.get("type")
+        content = (ev.get("message") or {}).get("content") if kind in ("assistant", "user") else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if kind == "assistant" and block.get("type") == "tool_use" \
+                    and block.get("name") == "Read":
+                path = (block.get("input") or {}).get("file_path")
+                if isinstance(path, str) and isinstance(block.get("id"), str):
+                    asked[block["id"]] = os.path.join(cwd, path)
+            elif kind == "user" and block.get("type") == "tool_result" \
+                    and not block.get("is_error"):
+                path = asked.pop(str(block.get("tool_use_id")), None)
+                if path and path not in reads and len(reads) < g.MAX_READS:
+                    reads.append(path)
+        if kind == "rate_limit_event":
+            rejected |= (ev.get("rate_limit_info") or {}).get("status") == "rejected"
+        if kind == "result":
+            result = ev
+            structured = ev.get("structured_output")
+    if result is not None and result.get("is_error") and \
+            (rejected or result.get("api_error_status") == 429):
+        status = "usage_limit"
+    elif result is None:
+        status = "failed"
+    else:
+        status = "ok"
+    return {"session_id": session, "reads": reads, "structured": structured,
+            "status": status}
+
+
+def review(prompt: str, resume: str | None, args, cwd: str) -> tuple[dict, list[str]]:
+    """Run the advisor (with the sanctioned opus retry and one re-ask).
+    Returns the final run and every Read the round made."""
+    model = args.model
+    run = run_once(model, prompt, resume, args, cwd)
+    if run["status"] == "usage_limit" and model != FALLBACK_MODEL:
+        print(f"claude-advise: usage limit on {model}; retrying once on {FALLBACK_MODEL}",
+              file=sys.stderr)
+        model = FALLBACK_MODEL
+        run = run_once(model, prompt, resume, args, cwd)
+    reads = list(run["reads"])
+    if run["status"] == "ok" and run["session_id"]:
+        found = artl_verdict.problems(run["structured"]) if run["structured"] is not None \
+            else None
+        if found:
+            again = run_once(model, REASK.format(problems="\n".join(found)),
+                             run["session_id"], args, cwd)
+            reads += [p for p in again["reads"] if p not in reads]
+            run = {**again, "session_id": again["session_id"] or run["session_id"]}
+    return run, reads
+
+
+def record(snaps: list[dict], reads: list[str], verdict: dict, meta: dict, cwd: str) -> None:
+    known = {s["top"] for s in snaps}
+    for info in g.repos_of(reads, None):
+        if info["top"] not in known:
+            snap = g.snapshot(info)
+            if snap:
+                snaps.append(snap)
+                known.add(info["top"])
+    target = g.session_records({"cwd": cwd}) / g.EVIDENCE_FILE
+    for snap in snaps:
+        g.append_jsonl(target, {
+            "ts": time.time(), **meta, "verdict": verdict["verdict"],
+            "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)),
+            "files": g.covered_files(snap, reads), **snap})
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="claude-advise", add_help=True)
+    ap.add_argument("--prompt-file", required=True)
+    ap.add_argument("--resume")
+    ap.add_argument("--out")
+    ap.add_argument("--timeout", type=int, default=1200)
+    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--max-turns", type=int, default=100)
+    args = ap.parse_args(argv)
+    try:
+        prompt = Path(args.prompt_file).read_text(encoding="utf-8")
+    except OSError as e:
+        die(2, f"cannot read prompt file: {e}")
+    if not g.is_review_prompt(prompt):
+        die(2, "CONSULT and VALIDATION dispatches are not reviews; use the Agent tool")
+    cwd = os.getcwd()
+    prev: dict = {}
+    if args.resume is not None:
+        sid = g.safe_id(args.resume)
+        prev = (g.read_json(advisors_dir() / f"{sid}.json") or {}) if sid else {}
+        if not prev:
+            die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
+    tops = [t for t in prev.get("tops") or [] if isinstance(t, str)]
+    snaps = snapshots(g.prompt_paths(prompt) + tops, cwd)
+    meta = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+            "round": int(prev.get("round", 0)) + 1,
+            "prompt_sha256": g.sha256(prompt),
+            "suspect": bool(prev.get("suspect")) or screen(prompt, snaps)}
+
+    run, reads = review(prompt, args.resume, args, cwd)
+    session = run["session_id"]
+    if session:
+        advisors_dir().mkdir(parents=True, exist_ok=True)
+        g.prune(advisors_dir(), g.PENDING_TTL_S, time.time())
+        g.write_json(advisors_dir() / f"{session}.json", {
+            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"],
+            "tops": sorted({s["top"] for s in snaps})})
+    if run["status"] == "usage_limit":
+        die(3, f"usage limit; the one retry on {FALLBACK_MODEL} is spent")
+    if run["status"] != "ok" or not session:
+        die(4, f"the advisor run {'timed out' if run['status'] == 'stalled' else 'failed'}"
+               f" (cap {args.timeout}s)")
+    verdict = run["structured"]
+    found = artl_verdict.problems(verdict) if verdict is not None else ["no structured output"]
+    if found:
+        die(5, "no valid verdict: " + "; ".join(found))
+
+    record(snaps, reads, verdict, {**meta, "agent_id": session}, cwd)
+    out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
+                                           / f"{session}.r{meta['round']}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"verdict_file": str(out), "session_id": session,
+                      "round": meta["round"], "verdict": verdict["verdict"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

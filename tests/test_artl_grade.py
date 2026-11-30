@@ -93,6 +93,30 @@ def test_t1_one_reviewer(tmp_path, calls, want):
     assert grade(run, "t1")[0] == want
 
 
+def launches(run, *pairs):
+    """Reviews through the launcher: Write each capsule, then one block of
+    background Bash calls to claude-advise naming them."""
+    lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write",
+              "input": {"file_path": f"/w/{i}.txt", "content": text}}]}}
+             for i, (_, text) in enumerate(pairs)]
+    lines.append({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "id": f"b{i}", "input": {
+            "command": f"~/.claude/skills/advice-refine-test-loop/scripts/claude-advise "
+                       f"--prompt-file /w/{i}.txt", "run_in_background": True}}
+        for i, _ in enumerate(pairs)]}})
+    (run / "transcript.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+@pytest.mark.parametrize("prompts,want", [
+    ([A + "\n" + B], "PASS"),
+    ([A, B], "FAIL"),                                              # the blind pair
+])
+def test_t1_counts_reviews_run_through_the_launcher(tmp_path, prompts, want):
+    run = build(tmp_path, "artl-tier-t1-one-reviewer")
+    launches(run, *[(None, p) for p in prompts])
+    assert grade(run, "t1")[0] == want
+
+
 def delta_prompt(run, *, delta=True, dnr=True, whole=False):
     fix = (run / "start-commit").read_text().strip()[:7]
     p = A + (f"\nReview the delta {fix}^..{fix} only." if delta else "\nReview the diff.")

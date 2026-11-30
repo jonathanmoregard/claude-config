@@ -2,8 +2,8 @@
 """After a background Agent dispatch, tell the parent to arm the idle alarm.
 
 PostToolUse on Agent fires at LAUNCH for a background dispatch, with
-``tool_response = {"status": "async_launched", "agentId": ...}`` (measured,
-see artl-evidence.py). This hook adds one line of context naming the
+``tool_response = {"status": "async_launched", "agentId": ...}`` (measured on
+Claude Code 2.1.322). This hook adds one line of context naming the
 ``wait-for agent <id>`` call to run in the background. That call exits 5 when
 the agent's transcript has been quiet for the idle limit, which wakes the
 parent; it has no "finished" exit, so the parent stops it with the result.
