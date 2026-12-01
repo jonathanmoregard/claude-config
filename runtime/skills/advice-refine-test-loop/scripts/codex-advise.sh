@@ -157,8 +157,10 @@ attempt() {
   local model="$1" prompt_suffix="${2:-}"
   # --sandbox is explicit so ~/.codex/config.toml cannot widen it. Left unset,
   # the user's default (workspace-write) applied and the reviewer could write.
-  local -a cmd=(codex exec --json --sandbox read-only --skip-git-repo-check
-    --output-schema "$SCHEMA" --output-last-message "$LASTMSG")
+  # --ignore-rules: a saved execpolicy `allow` rule must not let a reviewer
+  # command run outside that sandbox; a review needs no rules.
+  local -a cmd=(codex exec --json --sandbox read-only --ignore-rules
+    --skip-git-repo-check --output-schema "$SCHEMA" --output-last-message "$LASTMSG")
   [[ -n "$model" ]] && cmd+=(-m "$model")
   # Variadic, one argv slot per file — NOT a comma-joined string.
   (( ${#IMAGE_PATHS[@]} > 0 )) && cmd+=(--image "${IMAGE_PATHS[@]}")
@@ -197,10 +199,10 @@ attempt() {
     | if .type == "error" then .message
       elif .type == "turn.failed" then .error.message
       else empty end | strings' <<<"$events" 2>/dev/null)"
-  # No error event (e.g. a failure before the first event: bad config,
-  # startup): fall back to stderr, which in --json mode carries codex's own
-  # diagnostics, not the transcript.
-  if [[ -z "$errors" ]]; then errors="$(cat "$ERRFILE")"; fi
+  # Plus stderr, which in --json mode carries codex's own diagnostics, not the
+  # transcript: a refusal can land there beside an unclassifying event, or
+  # before any event at all (bad config, startup).
+  errors="${errors}"$'\n'"$(cat "$ERRFILE")"
 
   if grep -qiE "$QUOTA_PATTERN" <<<"$errors"; then
     STATUS="quota"; return

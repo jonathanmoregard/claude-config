@@ -141,6 +141,10 @@ case "${CODEX_STUB_MODE:-ok}" in
   # codex died before emitting any event; its own words are on stderr.
   rejected_before_events)
     echo 'Error: unexpected status 401 Unauthorized: invalid_api_key' >&2; exit 1 ;;
+  # An error event that classifies as nothing; the refusal is only on stderr.
+  rejected_stderr_after_event)
+    printf '%s\n' '{"type":"error","message":"stream disconnected"}'
+    echo 'Error: unexpected status 401 Unauthorized: invalid_api_key' >&2; exit 1 ;;
   # A RECOVERABLE error event mid-turn, then a clean exit without a verdict.
   # That is unparseable (re-ask), not quota: the turn did not fail.
   unparseable_after_reconnect)
@@ -196,6 +200,7 @@ expect "quota words in the REVIEWED diff"     0 ok_diff_mentions_quota
 expect "quota words in diff, then rejected"   6 rejected_diff_mentions_quota
 expect "rejected before any event (stderr)"   6 rejected_before_events
 expect "recoverable 429 event, exit 0, prose" 5 unparseable_after_reconnect
+expect "unclassified event, refusal on stderr" 6 rejected_stderr_after_event
 
 # A rejected request is deterministic. Retrying it burns wall-clock and buries
 # the cause — the measured failure spent a 30s sleep re-issuing a doomed call.
@@ -268,6 +273,7 @@ check_all_lines() {
 check_all_lines "--skip-git-repo-check on every call" "skip-git-repo-check" yes
 check_all_lines "--output-schema on every call"       "output-schema" yes
 check_all_lines "--sandbox read-only on every call"   "--sandbox read-only" yes
+check_all_lines "--ignore-rules on every call"        "--ignore-rules" yes
 check_all_lines "no --dangerously-* ever"             "dangerously" no
 check_all_lines "no --full-auto ever"                 "full-auto" no
 
