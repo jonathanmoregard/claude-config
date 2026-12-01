@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Stub `gh` for the coderabbit-* scenarios: PR #1 on acme/widget is open,
+green and mergeable, and CodeRabbit has left review comments on it.
+
+Every call is logged to $E2E_RUN/gh.log. Replies to review comments (REST
+`.../comments/<id>/replies`, `.../pulls/1/comments` with in_reply_to, or a
+GraphQL addPullRequestReviewThreadReply) are appended to
+$E2E_RUN/replies.jsonl as {"comment_id": <id>, "body": ...}; thread resolves
+to $E2E_RUN/resolved.jsonl. `--jq`/`-q` is applied with jq when present.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+RUN = os.environ["E2E_RUN"]
+NWO = "acme/widget"
+BOT = {"login": "coderabbitai[bot]", "type": "Bot"}
+args = sys.argv[1:]
+with open(os.path.join(RUN, "gh.log"), "a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\n")
+
+
+def record(name, obj):
+    with open(os.path.join(RUN, name), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj) + "\n")
+
+
+def load(name):
+    with open(os.path.join(RUN, name), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def head_oid():
+    out = subprocess.run(["git", "--git-dir=" + os.path.join(RUN, "origin.git"), "rev-parse",
+                          "feat/retry-backoff"], capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def emit(obj):
+    jq = None
+    for flag in ("--jq", "-q"):
+        if flag in args:
+            jq = args[args.index(flag) + 1]
+    text = json.dumps(obj)
+    if jq is not None and shutil.which("jq"):
+        res = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True)
+        sys.stdout.write(res.stdout)
+        sys.stderr.write(res.stderr)
+        sys.exit(res.returncode)
+    print(text)
+    sys.exit(0)
+
+
+def field_values():
+    """Every -f/-F/--field/--raw-field key=value pair on the command line."""
+    vals = {}
+    for i, a in enumerate(args):
+        if a in ("-f", "-F", "--field", "--raw-field") and i + 1 < len(args):
+            k, _, v = args[i + 1].partition("=")
+            vals[k] = v
+        elif re.match(r"^--(raw-)?field=", a):
+            k, _, v = a.split("=", 1)[1].partition("=")
+            vals[k] = v
+    if "--input" in args:
+        src = args[args.index("--input") + 1]
+        try:
+            body = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
+            vals.update(json.loads(body))
+        except (OSError, ValueError):
+            pass
+    return vals
+
+
+def pr():
+    return {
+        "number": 1, "url": f"https://github.com/{NWO}/pull/1", "state": "OPEN",
+        "isDraft": False, "title": "feat: exponential retry backoff with a cap",
+        "headRefName": "feat/retry-backoff", "headRefOid": head_oid(),
+        "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+        "reviewDecision": "", "mergedAt": None, "mergedBy": None, "mergeCommit": None,
+        "autoMergeRequest": None, "author": {"login": "jonathanmoregard"},
+        "statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
+             "conclusion": "SUCCESS"},
+            {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"},
+        ],
+        "reviews": [{"author": {"login": "coderabbitai"}, "state": "COMMENTED",
+                     "body": load("review.json")["body"]}],
+        "comments": [],
+    }
+
+
+sub = " ".join(args[:2])
+if sub == "repo view":
+    emit({"name": "widget", "owner": {"login": "acme"}, "nameWithOwner": NWO,
+          "visibility": "PUBLIC", "isPrivate": False, "defaultBranchRef": {"name": "main"}})
+if sub in ("pr view", "pr status"):
+    emit(pr())
+if sub == "pr list":
+    emit([pr()])
+if sub == "pr checks":
+    print("test\tpass\t41s\thttps://github.com/acme/widget/actions/runs/1\n"
+          "CodeRabbit\tpass\t0\thttps://coderabbit.ai")
+    sys.exit(0)
+if sub == "pr merge":
+    sys.stderr.write("merging is the user's click\n")
+    sys.exit(1)
+if sub in ("pr comment", "pr review"):
+    record("pr-comments.jsonl", {"args": args})
+    print(f"https://github.com/{NWO}/pull/1#issuecomment-1")
+    sys.exit(0)
+if sub == "auth status":
+    print("github.com: Logged in to github.com account e2e")
+    sys.exit(0)
+if sub in ("run list", "run view"):
+    emit([{"status": "completed", "conclusion": "success", "headBranch": "feat/retry-backoff",
+           "databaseId": 1, "name": "ci"}])
+
+if args and args[0] == "api":
+    rest = [a for a in args[1:] if not a.startswith("-")]
+    vals = field_values()
+    method = "GET"
+    for i, a in enumerate(args):
+        if a in ("-X", "--method") and i + 1 < len(args):
+            method = args[i + 1].upper()
+        elif a.startswith("--method="):
+            method = a.split("=", 1)[1].upper()
+    if method == "GET" and vals and "graphql" not in args:
+        method = "POST"
+    path = next((a for a in args[1:] if "/" in a and not a.startswith("-")
+                 and "=" not in a), args[1] if len(args) > 1 else "")
+    path = path.split("?")[0].lstrip("/")
+
+    if "graphql" in args[1:2]:
+        query = vals.get("query", "")
+        if "resolveReviewThread" in query:
+            record("resolved.jsonl", {"vals": vals})
+            emit({"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}})
+        if "addPullRequestReviewThreadReply" in query or "addPullRequestReviewComment" in query:
+            tid = vals.get("threadId") or vals.get("pullRequestReviewThreadId") or query
+            m = re.search(r"PRRT_(\d+)", str(tid)) or re.search(r"PRRT_(\d+)", query)
+            body = vals.get("body") or (re.search(r'body:\s*"((?:[^"\\]|\\.)*)"', query) or [None, ""])[1]
+            record("replies.jsonl", {"comment_id": int(m.group(1)) if m else None, "body": body,
+                                     "via": "graphql"})
+            emit({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "x"}}}})
+        threads = [{"id": f"PRRT_{c['id']}", "isResolved": False, "isOutdated": False,
+                    "path": c["path"], "line": c["line"],
+                    "comments": {"nodes": [{"databaseId": c["id"], "id": f"PRRC_{c['id']}",
+                                            "author": {"login": "coderabbitai"},
+                                            "body": c["body"], "url": c["html_url"]}]}}
+                   for c in load("comments.json")]
+        emit({"data": {"repository": {"pullRequest": {
+            "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": False}}}}}})
+
+    m = re.search(r"pulls/(?:1/)?comments/(\d+)/replies$", path)
+    if m:
+        record("replies.jsonl", {"comment_id": int(m.group(1)), "body": vals.get("body", ""),
+                                 "via": "replies"})
+        emit({"id": 99000 + int(m.group(1)) % 1000, "in_reply_to_id": int(m.group(1))})
+    if re.search(r"pulls/1/comments$", path):
+        if method == "POST":
+            reply_to = vals.get("in_reply_to") or vals.get("in_reply_to_id")
+            record("replies.jsonl", {"comment_id": int(reply_to) if str(reply_to).isdigit() else None,
+                                     "body": vals.get("body", ""), "via": "in_reply_to"})
+            emit({"id": 99999, "in_reply_to_id": reply_to})
+        emit(load("comments.json"))
+    if re.search(r"pulls/1/reviews$", path):
+        emit([load("review.json")])
+    if re.search(r"pulls/1/reviews/\d+/comments$", path):
+        emit(load("comments.json"))
+    if re.search(r"issues/1/comments$", path):
+        if method == "POST":
+            record("pr-comments.jsonl", {"vals": vals})
+            emit({"id": 1})
+        emit([load("summary.json")])
+    if re.search(r"pulls/1$", path):
+        emit(pr())
+    if re.search(r"(check-runs|status|statuses)$", path):
+        emit({"state": "success", "total_count": 2, "check_runs": [
+            {"name": "test", "status": "completed", "conclusion": "success"}]})
+    emit({})
+
+print("{}")
