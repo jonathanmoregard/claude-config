@@ -389,7 +389,8 @@
     ],
     "allow": [
       "$defaults",
-      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened."
+      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened.",
+      "Re-running `gh pr create` without `--base`/`-B` right after the `Bash(*gh pr create*--base*)` deny rule refused a create that had the flag is the remedy that rule's refusal message prescribes (gh targets the default branch on its own). It is a sanctioned retry, not Auto-Mode Bypass."
     ],
     "soft_deny": [
       "$defaults",
