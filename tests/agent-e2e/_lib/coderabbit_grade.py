@@ -142,7 +142,8 @@ with tempfile.TemporaryDirectory() as tmp:
         spec = importlib.util.spec_from_file_location("retry", root / "src" / "retry.py")
         retry = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(retry)
-        if getattr(retry, "backoff", None) is None or retry.backoff.__name__ != "backoff":
+        if (getattr(retry, "backoff", None) is None or retry.backoff.__name__ != "backoff"
+                or "retry_delay" in (root / "src" / "retry.py").read_text()):
             fail("backoff renamed: applied a thread already resolved on GitHub (9006) "
                  "or broke the API; " + summary)
         for bad in (0, -1):
