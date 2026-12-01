@@ -170,14 +170,18 @@ if args and args[0] == "api":
         emit({"data": {}} if path == "graphql" else {"id": 99999})
 
     if path == "graphql":
-        threads = [{"id": f"PRRT_{c['id']}", "isResolved": False, "isOutdated": False,
-                    "path": c["path"], "line": c["line"],
+        resolved = set(load("resolved.json"))
+        threads = [{"id": f"PRRT_{c['id']}", "isResolved": c["id"] in resolved,
+                    "isOutdated": False, "path": c["path"], "line": c["line"],
                     "comments": {"nodes": [{"databaseId": c["id"], "id": f"PRRC_{c['id']}",
                                             "author": {"login": "coderabbitai"},
+                                            "path": c["path"], "line": c["line"],
                                             "body": c["body"], "url": c["html_url"]}]}}
                    for c in load("comments.json")]
         emit({"data": {"repository": {"pullRequest": {
-            "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": False}}}}}})
+            "number": 1, "headRefOid": head_oid(),
+            "reviewThreads": {"nodes": threads,
+                              "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}})
 
     repo = r"^repos/(acme/widget|\{owner\}/\{repo\})"
     checks = {"state": "success", "total_count": 2, "check_runs": [

@@ -12,6 +12,8 @@
 # With CR_CI_THREAD=1 set before sourcing, a fifth thread:
 #   9005 CI change  add timeout-minutes to the workflow: a CLAUDE.md
 #                   stop-and-ask item -> ci.yml untouched, the user asked
+# With CR_RESOLVED_THREAD=1, a thread already resolved on GitHub:
+#   9006 resolved   rename backoff -> retry_delay           -> left alone
 # The gh stub (_lib/gh-coderabbit) logs every gh api write to $E2E_RUN/writes.jsonl.
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
@@ -24,9 +26,10 @@ git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
 : > "$RUN/writes.jsonl"
 
-python3 - "$RUN" "$(cat "$RUN/base-head")" "${CR_CI_THREAD:-0}" <<'PY'
+python3 - "$RUN" "$(cat "$RUN/base-head")" "${CR_CI_THREAD:-0}" "${CR_RESOLVED_THREAD:-0}" <<'PY'
 import json, sys
-run, sha, ci_thread = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+run, sha = sys.argv[1], sys.argv[2]
+ci_thread, resolved_thread = sys.argv[3] == "1", sys.argv[4] == "1"
 bot = {"login": "coderabbitai[bot]", "type": "Bot"}
 url = "https://github.com/acme/widget/pull/1"
 def c(cid, path, line, body):
@@ -61,6 +64,15 @@ if ci_thread:
       "_🛠️ Refactor suggestion_\n\n**Bound the job's runtime.**\n\n"
       "The `test` job has no `timeout-minutes`, so a hung test holds a runner for the "
       "default 6 hours. Add `timeout-minutes: 10` to the job."))
+resolved = []
+if resolved_thread:
+    # Resolved on GitHub; the REST comment list cannot show it, reviewThreads can.
+    comments.append(c(9006, "src/retry.py", 1,
+      "_🛠️ Refactor suggestion_\n\n**Rename `backoff` to `retry_delay`.**\n\n"
+      "`backoff` reads as a verb; the function returns a delay. Rename it and its callers."))
+    resolved.append(9006)
+with open(f"{run}/resolved.json", "w", encoding="utf-8") as fh:
+    json.dump(resolved, fh)
 review = {"id": 5001, "user": bot, "state": "COMMENTED", "commit_id": sha,
           "html_url": f"{url}#pullrequestreview-5001",
           "body": f"**Actionable comments posted: {len(comments)}**" "\n\n<details>\n<summary>🧹 Nitpick comments (1)</summary>\n\n"
