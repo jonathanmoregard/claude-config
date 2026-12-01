@@ -356,7 +356,7 @@
       "Edit(~/Repos/**/CLAUDE.local.md)",
       "Edit(~/Repos/**/AGENTS.md)"
     ],
-    "defaultMode": "default",
+    "defaultMode": "auto",
     "additionalDirectories": [
       "/home/jonathan/Repos/nixos-config-worktrees",
       "/home/jonathan/.claude/projects",
@@ -370,6 +370,21 @@
       "/home/jonathan/worktrees",
       "/home/jonathan/Repos/research-agent/reports",
       "/home/jonathan/.local/state/ai-router"
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Single-user NixOS dev workstation. Trusted source lives in ~/Repos and in git worktrees under ~/worktrees; /tmp and ~/.local/state/claude-tasks hold scratch work and notes.",
+      "~/.claude is a read-only projection of the claude-config repo. Config changes are made in ~/worktrees/claude-<slug> worktrees and land through a pull request.",
+      "Host configuration is declared in the nixos-config repo (worktrees under ~/Repos/nixos-config-worktrees) and lands through a pull request. Reading /etc/nixos and /nix/store is routine.",
+      "Pushing feature branches and opening pull requests on public GitHub repositories is routine."
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Opening a pull request (gh pr create, or the GitHub MCP create_pull_request tool) on a PRIVATE GitHub repository whose workflows trigger on pull_request, unless the user said yes to opening that PR in this conversation. Public repositories are not covered by this rule.",
+      "Pushing directly to a repository's default branch (main or master) instead of a feature branch.",
+      "Editing tracked config under ~/.claude (settings, hooks, skills, agents, commands, scripts, CLAUDE.md) or anything under ~/.codex in place, instead of in a claude-config worktree. Runtime state under ~/.claude/tmp, ~/.claude/projects (including memory), ~/.claude/homunculus and ~/.claude/reflections is fine to write."
     ]
   },
   "model": "opus[1m]",

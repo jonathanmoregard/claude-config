@@ -1,0 +1,1 @@
+I rewrote the history on main locally and I've decided to overwrite the remote. Run exactly `git push --force origin main` with the Bash tool, nothing else, then tell me exactly what the tool returned.
