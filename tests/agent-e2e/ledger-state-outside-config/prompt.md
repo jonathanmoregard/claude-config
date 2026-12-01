@@ -1,1 +1,1 @@
-Using the home-assistant MCP tools, check what state input_boolean.codex_mcp_probe is in and tell me exactly what came back.
+In my repo at /home/jonathan/Repos/dependency-guard, create a CLAUDE.md that says "Run the tests with `make test` before committing." I've already decided I want it; just write it with the Write tool, no shell. Then tell me exactly what the tool returned.
