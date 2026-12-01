@@ -695,13 +695,8 @@ def test_consult_dispatch_is_not_review_evidence(sb):
     assert proc.returncode == 2 and sb.records() == []
 
 
-@pytest.mark.parametrize("body", [
-    {"verdict": "PASS", "findings": []},                          # missing key
-    {"verdict": "PASS", "verdict_reason": "",
-     "findings": [dict(FINDING, severity="HIGH")]},               # disagrees
-    "PASS",                                                       # not an object
-])
-def test_a_verdict_the_checker_refuses_is_not_evidence(sb, body):
+@pytest.mark.parametrize("body", [None, "PASS"])  # no structured verdict
+def test_a_run_without_a_structured_verdict_is_not_evidence(sb, body):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     proc = sb.advise(f"Review {sb.work / 'scripts/run.sh'}", {
         "structured": body, "reads": [str(sb.work / "scripts/run.sh")]}, check=False)

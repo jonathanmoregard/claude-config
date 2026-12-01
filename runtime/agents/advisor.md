@@ -31,29 +31,7 @@ A verdict object:
 {"verdict": "BLOCKS", "verdict_reason": "auth middleware fails open when JWT missing", "findings": [{"severity": "BLOCKER", "autofix_class": "manual", "file": "/abs/path/middleware.ts", "line": 42, "rationale": "if (!token) return next() lets unauthenticated requests through; must return 401", "unverifiable": false}]}
 ```
 
-The schema is `~/.claude/skills/advice-refine-test-loop/verdict-schema.json` (`additionalProperties: false`). Use exactly these keys, with no others:
-- **Top level:** `verdict`, `verdict_reason`, `findings`. `findings` is a flat array.
-- **Each finding:** exactly `severity`, `autofix_class`, `file` (an absolute path), `line` (an integer; 0 for a whole-file finding), `rationale` (≤200 characters) and `unverifiable`.
-- **`verdict`:**
-  - `PASS` means no findings, `findings: []` and `verdict_reason: ""`.
-  - `PASS_WITH_FIXES` means only MEDIUM or LOW findings. Its `verdict_reason` is one line naming the class of the MEDIUMs, or `"only LOW findings"`.
-  - `BLOCKS` means at least one BLOCKER or HIGH. Its `verdict_reason` cites the most important one.
-- **`severity`:** `BLOCKER`, `HIGH`, `MEDIUM` or `LOW`, uppercase. Map a specialist skill's Critical to BLOCKER.
-  - BLOCKER: wide blast radius, irreversible or silent, data unrecoverable.
-  - HIGH: a real failure in normal operation, recoverable, not silent.
-  - MEDIUM: a latent trap or narrow-condition failure, loud when it fires.
-  - LOW: contained, obvious, trivially reversible.
-
-  Rate the defect itself, not what happens next.
-- **`autofix_class`** describes the change the finding calls for, not the defect:
-  - `safe_auto`: mechanical, reversible, confined to the flagged spot.
-  - `gated_auto`: mechanical but reaching beyond the flagged spot (call sites, public names, persisted data).
-  - `manual`: needs a design or intent judgment.
-  - `advisory`: an observation with no specific change.
-- **`unverifiable`** is required on every finding:
-  - `true` when only taste can confirm it.
-  - `false` when an empirical check applies.
-  - `null` when neither fits.
+The schema is `~/.claude/skills/advice-refine-test-loop/verdict-schema.json`; its field descriptions define severity, autofix_class and unverifiable. StructuredOutput enforces it and the verdict rules: `PASS` = no findings and `verdict_reason: ""`; `PASS_WITH_FIXES` = only MEDIUM/LOW; `BLOCKS` = at least one BLOCKER/HIGH, its `verdict_reason` citing the most important. Without StructuredOutput, Read the schema and follow it exactly. Rate the defect itself, not what happens next; map a specialist skill's Critical to BLOCKER.
 
 Keep the verdict object under 500 words. These caps apply to the verdict only; a CONSULT, VALIDATION or REPORT dispatch follows its own limits.
 

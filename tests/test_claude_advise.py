@@ -162,10 +162,12 @@ def test_the_advisor_runs_read_only_under_the_verdict_schema(rig):
     assert arg(argv, "--output-format") == "stream-json" and "--verbose" in argv
     assert int(arg(argv, "--max-turns")) > 0
     assert arg(argv, "--model") == "claude-fable-5-2"
-    # Measured: the CLI rejects the file's `$schema` URL; everything else is the file.
+    # Measured: the CLI rejects the file's `$schema` URL; the file is sent
+    # otherwise unchanged, plus the verdict rules (if/then/else).
     want = json.loads(SCHEMA.read_text())
     want.pop("$schema")
-    assert json.loads(arg(argv, "--json-schema")) == want
+    sent = json.loads(arg(argv, "--json-schema"))
+    assert {k: v for k, v in sent.items() if k not in ("if", "then", "else")} == want
     assert call["stdin"] == "Review the change." and call["cwd"] == str(rig.work)
 
 
@@ -185,23 +187,16 @@ def test_a_free_text_verdict_is_not_evidence(rig):
     assert proc.returncode == 5 and rig.records() == []
 
 
-def test_a_verdict_disagreeing_with_its_findings_gets_one_reask(rig):
-    bad = {"verdict": "PASS", "verdict_reason": "", "findings": [dict(FINDING, severity="HIGH")]}
-    rig.script({"session_id": "sess-1", "reads": [str(rig.work / "run.sh")], "structured": bad},
-               {"session_id": "sess-1", "reads": [], "structured": body("BLOCKS")})
-    proc = rig.launch("Review the change.")
-    assert proc.returncode == 0, proc.stderr
-    first, second = rig.calls()
-    assert arg(second["argv"], "--resume") == "sess-1" and "disagrees" in second["stdin"]
-    [rec] = rig.records()
-    assert rec["verdict"] == "BLOCKS" and rec["files"] == ["run.sh"] and rec["round"] == 1
-
-
-def test_a_verdict_still_refused_after_the_reask_is_not_evidence(rig):
-    bad = {"verdict": "PASS", "verdict_reason": "", "findings": [dict(FINDING, severity="HIGH")]}
-    rig.script({"structured": bad}, {"structured": bad})
-    proc = rig.launch("Review the change.")
-    assert proc.returncode == 5 and len(rig.calls()) == 2 and rig.records() == []
+def test_the_schema_sent_carries_the_verdict_findings_rules(rig):
+    """The CLI enforces --json-schema (it rejects and the advisor retries), so
+    the verdict/findings agreement must be in the schema sent, not re-checked."""
+    rig.script({"structured": body("BLOCKS")})
+    assert rig.launch("Review the change.").returncode == 0
+    sent = json.loads(arg(rig.calls()[0]["argv"], "--json-schema"))
+    assert "$schema" not in sent and not {"allOf", "oneOf", "anyOf"} & set(sent)
+    assert sent["then"] == {"properties": {"findings": {"maxItems": 0}}}
+    assert sent["else"]["then"]["properties"]["findings"]["contains"]["properties"][
+        "severity"]["enum"] == ["BLOCKER", "HIGH"]
 
 
 def test_a_prompt_asking_for_a_pass_is_recorded_suspect(rig):
