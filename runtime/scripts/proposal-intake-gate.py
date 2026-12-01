@@ -43,6 +43,7 @@ import fcntl
 import fnmatch
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -125,11 +126,13 @@ DEFAULTS = {
 # executable — so the remedy is always "move the callback", never "relax the
 # check". Spelled out because the failure it guards is otherwise a bare exit 1
 # in the middle of a /review-improvements drain.
+CALLBACK_DEPLOY_USER = "claude-deploy"
 CALLBACK_CONTAINMENT_RULE = (
     "containment rule: an on_decision callback must realpath-resolve under "
-    "%(root)s, be a regular file (not a symlink), be owned by you, carry no "
-    "group/other write bit (itself or any parent dir up to %(root)s), and be "
-    "executable. This is a security boundary: proposals are written by "
+    "%(root)s, be a regular file (not a symlink), be owned (with every dir "
+    "between it and %(root)s) by root or " + CALLBACK_DEPLOY_USER + ", never "
+    "by you, carry no group/other write bit (itself or any parent dir up to "
+    "%(root)s), and be executable. This is a security boundary: proposals are written by "
     "unattended agents, and a callback path is an executable a data file gets "
     "to name. Do NOT widen the check — move the callback instead. Callbacks "
     "belong in ~/.claude/permission-ledger/ (beside record-decision.py), not "
@@ -1038,17 +1041,32 @@ def append_gate_log(cfg, entry):
         fh.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
-def run_callback(cfg, subdir, proposal_path, decision):
+def trusted_callback_owners():
+    """uids allowed to own a callback and the directories below ~/.claude
+    holding it: root and the deploy user that owns the read-only projection.
+    Never the invoking user, whose agents could have written the file."""
+    owners = {0}
+    try:
+        owners.add(pwd.getpwnam(CALLBACK_DEPLOY_USER).pw_uid)
+    except KeyError:
+        pass
+    return frozenset(owners)
+
+
+def run_callback(cfg, subdir, proposal_path, decision, trusted_owners):
     """Validate and run the on_decision callback configured for `subdir`.
 
     The config map is the single source of truth, but the executing agent
     never shells out to an arbitrary configured string: the callback must
     realpath-resolve under ~/.claude, be a regular file (not itself a
-    symlink), be owned by the current uid, carry no group/other write bits,
-    and be executable. The proposal path must realpath-resolve inside the
-    spine subdir the callback was registered for (following the subdir
-    symlink — production rsi resolves outside spine_root's realpath) and
-    under $HOME. Executed as list argv, shell=False.
+    symlink), be owned by a uid in `trusted_owners`, carry no group/other
+    write bits, and be executable; every directory between it and ~/.claude
+    must be owned by a trusted uid and not group/other writable (sshd's
+    check for AuthorizedKeysCommand, with ~/.claude as the root). The
+    resolved file is what runs. The proposal path must realpath-resolve
+    inside the spine subdir the callback was registered for (following the
+    subdir symlink — production rsi resolves outside spine_root's realpath)
+    and under $HOME. Executed as list argv, shell=False.
     """
     if decision not in VALID_DECISIONS:
         log("error: invalid decision %r (want %s)"
@@ -1088,8 +1106,8 @@ def run_callback(cfg, subdir, proposal_path, decision):
         problems.append("resolves outside %s" % claude_root)
     if not problems:
         st = os.stat(callback)
-        if st.st_uid != os.getuid():
-            problems.append("not owned by the current user")
+        if st.st_uid not in trusted_owners:
+            problems.append("not owned by root or %s" % CALLBACK_DEPLOY_USER)
         if st.st_mode & 0o022:
             problems.append("group/other writable")
         if not os.access(callback, os.X_OK):
@@ -1111,6 +1129,10 @@ def run_callback(cfg, subdir, proposal_path, decision):
                 problems.append("parent dir %s is group/other writable" % d)
                 break
             if d == stop:
+                break
+            if dst.st_uid not in trusted_owners:
+                problems.append("parent dir %s is not owned by root or %s"
+                                % (d, CALLBACK_DEPLOY_USER))
                 break
             parent = os.path.dirname(d)
             if parent == d:
@@ -1134,7 +1156,9 @@ def run_callback(cfg, subdir, proposal_path, decision):
             "callback" % (proposal_path, subdir_root))
         return 1
     # No shell, no capture: the callback's stdout/stderr surface verbatim.
-    proc = subprocess.run([callback, proposal_path, decision])
+    # The realpath, so a user-owned symlink on the way cannot be swapped
+    # between the check and the exec.
+    proc = subprocess.run([os.path.realpath(callback), proposal_path, decision])
     return proc.returncode
 
 
@@ -1165,7 +1189,8 @@ def main(argv=None):
         return 2
 
     if args.run_callback:
-        return run_callback(cfg, *args.run_callback)
+        return run_callback(cfg, *args.run_callback,
+                            trusted_owners=trusted_callback_owners())
 
     if not args.list:
         # Single-instance discipline (R9): the gating run strips/annotates

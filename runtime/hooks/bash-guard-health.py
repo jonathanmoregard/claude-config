@@ -171,6 +171,7 @@ _START = time.monotonic()
 # different timescales.
 DOWN = "down"
 REDUCED = "reduced"
+HOOKS = "hooks"
 
 # Rule classes the tracked ~/.claude/dcg.toml carries and the bootstrap
 # fallback does not, each with one representative command. Coverage is
@@ -767,7 +768,46 @@ def _faults() -> list[tuple[str, str]]:
             "the output of every Bash command until the file is restored."
         )))
 
+    hook_fault = _hook_script_fault(os.path.expanduser("~/.claude"))
+    if hook_fault:
+        out.append(hook_fault)
+
     return out
+
+
+def _hook_script_fault(claude_root: str) -> tuple[str, str] | None:
+    try:
+        with open(os.path.join(claude_root, "settings.json"), encoding="utf-8") as fh:
+            hooks = json.load(fh).get("hooks") or {}
+        missing = _missing_hook_scripts(hooks, claude_root)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        return (HOOKS, f"settings.json could not be read, so hook scripts are unchecked: {exc}")
+    if not missing:
+        return None
+    return (HOOKS, "settings.json names hook scripts that do not exist: "
+            + ", ".join(f"{path} ({event})" for event, path in missing))
+
+
+def _missing_hook_scripts(hooks: dict, claude_root: str) -> list[tuple[str, str]]:
+    """(event, path) for every path under `claude_root` that a hook command
+    names and that is absent, spelt `$HOME/.claude/…`, `~/.claude/…` or as
+    `claude_root` itself."""
+    prefix = re.compile(r"^(?:\$HOME|\$\{HOME\}|~)/\.claude/|^" + re.escape(claude_root) + "/")
+    commands = [(event, hook.get("command") or "")
+                for event, groups in hooks.items()
+                for group in groups
+                for hook in group.get("hooks") or []]
+    missing: list[tuple[str, str]] = []
+    for event, command in commands:
+        for token in re.split(r"[\s;|&()\[\]=]+", command):
+            if not prefix.match(token):
+                continue
+            path = prefix.sub(claude_root + "/", token, count=1)
+            if not os.path.exists(path) and (event, path) not in missing:
+                missing.append((event, path))
+    return missing
 
 
 # True once a report has been written to stdout. The crash handler checks it
@@ -825,7 +865,7 @@ def main() -> int:
             "withheld. You can still run a command yourself in the prompt "
             "with `! <command>`."
         )
-    else:
+    elif any(sev == REDUCED for sev, _text in faults):
         head = (
             "BASH GUARD HEALTH: the guards are ARMED but running a REDUCED "
             "rule set."
@@ -833,6 +873,15 @@ def main() -> int:
         foot = (
             "This is an announcement, not a refusal — dcg is still evaluating "
             "every Bash command, just against fewer rules than you think."
+        )
+    else:
+        head = "HOOK HEALTH: hook scripts named in settings.json are MISSING."
+        foot = (
+            "A missing `python3` hook script exits 2, which blocks the tool or "
+            "prompt it is registered on unless the command guards it with "
+            "`[ -f <script> ] || exit 0`. Restore the file (on a projected "
+            "host, check the ~/.claude/runtime projection) or fix the path in "
+            "settings.json."
         )
 
     bullets = "\n".join(f"  - {text}" for _sev, text in faults)

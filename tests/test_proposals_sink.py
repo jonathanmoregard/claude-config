@@ -558,18 +558,45 @@ class TestCallbackContainment(FixtureCase):
             "## Friction\n\n42 prompts in the window\n")
         cfg_path = os.path.join(self.fx.sink, "gate-config.json")
 
+        # The fixture's files are owned by the test user, so it stands in for
+        # the deploy owner the live projection has.
+        rc = self._run_callback_as_trusted(cfg_path, proposal)
+        self.assertEqual(rc, 0, "callback refused")
+        marker = self.fx.drain_marker()
+        self.assertTrue(os.path.exists(marker),
+                        "the permission-ledger drain never fired")
+        self.assertEqual(json.loads(read(marker)),
+                         ["Bash:git status", "implemented", "--count", "42"])
+
+    def _run_callback_as_trusted(self, cfg_path, proposal):
+        old_env = dict(os.environ)
+        os.environ.update(self.fx.env())
+        try:
+            cfg = gate.load_config(cfg_path, explicit=True)
+            return gate.run_callback(cfg, "permissions", proposal, "implemented",
+                                     trusted_owners=frozenset({os.getuid()}))
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+    def test_a_callback_the_invoking_user_owns_is_refused(self):
+        """Anything the user owns, an agent running as the user could have
+        written. The CLI trusts only root and the projection's deploy user,
+        as sshd trusts only root for AuthorizedKeysCommand."""
+        self.fx.build()
+        self.run_script(CUTOVER_SCRIPT, expect=0)
+        proposal = self.fx.write_proposal(
+            "permissions", "2026-08-30-bash-git-status.md",
+            "---\nstatus: pending\npattern_key: Bash:git status\n---\n")
+        cfg_path = os.path.join(self.fx.sink, "gate-config.json")
+
         proc = subprocess.run(
             [sys.executable, GATE_PATH, "--config", cfg_path,
              "--run-callback", "permissions", proposal, "implemented"],
             env=self.fx.env(), capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0,
-                         "callback refused:\n%s\n%s" % (proc.stdout, proc.stderr))
-        marker = self.fx.drain_marker()
-        self.assertTrue(os.path.exists(marker),
-                        "the permission-ledger drain never fired; gate said:\n%s"
-                        % proc.stdout)
-        self.assertEqual(json.loads(read(marker)),
-                         ["Bash:git status", "implemented", "--count", "42"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not owned by root or claude-deploy", proc.stdout)
+        self.assertFalse(os.path.exists(self.fx.drain_marker()))
 
     def test_callback_outside_claude_is_refused_and_says_why(self):
         """The containment rule is a real safety property — a proposal file

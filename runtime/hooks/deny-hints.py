@@ -73,6 +73,24 @@ HINTS: list[tuple[tuple[str, ...], str]] = [
         + _ROUTING_NOTE,
     ),
     (
+        (
+            "gh pr merge",
+            "gh pr merge *",
+            "*gh api*enablePullRequestAutoMerge*",
+            "*gh api*mergePullRequest*",
+            "*gh api*enqueuePullRequest*",
+            "*gh api*/pulls/*/merge*PUT*",
+            "*gh api*PUT*/pulls/*/merge*",
+        ),
+        "Why the rule exists: merging a PR, turning on auto-merge or "
+        "queueing it is the user's click (CLAUDE.md: merging stays the "
+        "user's click). An answer you recommended in an open A/B/C is not "
+        "their choice.\n"
+        "Do instead: report the PR as ready with its full URL and leave the "
+        "merge or auto-merge to the user. Do not reach the same mutation "
+        "another way (REST, GraphQL, an MCP tool).\n" + _ROUTING_NOTE,
+    ),
+    (
         ("sudo", "sudo *"),
         "Why the rule exists: privilege escalation is the operator's job "
         "(CLAUDE.md: escalate only for `sudo`).\n"

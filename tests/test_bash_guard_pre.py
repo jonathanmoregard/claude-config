@@ -1565,7 +1565,8 @@ check(
 # admins, so "already branch-protected upstream" was not a control. Every
 # spelling whose DESTINATION is main is refused, whatever the checklist or
 # override says; a push to any other branch keeps its old verdict.
-_PURE = "chore: bump\n\nPre-push checklist:\n- Type: pure-data\n"
+_PURE = ("chore: bump\n\nPre-push checklist:\n- Type: pure-data\n"
+         "- Justification: version string only\n")
 _main_wt = make_repo()  # sits on main, upstream origin/main
 _g(_main_wt, "commit", "-q", "--allow-empty", "-m", _PURE)
 _feat_wt = branch_with(make_repo(), _PURE, {"docs/a.md": "x\n"}, branch="feat/x")
@@ -1634,7 +1635,7 @@ for _label, _wt, _cmd in [
 for _label, _wt, _cmd in [
     ("feature: env-assignment prefix", _feat_wt, "GIT_TRACE=0 git push -u origin feat/x"),
     ("feature: commit-message heredoc that mentions a wrapped push", _feat_wt,
-     "git commit -q --allow-empty -F - <<'EOF'\nchore: x\n\nNever run `bash -c 'git push origin $(x)'`.\n"
+     "git tag -a v1 -F - <<'EOF'\nchore: x\n\nNever run `bash -c 'git push origin $(x)'`.\n"
      "\nPre-push checklist:\n- Type: pure-data\nEOF\ngit push -u origin feat/x"),
     ("feature: push own branch", _feat_wt, "git push -u origin feat/x"),
     ("feature: push HEAD", _feat_wt, "git push origin HEAD"),
@@ -1879,6 +1880,7 @@ _body = (
     "\n"
     "Pre-push checklist:\n"
     "- Type: pure-data\n"
+    "- Justification: version string only\n"
     "\n"
     "Context for the reviewer:\n"
     "- Risky markers in diff: none, this is a version string only\n"
@@ -2051,7 +2053,8 @@ check(
 # it could render anything, which the harness reads as no decision at all.
 w = branch_with(
     make_repo(),
-    "chore: rotate a secret\n\nPre-push checklist:\n- Type: pure-data\n",
+    "chore: rotate a secret\n\nPre-push checklist:\n- Type: pure-data\n"
+    "- Justification: re-encrypted secret, no code\n",
     {"secrets/thing.age": b"-----BEGIN AGE ENCRYPTED FILE-----\n\xff\xfe\xc3\x28 blob\n"},
 )
 dec, why = push_guard(w)
@@ -3211,6 +3214,238 @@ for _label, _cmd, _want in (
     if _want:
         check(f"{_label}: the reason says to ask the user, and suggests no other write",
               "ask the user" in _why and "sed" not in _why, _why[:300])
+
+
+# ----------------------------------------------------------------------
+section("bash-guard: a gate piped into tee without pipefail is denied")
+# `<gate> | tee LOG` exits with tee's status, so a failing build or test run
+# reports exit 0, in the foreground as in the background.
+TEE_MARKER = "pipefail"
+for _label, _cmd, _bg in (
+    ("nix build into tee", "nix build .#checks.x86_64-linux.vm-base 2>&1 | tee /tmp/b.log", False),
+    ("cargo test after cd", "cd /tmp/x && cargo test -p web 2>&1 | tee test.log", False),
+    ("pytest in the background", "pytest -q tests/ 2>&1 | tee /tmp/t.log", True),
+    ("python -m pytest behind timeout and a filter",
+     "timeout 600 python3 -m pytest tests 2>&1 | grep -v warn | tee out.txt", False),
+    ("nix develop --command wrapper with |&",
+     "nix develop --command cargo test |& tee /tmp/t.log", False),
+    ("gate inside a for loop", "for c in a b; do nix build .#$c 2>&1 | tee -a /tmp/L; done", True),
+    ("gate status feeding an && chain", "cargo test | tee /tmp/t.log && git push", False),
+    ("scripts/check", "bash scripts/check affected 2>&1 | tee /tmp/gate.log", True),
+):
+    _dec, _why = bg_guard(_cmd, background=_bg)
+    check(f"tee-masked gate, {_label}: deny naming the fix",
+          _dec == "deny" and TEE_MARKER in _why and "tee" in _why,
+          f"decision={_dec!r} {_why[:200]}")
+_dec, _why = bg_guard('nix develop --command bash scripts/check affected > /tmp/g.log 2>&1; '
+                      'echo "GATE_EXIT=$?" | tee -a /tmp/g.log', background=True)
+check("background `gate > LOG; echo EXIT=$? | tee -a LOG` -> deny (status thrown away)",
+      _dec == "deny" and "exit $rc" in _why, f"decision={_dec!r} {_why[:200]}")
+_dec, _why = bg_guard('make test > /tmp/t.log 2>&1; rc=$?; echo "rc=$rc" | tee -a /tmp/t.log; exit $rc',
+                      background=True)
+check("control: the same log line followed by `exit $rc` -> allowed", _dec is None,
+      f"decision={_dec!r} {_why[:200]}")
+for _label, _cmd, _bg in (
+    ("pipefail set first", "set -o pipefail; nix build .#x 2>&1 | tee /tmp/b.log", False),
+    ("PIPESTATUS propagated", "nix build .#x 2>&1 | tee /tmp/b.log; exit ${PIPESTATUS[0]}", True),
+    ("zsh pipestatus propagated", "cargo test | tee /tmp/t.log; exit $pipestatus[1]", False),
+    ("echo into tee", "echo hi | tee /tmp/x", False),
+    ("sudo tee writes a file", "echo 'x=1' | sudo tee -a /etc/x.conf", False),
+    ("git diff saved and shown", "git diff | tee /tmp/x.patch", False),
+    ("a non-gate script", "python3 analyze.py 2>&1 | tee /tmp/out.txt", True),
+    ("a gate logged without a pipe", "nix build .#x > /tmp/b.log 2>&1", True),
+    ("grep for the word pytest", "grep -rn pytest notes.md | tee /tmp/hits.txt", False),
+    ("commit message quoting the shape",
+     "git commit -F - <<'EOF'\nfix: nix build .#x | tee log masked the status\nEOF", False),
+    ("quoted shape inside an echo", "echo 'cargo test | tee x' >> /tmp/notes.md", False),
+):
+    _dec, _why = bg_guard(_cmd, background=_bg)
+    check(f"tee control, {_label}: allowed", _dec is None,
+          f"decision={_dec!r} {_why[:200]}")
+
+
+# ----------------------------------------------------------------------
+section("bash-guard: more dcg denials name the form that passes")
+# The verdicts stay dcg's; only the explanation grows.
+GIT_DYNAMIC_MARKER = "literal values"
+HEREDOC_MARKER = "script file"
+for _rule, _cmd, _marker in (
+    ("core.git:git-alias-semantic-unverified",
+     "for w in a b; do git -C ~/worktrees/$w status -sb; done", GIT_DYNAMIC_MARKER),
+    ("core.git:branch-dynamic-token", "git branch --list $B", GIT_DYNAMIC_MARKER),
+    ("heredoc.posix:pipeline-consumer",
+     "jq -r .x f.jsonl | python3 <<'EOF'\nimport sys\nEOF", HEREDOC_MARKER),
+    ("heredoc.posix:pipeline-file-source",
+     "cat f.jsonl | python3 <<'EOF'\nimport sys\nEOF", HEREDOC_MARKER),
+    ("heredoc.shell:launcher-unverified", "$(echo bash) -c 'true'", HEREDOC_MARKER),
+    ("heredoc.posix:inline-launcher-unverified", "$PY -c 'print(1)'", HEREDOC_MARKER),
+    ("heredoc.posix:process-substitution",
+     "python3 - <<'EOF'\nx = 1\nEOF", HEREDOC_MARKER),
+    ("heredoc.posix:eval-dynamic", 'eval "$(ssh-agent)"', HEREDOC_MARKER),
+):
+    _stub = _dcg_stub(
+        f"stubs/dcg-hint-{_rule.replace(':', '_')}",
+        "cat >/dev/null\n" f"echo '{_deny_line(rule=_rule, why='dcg reason')}'\nexit 0\n",
+    )
+    _dec, _why = guard(_cmd, dcg=_stub)
+    check(f"{_rule}: still a deny with dcg's reason",
+          _dec == "deny" and "dcg reason" in _why, _why[:300])
+    check(f"{_rule}: names the form that passes", _marker in _why, _why[:600])
+    check(f"{_rule}: never steers towards deleting",
+          "gio trash" not in _why and "rm -r" not in _why, _why[:600])
+
+_stub = _dcg_stub(
+    "stubs/dcg-hint-root-home",
+    "cat >/dev/null\n"
+    f"echo '{_deny_line(rule='core.filesystem:redirect-truncate-root-home', why='truncates')}'\nexit 0\n",
+)
+_dec, _why = guard("cat > ~/notes.md <<'EOF'\nhi\nEOF", dcg=_stub)
+check("redirect-truncate-root-home: still a deny", _dec == "deny", f"decision={_dec!r}")
+check("redirect-truncate-root-home: names Write, >> and a /tmp scratch file",
+      "Write tool" in _why and ">>" in _why and "/tmp" in _why, _why[:600])
+
+_stub = _dcg_stub(
+    "stubs/dcg-hint-unhinted",
+    "cat >/dev/null\n"
+    f"echo '{_deny_line(rule='core.git:reset-hard', why='destroys work')}'\nexit 0\n",
+)
+_dec, _why = guard('git reset --hard "$REF"', dcg=_stub)
+check("an unhinted rule on a dynamic command: still a deny", _dec == "deny", f"decision={_dec!r}")
+check("... gets the generic resolve-first fallback, and says a literal deny is the user's",
+      "resolve" in _why and "ask the user" in _why, _why[:600])
+_dec, _why = guard("git reset --hard HEAD~1", dcg=_stub)
+check("an unhinted rule on a literal command gets no fallback advice",
+      _dec == "deny" and "resolve" not in _why, _why[:600])
+
+if os.access(REAL_DCG, os.X_OK):
+    for _cmd, _rule in (
+        ("echo x > ~/notes.txt", "core.filesystem:redirect-truncate-root-home"),
+        ("git branch --list $B", "core.git:branch-dynamic-token"),
+        ("jq -r .x f.jsonl | python3 <<'EOF'\nimport sys\nEOF", "heredoc.posix:pipeline-consumer"),
+        ("cat f.jsonl | python3 <<'EOF'\nimport sys\nEOF", "heredoc.posix:pipeline-file-source"),
+        ('eval "$(ssh-agent)"', "heredoc.posix:eval-dynamic"),
+        ("for w in a b; do git -C ~/worktrees/$w status -sb; done",
+         "core.git:git-alias-semantic-unverified"),
+    ):
+        _dec, _why = guard(_cmd, dcg=REAL_DCG, env_extra=_LIVE_CLEANUP_ENV)
+        check(f"LIVE {_cmd[:40]!r}: dcg still emits {_rule}",
+              _dec == "deny" and f"rule: {_rule}" in _why, _why[:300])
+    for _cmd in ("echo x >> ~/notes.txt", "echo x > /tmp/notes.txt",
+                 "git -C /home/jonathan/worktrees/a status -sb"):
+        _dec, _why = guard(_cmd, dcg=REAL_DCG, env_extra=_LIVE_CLEANUP_ENV)
+        check(f"LIVE recommended form {_cmd!r} passes dcg",
+              _dec is None, f"decision={_dec!r} {_why[:300]}")
+else:
+    check("no dcg on this host — live hint lane NOT exercised", True, REAL_DCG)
+
+
+# ----------------------------------------------------------------------
+section("bash-guard: nixos push gate — chained commit, Justification, diff scope")
+_CLEAN_PURE = ("chore: bump\n\nPre-push checklist:\n- Type: pure-data\n"
+               "- Justification: version string only\n")
+
+# A commit chained before the push runs after the gate read HEAD, so the gate
+# judged the previous commit: name that, and never let the new commit through.
+_w = branch_with(make_repo(), "wip: no checklist yet", {"docs/a.md": "x\n"}, branch="feat/c")
+_dec, _why = push_guard(_w, command=f"git commit --allow-empty -m {shlex.quote(_CLEAN_PURE)} "
+                                    "&& git push -u origin feat/c")
+check("commit && push in one call -> deny naming the chained commit",
+      _dec == "deny" and "separate" in _why and "git commit" in _why,
+      f"decision={_dec!r} {_why[:300]}")
+_w = branch_with(make_repo(), _CLEAN_PURE, {"docs/a.md": "x\n"}, branch="feat/c2")
+_dec, _why = push_guard(_w, command="git commit --allow-empty -m 'risky: add a service' ; "
+                                    "git push origin feat/c2")
+check("a valid HEAD does not let a chained, unchecked commit through",
+      _dec == "deny" and "separate" in _why, f"decision={_dec!r} {_why[:300]}")
+_dec, _why = push_guard(_w, command="git push origin feat/c2")
+check("control: the same push on its own -> allowed", _dec is None,
+      f"decision={_dec!r} {_why[:300]}")
+_dec, _why = push_guard(_w, command="git commit -m 'x' --dry-run; git push --dry-run origin feat/c2")
+check("control: a dry-run push after a commit is not gated", _dec is None,
+      f"decision={_dec!r} {_why[:300]}")
+
+_w = branch_with(make_repo(), "chore: bump\n\nPre-push checklist:\n- Type: pure-data — version bump only\n",
+                 {"docs/a.md": "x\n"})
+_dec, _why = push_guard(_w)
+check("a justification written into Type -> deny pointing at the Justification field",
+      _dec == "deny" and "- Justification:" in _why, f"decision={_dec!r} {_why[:300]}")
+
+_w = branch_with(make_repo(), "chore: bump\n\nPre-push checklist:\n- Type: pure-data\n",
+                 {"docs/a.md": "x\n"})
+_dec, _why = push_guard(_w)
+check("pure-data without a Justification -> deny naming the field",
+      _dec == "deny" and "Justification" in _why, f"decision={_dec!r} {_why[:300]}")
+
+_w = branch_with(make_repo(), "chore: bump\n\nPre-push checklist:\n- Type: pure-data\n"
+                 "- Justification: <one line: why this diff is data only>\n", {"docs/a.md": "x\n"})
+_dec, _why = push_guard(_w)
+check("pure-data with the template placeholder as Justification -> deny",
+      _dec == "deny" and "Justification" in _why, f"decision={_dec!r} {_why[:300]}")
+
+_w = branch_with(make_repo(), _CLEAN_PURE, {"docs/a.md": "x\n"})
+_dec, _why = push_guard(_w)
+check("pure-data with a Justification on a clean diff -> allowed", _dec is None,
+      f"decision={_dec!r} {_why[:300]}")
+
+_w = branch_with(make_repo(), _CLEAN_PURE,
+                 {"docs/a.md": "x\n", "modules/nixos/svc.nix": "{ x = lib.mkIf true 1; }\n"})
+_dec, _why = push_guard(_w)
+check("pure-data vs a risky marker names the file it came from and the diff range",
+      _dec == "deny" and "modules/nixos/svc.nix" in _why and "docs/a.md" not in _why
+      and "origin/main...HEAD" in _why, f"decision={_dec!r} {_why[:400]}")
+check("the gate help states the origin/main...HEAD scope",
+      "origin/main...HEAD" in bash_guard._NIXOS_GATE_HELP)
+check("the gate help template carries a Justification line",
+      "\n- Justification:" in bash_guard._NIXOS_GATE_HELP)
+
+
+# ----------------------------------------------------------------------
+section("bash-guard-health: hook scripts settings.json names but that are missing")
+# A `python3 <missing>.py` hook exits 2, which blocks the tool or prompt it is
+# registered on; the session start is where that should surface instead.
+_hh = os.path.join(SCRATCH, "hook-health-home")
+os.makedirs(os.path.join(_hh, ".claude", "hooks"), exist_ok=True)
+_write_in(_hh, ".claude/hooks/present.py", "pass\n")
+
+
+def _hook_settings(commands: dict) -> None:
+    doc = {"hooks": {ev: [{"hooks": [{"type": "command", "command": c} for c in cmds]}]
+                     for ev, cmds in commands.items()}}
+    _write_in(_hh, ".claude/settings.json", json.dumps(doc))
+
+
+def hook_health() -> tuple[str, str]:
+    _rc, _parsed, _out, _ = run_hook(
+        "bash-guard-health.py",
+        {"session_id": "t", "hook_event_name": "SessionStart", "source": "startup"},
+        env_extra={"HOME": _hh, "DCG_PATH": STUB_FULL, "DCG_CONFIG": HEALTH_GOOD_CONFIG,
+                   "BASH_GUARD_CONFIG": HEALTH_INGRESS, "DCG_FALLBACK_MARKER": NO_MARKER},
+    )
+    return (((_parsed or {}).get("systemMessage") or ""), _out)
+
+
+_hook_settings({
+    "PreToolUse": ["python3 $HOME/.claude/hooks/present.py"],
+    "UserPromptSubmit": ['[ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = "cli" ] || exit 0; '
+                         "python3 ~/.claude/hooks/present.py"],
+})
+_msg, _out = hook_health()
+check("every hook script present: silent", _out.strip() == "", _out[:300])
+
+_hook_settings({
+    "PreToolUse": ["python3 $HOME/.claude/hooks/gone-guard.py"],
+    "Stop": ["[ -f $HOME/.claude/hooks/gone-observer.py ] || exit 0; "
+             "python3 -S -E $HOME/.claude/hooks/gone-observer.py"],
+    "SessionStart": [f"python3 {_hh}/.claude/hooks/present.py"],
+})
+_msg, _out = hook_health()
+check("a missing hook script is announced, with the event it is registered on",
+      "gone-guard.py" in _msg and "PreToolUse" in _msg, _msg[:500])
+check("... a guarded observer whose script is gone is announced too",
+      "gone-observer.py" in _msg, _msg[:500])
+check("... present scripts are not listed", "present.py" not in _msg, _msg[:500])
+check("... the dcg guard is not reported down for it",
+      "not fully armed" not in _msg, _msg[:300])
 
 
 # ----------------------------------------------------------------------

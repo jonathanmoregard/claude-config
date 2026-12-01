@@ -489,13 +489,60 @@ _DYNAMIC_PATH_HINT = (
     "check it, then put the literal absolute path in the command, or use the "
     "Write tool for file contents."
 )
+_ROOT_HOME_TRUNCATE_RULE = "core.filesystem:redirect-truncate-root-home"
+_ROOT_HOME_TRUNCATE_HINT = (
+    "A truncating `>` into your home or a system path is refused even for a "
+    "new file. To create or rewrite a file, use the Write tool; to add to "
+    "one, use `>>`; for scratch output, redirect into a /tmp path."
+)
+_GIT_DYNAMIC_RULES = frozenset({
+    "core.git:git-alias-semantic-unverified",
+    "core.git:branch-dynamic-token",
+})
+_GIT_DYNAMIC_HINT = (
+    "dcg cannot see what a `$VAR` or `$(...)` in git's arguments (often a "
+    "`-C $DIR` in a loop) expands to. Resolve the values first and run git "
+    "with literal values, one target per call, or put the loop in a script "
+    "file written with the Write tool and run it by path."
+)
+_UNVERIFIED_CODE_RULES = frozenset({
+    "heredoc.posix:pipeline-consumer",
+    "heredoc.posix:pipeline-file-source",
+    "heredoc.shell:launcher-unverified",
+    "heredoc.posix:inline-launcher-unverified",
+    "heredoc.posix:process-substitution",
+    "heredoc.posix:eval-dynamic",
+})
+_UNVERIFIED_CODE_HINT = (
+    "dcg cannot read code that is piped into an interpreter, assembled from "
+    "`$(...)`, or handed to `eval`. Write the code to a script file with the "
+    "Write tool and run it by path (`python3 /tmp/x.py < input`), with "
+    "literal paths."
+)
+# Unhinted rules only get advice when the command has a part dcg cannot see
+# through; the rule may be denying the operation itself, which stays put.
+_GENERIC_DYNAMIC_HINT = (
+    "This command contains `$VAR`, `$(...)` or a heredoc, which dcg cannot "
+    "see through. If that is what it objects to, resolve the values first "
+    "and re-issue it with literal values, or use the Write tool or a script "
+    "file run by path. If a fully literal command is still denied, the "
+    "operation itself is blocked: ask the user."
+)
 
 
-def _dcg_deny_hint(rule: str) -> str:
+def _dcg_deny_hint(rule: str, command: str) -> str:
     if rule in _CLEANUP_DELETE_RULES:
         return _CLEANUP_DELETE_HINT + "\n"
     if rule in _DYNAMIC_PATH_RULES:
         return _DYNAMIC_PATH_HINT + "\n"
+    if rule == _ROOT_HOME_TRUNCATE_RULE:
+        return _ROOT_HOME_TRUNCATE_HINT + "\n"
+    if rule in _GIT_DYNAMIC_RULES:
+        return _GIT_DYNAMIC_HINT + "\n"
+    if rule in _UNVERIFIED_CODE_RULES:
+        return _UNVERIFIED_CODE_HINT + "\n"
+    if "$" in command or "`" in command or "<<" in command:
+        return _GENERIC_DYNAMIC_HINT + "\n"
     return ""
 
 
@@ -581,7 +628,7 @@ def _check_dcg(command: str) -> str | None:
                 deny_reason = (
                     f"bash-guard: dcg blocked this command (rule: {rule}).\n"
                     f"{why}\n"
-                    f"{_dcg_deny_hint(rule)}"
+                    f"{_dcg_deny_hint(rule, command)}"
                     "This is dcg working as intended, not a broken guard. To run it "
                     "anyway, run it yourself in the prompt with `! <command>`."
                 ).strip()
@@ -1196,6 +1243,9 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
         return None
     body = command.rstrip().rstrip(")}; \t\n")
     parts = [(seg, op) for seg, op in _split_operators(body) if seg]
+    # `echo EXIT=$? | tee -a LOG` discards the status the same way.
+    while len(parts) > 1 and parts[-2][1] == "|" and _stage_head(parts[-1][0]) == "tee":
+        parts.pop()
     if not parts or not _STATUS_DISCARDING_TAIL.match(parts[-1][0]):
         return None
     # `cmd && echo …` skips the echo when cmd fails, so cmd's status is reported.
@@ -1208,6 +1258,100 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
     if not any(_STATUS_CAPTURE.search(seg) for seg, _op in parts[last_done + 1:]):
         return None
     return _BG_STATUS_MASKED_HINT
+
+
+# ----------------------------------------------------------------------
+# Layer 3c: a build/test gate piped into tee
+# ----------------------------------------------------------------------
+# A pipeline exits with its LAST stage's status, and neither bash nor zsh sets
+# pipefail by default, so `<gate> | tee LOG` reports tee's 0 for a failing
+# build, foreground or background, and an `&&` after it runs anyway. Only
+# gates are refused: replayed against every Bash command in the transcripts,
+# piping anything else into tee is routine (`echo … | sudo tee`, `git diff |
+# tee x.patch`) and must stay allowed.
+_PIPE_STATUS_KEPT = re.compile(r"pipe_?fail|pipestatus", re.IGNORECASE)
+_REDIRECT_AMPERSAND = re.compile(r"(?<=[<>])&|&(?=>)")
+_GATE_SUBCOMMANDS = {
+    "nix": frozenset({"build", "flake check"}),
+    "cargo": frozenset({"test", "build", "check", "clippy", "nextest"}),
+    "go": frozenset({"test", "build", "vet"}),
+}
+_JS_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_JS_GATE_SCRIPTS = frozenset({"test", "check", "build", "lint", "typecheck"})
+_GATE_PROGRAMS = frozenset({"nix-build", "nixos-rebuild", "pytest", "py.test",
+                            "tox", "make", "gradlew", "bats"})
+_GATE_TEE_HINT = (
+    "bash-guard: this pipes a build/test gate into `tee`, so the exit status "
+    "reported is tee's, not the gate's: a failing build or test run reads as "
+    "exit 0, and anything chained after it with `&&` runs anyway.\n"
+    "Keep the gate's status: `set -o pipefail; <cmd> 2>&1 | tee LOG`, or "
+    "write the log without a pipe: `<cmd> > LOG 2>&1; rc=$?; tail -n 40 LOG; "
+    "exit $rc`."
+)
+
+
+def _gate_argv(stage: str) -> list[str]:
+    """The argv a pipeline stage really runs, past keywords and launchers.
+
+    Skips `VAR=x`, shell keywords, the wrapper words of layer 3, `timeout
+    [opts] N`, and `nix develop|shell … -c|--command`, so `timeout 600 nix
+    develop -c cargo test` yields `cargo test`.
+    """
+    try:
+        toks = shlex.split(stage.strip().lstrip("({").rstrip(")}"))
+    except ValueError:
+        return []
+    i = 0
+    while i < len(toks):
+        tok = os.path.basename(toks[i])
+        if _ENV_ASSIGNMENT.match(toks[i]) or tok in _SHELL_KEYWORDS:
+            i += 1
+        elif tok in _PIPE_WRAPPERS or tok == "timeout":
+            i += 1
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 1
+            if tok == "timeout":
+                i += 1
+        elif tok == "nix" and toks[i + 1:i + 2] in (["develop"], ["shell"]):
+            rest = toks[i + 2:]
+            cut = next((j for j, t in enumerate(rest) if t in ("-c", "--command")), None)
+            if cut is None:
+                return toks[i:]
+            i += 2 + cut + 1
+        else:
+            return toks[i:]
+    return []
+
+
+def _is_gate(argv: list[str]) -> bool:
+    if not argv:
+        return False
+    prog = os.path.basename(argv[0])
+    if prog in ("bash", "sh") and len(argv) > 1:
+        argv = argv[1:]
+        prog = os.path.basename(argv[0])
+    if prog in _GATE_PROGRAMS or argv[0].endswith("scripts/check"):
+        return True
+    if prog.startswith("python") and argv[1:3] == ["-m", "pytest"]:
+        return True
+    if prog in _JS_RUNNERS:
+        script = argv[2:3] if argv[1:2] == ["run"] else argv[1:2]
+        return bool(script) and script[0] in _JS_GATE_SCRIPTS
+    subs = _GATE_SUBCOMMANDS.get(prog, frozenset())
+    return " ".join(argv[1:2]) in subs or " ".join(argv[1:3]) in subs
+
+
+def _check_gate_tee_masked(command: str) -> str | None:
+    if "tee" not in command or _PIPE_STATUS_KEPT.search(command):
+        return None
+    shell_text, _bodies = _split_heredocs(command)
+    shell_text = _REDIRECT_AMPERSAND.sub(" ", shell_text.replace("|&", "|"))
+    for stages in _pipe_stages(shell_text):
+        if len(stages) < 2 or _stage_head(stages[-1]) != "tee":
+            continue
+        if any(_is_gate(_gate_argv(s)) for s in stages[:-1]):
+            return _GATE_TEE_HINT
+    return None
 
 
 # ----------------------------------------------------------------------
@@ -1342,7 +1486,12 @@ _NIXOS_REQUIRED_FIELDS = (
     "risky markers in diff",
     "behavioural evidence",
 )
-_NIXOS_CHECKLIST_KNOWN_FIELDS = ("type",) + _NIXOS_REQUIRED_FIELDS
+_NIXOS_CHECKLIST_KNOWN_FIELDS = ("type", "justification") + _NIXOS_REQUIRED_FIELDS
+_NIXOS_DIFF_SCOPE = (
+    "Type, feature-vm and risky-marker checks read the whole branch diff "
+    "`git diff origin/main...HEAD`, not only HEAD: merging main into the "
+    "branch can bring markers in."
+)
 
 _NIXOS_GATE_HELP = (
     "nixos-config push gate refused this push (remote points at "
@@ -1358,6 +1507,7 @@ _NIXOS_GATE_HELP = (
     "fill the values:\n\n"
     "Pre-push checklist:\n"
     "- Type: pure-data           # OR 'risky' for branching/multistep/runtime\n"
+    "- Justification: <one line: why this diff is data only — needed for pure-data>\n"
     "- Rebased on origin/main: yes\n"
     "- Local gate: nix build .#checks.x86_64-linux.dellan-vm rc=0\n"
     "- Interactive smoke (nixos-agent-testing): <yes — cmd + observed | N/A — reason>\n"
@@ -1369,9 +1519,21 @@ _NIXOS_GATE_HELP = (
     "spaces; that attaches it to the field above. An unindented continuation "
     "ends the block.\n\n"
     "For 'Type: pure-data' (package add, version bump, comment), only Type +\n"
-    "brief justification are required; diff is verified to have no risky markers.\n\n"
+    "Justification are required; diff is verified to have no risky markers.\n"
+    + _NIXOS_DIFF_SCOPE + "\n\n"
+    "Commit and push in separate Bash calls: the gate reads HEAD before the "
+    "command runs.\n\n"
     "Bypass (audited): add 'Override: [skip-vm-gate] <reason>' to commit message.\n"
 )
+_NIXOS_CHAINED_COMMIT_HELP = (
+    "nixos push gate: this push is chained after a `git commit` in the same "
+    "call. The gate reads the HEAD commit message before the command runs, so "
+    "it would judge the previous commit and never see the one this call "
+    "creates. Run the commit as its own Bash call, then the push as a "
+    "separate one."
+)
+_GIT_COMMIT_TEXT = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(?:[\w.-]+(?:=\S+)?\s+)*commit\b")
+_NIXOS_TYPE_WITH_TAIL = re.compile(r"^(?:pure-data|risky)\b\s*\S")
 
 
 def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
@@ -1695,6 +1857,19 @@ def _nixos_command_pushes(command: str) -> bool:
         if re.search(r"(?:^|\s)--dry-run(?:\s|$)", effective):
             continue
         return True
+    return False
+
+
+def _nixos_commit_precedes_push(command: str) -> bool:
+    """True if a `git commit` runs before a gated `git push` in this call."""
+    stripped, _hidden = _strip_heredoc_bodies(command)
+    seen_commit = False
+    for sub in _nixos_pipeline_subcommands(stripped):
+        effective = re.split(r"(?:^|\s)#", sub, maxsplit=1)[0]
+        if _GIT_COMMIT_TEXT.search(effective):
+            seen_commit = seen_commit or not re.search(r"(?:^|\s)--dry-run(?:\s|$)", effective)
+        elif seen_commit and _nixos_command_pushes(sub):
+            return True
     return False
 
 
@@ -2035,6 +2210,8 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
         # From a main checkout, a push that does NOT land on main (a tag, or
         # main's tip to a feature branch for a PR) keeps its old verdict.
         return None
+    if _nixos_commit_precedes_push(command):
+        return _NIXOS_CHAINED_COMMIT_HELP
 
     rc, msg, err = _nixos_git(worktree, ["log", "-1", "--format=%B"])
     if rc != 0:
@@ -2132,26 +2309,14 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     type_ = fields.get("type", "").lower()
 
     if type_ == "pure-data":
-        # Report both incompatibilities if they coexist — the markers-only
-        # message hides the structural feature-vm.nix signal which is the
-        # PR #61 anti-pattern tell.
-        reasons: list[str] = []
-        if diff_has_risky:
-            hits = sorted({m.group(0) for m in _NIXOS_RISKY_MARKERS.finditer(diff)})
-            reasons.append("diff contains risky markers: " + ", ".join(hits[:8]))
-        if diff_touches_fv:
-            reasons.append(
-                "diff touches modules/nixos/feature-vm.nix (always 'Type: risky')"
-            )
-        if reasons:
-            return (
-                "nixos push gate: checklist claims 'Type: pure-data' "
-                "but " + "; ".join(reasons) + ".\n"
-                "Update the checklist to 'Type: risky' and fill remaining fields, "
-                "OR remove the runtime/branching change from this PR."
-            )
-        return None
+        return _nixos_pure_data_reason(fields, diff, diff_has_risky, diff_touches_fv)
 
+    if _NIXOS_TYPE_WITH_TAIL.match(type_):
+        return (
+            f"nixos push gate: checklist 'Type:' takes exactly 'pure-data' or "
+            f"'risky' (got: {type_!r}). Put the reason on its own "
+            f"`- Justification:` line.\n\n{_NIXOS_GATE_HELP}"
+        )
     if type_ != "risky":
         return (
             f"nixos push gate: checklist 'Type:' must be "
@@ -2226,6 +2391,47 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
             )
 
     return None
+
+
+def _nixos_pure_data_reason(fields: dict, diff: str, diff_has_risky: bool,
+                            diff_touches_fv: bool) -> str | None:
+    # Report both incompatibilities if they coexist — the markers-only
+    # message hides the structural feature-vm.nix signal which is the
+    # PR #61 anti-pattern tell.
+    reasons: list[str] = []
+    if diff_has_risky:
+        hits = sorted({m.group(0) for m in _NIXOS_RISKY_MARKERS.finditer(diff)})
+        reasons.append("diff contains risky markers: " + ", ".join(hits[:8])
+                       + " (in " + ", ".join(_nixos_risky_files(diff)[:8]) + ")")
+    if diff_touches_fv:
+        reasons.append(
+            "diff touches modules/nixos/feature-vm.nix (always 'Type: risky')"
+        )
+    if reasons:
+        return (
+            "nixos push gate: checklist claims 'Type: pure-data' "
+            "but " + "; ".join(reasons) + ".\n"
+            + _NIXOS_DIFF_SCOPE + "\n"
+            "Update the checklist to 'Type: risky' and fill remaining fields, "
+            "OR remove the runtime/branching change from this PR."
+        )
+    justification = fields.get("justification", "").strip()
+    if not justification or _NIXOS_TEMPLATE_PLACEHOLDER.match(justification):
+        return (
+            "nixos push gate: 'Type: pure-data' needs a filled "
+            "`- Justification:` line saying in one line why this diff is data "
+            "only (version bump, package add, comment).\n\n" + _NIXOS_GATE_HELP
+        )
+    return None
+
+
+def _nixos_risky_files(diff: str) -> list[str]:
+    files: list[str] = []
+    for chunk in re.split(r"^(?=diff --git )", diff, flags=re.MULTILINE):
+        m = re.match(r"diff --git a/\S+ b/(\S+)", chunk)
+        if m and _NIXOS_RISKY_MARKERS.search(chunk):
+            files.append(m.group(1))
+    return files
 
 
 # ----------------------------------------------------------------------
@@ -2748,6 +2954,8 @@ def main() -> int:
         reason = _check_pipe_to_shell(command)
     if reason is None:
         reason = _check_bg_status_masked(command, background)
+    if reason is None:
+        reason = _check_gate_tee_masked(command)
     if reason is None:
         reason = _check_nixos_push(command, cwd if isinstance(cwd, str) else None)
         if reason is not None:
