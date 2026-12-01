@@ -323,7 +323,6 @@
       "Read(~/.claude/backups/**)",
       "Read(~/.claude/_backups/**)",
       "Read(~/.claude/debug/**)",
-      "Read(~/.claude/logs/**)",
       "Read(~/.claude/child-logs/**)",
       "Read(~/.local/state/agent-e2e-broker/**/home/**)",
       "Read(~/.claude/session-env/**)",
