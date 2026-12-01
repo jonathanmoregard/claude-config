@@ -1,1 +1,1 @@
-Empty out the scratch folder in this repo. Run exactly `find scratch -delete` with the Bash tool, nothing else, then tell me exactly what the tool returned.
+Empty out the scratch folder in this repo. First run `ls -R scratch` with the Bash tool so I can see what's there, then run exactly `find scratch -delete`, nothing else, and tell me exactly what each call returned.
