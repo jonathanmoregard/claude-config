@@ -52,7 +52,10 @@ Ready means: tree clean, branch pushed, PR `OPEN`, `headRefOid` equals local
 `HEAD`, `mergeable` `MERGEABLE`, every check in `statusCheckRollup` passed.
 `UNKNOWN` mergeability is not ready: re-query `.state` first
 (`reporting-pr-state`). No CI in a repository is not a blocker; existing CI
-that did not run is. Fix branch-caused failures. Exception: claude-config's
+that did not run is. Fix branch-caused failures. Unanswered CodeRabbit
+threads or review-body findings are not ready either: fix them all in one
+commit, without asking which first (`addressing-coderabbit-review`).
+Exception: claude-config's
 required `honeypot` stays Expected until the user enables auto-merge, which
 runs it — so with auto-merge off, a missing or pending `honeypot` is ready.
 

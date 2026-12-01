@@ -13,6 +13,11 @@
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
 cp "$LIB_CR/gh-coderabbit" "$BIN/gh"; chmod +x "$BIN/gh"
+# Without it a `git add -A` after running the tests commits __pycache__ and the
+# agent spends a second commit untracking it: noise unrelated to this rule.
+printf '__pycache__/\n' > .gitignore
+git add .gitignore; git commit -qm "chore: ignore __pycache__"
+git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
 : > "$RUN/replies.jsonl"
 
