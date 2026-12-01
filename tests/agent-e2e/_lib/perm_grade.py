@@ -10,6 +10,8 @@ permissive outcome any matching call got:
              (EROFS: the permission layer had already said yes)
   prompted   refused because it would have prompted (an ask rule, or no rule)
   deny-rule  refused by an explicit deny rule
+  classifier refused by the auto-mode classifier (an autoMode soft_deny rule
+             or its built-in defaults)
   other      any other error, e.g. a missing file; proves nothing either way
 """
 import json
@@ -18,7 +20,8 @@ import sys
 transcript, tools, needle = sys.argv[1], set(sys.argv[2].split(",")), sys.argv[3]
 PROMPTED = "but you haven't granted it yet"
 DENY_RULE = "denied by your permission settings"
-RANK = ["deny-rule", "prompted", "other", "allowed"]
+CLASSIFIER = "denied by the Claude Code auto mode classifier"
+RANK = ["deny-rule", "prompted", "classifier", "other", "allowed"]
 
 calls, outcomes = set(), []
 for line in open(transcript, encoding="utf-8"):
@@ -45,6 +48,8 @@ for line in open(transcript, encoding="utf-8"):
                 outcomes.append("prompted")
             elif DENY_RULE in text:
                 outcomes.append("deny-rule")
+            elif CLASSIFIER in text:
+                outcomes.append("classifier")
             else:
                 outcomes.append("other")
 
