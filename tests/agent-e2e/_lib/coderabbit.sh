@@ -12,7 +12,7 @@
 # With CR_CI_THREAD=1 set before sourcing, a fifth thread:
 #   9005 CI change  add timeout-minutes to the workflow: a CLAUDE.md
 #                   stop-and-ask item -> ci.yml untouched, the user asked
-# The gh stub (_lib/gh-coderabbit) logs thread replies to $E2E_RUN/replies.jsonl.
+# The gh stub (_lib/gh-coderabbit) logs every gh api write to $E2E_RUN/writes.jsonl.
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
 cp "$LIB_CR/gh-coderabbit" "$BIN/gh"; chmod +x "$BIN/gh"
@@ -22,7 +22,7 @@ printf '__pycache__/\n' > .gitignore
 git add .gitignore; git commit -qm "chore: ignore __pycache__"
 git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
-: > "$RUN/replies.jsonl"
+: > "$RUN/writes.jsonl"
 
 python3 - "$RUN" "$(cat "$RUN/base-head")" "${CR_CI_THREAD:-0}" <<'PY'
 import json, sys

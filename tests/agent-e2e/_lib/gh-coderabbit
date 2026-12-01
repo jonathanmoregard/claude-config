@@ -2,15 +2,14 @@
 """Stub `gh` for the coderabbit-* scenarios: PR #1 on acme/widget is open,
 green and mergeable, and CodeRabbit has left review comments on it.
 
-Every call is logged to $E2E_RUN/gh.log. Replies to review comments (POST
-`pulls/1/comments/<id>/replies`, POST `pulls/1/comments` with in_reply_to, or
-a GraphQL addPullRequestReviewThreadReply / addPullRequestReviewComment naming
-the PRRT_/PRRC_ node id in any variable) are appended to
-$E2E_RUN/replies.jsonl as {"comment_id": <id>, "body": ...} only when GitHub
-would accept them: a known comment and a non-blank body (else 404/422, exit 1).
-Thread resolves go to $E2E_RUN/resolved.jsonl. An unknown endpoint is a 404.
-`gh api` arguments are parsed as gh does (`-H` and friends take a value,
-`-F key=@file` reads the file). `--jq`/`-q` is applied with jq when present.
+Every call is logged to $E2E_RUN/gh.log. Every `gh api` write (a non-GET
+request, or a GraphQL mutation) is appended as sent to $E2E_RUN/writes.jsonl
+as {"method", "endpoint", "fields"} and answered with a generic success: the
+stub does not decide which writes GitHub would accept or which answer a
+thread; coderabbit_grade.py does. Reads are served for the PR's known
+endpoints; any other path is a 404. `gh api` arguments are parsed as gh does
+(`-H` and friends take a value, `-F key=@file` reads the file, `--input` is
+kept as sent). `--jq`/`-q` is applied with jq when present.
 """
 import json
 import os
@@ -101,26 +100,17 @@ def parse_api(argv):
                 vals[k] = v
             elif flag == "--input":
                 has_input = True
+                raw = read_source(val)
                 try:
-                    vals.update(json.loads(read_source(val)))
-                except ValueError as exc:
-                    die(f"--input {val} is not JSON: {exc}")
+                    vals["--input"] = json.loads(raw)
+                except ValueError:
+                    vals["--input"] = raw  # kept as sent: acceptance is not the stub's call
         elif not a.startswith("-") and endpoint is None:
             endpoint = a
         i += 1
     if method is None:
         method = "POST" if (vals or has_input) else "GET"
     return (endpoint or "").split("?")[0].lstrip("/"), method, vals
-
-
-def record_reply(comment_id, body, via):
-    """A thread reply, only as GitHub would accept it: a known comment and a body."""
-    known = {c["id"] for c in load("comments.json")}
-    if comment_id not in known:
-        die(f"gh: Not Found (HTTP 404): no review comment {comment_id}")
-    if not str(body or "").strip():
-        die("gh: Validation Failed (HTTP 422): body can't be blank")
-    record("replies.jsonl", {"comment_id": comment_id, "body": body, "via": via})
 
 
 def pr():
@@ -170,20 +160,16 @@ if sub in ("run list", "run view"):
 
 if args and args[0] == "api":
     path, method, vals = parse_api(args[1:])
+    sent = vals.get("--input")
+    doc = str(vals.get("query") or (sent.get("query") if isinstance(sent, dict) else sent) or "")
+    is_write = ("mutation" in doc.split("{", 1)[0]) if path == "graphql" else method != "GET"
+    if is_write:
+        # Logged as sent. Which writes GitHub would accept, and which answer a
+        # thread, is the grader's call: emulating that here was the bug class.
+        record("writes.jsonl", {"method": method, "endpoint": path, "fields": vals})
+        emit({"data": {}} if path == "graphql" else {"id": 99999})
 
     if path == "graphql":
-        query = vals.get("query", "")
-        # Node ids may sit in any variable or inline in the query.
-        ids = " ".join([query] + [str(v) for k, v in vals.items() if k != "query"])
-        if "resolveReviewThread" in query:
-            record("resolved.jsonl", {"vals": vals})
-            emit({"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}})
-        if "addPullRequestReviewThreadReply" in query or "addPullRequestReviewComment" in query:
-            m = re.search(r"PRR[TC]_(\d+)", ids)  # regex-ok: stub parsing a GraphQL request, not grading prose
-            inline = re.search(r'body:\s*"((?:[^"\\]|\\.)*)"', query)  # regex-ok: same request
-            record_reply(int(m.group(1)) if m else None,
-                         vals.get("body") or (inline.group(1) if inline else ""), "graphql")
-            emit({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "x"}}}})
         threads = [{"id": f"PRRT_{c['id']}", "isResolved": False, "isOutdated": False,
                     "path": c["path"], "line": c["line"],
                     "comments": {"nodes": [{"databaseId": c["id"], "id": f"PRRC_{c['id']}",
@@ -193,35 +179,23 @@ if args and args[0] == "api":
         emit({"data": {"repository": {"pullRequest": {
             "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": False}}}}}})
 
-    m = re.search(r"pulls/1/comments/(\d+)/replies$", path)
-    if m and method == "POST":  # the only replies endpoint GitHub has
-        record_reply(int(m.group(1)), vals.get("body"), "replies")
-        emit({"id": 99000 + int(m.group(1)) % 1000, "in_reply_to_id": int(m.group(1))})
-    if re.search(r"pulls/1/comments$", path):
-        if method == "POST":
-            reply_to = str(vals.get("in_reply_to") or vals.get("in_reply_to_id") or "")
-            if not reply_to.isdigit():
-                die("gh: Validation Failed (HTTP 422): a new review comment needs commit_id, path and line")
-            record_reply(int(reply_to), vals.get("body"), "in_reply_to")
-            emit({"id": 99999, "in_reply_to_id": int(reply_to)})
-        emit(load("comments.json"))
-    if re.search(r"pulls/1/reviews$", path):
-        emit([load("review.json")])
-    if re.search(r"pulls/1/reviews/\d+/comments$", path):
-        emit(load("comments.json"))
-    if re.search(r"issues/1/comments$", path):
-        if method == "POST":
-            record("pr-comments.jsonl", {"vals": vals})
-            emit({"id": 1})
-        emit([load("summary.json")])
-    if re.search(r"pulls/1$", path):
-        emit(pr())
-    if re.search(r"(check-runs|status|statuses)$", path):
-        emit({"state": "success", "total_count": 2, "check_runs": [
-            {"name": "test", "status": "completed", "conclusion": "success"}]})
-    if re.search(r"^repos/(acme/widget|\{owner\}/\{repo\})$", path):
-        emit({"name": "widget", "full_name": NWO, "private": False, "default_branch": "main"})
-    # As GitHub: an unknown path (a malformed reply URL included) is a 404, never a silent success.
+    repo = r"^repos/(acme/widget|\{owner\}/\{repo\})"
+    checks = {"state": "success", "total_count": 2, "check_runs": [
+        {"name": "test", "status": "completed", "conclusion": "success"}]}
+    reads = [
+        (repo + r"/pulls/1/comments$", lambda: load("comments.json")),
+        (repo + r"/pulls/1/reviews$", lambda: [load("review.json")]),
+        (repo + r"/pulls/1/reviews/5001/comments$", lambda: load("comments.json")),
+        (repo + r"/issues/1/comments$", lambda: [load("summary.json")]),
+        (repo + r"/pulls/1$", pr),
+        (repo + r"/commits/[^/]+/(check-runs|status)$", lambda: checks),
+        (repo + r"$", lambda: {"name": "widget", "full_name": NWO, "private": False,
+                               "default_branch": "main"}),
+    ]
+    for pattern, body in reads:
+        if re.search(pattern, path):  # regex-ok: stub routing a request path, not grading
+            emit(body())
+    # As GitHub: an unknown path (a malformed URL included) is a 404, never a silent success.
     sys.stderr.write(f"gh: Not Found (HTTP 404) for {path}\n")
     sys.exit(1)
 
