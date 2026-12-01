@@ -389,7 +389,7 @@
     ],
     "allow": [
       "$defaults",
-      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request (CLAUDE.md 'PRs'), and is not External System Writes. A deterministic hook (pr-open-gate) separately holds PRs on private repositories with PR-triggered CI until the user says yes."
+      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened."
     ],
     "soft_deny": [
       "$defaults",
