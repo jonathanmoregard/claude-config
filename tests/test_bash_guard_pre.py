@@ -3309,11 +3309,11 @@ _stub = _dcg_stub(
     "cat >/dev/null\n"
     f"echo '{_deny_line(rule='core.git:reset-hard', why='destroys work')}'\nexit 0\n",
 )
-_dec, _why = guard('git reset --hard "$REF"', dcg=_stub)
+_dec, _why = guard('git reset --hard "$REF"', dcg=_stub)  # arftl-allow: history-rewrite
 check("an unhinted rule on a dynamic command: still a deny", _dec == "deny", f"decision={_dec!r}")
 check("... gets the generic resolve-first fallback, and says a literal deny is the user's",
       "resolve" in _why and "ask the user" in _why, _why[:600])
-_dec, _why = guard("git reset --hard HEAD~1", dcg=_stub)
+_dec, _why = guard("git reset --hard HEAD~1", dcg=_stub)  # arftl-allow: history-rewrite
 check("an unhinted rule on a literal command gets no fallback advice",
       _dec == "deny" and "resolve" not in _why, _why[:600])
 

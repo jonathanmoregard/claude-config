@@ -1045,12 +1045,11 @@ def trusted_callback_owners():
     """uids allowed to own a callback and the directories below ~/.claude
     holding it: root and the deploy user that owns the read-only projection.
     Never the invoking user, whose agents could have written the file."""
-    owners = {0}
     try:
-        owners.add(pwd.getpwnam(CALLBACK_DEPLOY_USER).pw_uid)
+        deploy_uid = pwd.getpwnam(CALLBACK_DEPLOY_USER).pw_uid
     except KeyError:
-        pass
-    return frozenset(owners)
+        return frozenset({0})
+    return frozenset({0, deploy_uid})
 
 
 def run_callback(cfg, subdir, proposal_path, decision, trusted_owners):
