@@ -1096,31 +1096,34 @@ def run_callback(cfg, subdir, proposal_path, decision, trusted_owners):
         return 1
     callback = os.path.expanduser(str(callback))
     claude_root = os.path.expanduser("~/.claude")
+    # Resolved once: every check below and the exec use this exact path, so a
+    # symlink on the configured path cannot be repointed in between.
+    resolved = os.path.realpath(callback)
     problems = []
     if os.path.islink(callback):
         problems.append("is a symlink")
-    if not os.path.isfile(callback):
+    if not os.path.isfile(resolved):
         problems.append("is not a regular file")
-    if not contained(callback, claude_root):
+    if not contained(resolved, claude_root):
         problems.append("resolves outside %s" % claude_root)
     if not problems:
-        st = os.stat(callback)
+        st = os.lstat(resolved)
         if st.st_uid not in trusted_owners:
             problems.append("not owned by root or %s" % CALLBACK_DEPLOY_USER)
         if st.st_mode & 0o022:
             problems.append("group/other writable")
-        if not os.access(callback, os.X_OK):
+        if not os.access(resolved, os.X_OK):
             problems.append("not executable")
     if not problems:
         # R9 item 4: the file's own bits are not enough — a group/other-
         # writable ANCESTOR lets a non-owner swap the callback (or a whole
-        # parent dir) wholesale. Walk the realpath parents up to and
+        # parent dir) wholesale. Walk the resolved parents up to and
         # including ~/.claude (containment above guarantees termination).
-        d = os.path.dirname(os.path.realpath(callback))
+        d = os.path.dirname(resolved)
         stop = os.path.realpath(claude_root)
         while True:
             try:
-                dst = os.stat(d)
+                dst = os.lstat(d)
             except OSError as exc:
                 problems.append("cannot stat parent dir %s: %s" % (d, exc))
                 break
@@ -1155,9 +1158,7 @@ def run_callback(cfg, subdir, proposal_path, decision, trusted_owners):
             "callback" % (proposal_path, subdir_root))
         return 1
     # No shell, no capture: the callback's stdout/stderr surface verbatim.
-    # The realpath, so a user-owned symlink on the way cannot be swapped
-    # between the check and the exec.
-    proc = subprocess.run([os.path.realpath(callback), proposal_path, decision])
+    proc = subprocess.run([resolved, proposal_path, decision])
     return proc.returncode
 
 

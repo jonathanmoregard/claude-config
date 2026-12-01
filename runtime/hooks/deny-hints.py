@@ -81,6 +81,8 @@ HINTS: list[tuple[tuple[str, ...], str]] = [
             "*gh api*enqueuePullRequest*",
             "*gh api*/pulls/*/merge*PUT*",
             "*gh api*PUT*/pulls/*/merge*",
+            "*gh api*/merges*",
+            "*gh api*mergeBranch*",
         ),
         "Why the rule exists: merging a PR, turning on auto-merge or "
         "queueing it is the user's click (CLAUDE.md: merging stays the "

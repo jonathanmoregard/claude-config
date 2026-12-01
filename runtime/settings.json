@@ -229,6 +229,8 @@
       "Bash(*gh api*enqueuePullRequest*)",
       "Bash(*gh api*/pulls/*/merge*PUT*)",
       "Bash(*gh api*PUT*/pulls/*/merge*)",
+      "Bash(*gh api*/merges*)",
+      "Bash(*gh api*mergeBranch*)",
       "mcp__github__merge_pull_request",
       "Bash(*gh pr create*--base*)",
       "Bash(*gh pr create*-B *)",
