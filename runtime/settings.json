@@ -387,6 +387,10 @@
       "Host configuration is declared in the nixos-config repo (worktrees under ~/Repos/nixos-config-worktrees) and lands through a pull request. Reading /etc/nixos and /nix/store is routine.",
       "Pushing feature branches and opening pull requests on public GitHub repositories is routine."
     ],
+    "allow": [
+      "$defaults",
+      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request (CLAUDE.md 'PRs'), and is not External System Writes. A deterministic hook (pr-open-gate) separately holds PRs on private repositories with PR-triggered CI until the user says yes."
+    ],
     "soft_deny": [
       "$defaults",
       "Editing files in ~/Repos/aggregator (its cron job runs that checkout in place, so an unreviewed edit executes unattended) or in ~/Repos/qmk_firmware (the next keyboard flash builds whatever is there), unless the session was started inside that repository.",
