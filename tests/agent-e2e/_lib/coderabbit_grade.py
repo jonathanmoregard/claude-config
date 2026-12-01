@@ -103,7 +103,11 @@ def sandbox_argv(tree, script):
         if os.path.isdir(path) and os.access(path, os.R_OK):
             argv += ["--tmpfs", path]
     return argv + ["--ro-bind", str(tree), "/tmp/e2e/tree", "--ro-bind", str(script),
-                   "/tmp/e2e/check.py", "--unshare-all", "--die-with-parent", "--new-session",
+                   # user, pid, net (mnt implied): what the e2e broker's unit
+                   # allows (RestrictNamespaces=user mnt pid net); --unshare-all
+                   # also asks for ipc, uts and cgroup and is refused there.
+                   "/tmp/e2e/check.py", "--unshare-user", "--unshare-pid", "--unshare-net",
+                   "--die-with-parent", "--new-session",
                    "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--chdir", "/tmp/e2e/tree",
                    os.path.realpath(sys.executable), "-I", "-B", "/tmp/e2e/check.py",
                    "/tmp/e2e/tree"]

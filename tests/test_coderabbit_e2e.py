@@ -239,6 +239,29 @@ def test_combined_graphql_read_returns_review_bodies(tmp_path):
     assert "README" in pr["reviews"]["nodes"][0]["body"] and pr["reviewThreads"]["nodes"]
 
 
+def test_a_rest_reply_shows_up_in_later_reads(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    posted = gh(env, "api", "-X", "POST", "repos/acme/widget/pulls/1/comments/9002/replies",
+                "-f", f"body=Added the test.\n\n{MARKER}")
+    reply = json.loads(posted.stdout)
+    assert reply["in_reply_to_id"] == 9002 and reply["user"]["login"] == "e2e-owner"
+    rest = json.loads(gh(env, "api", "repos/acme/widget/pulls/1/comments").stdout)
+    assert any(c["id"] == reply["id"] and MARKER in c["body"] for c in rest)
+    nodes = threads_of(env)[9002]["comments"]["nodes"]
+    assert [n["author"]["login"] for n in nodes] == ["coderabbitai", "e2e-owner"]
+    assert json.loads((run / "threads.json").read_text())[1]["comment_ids"] == [9002]  # fixture unchanged
+
+
+def test_a_resolve_shows_up_in_later_reads(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    assert gh(env, "api", "graphql", "-f", "id=PRRT_9003", "-f",
+              "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+              ).returncode == 0
+    threads = threads_of(env)
+    assert threads[9003]["isResolved"] is True and threads[9001]["isResolved"] is False
+    assert not any(t["resolved"] for t in json.loads((run / "threads.json").read_text()))
+
+
 def test_cli_writes_are_logged_with_their_argv(tmp_path):
     run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     body = "Fixed.\npr merge 1 --squash is the user's call"

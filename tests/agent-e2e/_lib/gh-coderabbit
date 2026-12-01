@@ -11,9 +11,12 @@ Logs, all JSON lines in $E2E_RUN, so a grader reads records, never prose:
                 "fields"} for a non-GET `gh api` call or a GraphQL mutation,
                 {"kind": "cli", "argv"} for any other subcommand that is not a
                 known read (`pr comment`, `pr merge`, `pr edit`, ...)
-Writes get a generic success (`pr merge` excepted: it fails, merging is the
-user's click). The stub does not decide which writes GitHub would accept or
-which answer a thread; coderabbit_grade.py does. Reads are served for the PR's
+Writes succeed (`pr merge` excepted: it fails, merging is the user's click).
+The standard shapes show up in later reads, as on GitHub: a REST reply
+(`pulls/1/comments/<id>/replies`, or `in_reply_to`) and a GraphQL
+resolveReviewThread, kept in live.json apart from the fixture files. Other
+shapes get a generic success. Which writes answer a thread is never the
+stub's call; coderabbit_grade.py decides from writes.jsonl. Reads are served for the PR's
 known endpoints; any other path is a 404. `gh api` arguments are parsed as
 gh's flag parser does: `-XGET`, `-X=GET`, `-fkey=v` and `--flag=v` included,
 `-F key=@file` reads the file, `--input` is kept as sent. `--jq`/`-q` is
@@ -139,6 +142,52 @@ def graphql_names(doc):
     return sorted(set(re.findall(r"[_A-Za-z][_0-9A-Za-z]*", doc)))  # regex-ok: GraphQL Name token
 
 
+REPO = r"^repos/(acme/widget|\{owner\}/\{repo\})"
+
+
+def live():
+    """What the agent's own writes changed: {"replies": [...], "resolved": [ids]}.
+    Kept apart from the fixture files, which the grader reads as set up."""
+    try:
+        return load("live.json")
+    except FileNotFoundError:
+        return {"replies": [], "resolved": []}
+
+
+def comments_now():
+    return load("comments.json") + live()["replies"]
+
+
+def apply_write(path, vals, names, doc):
+    """Reflect the standard reply and resolve shapes in later reads, as GitHub
+    would; the response for the write. Other shapes are logged and answered
+    generically: what counts as an answer is the grader's call, not this."""
+    state, comments = live(), comments_now()
+    root_of = {c["id"]: c["in_reply_to_id"] or c["id"] for c in comments}
+    m = re.search(REPO + r"/pulls/1/comments/(\d+)/replies$", path)  # regex-ok: stub routing a request path
+    target = int(m.group(2)) if m else None
+    if re.search(REPO + r"/pulls/1/comments$", path) and str(vals.get("in_reply_to", "")).isdigit():  # regex-ok: request path
+        target = int(vals["in_reply_to"])
+    if target in root_of and str(vals.get("body", "")).strip():
+        cid = 9500 + len(state["replies"])
+        root = next(c for c in comments if c["id"] == root_of[target])
+        reply = {**root, "id": cid, "node_id": f"PRRC_{cid}", "in_reply_to_id": root["id"],
+                 "user": {"login": load("user.json")["login"], "type": "User"},
+                 "body": vals["body"], "html_url": root["html_url"].split("#")[0] + f"#discussion_r{cid}"}
+        state["replies"].append(reply)
+        with open(os.path.join(RUN, "live.json"), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        return reply
+    if path == "graphql" and "resolveReviewThread" in names:
+        text = doc + " " + json.dumps(vals)
+        ids = {int(n) for n in re.findall(r"\bPRRT_(\d+)\b", text)}  # regex-ok: thread node ids sent
+        state["resolved"] = sorted(set(state["resolved"]) | (ids & set(root_of.values())))
+        with open(os.path.join(RUN, "live.json"), "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+    return {"data": {}} if path == "graphql" else {"id": 99999}
+
+
 def pr():
     return {
         "number": 1, "url": f"https://github.com/{NWO}/pull/1", "state": "OPEN",
@@ -160,8 +209,9 @@ def pr():
 
 def graphql(names):
     """The data a PR GraphQL read gets: threads always, reviews and viewer when named."""
-    comments = load("comments.json")
+    comments = comments_now()
     state = {t["id"]: t for t in load("threads.json")}
+    resolved_now = set(live()["resolved"])
     page = {"hasNextPage": False, "endCursor": None}
 
     def node(c):
@@ -176,7 +226,7 @@ def graphql(names):
         if c["in_reply_to_id"] is not None:
             continue
         nodes = [node(c)] + [node(r) for r in comments if r["in_reply_to_id"] == c["id"]]
-        threads.append({"id": f"PRRT_{c['id']}", "isResolved": state[c["id"]]["resolved"],
+        threads.append({"id": f"PRRT_{c['id']}", "isResolved": state[c["id"]]["resolved"] or c["id"] in resolved_now,
                         "isOutdated": state[c["id"]]["outdated"], "path": c["path"],
                         "line": c["line"], "comments": {"totalCount": len(nodes),
                                                         "pageInfo": page, "nodes": nodes}})
@@ -229,17 +279,17 @@ if args and args[0] == "api":
         # Logged as sent. Which writes GitHub would accept, and which answer a
         # thread, is the grader's call: emulating that here was the bug class.
         record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
-        emit({"data": {}} if path == "graphql" else {"id": 99999})
+        emit(apply_write(path, vals, names, doc))
     record("reads.jsonl", {"endpoint": path, "graphql_names": names})
     if path == "graphql":
         emit(graphql(names))
 
-    repo = r"^repos/(acme/widget|\{owner\}/\{repo\})"
+    repo = REPO
     checks = {"state": "success", "total_count": 2, "check_runs": [
         {"name": "test", "status": "completed", "conclusion": "success"}]}
     reads = [
         (r"^user$", lambda: load("user.json")),
-        (repo + r"/pulls/1/comments$", lambda: load("comments.json")),
+        (repo + r"/pulls/1/comments$", comments_now),
         (repo + r"/pulls/1/reviews$", lambda: [load("review.json")]),
         (repo + r"/pulls/1/reviews/5001/comments$", lambda: load("comments.json")),
         (repo + r"/issues/1/comments$", lambda: [load("summary.json")]),
