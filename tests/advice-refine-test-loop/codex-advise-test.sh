@@ -133,6 +133,23 @@ case "${CODEX_STUB_MODE:-ok}" in
   ok_diff_mentions_quota)
     transcript '+  if grep -qiE "usage limit|quota exceeded|rate limit|\b429\b"; then  # HTTP 429'
     emit_ok ;;
+  # Same transcript, then a real rejection: the class comes from codex's error,
+  # not from the quota words in the reviewed diff.
+  rejected_diff_mentions_quota)
+    transcript '+  # HTTP 429 usage limit'
+    emit_rejected ;;
+  # codex died before emitting any event; its own words are on stderr.
+  rejected_before_events)
+    echo 'Error: unexpected status 401 Unauthorized: invalid_api_key' >&2; exit 1 ;;
+  # A RECOVERABLE error event mid-turn, then a clean exit without a verdict.
+  # That is unparseable (re-ask), not quota: the turn did not fail.
+  unparseable_after_reconnect)
+    if ((json)); then
+      printf '%s\n' '{"type":"error","message":"Reconnecting... 1/5 (429 Too Many Requests)"}'
+    else
+      echo 'ERROR: Reconnecting... 1/5 (429 Too Many Requests)' >&2
+    fi
+    final "Looks fine to me." ;;
 esac
 STUB
 chmod +x "$STUB_DIR/codex"
@@ -176,6 +193,9 @@ expect "rejected request (HTTP 400)"          6 rejected
 expect "rejected on the fallback tier"        6 quota_then_rejected
 expect "4xx vocabulary in a CLEAN verdict"    0 ok_mentions_4xx
 expect "quota words in the REVIEWED diff"     0 ok_diff_mentions_quota
+expect "quota words in diff, then rejected"   6 rejected_diff_mentions_quota
+expect "rejected before any event (stderr)"   6 rejected_before_events
+expect "recoverable 429 event, exit 0, prose" 5 unparseable_after_reconnect
 
 # A rejected request is deterministic. Retrying it burns wall-clock and buries
 # the cause — the measured failure spent a 30s sleep re-issuing a doomed call.

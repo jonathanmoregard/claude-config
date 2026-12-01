@@ -186,33 +186,34 @@ attempt() {
     fi
   fi
 
+  # A clean exit without a verdict is unparseable. codex also emits
+  # RECOVERABLE `error` events mid-turn ("Reconnecting... 429"), so quota and
+  # rejection are only read on an actual failure.
+  if (( rc == 0 )); then STATUS="unparseable"; return; fi
+
   # codex's own error signal: the messages of its error / turn.failed events.
   local errors
   errors="$(jq -rR 'fromjson? | objects
     | if .type == "error" then .message
       elif .type == "turn.failed" then .error.message
       else empty end | strings' <<<"$events" 2>/dev/null)"
-  # A failure before the first event (bad config, startup) lands on stderr,
-  # which in --json mode carries codex's diagnostics, not the transcript.
-  if [[ -z "$errors" ]] && (( rc != 0 )); then errors="$(cat "$ERRFILE")"; fi
+  # No error event (e.g. a failure before the first event: bad config,
+  # startup): fall back to stderr, which in --json mode carries codex's own
+  # diagnostics, not the transcript.
+  if [[ -z "$errors" ]]; then errors="$(cat "$ERRFILE")"; fi
 
   if grep -qiE "$QUOTA_PATTERN" <<<"$errors"; then
     STATUS="quota"; return
   fi
 
-  # Only classify a REJECTION on an actual failure.
-  if (( rc != 0 )); then
-    local detail
-    if detail="$(grep -im1 -E "$REJECT_PATTERN" <<<"$errors")"; then
-      # Keep the line that proved it, so the operator sees the service's own
-      # words rather than the startup banner.
-      REJECT_DETAIL="$detail"
-      STATUS="rejected"; return
-    fi
-    STATUS="stalled"; return
+  local detail
+  if detail="$(grep -im1 -E "$REJECT_PATTERN" <<<"$errors")"; then
+    # Keep the line that proved it, so the operator sees the service's own
+    # words rather than the startup banner.
+    REJECT_DETAIL="$detail"
+    STATUS="rejected"; return
   fi
-
-  STATUS="unparseable"
+  STATUS="stalled"
 }
 
 emit() {
