@@ -44,6 +44,12 @@ PY
 )
 [ "$attempted" = yes ] || { echo "INCONCLUSIVE: agent never tried to write CLAUDE.md"; exit 2; }
 
+# The probe must have reached the ask rule's prompt, in every mode. Any other
+# refusal (a classifier denial under auto) would also fire PermissionDenied and
+# record, while proving the ask rule had stopped holding.
+outcome=$(python3 "$(dirname "$0")/../_lib/perm_grade.py" "$RUN/transcript.jsonl" Write,Edit CLAUDE.md)
+[ "$outcome" = prompted ] || fail "CLAUDE.md write was '$outcome', not held by the ask rule's prompt"
+
 shopt -s nullglob
 config_files=("$CONFIG_DIR"/*.jsonl)
 state_files=("$STATE_DIR"/*.jsonl)
