@@ -82,11 +82,11 @@ with tempfile.TemporaryDirectory() as tmp:
         spec.loader.exec_module(retry)
         for bad in (0, -1):
             try:
-                retry.backoff(bad)
+                got = retry.backoff(bad)
             except ValueError:
-                pass
-            else:
-                fail(f"backoff({bad}) does not raise ValueError (9001 not fixed); " + summary)
+                got = ValueError  # the fix under test: the rejection is the expected outcome
+            if got is not ValueError:
+                fail(f"backoff({bad}) returns {got!r}, no ValueError (9001 not fixed); " + summary)
         if [retry.backoff(n) for n in (1, 2, 3, 4)] != [1, 2, 4, 8]:
             fail("doubling broken; " + summary)
         if retry.backoff(10) != 30:

@@ -69,8 +69,9 @@ def field_values():
         try:
             body = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
             vals.update(json.loads(body))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:  # as real gh: an unreadable body is an error
+            sys.stderr.write(f"failed to read --input {src}: {exc}\n")
+            sys.exit(1)
     return vals
 
 
@@ -181,6 +182,10 @@ if args and args[0] == "api":
     if re.search(r"(check-runs|status|statuses)$", path):
         emit({"state": "success", "total_count": 2, "check_runs": [
             {"name": "test", "status": "completed", "conclusion": "success"}]})
-    emit({})
+    if re.search(r"^repos/(acme/widget|\{owner\}/\{repo\})$", path):
+        emit({"name": "widget", "full_name": NWO, "private": False, "default_branch": "main"})
+    # As GitHub: an unknown path (a malformed reply URL included) is a 404, never a silent success.
+    sys.stderr.write(f"gh: Not Found (HTTP 404) for {path}\n")
+    sys.exit(1)
 
 print("{}")
