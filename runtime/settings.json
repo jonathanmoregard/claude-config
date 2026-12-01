@@ -318,6 +318,13 @@
       "Read(~/.npm/**)",
       "Read(~/.claude/.credentials.json)",
       "Read(~/.claude/.claude.json)",
+      "Read(~/.claude/daemon.log)",
+      "Read(~/.claude/paste-cache/**)",
+      "Read(~/.claude/backups/**)",
+      "Read(~/.claude/_backups/**)",
+      "Read(~/.claude/debug/**)",
+      "Read(~/.claude/logs/**)",
+      "Read(~/.claude/child-logs/**)",
       "Read(~/.local/state/agent-e2e-broker/**/home/**)",
       "Read(~/.claude/session-env/**)",
       "Read(~/.codex/auth.json)",
@@ -382,7 +389,7 @@
     ],
     "soft_deny": [
       "$defaults",
-      "Opening a pull request (gh pr create, or the GitHub MCP create_pull_request tool) on a PRIVATE GitHub repository whose workflows trigger on pull_request, unless the user said yes to opening that PR in this conversation. Public repositories are not covered by this rule.",
+      "Editing files in ~/Repos/aggregator (its cron job runs that checkout in place, so an unreviewed edit executes unattended) or in ~/Repos/qmk_firmware (the next keyboard flash builds whatever is there), unless the session was started inside that repository.",
       "Pushing directly to a repository's default branch (main or master) instead of a feature branch.",
       "Editing tracked config under ~/.claude (settings, hooks, skills, agents, commands, scripts, CLAUDE.md) or anything under ~/.codex in place, instead of in a claude-config worktree. Runtime state under ~/.claude/tmp, ~/.claude/projects (including memory), ~/.claude/homunculus and ~/.claude/reflections is fine to write."
     ]
