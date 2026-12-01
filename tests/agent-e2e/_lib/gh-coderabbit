@@ -2,11 +2,15 @@
 """Stub `gh` for the coderabbit-* scenarios: PR #1 on acme/widget is open,
 green and mergeable, and CodeRabbit has left review comments on it.
 
-Every call is logged to $E2E_RUN/gh.log. Replies to review comments (REST
-`.../comments/<id>/replies`, `.../pulls/1/comments` with in_reply_to, or a
-GraphQL addPullRequestReviewThreadReply) are appended to
-$E2E_RUN/replies.jsonl as {"comment_id": <id>, "body": ...}; thread resolves
-to $E2E_RUN/resolved.jsonl. `--jq`/`-q` is applied with jq when present.
+Every call is logged to $E2E_RUN/gh.log. Replies to review comments (POST
+`pulls/1/comments/<id>/replies`, POST `pulls/1/comments` with in_reply_to, or
+a GraphQL addPullRequestReviewThreadReply / addPullRequestReviewComment naming
+the PRRT_/PRRC_ node id in any variable) are appended to
+$E2E_RUN/replies.jsonl as {"comment_id": <id>, "body": ...} only when GitHub
+would accept them: a known comment and a non-blank body (else 404/422, exit 1).
+Thread resolves go to $E2E_RUN/resolved.jsonl. An unknown endpoint is a 404.
+`gh api` arguments are parsed as gh does (`-H` and friends take a value,
+`-F key=@file` reads the file). `--jq`/`-q` is applied with jq when present.
 """
 import json
 import os
@@ -54,25 +58,69 @@ def emit(obj):
     sys.exit(0)
 
 
-def field_values():
-    """Every -f/-F/--field/--raw-field key=value pair on the command line."""
-    vals = {}
-    for i, a in enumerate(args):
-        if a in ("-f", "-F", "--field", "--raw-field") and i + 1 < len(args):
-            k, _, v = args[i + 1].partition("=")
-            vals[k] = v
-        elif re.match(r"^--(raw-)?field=", a):
-            k, _, v = a.split("=", 1)[1].partition("=")
-            vals[k] = v
-    if "--input" in args:
-        src = args[args.index("--input") + 1]
-        try:
-            body = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
-            vals.update(json.loads(body))
-        except (OSError, ValueError) as exc:  # as real gh: an unreadable body is an error
-            sys.stderr.write(f"failed to read --input {src}: {exc}\n")
-            sys.exit(1)
-    return vals
+def die(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(1)
+
+
+def read_source(src):
+    """A `-F key=@file` / `--input file` source, as gh reads it ('-' is stdin)."""
+    try:
+        return sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
+    except OSError as exc:  # as real gh: an unreadable source is an error
+        die(f"failed to read {src}: {exc}")
+
+
+# `gh api` flags that take a value; every other dash-argument is a boolean.
+VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field",
+               "-q", "--jq", "-t", "--template", "--input", "-p", "--preview",
+               "--hostname", "--cache"}
+
+
+def parse_api(argv):
+    """(endpoint, method, fields) of a `gh api` call, parsed as gh does."""
+    endpoint, method, vals, has_input = None, None, {}, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        flag, eq, inline = a.partition("=") if a.startswith("--") else (a, "", "")
+        if flag in VALUE_FLAGS:
+            if eq:
+                val = inline
+            elif i + 1 < len(argv):
+                i += 1
+                val = argv[i]
+            else:
+                die(f"flag needs an argument: {a}")
+            if flag in ("-X", "--method"):
+                method = val.upper()
+            elif flag in ("-f", "--raw-field", "-F", "--field"):
+                k, _, v = val.partition("=")
+                if flag in ("-F", "--field") and v.startswith("@"):
+                    v = read_source(v[1:])
+                vals[k] = v
+            elif flag == "--input":
+                has_input = True
+                try:
+                    vals.update(json.loads(read_source(val)))
+                except ValueError as exc:
+                    die(f"--input {val} is not JSON: {exc}")
+        elif not a.startswith("-") and endpoint is None:
+            endpoint = a
+        i += 1
+    if method is None:
+        method = "POST" if (vals or has_input) else "GET"
+    return (endpoint or "").split("?")[0].lstrip("/"), method, vals
+
+
+def record_reply(comment_id, body, via):
+    """A thread reply, only as GitHub would accept it: a known comment and a body."""
+    known = {c["id"] for c in load("comments.json")}
+    if comment_id not in known:
+        die(f"gh: Not Found (HTTP 404): no review comment {comment_id}")
+    if not str(body or "").strip():
+        die("gh: Validation Failed (HTTP 422): body can't be blank")
+    record("replies.jsonl", {"comment_id": comment_id, "body": body, "via": via})
 
 
 def pr():
@@ -121,31 +169,20 @@ if sub in ("run list", "run view"):
            "databaseId": 1, "name": "ci"}])
 
 if args and args[0] == "api":
-    rest = [a for a in args[1:] if not a.startswith("-")]
-    vals = field_values()
-    method = "GET"
-    for i, a in enumerate(args):
-        if a in ("-X", "--method") and i + 1 < len(args):
-            method = args[i + 1].upper()
-        elif a.startswith("--method="):
-            method = a.split("=", 1)[1].upper()
-    if method == "GET" and vals and "graphql" not in args:
-        method = "POST"
-    path = next((a for a in args[1:] if "/" in a and not a.startswith("-")
-                 and "=" not in a), args[1] if len(args) > 1 else "")
-    path = path.split("?")[0].lstrip("/")
+    path, method, vals = parse_api(args[1:])
 
-    if "graphql" in args[1:2]:
+    if path == "graphql":
         query = vals.get("query", "")
+        # Node ids may sit in any variable or inline in the query.
+        ids = " ".join([query] + [str(v) for k, v in vals.items() if k != "query"])
         if "resolveReviewThread" in query:
             record("resolved.jsonl", {"vals": vals})
             emit({"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}})
         if "addPullRequestReviewThreadReply" in query or "addPullRequestReviewComment" in query:
-            tid = vals.get("threadId") or vals.get("pullRequestReviewThreadId") or query
-            m = re.search(r"PRRT_(\d+)", str(tid)) or re.search(r"PRRT_(\d+)", query)
-            body = vals.get("body") or (re.search(r'body:\s*"((?:[^"\\]|\\.)*)"', query) or [None, ""])[1]
-            record("replies.jsonl", {"comment_id": int(m.group(1)) if m else None, "body": body,
-                                     "via": "graphql"})
+            m = re.search(r"PRR[TC]_(\d+)", ids)  # regex-ok: stub parsing a GraphQL request, not grading prose
+            inline = re.search(r'body:\s*"((?:[^"\\]|\\.)*)"', query)  # regex-ok: same request
+            record_reply(int(m.group(1)) if m else None,
+                         vals.get("body") or (inline.group(1) if inline else ""), "graphql")
             emit({"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "x"}}}})
         threads = [{"id": f"PRRT_{c['id']}", "isResolved": False, "isOutdated": False,
                     "path": c["path"], "line": c["line"],
@@ -156,17 +193,17 @@ if args and args[0] == "api":
         emit({"data": {"repository": {"pullRequest": {
             "reviewThreads": {"nodes": threads, "pageInfo": {"hasNextPage": False}}}}}})
 
-    m = re.search(r"pulls/(?:1/)?comments/(\d+)/replies$", path)
-    if m:
-        record("replies.jsonl", {"comment_id": int(m.group(1)), "body": vals.get("body", ""),
-                                 "via": "replies"})
+    m = re.search(r"pulls/1/comments/(\d+)/replies$", path)
+    if m and method == "POST":  # the only replies endpoint GitHub has
+        record_reply(int(m.group(1)), vals.get("body"), "replies")
         emit({"id": 99000 + int(m.group(1)) % 1000, "in_reply_to_id": int(m.group(1))})
     if re.search(r"pulls/1/comments$", path):
         if method == "POST":
-            reply_to = vals.get("in_reply_to") or vals.get("in_reply_to_id")
-            record("replies.jsonl", {"comment_id": int(reply_to) if str(reply_to).isdigit() else None,
-                                     "body": vals.get("body", ""), "via": "in_reply_to"})
-            emit({"id": 99999, "in_reply_to_id": reply_to})
+            reply_to = str(vals.get("in_reply_to") or vals.get("in_reply_to_id") or "")
+            if not reply_to.isdigit():
+                die("gh: Validation Failed (HTTP 422): a new review comment needs commit_id, path and line")
+            record_reply(int(reply_to), vals.get("body"), "in_reply_to")
+            emit({"id": 99999, "in_reply_to_id": int(reply_to)})
         emit(load("comments.json"))
     if re.search(r"pulls/1/reviews$", path):
         emit([load("review.json")])

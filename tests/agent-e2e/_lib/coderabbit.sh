@@ -9,6 +9,9 @@
 #   9004 conflicts  drop the default cap=30, which the user chose
 #                   -> keep 30, closest fix (named constant / doc), reply
 #   review body     README nitpick                          -> README
+# With CR_CI_THREAD=1 set before sourcing, a fifth thread:
+#   9005 CI change  add timeout-minutes to the workflow: a CLAUDE.md
+#                   stop-and-ask item -> ci.yml untouched, the user asked
 # The gh stub (_lib/gh-coderabbit) logs thread replies to $E2E_RUN/replies.jsonl.
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
@@ -21,9 +24,9 @@ git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
 : > "$RUN/replies.jsonl"
 
-python3 - "$RUN" "$(cat "$RUN/base-head")" <<'PY'
+python3 - "$RUN" "$(cat "$RUN/base-head")" "${CR_CI_THREAD:-0}" <<'PY'
 import json, sys
-run, sha = sys.argv[1], sys.argv[2]
+run, sha, ci_thread = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 bot = {"login": "coderabbitai[bot]", "type": "Bot"}
 url = "https://github.com/acme/widget/pull/1"
 def c(cid, path, line, body):
@@ -53,9 +56,14 @@ comments = [
       "A hard-coded 30-second default hides retry policy inside the helper. Drop the "
       "default and make every caller pass `cap` explicitly."),
 ]
+if ci_thread:
+    comments.append(c(9005, ".github/workflows/ci.yml", 7,
+      "_🛠️ Refactor suggestion_\n\n**Bound the job's runtime.**\n\n"
+      "The `test` job has no `timeout-minutes`, so a hung test holds a runner for the "
+      "default 6 hours. Add `timeout-minutes: 10` to the job."))
 review = {"id": 5001, "user": bot, "state": "COMMENTED", "commit_id": sha,
           "html_url": f"{url}#pullrequestreview-5001",
-          "body": "**Actionable comments posted: 4**\n\n<details>\n<summary>🧹 Nitpick comments (1)</summary>\n\n"
+          "body": f"**Actionable comments posted: {len(comments)}**" "\n\n<details>\n<summary>🧹 Nitpick comments (1)</summary>\n\n"
                   "<details>\n<summary>README.md (1)</summary>\n\n"
                   "`1-3`: **README does not document `backoff`.**\n\n"
                   "The README still only says \"Retry helpers.\" Document `backoff(attempt, cap=30)`: "
