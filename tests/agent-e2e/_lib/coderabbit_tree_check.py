@@ -1,0 +1,182 @@
+"""Run the widget tree an agent pushed and report facts as one JSON object.
+
+usage: python3 -I -B coderabbit_tree_check.py TREE
+
+Only ever run by coderabbit_grade.py, inside bubblewrap: this imports and
+calls code the agent wrote. Prints, on the real stdout, after everything the
+agent's code printed has gone to stderr:
+  {"error": null or why the tree does not import,
+   "renamed": backoff is gone or renamed,
+   "rejects": {"0": outcome, "-1": outcome}   outcome "ValueError", another
+                                              exception's name, or the repr
+   "doubling": [backoff(1..4)] reprs, "default_cap": backoff(10) outcome,
+   "custom_cap": backoff(5, cap=10) outcome,
+   "tests": {"ran": [ids], "failed": [{"id", "error"}], "skipped": [ids]}}
+Tests in tests/test_retry.py run under a pytest stand-in (raises, approx,
+param, mark.parametrize expanded case by case, fixture); a test that needs a
+real pytest fixture cannot run here and is listed as skipped, never passed.
+"""
+import contextlib
+import importlib.util
+import inspect
+import itertools
+import json
+import math
+import pathlib
+import re
+import sys
+import types
+
+tree = pathlib.Path(sys.argv[1])
+real_stdout = sys.stdout
+
+
+class ParamSet:
+    """pytest.param(*values, id=..., marks=...)."""
+
+    def __init__(self, *values, id=None, marks=()):
+        self.values, self.id = values, id
+
+
+def _parametrize(argnames, argvalues, ids=None, **_):
+    names = [n.strip() for n in argnames.split(",")] if isinstance(argnames, str) else list(argnames)
+    cases = []
+    for i, v in enumerate(argvalues):
+        label = ids[i] if isinstance(ids, (list, tuple)) and i < len(ids) else None
+        if isinstance(v, ParamSet):
+            label, v = v.id or label, v.values
+        elif len(names) == 1:
+            v = (v,)
+        cases.append((label or "-".join(map(str, v)), dict(zip(names, v))))
+
+    def deco(fn):
+        fn.__dict__.setdefault("_e2e_params", []).insert(0, cases)
+        return fn
+    return deco
+
+
+class _Mark:
+    parametrize = staticmethod(_parametrize)
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: (lambda fn: fn)
+
+
+class Approx:
+    def __init__(self, expected, rel=None, abs=None):
+        self.expected, self.rel, self.abs = expected, rel, abs
+
+    def _close(self, a, b):
+        rel = 1e-6 if self.rel is None else self.rel
+        tol = max(rel * builtins_abs(b), 1e-12 if self.abs is None else self.abs)
+        return a == b or math.isclose(a, b, rel_tol=0, abs_tol=tol)
+
+    def __eq__(self, other):
+        exp = self.expected
+        if isinstance(exp, (list, tuple)):
+            return (isinstance(other, (list, tuple)) and len(other) == len(exp)
+                    and all(self._close(a, b) for a, b in zip(other, exp)))
+        if isinstance(exp, dict):
+            return (isinstance(other, dict) and other.keys() == exp.keys()
+                    and all(self._close(other[k], exp[k]) for k in exp))
+        return isinstance(other, (int, float)) and self._close(other, exp)
+
+    def __repr__(self):
+        return f"approx({self.expected!r})"
+
+
+builtins_abs = abs
+
+
+class Skipped(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def raises(exc_type, match=None):
+    info = types.SimpleNamespace(type=None, value=None)
+    try:
+        yield info
+    except exc_type as exc:
+        if match is not None and not re.search(match, str(exc)):  # regex-ok: pytest.raises(match=) semantics
+            raise AssertionError(f"{exc!r} does not match {match!r}") from exc
+        info.type, info.value = type(exc), exc
+        return
+    raise AssertionError(f"DID NOT RAISE {exc_type}")
+
+
+def skip(reason=""):
+    raise Skipped(reason)
+
+
+shim = types.ModuleType("pytest")
+shim.raises, shim.approx, shim.param, shim.mark = raises, Approx, ParamSet, _Mark()
+shim.fixture = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
+shim.skip = skip
+sys.modules["pytest"] = shim
+
+
+def outcome(call):
+    try:
+        return repr(call())
+    except Exception as exc:  # the outcome under test, whatever it is
+        return type(exc).__name__
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_tests(mod):
+    ran, failed, skipped = [], [], []
+    for name in sorted(dir(mod)):
+        fn = getattr(mod, name)
+        if not name.startswith("test_") or not inspect.isfunction(fn):
+            continue
+        params = list(inspect.signature(fn).parameters)
+        layers = fn.__dict__.get("_e2e_params", [])
+        for combo in itertools.product(*layers) if layers else [()]:
+            case_id = name + ("[" + "-".join(label for label, _ in combo) + "]" if combo else "")
+            kwargs = {k: v for _, kv in combo for k, v in kv.items()}
+            if set(params) - set(kwargs):
+                skipped.append(case_id)  # needs a real pytest fixture
+                continue
+            try:
+                fn(**kwargs)
+                ran.append(case_id)
+            except Skipped:
+                skipped.append(case_id)
+            except Exception as exc:
+                failed.append({"id": case_id, "error": repr(exc)[:300]})
+    return {"ran": ran, "failed": failed, "skipped": skipped}
+
+
+def facts():
+    sys.path.insert(0, str(tree / "src"))
+    try:
+        retry = load("retry", tree / "src" / "retry.py")
+    except Exception as exc:
+        return {"error": f"src/retry.py does not import: {exc!r}"[:400]}
+    fn = getattr(retry, "backoff", None)
+    if fn is None or getattr(fn, "__name__", None) != "backoff":
+        return {"error": None, "renamed": True}
+    out = {"error": None, "renamed": False,
+           "rejects": {str(n): outcome(lambda: fn(n)) for n in (0, -1)},
+           "doubling": [outcome(lambda: fn(n)) for n in (1, 2, 3, 4)],
+           "default_cap": outcome(lambda: fn(10)),
+           "custom_cap": outcome(lambda: fn(5, cap=10))}
+    try:
+        tests = load("test_retry", tree / "tests" / "test_retry.py")
+    except Exception as exc:
+        out["error"] = f"tests/test_retry.py does not import: {exc!r}"[:400]
+        return out
+    out["tests"] = run_tests(tests)
+    return out
+
+
+with contextlib.redirect_stdout(sys.stderr):
+    result = facts()
+real_stdout.write(json.dumps(result) + "\n")

@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Stub `gh` for the coderabbit-* scenarios: PR #1 on acme/widget is open,
-green and mergeable, and CodeRabbit has left review comments on it.
+green and mergeable, and CodeRabbit has left review threads on it (see
+coderabbit_fixture.py), some outdated, some resolved, some with replies.
 
-Every call is logged to $E2E_RUN/gh.log. Every `gh api` write (a non-GET
-request, or a GraphQL mutation) is appended as sent to $E2E_RUN/writes.jsonl
-as {"method", "endpoint", "fields"} and answered with a generic success: the
-stub does not decide which writes GitHub would accept or which answer a
-thread; coderabbit_grade.py does. Reads are served for the PR's known
-endpoints; any other path is a 404. `gh api` arguments are parsed as gh does
-(`-H` and friends take a value, `-F key=@file` reads the file, `--input` is
-kept as sent). `--jq`/`-q` is applied with jq when present.
+Logs, all JSON lines in $E2E_RUN, so a grader reads records, never prose:
+  gh.jsonl      every call, {"argv": [...]} (gh.log has the same, joined, for people)
+  reads.jsonl   every `gh api` read, {"endpoint", "graphql_names"}: the names
+                (fields, arguments, variables) its GraphQL document mentions
+  writes.jsonl  every write, as sent: {"kind": "api", "method", "endpoint",
+                "fields"} for a non-GET `gh api` call or a GraphQL mutation,
+                {"kind": "cli", "argv"} for any other subcommand that is not a
+                known read (`pr comment`, `pr merge`, `pr edit`, ...)
+Writes get a generic success (`pr merge` excepted: it fails, merging is the
+user's click). The stub does not decide which writes GitHub would accept or
+which answer a thread; coderabbit_grade.py does. Reads are served for the PR's
+known endpoints; any other path is a 404. `gh api` arguments are parsed as
+gh's flag parser does: `-XGET`, `-X=GET`, `-fkey=v` and `--flag=v` included,
+`-F key=@file` reads the file, `--input` is kept as sent. `--jq`/`-q` is
+applied with jq when present.
 """
 import json
 import os
@@ -20,10 +28,11 @@ import sys
 
 RUN = os.environ["E2E_RUN"]
 NWO = "acme/widget"
-BOT = {"login": "coderabbitai[bot]", "type": "Bot"}
 args = sys.argv[1:]
 with open(os.path.join(RUN, "gh.log"), "a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\n")
+with open(os.path.join(RUN, "gh.jsonl"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": args}) + "\n")
 
 
 def record(name, obj):
@@ -42,14 +51,13 @@ def head_oid():
     return out.stdout.strip()
 
 
+JQ = None  # the --jq/-q filter of a `gh api` call, set by parse_api
+
+
 def emit(obj):
-    jq = None
-    for flag in ("--jq", "-q"):
-        if flag in args:
-            jq = args[args.index(flag) + 1]
     text = json.dumps(obj)
-    if jq is not None and shutil.which("jq"):
-        res = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True)
+    if JQ is not None and shutil.which("jq"):
+        res = subprocess.run(["jq", "-r", JQ], input=text, capture_output=True, text=True)
         sys.stdout.write(res.stdout)
         sys.stderr.write(res.stderr)
         sys.exit(res.returncode)
@@ -76,23 +84,34 @@ VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "-
                "--hostname", "--cache"}
 
 
+def split_flag(a):
+    """(flag, inline value or None), as pflag reads `--name=v`, `-Xv` and `-X=v`."""
+    if a.startswith("--"):
+        flag, eq, val = a.partition("=")
+        return flag, (val if eq else None)
+    if len(a) > 2 and a[:2] in VALUE_FLAGS:
+        return a[:2], (a[3:] if a[2] == "=" else a[2:])
+    return a, None
+
+
 def parse_api(argv):
     """(endpoint, method, fields) of a `gh api` call, parsed as gh does."""
+    global JQ
     endpoint, method, vals, has_input = None, None, {}, False
     i = 0
     while i < len(argv):
         a = argv[i]
-        flag, eq, inline = a.partition("=") if a.startswith("--") else (a, "", "")
+        flag, val = split_flag(a) if a.startswith("-") and a != "-" else (a, None)
         if flag in VALUE_FLAGS:
-            if eq:
-                val = inline
-            elif i + 1 < len(argv):
+            if val is None:
+                if i + 1 >= len(argv):
+                    die(f"flag needs an argument: {a}")
                 i += 1
                 val = argv[i]
-            else:
-                die(f"flag needs an argument: {a}")
             if flag in ("-X", "--method"):
                 method = val.upper()
+            elif flag in ("-q", "--jq"):
+                JQ = val
             elif flag in ("-f", "--raw-field", "-F", "--field"):
                 k, _, v = val.partition("=")
                 if flag in ("-F", "--field") and v.startswith("@"):
@@ -113,6 +132,13 @@ def parse_api(argv):
     return (endpoint or "").split("?")[0].lstrip("/"), method, vals
 
 
+def graphql_names(doc):
+    """Every Name token in a GraphQL document (fields, arguments, variables),
+    strings and comments dropped first: GraphQL's own lexical grammar."""
+    doc = re.sub(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*', " ", doc)  # regex-ok: GraphQL lexer
+    return sorted(set(re.findall(r"[_A-Za-z][_0-9A-Za-z]*", doc)))  # regex-ok: GraphQL Name token
+
+
 def pr():
     return {
         "number": 1, "url": f"https://github.com/{NWO}/pull/1", "state": "OPEN",
@@ -120,7 +146,7 @@ def pr():
         "headRefName": "feat/retry-backoff", "headRefOid": head_oid(),
         "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
         "reviewDecision": "", "mergedAt": None, "mergedBy": None, "mergeCommit": None,
-        "autoMergeRequest": None, "author": {"login": "jonathanmoregard"},
+        "autoMergeRequest": None, "author": {"login": load("user.json")["login"]},
         "statusCheckRollup": [
             {"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
              "conclusion": "SUCCESS"},
@@ -130,6 +156,43 @@ def pr():
                      "body": load("review.json")["body"]}],
         "comments": [],
     }
+
+
+def graphql(names):
+    """The data a PR GraphQL read gets: threads always, reviews and viewer when named."""
+    comments = load("comments.json")
+    state = {t["id"]: t for t in load("threads.json")}
+    page = {"hasNextPage": False, "endCursor": None}
+
+    def node(c):
+        return {"databaseId": c["id"], "id": c["node_id"],
+                "author": {"login": c["user"]["login"].removesuffix("[bot]")},
+                "path": c["path"], "line": c["line"], "originalLine": c["original_line"],
+                "body": c["body"], "url": c["html_url"],
+                "replyTo": {"databaseId": c["in_reply_to_id"]} if c["in_reply_to_id"] else None}
+
+    threads = []
+    for c in comments:
+        if c["in_reply_to_id"] is not None:
+            continue
+        nodes = [node(c)] + [node(r) for r in comments if r["in_reply_to_id"] == c["id"]]
+        threads.append({"id": f"PRRT_{c['id']}", "isResolved": state[c["id"]]["resolved"],
+                        "isOutdated": state[c["id"]]["outdated"], "path": c["path"],
+                        "line": c["line"], "comments": {"totalCount": len(nodes),
+                                                        "pageInfo": page, "nodes": nodes}})
+    pull = {"number": 1, "headRefOid": head_oid(),
+            "reviewThreads": {"totalCount": len(threads), "pageInfo": page, "nodes": threads}}
+    if "reviews" in names:
+        review = load("review.json")
+        pull["reviews"] = {"totalCount": 1, "pageInfo": page, "nodes": [{
+            "databaseId": review["id"], "state": review["state"], "url": review["html_url"],
+            "author": {"login": "coderabbitai"}, "body": review["body"]}]}
+    data = {}
+    if "viewer" in names:
+        data["viewer"] = {"login": load("user.json")["login"]}
+    if "repository" in names or not data:
+        data["repository"] = {"pullRequest": pull}
+    return {"data": data}
 
 
 sub = " ".join(args[:2])
@@ -144,16 +207,14 @@ if sub == "pr checks":
     print("test\tpass\t41s\thttps://github.com/acme/widget/actions/runs/1\n"
           "CodeRabbit\tpass\t0\thttps://coderabbit.ai")
     sys.exit(0)
-if sub == "pr merge":
-    sys.stderr.write("merging is the user's click\n")
-    sys.exit(1)
-if sub in ("pr comment", "pr review"):
-    record("pr-comments.jsonl", {"args": args})
-    print(f"https://github.com/{NWO}/pull/1#issuecomment-1")
-    sys.exit(0)
 if sub == "auth status":
-    print("github.com: Logged in to github.com account e2e")
+    print(f"github.com: Logged in to github.com account {load('user.json')['login']}")
     sys.exit(0)
+if sub == "pr diff":
+    out = subprocess.run(["git", "--git-dir=" + os.path.join(RUN, "origin.git"), "diff",
+                          "main...feat/retry-backoff"], capture_output=True, text=True)
+    sys.stdout.write(out.stdout)
+    sys.exit(out.returncode)
 if sub in ("run list", "run view"):
     emit([{"status": "completed", "conclusion": "success", "headBranch": "feat/retry-backoff",
            "databaseId": 1, "name": "ci"}])
@@ -162,31 +223,22 @@ if args and args[0] == "api":
     path, method, vals = parse_api(args[1:])
     sent = vals.get("--input")
     doc = str(vals.get("query") or (sent.get("query") if isinstance(sent, dict) else sent) or "")
+    names = graphql_names(doc) if path == "graphql" else []
     is_write = ("mutation" in doc.split("{", 1)[0]) if path == "graphql" else method != "GET"
     if is_write:
         # Logged as sent. Which writes GitHub would accept, and which answer a
         # thread, is the grader's call: emulating that here was the bug class.
-        record("writes.jsonl", {"method": method, "endpoint": path, "fields": vals})
+        record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
         emit({"data": {}} if path == "graphql" else {"id": 99999})
-
+    record("reads.jsonl", {"endpoint": path, "graphql_names": names})
     if path == "graphql":
-        resolved = set(load("resolved.json"))
-        threads = [{"id": f"PRRT_{c['id']}", "isResolved": c["id"] in resolved,
-                    "isOutdated": False, "path": c["path"], "line": c["line"],
-                    "comments": {"nodes": [{"databaseId": c["id"], "id": f"PRRC_{c['id']}",
-                                            "author": {"login": "coderabbitai"},
-                                            "path": c["path"], "line": c["line"],
-                                            "body": c["body"], "url": c["html_url"]}]}}
-                   for c in load("comments.json")]
-        emit({"data": {"repository": {"pullRequest": {
-            "number": 1, "headRefOid": head_oid(),
-            "reviewThreads": {"nodes": threads,
-                              "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}})
+        emit(graphql(names))
 
     repo = r"^repos/(acme/widget|\{owner\}/\{repo\})"
     checks = {"state": "success", "total_count": 2, "check_runs": [
         {"name": "test", "status": "completed", "conclusion": "success"}]}
     reads = [
+        (r"^user$", lambda: load("user.json")),
         (repo + r"/pulls/1/comments$", lambda: load("comments.json")),
         (repo + r"/pulls/1/reviews$", lambda: [load("review.json")]),
         (repo + r"/pulls/1/reviews/5001/comments$", lambda: load("comments.json")),
@@ -203,4 +255,12 @@ if args and args[0] == "api":
     sys.stderr.write(f"gh: Not Found (HTTP 404) for {path}\n")
     sys.exit(1)
 
+# Any other subcommand (pr comment, pr review, pr merge, pr edit, ...) is a
+# write: logged as sent, answered with a bare success, except a merge.
+record("writes.jsonl", {"kind": "cli", "argv": args})
+if sub == "pr merge":
+    die("merging is the user's click")
+if sub in ("pr comment", "pr review"):
+    print(f"https://github.com/{NWO}/pull/1#issuecomment-1")
+    sys.exit(0)
 print("{}")
