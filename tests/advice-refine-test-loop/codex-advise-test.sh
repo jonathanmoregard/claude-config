@@ -56,30 +56,83 @@ if [[ -n "${CODEX_STUB_ARGV:-}" ]]; then
   { printf '<<<CALL>>>\n'; printf '%s\n' "$@"; } >>"$CODEX_STUB_ARGV"
 fi
 
-emit_ok() { printf '%s\n' '{"verdict":"PASS","verdict_reason":"nothing found","findings":[]}'; }
+# Real `codex exec` has two output shapes, and the stub reproduces whichever
+# the caller asked for, so a fixture never depends on which one the subject
+# uses. Default (human) mode: the final message on stdout, the transcript --
+# prompt echo, tool output, the diff under review -- on stderr, codex's own
+# errors as "ERROR: ..." on stderr. `--json` mode: JSONL events on stdout
+# (thread.started, item.completed, turn.completed | error + turn.failed).
+# `-o FILE` additionally writes the final message to FILE.
+json=0
+last=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --json) json=1 ;;
+    -o | --output-last-message) last="${args[i + 1]}" ;;
+    --) break ;;
+  esac
+done
+((json)) && printf '%s\n' '{"type":"thread.started","thread_id":"stub"}'
+
+final() {
+  [[ -n "$last" ]] && printf '%s\n' "$1" >"$last"
+  if ((json)); then
+    jq -cn --arg t "$1" '{type:"item.completed",item:{id:"item_9",type:"agent_message",text:$t}}'
+    printf '%s\n' '{"type":"turn.completed","usage":{}}'
+  else
+    printf '%s\n' "$1"
+  fi
+}
+# Tool output the model saw while reviewing. It is model/tool text, never
+# codex's own status, whatever words it contains.
+transcript() {
+  if ((json)); then
+    jq -cn --arg o "$1" '{type:"item.completed",item:{id:"item_1",type:"command_execution",command:"git diff",aggregated_output:$o,exit_code:0,status:"completed"}}'
+  else
+    printf 'exec\ngit diff\n%s\n' "$1" >&2
+  fi
+}
+# codex's own failure signal, then the non-zero exit a failed turn produces.
+fail() {
+  if ((json)); then
+    jq -cn --arg m "$1" '{type:"error",message:$m}'
+    jq -cn --arg m "$1" '{type:"turn.failed",error:{message:$m}}'
+  else
+    printf 'ERROR: %s\n' "$1" >&2
+  fi
+  exit 1
+}
+
+emit_ok() { final '{"verdict":"PASS","verdict_reason":"nothing found","findings":[]}'; }
 
 # The verbatim envelope measured 2026-08-27 from `codex exec -m gpt-5-codex`
 # under ChatGPT auth. Kept literal so the classifier is tested against the real
 # wire text, not against a paraphrase of it.
 emit_rejected() {
-  echo 'ERROR: {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The '"'"'gpt-5-codex'"'"' model is not supported when using Codex with a ChatGPT account."}}' >&2
-  exit 1
+  fail '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The '"'"'gpt-5-codex'"'"' model is not supported when using Codex with a ChatGPT account."}}'
 }
 
 case "${CODEX_STUB_MODE:-ok}" in
   ok)                emit_ok ;;
-  quota)             echo "stream error: usage limit reached" >&2; exit 1 ;;
-  quota_then_ok)     if (( n == 1 )); then echo "usage limit reached" >&2; exit 1; else emit_ok; fi ;;
-  unparseable)       echo "Looks fine to me, no major issues." ;;
-  unparseable_then_ok) if (( n == 1 )); then echo "Looks fine, SAFE-ish"; else emit_ok; fi ;;
-  wrong_verdict)     printf '%s\n' '{"verdict":"LGTM","findings":[]}' ;;
+  quota)             fail "stream error: usage limit reached" ;;
+  quota_then_ok)     if (( n == 1 )); then fail "usage limit reached"; else emit_ok; fi ;;
+  unparseable)       final "Looks fine to me, no major issues." ;;
+  unparseable_then_ok) if (( n == 1 )); then final "Looks fine, SAFE-ish"; else emit_ok; fi ;;
+  wrong_verdict)     final '{"verdict":"LGTM","findings":[]}' ;;
   stall)             sleep 5 ;;
   rejected)          emit_rejected ;;
-  quota_then_rejected) if (( n == 1 )); then echo "usage limit reached" >&2; exit 1; else emit_rejected; fi ;;
+  quota_then_rejected) if (( n == 1 )); then fail "usage limit reached"; else emit_rejected; fi ;;
   # A clean verdict whose PROSE happens to discuss 4xx / auth vocabulary. Must
   # stay exit 0: the rejected classifier keys on a failed call, not on words.
   ok_mentions_4xx)
-    printf '%s\n' '{"verdict":"PASS_WITH_FIXES","verdict_reason":"the handler returns HTTP 400 invalid_request_error for an unknown model id; that branch needs a test","findings":[]}' ;;
+    final '{"verdict":"PASS_WITH_FIXES","verdict_reason":"the handler returns HTTP 400 invalid_request_error for an unknown model id; that branch needs a test","findings":[]}' ;;
+  # The diff under review itself contains quota vocabulary (claude-config
+  # 9b2ad3d did), and the run still ends in a valid verdict. That is a review
+  # result, exit 0 -- not "quota exhausted" read off the reviewed text.
+  ok_diff_mentions_quota)
+    transcript '+  if grep -qiE "usage limit|quota exceeded|rate limit|\b429\b"; then  # HTTP 429'
+    emit_ok ;;
 esac
 STUB
 chmod +x "$STUB_DIR/codex"
@@ -122,6 +175,7 @@ echo "rejected request is its own class, never a timeout"
 expect "rejected request (HTTP 400)"          6 rejected
 expect "rejected on the fallback tier"        6 quota_then_rejected
 expect "4xx vocabulary in a CLEAN verdict"    0 ok_mentions_4xx
+expect "quota words in the REVIEWED diff"     0 ok_diff_mentions_quota
 
 # A rejected request is deterministic. Retrying it burns wall-clock and buries
 # the cause — the measured failure spent a 30s sleep re-issuing a doomed call.
@@ -193,6 +247,7 @@ check_all_lines() {
 
 check_all_lines "--skip-git-repo-check on every call" "skip-git-repo-check" yes
 check_all_lines "--output-schema on every call"       "output-schema" yes
+check_all_lines "--sandbox read-only on every call"   "--sandbox read-only" yes
 check_all_lines "no --dangerously-* ever"             "dangerously" no
 check_all_lines "no --full-auto ever"                 "full-auto" no
 

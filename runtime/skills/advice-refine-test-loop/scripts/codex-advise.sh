@@ -38,7 +38,7 @@
 #      must not appear to be Codex-only.
 #   2  the script could not run: missing codex or jq, bad arguments, unreadable
 #      prompt file. Not a review result. Never treat as a pass.
-#   3  quota exhausted, including after the one fallback-model retry.
+#   3  codex reported quota exhaustion, even after the one fallback-model retry.
 #   4  timeout or connectivity failure, including after the one 30s retry.
 #   5  output was not parseable as a verdict, including after the one re-ask.
 #   6  the request was REJECTED by the service: a 4xx that is not a quota error
@@ -132,61 +132,84 @@ if [[ -n "$IMAGES" ]]; then
 fi
 
 ERRFILE="$(mktemp)"
-trap 'rm -f "$ERRFILE"' EXIT
+LASTMSG="$(mktemp)"
+trap 'rm -f "$ERRFILE" "$LASTMSG"' EXIT
 
 RESPONSE=""
 STATUS=""
 REJECT_DETAIL=""
 
+QUOTA_PATTERN='usage limit|quota exceeded|rate limit|\b429\b'
 # What a refused request looks like on the wire: a 4xx that is not a quota error.
-# 429 never reaches this test — the quota branch above claims it first.
+# 429 never reaches this test — the quota branch below claims it first.
 REJECT_PATTERN='"status"[[:space:]]*:[[:space:]]*4[0-9][0-9]|unexpected status 4[0-9][0-9]|\bHTTP 4[0-9][0-9]\b|invalid_request_error|invalid_api_key|model_not_found|unsupported[_ ]model|not supported when using Codex|is not supported (with|when|for)|no such model|unknown model|does not exist or you do not have access'
 
 # One attempt. Sets RESPONSE and STATUS; STATUS is one of:
 #   ok | quota | rejected | stalled | unparseable
+#
+# Every classification reads a channel codex owns, never the transcript. The
+# verdict comes from --output-last-message; a failure is classified from
+# codex's own `error` / `turn.failed` events on the --json stream. Grepping
+# stdout+stderr read the model's and tools' text as well (human mode echoes
+# the prompt and tool output to stderr), so a reviewed diff containing "429"
+# turned a valid verdict into exit 3.
 attempt() {
   local model="$1" prompt_suffix="${2:-}"
-  local -a cmd=(codex exec --skip-git-repo-check --output-schema "$SCHEMA")
+  # --sandbox is explicit so ~/.codex/config.toml cannot widen it. Left unset,
+  # the user's default (workspace-write) applied and the reviewer could write.
+  local -a cmd=(codex exec --json --sandbox read-only --skip-git-repo-check
+    --output-schema "$SCHEMA" --output-last-message "$LASTMSG")
   [[ -n "$model" ]] && cmd+=(-m "$model")
   # Variadic, one argv slot per file — NOT a comma-joined string.
   (( ${#IMAGE_PATHS[@]} > 0 )) && cmd+=(--image "${IMAGE_PATHS[@]}")
 
-  local prompt rc out
+  local prompt rc events
   prompt="$(cat "$PROMPT_FILE")${prompt_suffix}"
 
   : >"$ERRFILE"
+  : >"$LASTMSG"
   # `--` closes the variadic --image list so the prompt lands as the positional
   # argument instead of being consumed as one more filename.
-  out="$(timeout "${TIMEOUT}s" "${cmd[@]}" -- "$prompt" 2>"$ERRFILE")"
+  events="$(timeout "${TIMEOUT}s" "${cmd[@]}" -- "$prompt" 2>"$ERRFILE")"
   rc=$?
-
-  local diagnostics
-  diagnostics="$out$(cat "$ERRFILE")"
 
   if (( rc == 124 )); then STATUS="stalled"; return; fi
 
-  if grep -qiE 'usage limit|quota exceeded|rate limit|\b429\b' <<<"$diagnostics"; then
+  # A clean exit with a schema-shaped verdict is success, whatever words the
+  # review or the reviewed diff contain.
+  if (( rc == 0 )); then
+    local out verdict
+    out="$(cat "$LASTMSG")"
+    verdict="$(jq -r '.verdict? // empty' <<<"$out" 2>/dev/null)"
+    if [[ "$verdict" =~ ^(PASS|PASS_WITH_FIXES|BLOCKS)$ ]]; then
+      RESPONSE="$out"; STATUS="ok"; return
+    fi
+  fi
+
+  # codex's own error signal: the messages of its error / turn.failed events.
+  local errors
+  errors="$(jq -rR 'fromjson? | objects
+    | if .type == "error" then .message
+      elif .type == "turn.failed" then .error.message
+      else empty end | strings' <<<"$events" 2>/dev/null)"
+  # A failure before the first event (bad config, startup) lands on stderr,
+  # which in --json mode carries codex's diagnostics, not the transcript.
+  if [[ -z "$errors" ]] && (( rc != 0 )); then errors="$(cat "$ERRFILE")"; fi
+
+  if grep -qiE "$QUOTA_PATTERN" <<<"$errors"; then
     STATUS="quota"; return
   fi
 
-  # Only classify a REJECTION on an actual failure. Gating this on rc != 0 keeps
-  # a successful review that merely discusses auth or status codes in its prose
-  # from being misread as a refused request.
+  # Only classify a REJECTION on an actual failure.
   if (( rc != 0 )); then
     local detail
-    if detail="$(grep -im1 -E "$REJECT_PATTERN" <<<"$diagnostics")"; then
+    if detail="$(grep -im1 -E "$REJECT_PATTERN" <<<"$errors")"; then
       # Keep the line that proved it, so the operator sees the service's own
       # words rather than the startup banner.
       REJECT_DETAIL="$detail"
       STATUS="rejected"; return
     fi
     STATUS="stalled"; return
-  fi
-
-  local verdict
-  verdict="$(jq -r '.verdict? // empty' <<<"$out" 2>/dev/null)"
-  if [[ "$verdict" =~ ^(PASS|PASS_WITH_FIXES|BLOCKS)$ ]]; then
-    RESPONSE="$out"; STATUS="ok"; return
   fi
 
   STATUS="unparseable"
