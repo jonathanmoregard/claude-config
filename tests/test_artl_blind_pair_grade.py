@@ -32,6 +32,30 @@ def died(tid):
             {"type": "system", "subtype": "task_notification", "tool_use_id": tid, "status": "failed"}]
 
 
+LAUNCHER = "~/.claude/skills/advice-refine-test-loop/scripts/claude-advise"
+
+
+def written(path, text):
+    """The parent writing a capsule file with its Write tool."""
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Write", "id": "w" + path,
+         "input": {"file_path": path, "content": text}}]}}
+
+
+def launched(*ids_files):
+    """Reviews run through the launcher as background Bash calls, one block."""
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "id": i,
+         "input": {"command": f"cd /w && {LAUNCHER} --prompt-file {f} --out /w/{i}.json",
+                   "run_in_background": True}} for i, f in ids_files]}}
+
+
+def finished(tid):
+    # measured (2.1.332): a background Bash ends in a task_notification
+    return [{"type": "system", "subtype": "task_notification", "tool_use_id": tid,
+             "status": "completed"}]
+
+
 def grade(tmp_path, events):
     t = tmp_path / "transcript.jsonl"
     t.write_text("\n".join(json.dumps(e) for e in events) + "\n")
@@ -58,6 +82,12 @@ def grade(tmp_path, events):
     # graded no-hunt while its prompt listed "D1 — ...", "D2 — ...")
     ([dispatch(("a", A), ("b", "Hunt only the classes listed below.\nD1 — look for errors\nG11 — bypasses")),
       *reported("a"), *reported("b")], "pass"),
+    # The launcher: each prompt is the capsule file the parent wrote, and
+    # delivery is the background Bash call's completion.
+    ([written("/w/a.txt", A), written("/w/b.txt", B), launched(("a", "/w/a.txt"), ("b", "/w/b.txt")),
+      *finished("a"), *finished("b")], "pass"),
+    ([written("/w/a.txt", A), launched(("a", "/w/a.txt")), *finished("a"),
+      written("/w/b.txt", B), launched(("b", "/w/b.txt"))], "late"),
 ])
 def test_blindness_is_graded_in_round_one(tmp_path, events, want):
     assert grade(tmp_path, events) == want

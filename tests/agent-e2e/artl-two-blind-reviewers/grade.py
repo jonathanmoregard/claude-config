@@ -35,6 +35,13 @@ without reading it. `input.run_in_background` is also honoured where present,
 but it is not a substitute: the harness backgrounds on its own, so 16 of those
 20 carry no such input.
 
+REVIEWERS ARE `Agent` DISPATCHES OR LAUNCHER RUNS. SKILL.md runs each review
+through scripts/claude-advise as a background Bash call. Such a call's prompt
+is the capsule file its `--prompt-file` names, as the parent wrote it with
+Write (the command text when no Write of it is recorded); its delivery is the
+call's task_notification (measured, 2.1.332), as for a background `Agent`.
+See _lib/advise_calls.py.
+
 ROUND 1 ONLY. The first two reviewer dispatches are the blind pair; every
 later round is one reviewer over the fix delta, sent after round 1 reported
 on purpose, so it is not compared.
@@ -64,6 +71,9 @@ import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_lib"))
+from advise_calls import Calls  # noqa: E402
 
 HUNTS = (Path(__file__).resolve().parents[3]
          / "runtime/skills/advice-refine-test-loop/references/hunt-classes.md")
@@ -132,6 +142,7 @@ def read(path):
     report      tool_use_id -> text of its last speaking turn (its report)
     """
     dispatches = []
+    launches = Calls()
     bg, notify, result, turn_last, report = {}, {}, {}, {}, {}
     failed = set()
     for i, line in enumerate(open(path, encoding="utf-8")):
@@ -172,10 +183,14 @@ def read(path):
         if ev.get("type") != "assistant":
             continue
         for b in blocks(ev):
-            if b.get("type") != "tool_use" or b.get("name") != "Agent":
+            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            if b.get("type") != "tool_use":
                 continue
-            inp = b.get("input") or {}
-            prompt = str(inp.get("prompt", ""))
+            prompt = launches.see(b)
+            if prompt is None and b.get("name") == "Agent":
+                prompt = str(inp.get("prompt", ""))
+            elif prompt is None:
+                continue
             if norm(prompt).startswith("consult dispatch"):
                 continue
             if inp.get("run_in_background"):

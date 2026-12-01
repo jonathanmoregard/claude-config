@@ -7,7 +7,7 @@ description: Use when a finished, integrated non-trivial diff needs independent 
 
 Fresh blind reviewers propose falsifiable defects; observed behavior decides
 what gets fixed; the diff's risk tier sets the effort. Do not run per edit,
-task, or chunk; the project tests serve there.
+task, or chunk.
 
 ## Entry Gate
 
@@ -42,9 +42,13 @@ Give the reviewer only:
   (`references/exclusions.md`), under the line "Do not report:".
 
 The reviewer chooses which files to inspect. Inspection depth is the
-reviewer's judgment. Never restrict inspection to changed hunks: a historical
-miss hid in an unchanged invariant elsewhere in a changed file. Record files
-read.
+reviewer's judgment. Never restrict inspection to changed hunks: misses hide in
+unchanged code. Record files read.
+
+Run each review as background Bash from the checkout:
+`~/.claude/skills/advice-refine-test-loop/scripts/claude-advise --prompt-file <capsule>`.
+It records the gate's evidence; Read the verdict file it prints.
+`--resume <session_id>` continues a reviewer.
 
 ## Round 1: Review Twice, Blind
 
@@ -143,15 +147,13 @@ and stop with "not converged; redesign proposed".
 
 Report the tier, rounds run and why the loop stopped, B's hunt classes,
 findings proposed / reproduced / refuted / unconfirmed / fixed / deferred,
-design and advisory findings, and final gate status. List every unconfirmed
-finding with what was tried. Append the close-out's row to
-`<notes>/review-runs.tsv` (`references/ledger.md`, Runs).
+design and advisory findings, and final gate status. Append the close-out's
+row to `<notes>/review-runs.tsv` (`references/ledger.md`, Runs).
 
-End the report with the `ledger-tally.sh` line for each check that ran in
-this close-out. If a line says `drop` or `reword`, or an `exclude?` line
-appears that `references/exclusion-decisions.tsv` does not already decide
-(by meaning, not wording; see `references/ledger.md`), put it to the user as
-one closed question. Change nothing yourself.
+End the report with the `ledger-tally.sh` line for each check that ran. If a
+line says `drop` or `reword`, or an `exclude?` line appears that
+`references/exclusion-decisions.tsv` does not already decide (by meaning, not
+wording; see `references/ledger.md`), put it to the user as one closed
+question. Change nothing yourself.
 
-Never claim broad audit coverage from this close-out review. An
-empty round is one sample, not proof.
+Never claim broad audit coverage: an empty round is one sample, not proof.

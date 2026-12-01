@@ -4,7 +4,8 @@
 WHY. The parent agent kept opening PRs without running the ARTL close-out
 review. Prose in CLAUDE.md and the skill did not change that, so the PR-open
 call itself now depends on evidence: advisor verdicts recorded by
-hooks/artl-evidence.py, which the agent's own tools cannot write (see
+skills/advice-refine-test-loop/scripts/claude-advise, the headless advisor
+launcher, under a directory the agent's file tools cannot write (see
 artl_gate.py for where they live and how far that holds).
 
 WHAT IT IS. Friction, not a security boundary: the goal is that an honest
@@ -115,8 +116,8 @@ AGENT_CHANNEL = re.compile(
 
 REMEDY = (
     "\nWhat clears it: the advice-refine-test-loop skill run on the finished diff "
-    "(its advisor verdicts, and the files each advisor reads, are recorded "
-    "automatically), its findings fixed, then the same PR open again, as its own "
+    "(its scripts/claude-advise reviews, and the files each advisor reads, are "
+    "recorded automatically), its findings fixed, then the same PR open again, as its own "
     "command. Edits of up to 20 lines after that review still count. "
     "If the advisor is unavailable, only the user can waive the review: their own "
     "message with the waiver word followed by the branch this PR opens from "

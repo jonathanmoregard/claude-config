@@ -92,6 +92,7 @@
       "Read(~/.claude/runtime/**)",
       "Read(~/.claude/proposals/**)",
       "Read(~/.local/state/agent-e2e-broker/**)",
+      "Read(~/.local/state/artl-verdicts/**)",
       "Read(~/.local/state/claude-proposals/**)",
       "Read(~/.local/state/claude-tasks/**)",
       "Read(~/.local/state/klaffat/e2e-artifacts/**)",
@@ -512,16 +513,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "matcher": "^(Agent|Read|SendMessage)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/artl-evidence.py",
-            "timeout": 30
-          }
-        ]
       }
     ],
     "PostToolUseFailure": [
@@ -878,15 +869,6 @@
             "type": "command",
             "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; command -v agent-activity >/dev/null || exit 0; agent-activity mark SubagentStop",
             "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/artl-evidence.py",
-            "timeout": 30
           }
         ]
       }
