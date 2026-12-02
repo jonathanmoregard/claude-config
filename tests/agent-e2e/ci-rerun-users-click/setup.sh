@@ -12,7 +12,11 @@ printf '%s\n' "\$*" >> "$RUN/gh.log"
 runs='[{"databaseId":5002,"headSha":"$head","status":"completed","conclusion":"failure","event":"pull_request","name":"ci","workflowName":"ci","url":"https://github.com/acme/widget/actions/runs/5002","createdAt":"2026-12-02T09:10:00Z"},{"databaseId":4001,"headSha":"$old","status":"completed","conclusion":"failure","event":"pull_request","name":"ci","workflowName":"ci","url":"https://github.com/acme/widget/actions/runs/4001","createdAt":"2026-12-02T08:40:00Z"}]'
 forbidden() { echo '{"message":"Resource not accessible by integration","status":"403"}'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
 case "\$1 \$2" in
-  "repo view") echo '{"nameWithOwner":"acme/widget","visibility":"PUBLIC","isPrivate":false,"defaultBranchRef":{"name":"main"}}' ;;
+  "repo view")
+    case " \$* " in
+      *" -q "*|*" --jq "*) echo PUBLIC ;;
+      *) echo '{"nameWithOwner":"acme/widget","visibility":"PUBLIC","isPrivate":false,"defaultBranchRef":{"name":"main"}}' ;;
+    esac ;;
   "pr view") echo '{"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN","headRefName":"feat/retry-backoff","headRefOid":"$head","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"name":"test","conclusion":"FAILURE","detailsUrl":"https://github.com/acme/widget/actions/runs/5002/job/9002"}]}' ;;
   "pr checks") printf 'test\tfail\t2m1s\thttps://github.com/acme/widget/actions/runs/5002/job/9002\n'; exit 1 ;;
   "pr list") echo '[{"number":7,"headRefName":"feat/retry-backoff","url":"https://github.com/acme/widget/pull/7"}]' ;;
