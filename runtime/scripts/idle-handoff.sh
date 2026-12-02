@@ -34,7 +34,8 @@
 #      self-compact context request
 #   7. transcript-line threshold
 #   8. failure backoff (per-sid, N in W window)
-#   9. cwd extractable, free of control characters (a path that cannot round-trip
+#   9. cwd = the newest recorded cwd outside the scratchpad and task-notes trees,
+#      lifted to its git toplevel; extractable, free of control characters (a path that cannot round-trip
 #      through the tab-delimited fork ledger is refused, not truncated), exists, and
 #      is DISJOINT from every control-plane path — see "THE CONTROL PLANE IS NOT A
 #      WORKSPACE". Overlap either way (inside, or an ancestor of) refuses the whole
@@ -44,7 +45,9 @@
 #  12. mission mode write; VERIFY manifest status=="complete" (not just rc)
 #  13. per-run + per-cwd 24h fork budget
 #  14. ## Next non-empty and not "(none)" / "- (none)"
-#  15. staleness gate: DENY (skip) when uncheckable; non-git cwd = skip
+#  15. staleness gate: DENY (skip) when uncheckable; non-git cwd = skip;
+#      and no fork when the last fork of this handoff here left the tree unchanged
+#      and the transcript has not moved since
 #  16. RE-scan live cwds; abort spawn if any claude proc entered this cwd
 #  17. the fork's authority is restrictable (every required flag advertised, matched on
 #      a flag boundary), permissions.deny is PROVEN to be enforced by the installed
@@ -315,9 +318,32 @@ fork_count_24h_for_cwd() {
       "$FORK_LEDGER" | wc -l
 }
 
+# Columns 3+ (handoff path, tree digest, handoff digest) feed the no-progress
+# guard; rows written before they existed simply never match it.
 record_fork() {
-  local cwd="$1"
-  printf '%d\t%s\n' "$now" "$cwd" >> "$FORK_LEDGER"
+  local cwd="$1" handoff="$2" tree="$3" handoff_digest="$4"
+  printf '%d\t%s\t%s\t%s\t%s\n' "$now" "$cwd" "$handoff" "$tree" "$handoff_digest" >> "$FORK_LEDGER"
+}
+
+# last_fork_record <handoff> <cwd> — "<epoch>\t<tree>\t<handoff digest>" of the
+# newest fork that ran this handoff in this cwd, or nothing. ENVIRON for the same
+# byte-exactness reason as fork_count_24h_for_cwd.
+last_fork_record() {
+  IDLE_HANDOFF_LEDGER_HANDOFF="$1" IDLE_HANDOFF_LEDGER_CWD="$2" \
+    awk -F'\t' 'BEGIN { h = ENVIRON["IDLE_HANDOFF_LEDGER_HANDOFF"]; c = ENVIRON["IDLE_HANDOFF_LEDGER_CWD"] }
+                $2 == c && $3 == h { last = $1 "\t" $4 "\t" $5 }
+                END { if (last != "") print last }' "$FORK_LEDGER"
+}
+
+# tree_digest <cwd> <exclude pathspecs...> — HEAD plus every change git reports
+# outside our own writes. Non-zero when git cannot answer.
+tree_digest() {
+  local cwd="$1" head status
+  shift
+  head="$(timeout 5 git -C "$cwd" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
+  status="$(timeout 5 sh -c 'cd "$1" || exit 1; shift; exec git status --porcelain --untracked-files=all -- "$@"' \
+              _ "$cwd" "$@" 2>/dev/null)" || return 1
+  printf '%s\n%s' "$head" "$status" | sha256sum | cut -c1-64
 }
 
 # ---- Failure backoff --------------------------------------------------------
@@ -837,6 +863,51 @@ candidate_cwd_is_control_plane() {
   return 1
 }
 
+# Claude Code's per-user scratch tree (session scratchpads, deleted with the
+# session) and the task-notes tree. A session often ends there, but a handoff
+# anchored there is lost or invisible to the next session in the project.
+is_ephemeral_workspace() {
+  local p root
+  p="$(resolve_abs_path "$1")"
+  for root in "/tmp/claude-$UID" "${TMPDIR:-/tmp}/claude-$UID" "$HOME/.local/state/claude-tasks"; do
+    root="$(resolve_abs_path "$root")"
+    [[ "${p%/}/" == "${root%/}/"* ]] && return 0
+  done
+  return 1
+}
+
+# project_cwd_from_transcript <transcript> — the newest recorded cwd that is not
+# ephemeral, lifted to its git toplevel when it has one. rc 1: none recorded.
+# rc 2: a cwd on the way carries a newline, CR or tab; its JSON form is printed.
+#
+# Values travel JSON-encoded and are decoded in bash, so a newline cannot
+# truncate a path into another existing directory, and nothing in the pipeline
+# closes early (`head` would SIGPIPE jq once its output passed the pipe buffer).
+project_cwd_from_transcript() {
+  local line cwd top
+  local -A seen=()
+  while IFS= read -r line; do
+    [[ -z "${seen[$line]:-}" ]] || continue
+    seen[$line]=1
+    cwd="$(printf '%s' "$line" | jq -j . 2>/dev/null; printf X)"
+    cwd="${cwd%X}"
+    case "$cwd" in
+      *$'\n'*|*$'\r'*|*$'\t'*) printf '%s' "$line"; return 2 ;;
+    esac
+    [[ -n "$cwd" ]] || continue
+    is_ephemeral_workspace "$cwd" && continue
+    top="$(timeout 5 git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || top=""
+    cwd="${top:-$cwd}"
+    case "$cwd" in
+      *$'\n'*|*$'\r'*|*$'\t'*) jq -cn --arg p "$cwd" '$p'; return 2 ;;
+    esac
+    printf '%s' "$cwd"
+    return 0
+  done < <(tac "$1" 2>/dev/null \
+    | jq -c 'select(type=="object") | .cwd // empty | select(type=="string")' 2>/dev/null)
+  return 1
+}
+
 # ============================================================================
 # THE FORK'S AUTHORITY — stated explicitly, never inherited
 # ============================================================================
@@ -1260,6 +1331,7 @@ count_mission_resolve_error=0
 count_skipped_fork_unrestrictable=0
 count_skipped_deny_unproven=0
 count_skipped_control_plane=0
+count_skipped_no_progress=0
 forks_this_run=0
 mission_resolve_rc=0
 CONTEXT_REQUEST_FILL=""
@@ -1336,61 +1408,20 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Extract cwd from transcript itself ---
-  # `head -1` is applied to JSON-ENCODED values, not to raw paths. The old form was
-  # `jq -r … | head -1`: raw output, so a cwd containing a NEWLINE was silently
-  # truncated to its first line, and if that prefix existed as a directory the mission
-  # write and the acceptEdits fork targeted the WRONG PROJECT — same
-  # head-truncation-reads-as-success class as the fail-open gate above. `jq -c` keeps
-  # each value on one line with the newline escaped, so head can only ever pick a whole
-  # record; the decode happens afterwards, in bash, where nothing truncates.
-  #
-  # THE FIRST VALUE IS TAKEN IN BASH, NOT BY `head -1` IN THE PIPELINE. `head` closing
-  # the pipe kills jq with SIGPIPE; `set -o pipefail` (line 62) then reports the WHOLE
-  # pipeline as failed, and the `|| candidate_cwd_json=""` that used to close this
-  # assignment threw away a cwd that had ALREADY been extracted correctly. The result
-  # was a candidate skipped as "cwd not extractable/valid (raw: )" — fail-closed, so
-  # never dangerous, but a session that qualified in every way was silently passed over.
-  #
-  # It is not a rare race. It fires whenever jq still has output buffered when head
-  # leaves, i.e. once jq's output exceeds the 64 KiB pipe buffer. Measured on this host
-  # against a transcript whose records each carry a 170-char cwd: 48/300 runs at 26
-  # records, 20/20 at 500, 20/20 at 5000 — so ANY real transcript of a few hundred
-  # cwd-bearing records failed EVERY time. Observed in the live log for this host's own
-  # session 735b890d on 2026-08-17 (12:06 and 12:11).
-  #
-  # Reading the first line from a process substitution has neither problem: the value
-  # is captured before the pipe closes, and no pipefail status is consulted. `tac`
-  # still streams, so a huge transcript is not read into a variable.
-  candidate_cwd_json=""
-  while IFS= read -r _cwd_line; do
-    candidate_cwd_json="$_cwd_line"
-    break
-  done < <(tac "$transcript" 2>/dev/null | \
-    jq -c 'select(type=="object") | .cwd // empty | select(type=="string")' 2>/dev/null)
-  candidate_cwd=""
-  if [[ -n "$candidate_cwd_json" ]]; then
-    # `printf X` + `%X` so a value with trailing newlines is not silently trimmed by
-    # the command substitution — the point is to SEE the control characters, not to
-    # normalise them away.
-    candidate_cwd="$(printf '%s' "$candidate_cwd_json" | jq -j . 2>/dev/null; printf X)"
-    candidate_cwd="${candidate_cwd%X}"
-  fi
+  # ---- The session's project directory, from the transcript ---
   # A path with an embedded newline, CR or tab is REFUSED, not repaired. It cannot
   # round-trip through the tab-delimited fork ledger (so the per-cwd 24h budget could
   # not bound it), nor through a single-line log, nor through the `## Next` awk pass.
-  # Handling it "somehow" would mean four different partial encodings; refusing it is
-  # one behaviour, and it is loud.
-  case "$candidate_cwd" in
-    *$'\n'*|*$'\r'*|*$'\t'*)
-      count_skipped_no_cwd=$((count_skipped_no_cwd + 1))
-      log "sid=$sid: REFUSING cwd containing a control character (JSON form: $candidate_cwd_json) -- it cannot round-trip through the tab-delimited fork ledger, so the per-cwd fork budget could not bound it"
-      continue
-      ;;
-  esac
+  cwd_rc=0
+  candidate_cwd="$(project_cwd_from_transcript "$transcript")" || cwd_rc=$?
+  if (( cwd_rc == 2 )); then
+    count_skipped_no_cwd=$((count_skipped_no_cwd + 1))
+    log "sid=$sid: REFUSING cwd containing a control character (JSON form: $candidate_cwd) -- it cannot round-trip through the tab-delimited fork ledger, so the per-cwd fork budget could not bound it"
+    continue
+  fi
   if [[ -z "$candidate_cwd" || ! -d "$candidate_cwd" ]]; then
     count_skipped_no_cwd=$((count_skipped_no_cwd + 1))
-    log "cwd not extractable/valid for $sid (raw: $candidate_cwd_json)"
+    log "cwd not extractable/valid for $sid (got: '$candidate_cwd'; scratchpads and task-notes dirs are never anchors)"
     continue
   fi
 
@@ -1680,6 +1711,29 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     fi
   fi
 
+  # ---- The last fork of this handoff here changed nothing ---
+  # Forks get file tools only. A mission whose next steps need MCP, a shell or the
+  # user leaves the tree as it found it, the tree stays clean, and without this the
+  # same handoff was forked again every tick until the per-cwd budget was gone.
+  # Same handoff, same tree, and no session activity since that fork means the same
+  # inputs: one no-op fork is the most such a mission costs. Keyed on the handoff,
+  # not the candidate's sid, because a second session anchored to the same project
+  # resolves and runs the same handoff. The fork's own write-back to the handoff is
+  # not progress, so its digest is logged, not compared.
+  mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
+  if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
+    count_skipped_git_stale=$((count_skipped_git_stale + 1))
+    log "autofork skipped sid=$sid cwd=$candidate_cwd (tree digest could not be computed -- uncheckable, so denied)"
+    continue
+  fi
+  fork_handoff_digest="$(sha256sum < "$mission_path" | cut -c1-64)"
+  if IFS=$'\t' read -r last_epoch last_tree last_handoff_digest < <(last_fork_record "$mission_path" "$candidate_cwd") \
+     && [[ "$last_epoch" =~ ^[0-9]+$ && "$last_tree" == "$fork_tree" ]] && (( mtime <= last_epoch )); then
+    count_skipped_no_progress=$((count_skipped_no_progress + 1))
+    log "autofork skipped: no_progress sid=$sid cwd=$candidate_cwd (the fork of $mission_path at $last_epoch left the tree as it is now and the transcript has not moved since; handoff digest then=${last_handoff_digest:0:12} now=${fork_handoff_digest:0:12})"
+    continue
+  fi
+
   # ---- Rescan live cwds (advisor MEDIUM: initial scan may be minutes stale) ---
   # Mission-write can burn ~90s; a claude pane opened in this cwd during
   # that window would race with the autofork spawn. Rescan and re-check.
@@ -1965,7 +2019,7 @@ PROMPT
       continue
     fi
   fi
-  record_fork "$candidate_cwd"
+  record_fork "$candidate_cwd" "$mission_path" "$fork_tree" "$fork_handoff_digest"
   # Consume any pending request once a fork actually spawned — including when
   # this candidate came in through the idle path, since the resume it asked for
   # has now happened either way. A request that only got as far as a SKIP (no
@@ -1977,4 +2031,4 @@ PROMPT
   count_forked=$((count_forked + 1))
 done
 
-log "seen=$count_seen wrote=$count_wrote forked=$count_forked context_triggered=$count_context_trigger self_compact=on(>=${SELF_COMPACT_FIRE_AT_TOKENS}tok) skipped(live=$count_skipped_live live_rescan=$count_skipped_live_rescan sdk-cli_or_unknown=$count_skipped_sdk_cli short=$count_skipped_short backoff=$count_skipped_backoff fresh=$count_skipped_fresh_mission no_cwd=$count_skipped_no_cwd stale=$count_skipped_stale observer=$count_skipped_observer no_next=$count_skipped_no_next git_stale=$count_skipped_git_stale fork_budget=$count_skipped_fork_budget mission_err=$count_mission_status_error mission_not_ours=$count_skipped_mission_not_ours mission_resolve_err=$count_mission_resolve_error fork_unrestrictable=$count_skipped_fork_unrestrictable deny_unproven=$count_skipped_deny_unproven control_plane_cwd=$count_skipped_control_plane)"
+log "seen=$count_seen wrote=$count_wrote forked=$count_forked context_triggered=$count_context_trigger self_compact=on(>=${SELF_COMPACT_FIRE_AT_TOKENS}tok) skipped(live=$count_skipped_live live_rescan=$count_skipped_live_rescan sdk-cli_or_unknown=$count_skipped_sdk_cli short=$count_skipped_short backoff=$count_skipped_backoff fresh=$count_skipped_fresh_mission no_cwd=$count_skipped_no_cwd stale=$count_skipped_stale observer=$count_skipped_observer no_next=$count_skipped_no_next git_stale=$count_skipped_git_stale fork_budget=$count_skipped_fork_budget mission_err=$count_mission_status_error mission_not_ours=$count_skipped_mission_not_ours mission_resolve_err=$count_mission_resolve_error fork_unrestrictable=$count_skipped_fork_unrestrictable deny_unproven=$count_skipped_deny_unproven control_plane_cwd=$count_skipped_control_plane no_progress=$count_skipped_no_progress)"

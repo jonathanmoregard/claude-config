@@ -758,6 +758,8 @@ only configuration that matters.
 | forks per idle-handoff run | 3 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN` |
 | forks per cwd per 24h | 5 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_CWD_24H` |
 | world moved since the transcript | DENY, incl. non-git | `is_stale_since_transcript` |
+| the last fork of this handoff here left the tree unchanged and the transcript has not moved since | skip, counted `no_progress` | fork ledger columns 3-5 |
+| the newest recorded cwd is a session scratchpad or task-notes dir | walk back to the newest one that is not, lifted to its git toplevel | `project_cwd_from_transcript` |
 | a live claude process in that cwd | abort, rescanned pre-spawn | `is_live_project` |
 | no handoff of ours resolves | skip | `mission_resolve_ours` |
 | the workspace overlaps the control plane | skip, loudly, counted | `candidate_cwd_is_control_plane` |

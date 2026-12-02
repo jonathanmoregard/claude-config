@@ -1,0 +1,243 @@
+"""idle-handoff.sh: where a handoff is anchored, and when a fork may repeat.
+
+Runs the real script for one or two timer ticks against a scratch HOME. Every
+provider CLI is a stub on PATH (claude, codex) and systemd is stubbed absent, so
+the fork takes the setsid path inside this process tree and nothing is billed.
+"""
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "runtime" / "scripts" / "idle-handoff.sh"
+SKILL = REPO / "runtime" / "skills" / "session-reflect"
+SID = "7a1d1e00-0000-4000-8000-000000000001"
+OLD = int(time.time()) - 10_000
+
+STUB_CLAUDE = r"""#!/usr/bin/env bash
+LOG=@LOG@
+for a in "$@"; do
+  case "$a" in
+    --help) printf '%s\n' --add-dir --setting-sources --settings --strict-mcp-config \
+              --tools --permission-mode --max-turns --model --print; exit 0 ;;
+    --version) echo '9.9.9 (stub)'; exit 0 ;;
+  esac
+done
+prev="" settings="" grant="" prompt="" probe=0 fork=0 seen_dd=0
+for a in "$@"; do
+  if (( seen_dd )); then prompt="$a"; fi
+  case "$prev" in --settings) settings="$a" ;; --add-dir) grant="$a" ;; esac
+  [[ "$a" == -- ]] && seen_dd=1
+  [[ "$a" == --permission-mode ]] && fork=1
+  case "$a" in *IDLE_HANDOFF_DENY_PROBE*) probe=1 ;; esac
+  prev="$a"
+done
+if (( probe )); then
+  if ! jq -e '.permissions.deny | index("Write") != null' "$settings" >/dev/null 2>&1; then
+    printf 'probe\n' > "$grant/DENY_PROBE_SENTINEL.txt"
+  fi
+  echo '{"type":"result","result":"probe done"}'; exit 0
+fi
+if (( fork )); then
+  mission="$(grep -oE 'Read /[^ ]+/mission\.md' <<<"$prompt" | head -1 | cut -c6-)"
+  printf 'fork cwd=%s\n' "$PWD" >> "$LOG"
+  [[ -n "$mission" ]] && printf '\n## Blocked\n- needs an MCP server this fork does not have\n' >> "$mission"
+  exit 0
+fi
+cat >/dev/null
+printf 'mission cwd=%s\n' "$PWD" >> "$LOG"
+jq -cn '{type:"result",subtype:"success",is_error:false,
+         result:"## Goal\nShip the thing.\n\n## Next\n- add a line to README.md\n"}'
+"""
+
+
+def _git(cwd, *args, when=OLD):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+               GIT_AUTHOR_DATE=f"@{when}", GIT_COMMITTER_DATE=f"@{when}",
+               GIT_CONFIG_GLOBAL="/dev/null")
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd, env=env,
+                   check=True, capture_output=True)
+
+
+class Rig:
+    def __init__(self, root: Path):
+        self.root = root
+        self.home = root / "home"
+        self.tmp = root / "tmp"
+        self.reflect_root = root / "reflections"
+        self.sessions = root / "self-compact"
+        self.bin = root / "stubs"
+        self.log = root / "stub.log"
+        for d in (self.home / ".claude" / "skills", self.tmp, self.reflect_root,
+                  self.sessions, self.bin):
+            d.mkdir(parents=True, exist_ok=True)
+        (self.home / ".claude" / "skills" / "session-reflect").symlink_to(SKILL)
+        self.log.touch()
+        claude = self.bin / "claude"
+        claude.write_text(STUB_CLAUDE.replace("@LOG@", str(self.log)))
+        (self.bin / "codex").write_text("#!/usr/bin/env bash\nexit 1\n")
+        for name in ("systemctl", "systemd-run"):
+            (self.bin / name).write_text("#!/usr/bin/env bash\nexit 1\n")
+        for f in self.bin.iterdir():
+            f.chmod(0o755)
+
+    def project(self, name="proj") -> Path:
+        p = self.root / "work" / name
+        (p / "pkg").mkdir(parents=True)
+        (p / "README.md").write_text("hello\n")
+        _git(p, "init", "-q")
+        _git(p, "add", "-A")
+        _git(p, "commit", "-q", "-m", "init")
+        for f in (p / "README.md",):
+            os.utime(f, (OLD, OLD))
+        return p
+
+    def scratchpad(self) -> Path:
+        p = self.tmp / f"claude-{os.getuid()}" / "-work-proj" / SID / "scratchpad" / "kit"
+        p.mkdir(parents=True)
+        return p
+
+    def notes(self) -> Path:
+        p = self.home / ".local" / "state" / "claude-tasks" / "proj"
+        p.mkdir(parents=True)
+        return p
+
+    def transcript(self, cwds, age=7200, sid=SID, project="-work-proj"):
+        d = self.home / ".claude" / "projects" / project
+        d.mkdir(parents=True, exist_ok=True)
+        t = d / f"{sid}.jsonl"
+        rows = [{"type": "user", "entrypoint": "cli", "sessionId": sid, "cwd": str(cwds[0]),
+                 "message": {"role": "user", "content": "start"}}]
+        for i in range(24):
+            rows.append({"type": "assistant", "sessionId": sid,
+                         "cwd": str(cwds[min(i * len(cwds) // 24, len(cwds) - 1)]),
+                         "message": {"role": "assistant",
+                                     "content": [{"type": "text", "text": f"step {i}"}]}})
+        t.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        when = int(time.time()) - age
+        os.utime(t, (when, when))
+        return t
+
+    def tick(self):
+        env = {"HOME": str(self.home), "PATH": f"{self.bin}:/run/current-system/sw/bin:/usr/bin:/bin",
+               "TMPDIR": str(self.tmp), "USER": os.environ.get("USER", "u"), "LANG": "C.UTF-8",
+               "REFLECT_ROOT": str(self.reflect_root), "CLAUDE_SESSIONS_DIR": str(self.sessions)}
+        subprocess.run(["bash", str(SCRIPT)], env=env, cwd=self.root, timeout=120,
+                       capture_output=True)
+        time.sleep(0.5)  # the setsid fork stub appends its line asynchronously
+        summary = self.handoff_log().strip().splitlines()[-1]
+        if "(live=0 live_rescan=0 " not in summary:
+            pytest.skip("a live claude process on this host shares an ancestor of the rig's dirs")
+
+    def calls(self, kind):
+        return [ln for ln in self.log.read_text().splitlines() if ln.startswith(kind + " ")]
+
+    def handoff_log(self):
+        p = self.reflect_root / "idle-handoff-logs" / "handoff.log"
+        return p.read_text() if p.exists() else ""
+
+    def anchored_cwd(self):
+        p = self.sessions / SID / "cwd"
+        return p.read_text().strip() if p.exists() else None
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def test_scratchpad_cwd_anchors_to_the_project_git_root(rig):
+    proj = rig.project()
+    pad = rig.scratchpad()
+    rig.transcript([proj / "pkg", pad])
+    rig.tick()
+    assert rig.anchored_cwd() == str(proj)
+    assert not (pad / "tasks").exists()
+    assert (proj / "tasks" / f"mission.{SID}.md").exists()
+
+
+def test_notes_dir_cwd_anchors_to_the_project(rig):
+    proj = rig.project()
+    notes = rig.notes()
+    rig.transcript([proj, notes])
+    rig.tick()
+    assert rig.anchored_cwd() == str(proj)
+    assert not (notes / "tasks").exists()
+
+
+def test_only_ephemeral_cwds_write_no_handoff(rig):
+    pad = rig.scratchpad()
+    notes = rig.notes()
+    rig.transcript([notes, pad])
+    rig.tick()
+    assert rig.calls("mission") == []
+    assert rig.anchored_cwd() is None
+    assert not (pad / "tasks").exists() and not (notes / "tasks").exists()
+
+
+def test_lookalike_of_the_scratch_root_is_not_ephemeral(rig):
+    proj = rig.project()
+    look = rig.tmp / f"claude-{os.getuid()}x" / "repo"
+    look.mkdir(parents=True)
+    _git(look, "init", "-q")
+    rig.transcript([proj, look])
+    rig.tick()
+    assert rig.anchored_cwd() == str(look)
+
+
+def test_plain_project_cwd_is_unchanged(rig):
+    proj = rig.project()
+    rig.transcript([proj])
+    rig.tick()
+    assert rig.anchored_cwd() == str(proj)
+    assert len(rig.calls("fork")) == 1
+
+
+def test_a_fork_that_changed_nothing_is_not_repeated(rig):
+    proj = rig.project()
+    rig.transcript([proj])
+    rig.tick()
+    assert len(rig.calls("fork")) == 1
+    rig.tick()
+    assert len(rig.calls("fork")) == 1
+    assert "no_progress" in rig.handoff_log()
+
+
+def test_a_second_session_on_the_same_handoff_does_not_rerun_it(rig):
+    proj = rig.project()
+    rig.transcript([proj])
+    rig.transcript([proj / "pkg"], age=7300, sid="7a1d1e00-0000-4000-8000-000000000002",
+                   project="-work-proj-pkg")
+    rig.tick()
+    rig.tick()
+    assert len(rig.calls("fork")) == 1
+
+
+def test_a_moved_head_allows_the_next_fork(rig):
+    proj = rig.project()
+    rig.transcript([proj])
+    rig.tick()
+    (proj / "CHANGELOG").write_text("x\n")
+    os.utime(proj / "CHANGELOG", (OLD, OLD))
+    _git(proj, "add", "CHANGELOG")
+    _git(proj, "commit", "-q", "-m", "pulled", when=OLD + 1)
+    rig.tick()
+    assert len(rig.calls("fork")) == 2
+
+
+def test_new_session_activity_allows_the_next_fork(rig):
+    proj = rig.project()
+    t = rig.transcript([proj])
+    rig.tick()
+    ledger = rig.reflect_root / "idle-handoff-state" / "fork-ledger.log"
+    rows = [ln.split("\t") for ln in ledger.read_text().splitlines()]
+    ledger.write_text("".join("\t".join([str(int(r[0]) - 4000), *r[1:]]) + "\n" for r in rows))
+    when = int(time.time()) - 3000
+    os.utime(t, (when, when))
+    rig.tick()
+    assert len(rig.calls("fork")) == 2
