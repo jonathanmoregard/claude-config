@@ -163,6 +163,9 @@ TURN_SETTLE_SECONDS = 1.5
 CLEAR_SETTLE_SECONDS = 2.0
 # How long to wait for the CLI's own evidence that /clear took effect.
 CLEAR_CONFIRM_SECONDS = 30
+# reset_in_progress() holds reset.lock for microseconds; the helper rides that out
+# instead of bouncing. A real holder keeps it for the whole reset.
+LOCK_PROBE_GRACE_SECONDS = 0.5
 
 
 def sessions_root() -> Path:
@@ -182,7 +185,8 @@ def reset_in_progress(sid: str) -> bool:
     """Whether another process holds this session's reset lock right now.
 
     A report, not a guard: the lock taken in main() stays the only thing that
-    stops two resets. The probe's own flock lasts microseconds.
+    stops two resets. The probe's own flock lasts microseconds, and
+    take_reset_lock() waits that out, so a helper starting meanwhile still runs.
     """
     try:
         fd = os.open(str(reset_lock_path(sid)), os.O_RDWR)
@@ -195,6 +199,19 @@ def reset_in_progress(sid: str) -> bool:
     finally:
         os.close(fd)
     return False
+
+
+def take_reset_lock(fd: int) -> None:
+    """flock(LOCK_EX) on `fd`; BlockingIOError once a holder keeps it past a probe's blip."""
+    deadline = time.monotonic() + LOCK_PROBE_GRACE_SECONDS
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def registry_session_id(spid: int) -> str | None:
@@ -355,7 +372,8 @@ def live_waiters(spid: int) -> list[str]:
 
     Read from the process tree, not from a registry the waiter writes: a killed
     waiter leaves nothing stale behind, and the session pid is already the
-    anchor the window guards use.
+    anchor the window guards use. A nested Claude process (`claude -p` from Bash)
+    is another session, so the walk stops there.
     """
     table = _process_table()
     children: dict[int, list[int]] = {}
@@ -365,6 +383,8 @@ def live_waiters(spid: int) -> list[str]:
     stack = list(children.get(spid, []))
     while stack:
         pid = stack.pop()
+        if _is_claude(pid):
+            continue
         stack.extend(children.get(pid, []))
         argv = table[pid][1]
         for i, arg in enumerate(argv[:3]):
@@ -658,7 +678,7 @@ def main(argv: list[str]) -> int:
         lock_path = reset_lock_path(sid)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        take_reset_lock(lock_fd)
     # ONLY a held lock (LOCK_NB flock, EWOULDBLOCK → BlockingIOError) is a
     # refusal in favour of a live holder. Any other OSError here (mkdir/open:
     # permissions, sessions root not a dir) propagates to the __main__ crash
@@ -702,96 +722,43 @@ def main(argv: list[str]) -> int:
 
     # DRAIN BEFORE CLEARING, and before the handoff is even requested -- so the
     # handoff describes settled state rather than work that lands seconds later
-    # with nobody left to receive it.
-    live = still_running(sid, spid)
-    if live:
-        log(f"sid={sid} waiting for {len(live)} running subagent(s) or wait-for call(s) "
-            f"before clearing: {', '.join(live)}")
-        drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
-        while time.time() < drain_deadline:
-            live = still_running(sid, spid)
-            if not live:
-                break
-            time.sleep(SUBAGENT_POLL_SECONDS)
-        if live:
-            log(f"sid={sid} NOT CLEARING: {len(live)} subagent(s) or wait-for call(s) still "
-                f"running after the {SUBAGENT_WAIT_CAP_SECONDS // 3600}h drain ceiling "
-                f"({', '.join(live)}). Clearing now would interrupt them or lose the results "
-                "they report back. Nothing was destroyed; re-run once they finish.")
-            reason = "subagent_drain_ceiling" if live_subagents(sid) else "waiter_drain_ceiling"
+    # with nobody left to receive it. Work the session starts while writing the
+    # handoff (a waiter armed in that turn) is drained the same way, under the
+    # same deadline, and then answered by a fresh handoff that includes it.
+    drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
+    target = handoff_path(sid)
+    while True:
+        reason = (drain(sid, spid, drain_deadline)
+                  or obtain_handoff(sid, socket, wid, spid, target, instructions))
+        if reason:
             write_outcome(sid, "aborted", reason)
             return 1
-        log(f"sid={sid} drained; proceeding")
 
-    target = handoff_path(sid)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-    except Exception as e:
-        log(f"sid={sid} REFUSING: cannot create {target.parent} ({e})")
-        write_outcome(sid, "aborted", "handoff_dir_unwritable")
-        return 1
-    # FRESHNESS BASELINE. Existence is not enough: a handoff from an earlier
-    # crossing would pass instantly and we would clear the session to resume it
-    # from obsolete state.
-    before = target.stat().st_mtime if target.exists() else 0.0
-    requested_at = time.time()
-
-    err = send_text(socket, wid, spid, write_instruction(str(target), instructions), submit=True)
-    if err:
-        log(f"sid={sid} REFUSING: could not ask the session to write its handoff ({err})")
-        write_outcome(sid, "aborted", "handoff_request_send_failed")
-        return 1
-
-    # Wait for as long as the session is demonstrably still working, and only
-    # start the give-up clock once it goes idle without having written.
-    cap = requested_at + WRITE_WAIT_CAP_SECONDS
-    idle_since = requested_at
-    wrote = False
-    while time.time() < cap:
-        try:
-            if target.exists() and target.stat().st_mtime > before and target.stat().st_size > 0:
-                wrote = True
-                break
-        except Exception:
-            pass
-        if session_is_working(spid, sid):
-            idle_since = time.time()
-        elif time.time() - idle_since > WRITE_IDLE_GRACE_SECONDS:
-            log(f"sid={sid} NOT CLEARING: no fresh handoff at {target}, and the session "
-                f"has been idle for {WRITE_IDLE_GRACE_SECONDS}s without writing one. The "
-                "user may have been typing when the instruction arrived. Nothing was "
-                "destroyed.")
-            write_outcome(sid, "aborted", "no_fresh_handoff_idle")
+        # OUT OF THE TURN BEFORE THE CLEAR. obtain_handoff returns the moment the
+        # file exists, which is the Write tool call, not the end of the turn — see
+        # CLEAR_IDLE_WAIT_SECONDS. `/clear` sent into a live turn is queued as
+        # ordinary text and never reaches the command parser.
+        #
+        # `session_is_working` degrading to False on an unreadable registry is the
+        # right failure here as well: it puts us back to sending immediately, which
+        # is what this did before, and the confirmation below still refuses if the
+        # clear did not land.
+        if not wait_for_turn_to_end(spid, sid):
+            log(f"sid={sid} NOT CLEARING: the handoff at {target} is written, but the "
+                f"session was still mid-turn {CLEAR_IDLE_WAIT_SECONDS}s after it landed. A "
+                "`/clear` sent into a live turn is queued as ordinary text instead of being "
+                "run, so it would be spent for nothing. Nothing was destroyed; the handoff "
+                "is on disk and the marker is kept.")
+            # The dominant abort shape (7 of ~21 in the corpus, 2026-08-16..09-04).
+            # The trigger's re-arm answers it with a FRESH handoff on a later Stop —
+            # a turn boundary — which is why CLEAR_IDLE_WAIT_SECONDS stays at 120s
+            # instead of stretching over a handoff that only goes staler.
+            write_outcome(sid, "aborted", "mid_turn_timeout")
             return 1
-        time.sleep(1)
-    if not wrote:
-        log(f"sid={sid} NOT CLEARING: no fresh handoff at {target} within the "
-            f"{WRITE_WAIT_CAP_SECONDS}s ceiling; the session was still working. Nothing "
-            "was destroyed.")
-        write_outcome(sid, "aborted", "write_wait_ceiling")
-        return 1
-
-    # OUT OF THE TURN BEFORE THE CLEAR. The loop above breaks the moment the file
-    # exists, which is the Write tool call, not the end of the turn — see
-    # CLEAR_IDLE_WAIT_SECONDS. `/clear` sent into a live turn is queued as
-    # ordinary text and never reaches the command parser.
-    #
-    # `session_is_working` degrading to False on an unreadable registry is the
-    # right failure here as well: it puts us back to sending immediately, which
-    # is what this did before, and the confirmation below still refuses if the
-    # clear did not land.
-    if not wait_for_turn_to_end(spid, sid):
-        log(f"sid={sid} NOT CLEARING: the handoff at {target} is written, but the session "
-            f"was still mid-turn {CLEAR_IDLE_WAIT_SECONDS}s after it landed. A `/clear` sent "
-            "into a live turn is queued as ordinary text instead of being run, so it would "
-            "be spent for nothing. Nothing was destroyed; the handoff is on disk and the "
-            "marker is kept.")
-        # The dominant abort shape (7 of ~21 in the corpus, 2026-08-16..09-04).
-        # The trigger's re-arm answers it with a FRESH handoff on a later Stop —
-        # a turn boundary — which is why CLEAR_IDLE_WAIT_SECONDS stays at 120s
-        # instead of stretching over a handoff that only goes staler.
-        write_outcome(sid, "aborted", "mid_turn_timeout")
-        return 1
+        if not still_running(sid, spid):
+            break
+        log(f"sid={sid} work started while the handoff was written; draining it, then "
+            "asking for a fresh handoff")
     time.sleep(TURN_SETTLE_SECONDS)
 
     # Evidence that the clear ACTUALLY landed, not merely that bytes arrived.
@@ -850,6 +817,77 @@ def main(argv: list[str]) -> int:
         f"instructions={'yes' if instructions else 'no'}")
     write_outcome(sid, "ok", "reset_complete")
     return 0
+
+
+def drain(sid: str, spid: int, deadline: float) -> str | None:
+    """Wait out this session's running subagents and wait-for calls.
+
+    Returns the abort reason when some still run at `deadline`, else None.
+    """
+    live = still_running(sid, spid)
+    if not live:
+        return None
+    log(f"sid={sid} waiting for {len(live)} running subagent(s) or wait-for call(s) "
+        f"before clearing: {', '.join(live)}")
+    while time.time() < deadline:
+        live = still_running(sid, spid)
+        if not live:
+            log(f"sid={sid} drained; proceeding")
+            return None
+        time.sleep(SUBAGENT_POLL_SECONDS)
+    log(f"sid={sid} NOT CLEARING: {len(live)} subagent(s) or wait-for call(s) still "
+        f"running after the {SUBAGENT_WAIT_CAP_SECONDS // 3600}h drain ceiling "
+        f"({', '.join(live)}). Clearing now would interrupt them or lose the results "
+        "they report back. Nothing was destroyed; re-run once they finish.")
+    return "subagent_drain_ceiling" if live_subagents(sid) else "waiter_drain_ceiling"
+
+
+def obtain_handoff(sid: str, socket: str, wid: int, spid: int, target: Path,
+                   instructions: str) -> str | None:
+    """Ask the session for a fresh handoff at `target` and wait for it to land.
+
+    Returns the abort reason when it does not land, else None.
+    """
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        log(f"sid={sid} REFUSING: cannot create {target.parent} ({e})")
+        return "handoff_dir_unwritable"
+    # FRESHNESS BASELINE. Existence is not enough: a handoff from an earlier
+    # crossing would pass instantly and we would clear the session to resume it
+    # from obsolete state.
+    before = target.stat().st_mtime if target.exists() else 0.0
+    requested_at = time.time()
+
+    err = send_text(socket, wid, spid, write_instruction(str(target), instructions), submit=True)
+    if err:
+        log(f"sid={sid} REFUSING: could not ask the session to write its handoff ({err})")
+        return "handoff_request_send_failed"
+
+    # Wait for as long as the session is demonstrably still working, and only
+    # start the give-up clock once it goes idle without having written.
+    cap = requested_at + WRITE_WAIT_CAP_SECONDS
+    idle_since = requested_at
+    while time.time() < cap:
+        try:
+            st = target.stat()
+        except OSError:
+            st = None
+        if st is not None and st.st_mtime > before and st.st_size > 0:
+            return None
+        if session_is_working(spid, sid):
+            idle_since = time.time()
+        elif time.time() - idle_since > WRITE_IDLE_GRACE_SECONDS:
+            log(f"sid={sid} NOT CLEARING: no fresh handoff at {target}, and the session "
+                f"has been idle for {WRITE_IDLE_GRACE_SECONDS}s without writing one. The "
+                "user may have been typing when the instruction arrived. Nothing was "
+                "destroyed.")
+            return "no_fresh_handoff_idle"
+        time.sleep(1)
+    log(f"sid={sid} NOT CLEARING: no fresh handoff at {target} within the "
+        f"{WRITE_WAIT_CAP_SECONDS}s ceiling; the session was still working. Nothing "
+        "was destroyed.")
+    return "write_wait_ceiling"
 
 
 if __name__ == "__main__":

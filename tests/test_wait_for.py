@@ -324,6 +324,33 @@ def test_pr_merged_survives_a_transient_read_failure(tmp_path: Path) -> None:
     assert rc == 0, out
 
 
+def test_pr_merged_that_stays_unreadable_is_an_error_not_a_timeout(tmp_path: Path) -> None:
+    # Auth lost or repo gone mid-wait: every later read fails. That is not a PR
+    # still open, so it must not run out the clock and report "timed out".
+    script = _pr_states("OPEN")
+    script["gh"]["pr view"] = [{"stdout": {"state": "OPEN"}},
+                               {"rc": 1, "stderr": "HTTP 404: Not Found"}]
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged",
+                              timeout="20")
+    assert rc == 1, out
+    assert "cannot read PR 385" in out, out
+
+
+def test_run_that_stays_unreadable_is_an_error_not_a_timeout(tmp_path: Path) -> None:
+    script = {"gh": {"run watch": [{"rc": 1, "stderr": "HTTP 404: Not Found"}],
+                     "run view": [{"rc": 1, "stderr": "HTTP 404: Not Found"}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "run", "1", "-R", "o/r", timeout="20")
+    assert rc == 1, out
+    assert "cannot read run 1" in out, out
+
+
+def test_run_survives_a_transient_read_failure(tmp_path: Path) -> None:
+    script = {"gh": {"run watch": [{"rc": 1}],
+                     "run view": [{"rc": 1, "stderr": "HTTP 502"}, {"stdout": RUN_DONE}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "run", "1", "-R", "o/r")
+    assert rc == 0, out
+
+
 def test_merged_is_pr_only(tmp_path: Path) -> None:
     rc, _, _ = run_wait_for(tmp_path, {}, "run", "123", "--merged")
     assert rc == 64

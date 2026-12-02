@@ -281,9 +281,76 @@ def test_another_session_s_waiter_is_not_waited_on(session):
     assert ir.live_waiters(mine.pid) == []
 
 
-def test_a_finished_waiter_no_longer_holds_the_reset(session):
+def test_a_nested_claude_session_s_waiter_is_not_waited_on(tmp_path):
+    # `claude -p` run from Bash, or any nested Claude process, is a different
+    # session; its waiters report there, not here.
     import subprocess
-    p = session("pr 406")
-    subprocess.run(["pkill", "-P", str(p.pid)], check=False)
-    p.wait(timeout=5)
+    import time
+    waitfor = tmp_path / "wait-for"
+    waitfor.write_text("#!/bin/sh\nsleep 30\n")
+    waitfor.chmod(0o755)
+    nested = tmp_path / "nested.sh"
+    nested.write_text(f"bash -p {waitfor} pr 1 &\nwait\n")
+    p = subprocess.Popen(["bash", "-c", f"(exec -a claude bash {nested}) & wait"])
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                str(waitfor) in argv for _, argv in ir._process_table().values()):
+            time.sleep(0.05)
+        assert any(str(waitfor) in argv for _, argv in ir._process_table().values())
+        assert ir.live_waiters(p.pid) == []
+    finally:
+        subprocess.run(["pkill", "-f", str(waitfor)], check=False)
+        p.kill()
+        p.wait()
+
+
+@pytest.fixture
+def ended_waiter(tmp_path):
+    """A live session whose `wait-for pr 406` child has exited, reaped or not."""
+    import signal
+    import subprocess
+    import time
+    waitfor = tmp_path / "wait-for"
+    waitfor.write_text("#!/bin/sh\nwhile :; do sleep 0.1; done\n")
+    waitfor.chmod(0o755)
+    procs = []
+
+    def start(reaped):
+        # `exec sleep` leaves no shell behind to reap the waiter: it stays a zombie.
+        tail = "while :; do sleep 0.1; done" if reaped else "exec sleep 30"
+        p = subprocess.Popen(["bash", "-c", f"bash -p {waitfor} pr 406 & {tail}"])
+        procs.append(p)
+        deadline = time.time() + 5
+        while time.time() < deadline and ir.live_waiters(p.pid) != ["pr 406"]:
+            time.sleep(0.05)
+        assert ir.live_waiters(p.pid) == ["pr 406"]
+        wpid = next(pid for pid, (ppid, argv) in ir._process_table().items()
+                    if ppid == p.pid and str(waitfor) in argv)
+        os.kill(wpid, signal.SIGKILL)
+        while time.time() < deadline:
+            try:
+                state = Path(f"/proc/{wpid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except OSError:
+                state = "gone"
+            if state == ("gone" if reaped else "Z"):
+                break
+            time.sleep(0.05)
+        assert state == ("gone" if reaped else "Z")
+        assert p.poll() is None
+        return p
+
+    yield start
+    for p in procs:
+        p.kill()
+        p.wait()
+
+
+def test_a_finished_waiter_no_longer_holds_the_reset(ended_waiter):
+    p = ended_waiter(reaped=True)
+    assert ir.live_waiters(p.pid) == []
+
+
+def test_an_exited_unreaped_waiter_no_longer_holds_the_reset(ended_waiter):
+    p = ended_waiter(reaped=False)
     assert ir.live_waiters(p.pid) == []

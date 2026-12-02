@@ -65,7 +65,8 @@
 # already-finished unit as a timeout. A `job` launch owns the ordering and never
 # passes `--since`.
 #
-# Exit: 0 settled fine · 1 settled badly (failed check/run/unit) ·
+# Exit: 0 settled fine · 1 settled badly (failed check/run/unit), or the PR
+#       or run stayed unreadable ·
 #       2 settled but not mergeable (conflict) or PR closed unmerged ·
 #       3 settled, but its outcome could not be read · 124 timed out ·
 #       5 agent stalled (quiet) · 64 usage error.
@@ -137,6 +138,9 @@ left() { echo $(( deadline - $(date +%s) )); }
 # nap <step>: sleep up to <step> seconds, never past the deadline.
 nap() { local l; l=$(left); [ "$l" -gt 0 ] || timed_out; sleep $(( l < $1 ? l : $1 )); }
 timed_out() { echo "wait-for: timed out after ${timeout}s waiting on $mode $target"; exit 124; }
+# A PR or run read that fails this many polls in a row (about 2.5 min) is an
+# outage, not a wait: lost auth or a deleted repo does not heal.
+readonly max_misses=5
 
 github_repo() {
   local value=$repo_name remote path owner name
@@ -339,11 +343,14 @@ wait_pr() {
 
 wait_pr_merged() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state
+  local state misses=0
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
   while [ "$state" = OPEN ]; do
     nap 30
-    state=$(pr_field state) || state=OPEN
+    if state=$(pr_field state); then misses=0; else
+      state=OPEN misses=$((misses + 1))
+      [ $misses -lt $max_misses ] || { echo "wait-for: cannot read PR $target"; exit 1; }
+    fi
   done
   echo "PR #$target $state"
   case $state in
@@ -360,13 +367,16 @@ wait_run() {
   # `gh run watch` can exit early (rate limit, API hiccup) while the run is
   # still going, so its exit code is never the verdict: the run's own status
   # is. Re-watch until GitHub reports it completed.
-  local line status conclusion
+  local line status conclusion misses=0
   while :; do
     [ "$(left)" -gt 0 ] || timed_out
     timeout "$(left)" gh run watch "$target" "${repo[@]}" --interval 30 >/dev/null 2>&1
     [ $? = 124 ] && timed_out
-    line=$(gh run view "$target" "${repo[@]}" --json status,conclusion,name \
-      --jq '"\(.status) \(.conclusion) \(.name)"' 2>/dev/null) || line=""
+    if line=$(gh run view "$target" "${repo[@]}" --json status,conclusion,name \
+      --jq '"\(.status) \(.conclusion) \(.name)"' 2>/dev/null); then misses=0; else
+      line="" misses=$((misses + 1))
+      [ $misses -lt $max_misses ] || { echo "wait-for: cannot read run $target"; exit 1; }
+    fi
     read -r status conclusion _ <<<"$line"
     [ "$status" = completed ] && break
     nap 30

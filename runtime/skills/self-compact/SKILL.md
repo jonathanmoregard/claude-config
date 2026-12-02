@@ -21,7 +21,9 @@ detached helper, in this order:
 2. the session is asked to write its handoff — **from the context it is already
    holding**, so nothing re-reads anything;
 3. the helper waits for that file to appear and be newer than the request;
-4. it then waits for the **turn** that wrote it to end;
+4. it then waits for the **turn** that wrote it to end; anything that turn
+   started (a waiter, a subagent) sends it back to step 1, under the same
+   3-hour ceiling, for a fresh handoff;
 5. `/clear`;
 6. the clear is **confirmed** before anything else happens;
 7. a pickup message naming only the handoff.
@@ -61,7 +63,8 @@ carrying hundreds of KB of reading and reproduction work.
 
 So the helper waits, **up to 3 hours**, for every live subagent to finish before
 it asks for the handoff. The same goes for every `wait-for pr|run|unit|job` the
-session started (found among the session process's descendants): its result
+session started (found among the session process's descendants, stopping at a
+nested Claude process, which is another session): its result
 reports back into this context, and after a clear nobody is left to receive it.
 `wait-for agent` waiters are not counted, since their agent is. Waiting before the *request* rather than before the
 clear is deliberate — the handoff then describes settled state instead of work
