@@ -859,7 +859,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/login-expiry.mts ] || exit 0; node $HOME/.claude/hooks/login-expiry.mts",
+            "command": "[ -f $HOME/.claude/hooks/login-expiry.mts ] || exit 0; setsid -f node $HOME/.claude/hooks/login-expiry.mts",
             "timeout": 10
           }
         ]
