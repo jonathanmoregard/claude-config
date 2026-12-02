@@ -709,8 +709,9 @@ world moving, because it is.
 
 **Argument units differ by seam, on purpose:** `--mission-path`,
 `lib.sh:mission_resolve_handoff` and `idle-handoff.sh:mission_resolve_ours` all
-take the **project root**, while `lib.sh:mission_gc` takes the **tasks
-directory**. A mismatch fails closed with a stderr line, which is why each
+take a **project directory**, mapped to its git toplevel by
+`lib.sh:mission_project_root` (mission mode files the handoff under the same
+root), while `lib.sh:mission_gc` takes the **tasks directory**. A mismatch fails closed with a stderr line, which is why each
 parameter is named for its unit (`project_cwd` vs `tasks_dir`).
 
 `mission_resolve_ours` distinguishes its failures: rc 1 is a clean "no handoff for

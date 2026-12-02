@@ -251,10 +251,10 @@ fi
 # There is deliberately NO accessor for the human copy: nothing wants one. If a
 # caller ever does, it must be a separate, clearly-named flag, never this one.
 #
-# ARGUMENT UNIT: the PROJECT ROOT, exactly as it appeared in the hook payload's
-# `cwd` field. Matched literally against the `cwd` sidecar mission mode
-# wrote; a mismatch fails closed, with the candidate count on stderr so it is
-# diagnosable. An optional SID restricts the candidates to that session's handoff.
+# ARGUMENT UNIT: any directory of the project. Its mission_project_root is matched
+# literally against the `cwd` sidecar mission mode wrote; a mismatch fails closed,
+# with the candidate count on stderr so it is diagnosable. An optional SID
+# restricts the candidates to that session's handoff.
 if [[ "$ARG1" == "--mission-path" ]]; then
   _mp_project_cwd="${ARG2:-}"
   if [[ -z "$_mp_project_cwd" || ! -d "$_mp_project_cwd" ]]; then
@@ -1628,6 +1628,7 @@ run_worker() {
               cwd:$cwd}')"
       return 0
     fi
+    mission_cwd="$(mission_project_root "$mission_cwd")"
     # Prepend a freshness stamp so downstream consumers (auto-fork, human
     # resumers) can gate on "was this mission written against a world that still
     # exists?" Doing this shell-side avoids asking the model to emit it —

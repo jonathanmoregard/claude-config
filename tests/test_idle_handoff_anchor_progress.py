@@ -6,6 +6,8 @@ the fork takes the setsid path inside this process tree and nothing is billed.
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +17,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "runtime" / "scripts" / "idle-handoff.sh"
 SKILL = REPO / "runtime" / "skills" / "session-reflect"
+HOOK = REPO / "runtime" / "skills" / "orchestrate" / "hooks" / "compact-reinject.sh"
+
+_MISSING = [t for t in ("bash", "git", "jq", "setsid", "flock") if shutil.which(t) is None]
+pytestmark = pytest.mark.skipif(bool(_MISSING), reason=f"needs {', '.join(_MISSING)} on PATH")
 SID = "7a1d1e00-0000-4000-8000-000000000001"
 OLD = int(time.time()) - 10_000
 
@@ -43,9 +49,14 @@ if (( probe )); then
   echo '{"type":"result","result":"probe done"}'; exit 0
 fi
 if (( fork )); then
+  if [[ -e "$LOG.die-once" ]]; then
+    rm -f -- "$LOG.die-once"
+    printf 'fork cwd=%s died\n' "$PWD" >> "$LOG"
+    exit 1
+  fi
   mission="$(grep -oE 'Read /[^ ]+/mission\.md' <<<"$prompt" | head -1 | cut -c6-)"
-  printf 'fork cwd=%s\n' "$PWD" >> "$LOG"
   [[ -n "$mission" ]] && printf '\n## Blocked\n- needs an MCP server this fork does not have\n' >> "$mission"
+  printf 'fork cwd=%s\n' "$PWD" >> "$LOG"
   exit 0
 fi
 cat >/dev/null
@@ -123,16 +134,36 @@ class Rig:
         os.utime(t, (when, when))
         return t
 
+    def env(self):
+        return {"HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}",
+                "TMPDIR": str(self.tmp), "USER": os.environ.get("USER", "u"), "LANG": "C.UTF-8",
+                "REFLECT_ROOT": str(self.reflect_root), "CLAUDE_SESSIONS_DIR": str(self.sessions)}
+
+    def session_side_mission(self, transcript, cwd):
+        """What the PreCompact hook's mission pre-fire writes, from the session's own cwd."""
+        payload = json.dumps({"session_id": SID, "transcript_path": str(transcript),
+                              "cwd": str(cwd), "hook_event_name": "PreCompact"})
+        subprocess.run(["bash", str(SKILL / "reflect.sh"), "mission"], input=payload, text=True,
+                       env=self.env(), capture_output=True, timeout=120, check=True)
+
+    def reinject_hook(self, cwd):
+        return subprocess.run(["bash", str(HOOK)], cwd=cwd, env=self.env(), text=True,
+                              input=json.dumps({"session_id": SID}), capture_output=True,
+                              timeout=60).stdout
+
     def tick(self):
-        env = {"HOME": str(self.home), "PATH": f"{self.bin}:/run/current-system/sw/bin:/usr/bin:/bin",
-               "TMPDIR": str(self.tmp), "USER": os.environ.get("USER", "u"), "LANG": "C.UTF-8",
-               "REFLECT_ROOT": str(self.reflect_root), "CLAUDE_SESSIONS_DIR": str(self.sessions)}
-        subprocess.run(["bash", str(SCRIPT)], env=env, cwd=self.root, timeout=120,
+        subprocess.run(["bash", str(SCRIPT)], env=self.env(), cwd=self.root, timeout=120,
                        capture_output=True)
-        time.sleep(0.5)  # the setsid fork stub appends its line asynchronously
         summary = self.handoff_log().strip().splitlines()[-1]
         if "(live=0 live_rescan=0 " not in summary:
             pytest.skip("a live claude process on this host shares an ancestor of the rig's dirs")
+        # The setsid'd fork stub logs after the script exits; wait for every fork
+        # the summaries report rather than for a fixed time.
+        spawned = sum(int(n) for n in re.findall(r" forked=(\d+) ", self.handoff_log()))
+        deadline = time.monotonic() + 30
+        while len(self.calls("fork")) < spawned and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(self.calls("fork")) >= spawned, "a spawned fork never ran"
 
     def calls(self, kind):
         return [ln for ln in self.log.read_text().splitlines() if ln.startswith(kind + " ")]
@@ -205,7 +236,53 @@ def test_a_fork_that_changed_nothing_is_not_repeated(rig):
     assert len(rig.calls("fork")) == 1
     rig.tick()
     assert len(rig.calls("fork")) == 1
-    assert "no_progress" in rig.handoff_log()
+    assert rig.handoff_log().count("autofork skipped: no_progress ") == 1
+
+
+def test_a_fork_that_never_ran_is_retried(rig):
+    proj = rig.project()
+    rig.transcript([proj])
+    (rig.log.parent / (rig.log.name + ".die-once")).touch()
+    rig.tick()
+    rig.tick()
+    assert len(rig.calls("fork")) == 2
+    assert "autofork skipped: no_progress " not in rig.handoff_log()
+
+
+def test_an_unanswered_head_lookup_denies_the_fork(rig):
+    real_git = shutil.which("git")
+    broken = rig.root / "head-lookup-fails"
+    git = rig.bin / "git"
+    git.write_text("#!/usr/bin/env bash\n"
+                   f"if [[ -e {broken} && \" $* \" == *' rev-parse -q --verify HEAD '* ]]; then\n"
+                   "  echo 'fatal: bad object HEAD' >&2; exit 128\nfi\n"
+                   f"exec {real_git} \"$@\"\n")
+    git.chmod(0o755)
+    proj = rig.project()
+    rig.transcript([proj])
+    rig.tick()
+    broken.touch()
+    rig.tick()
+    assert len(rig.calls("fork")) == 1
+    assert "tree digest could not be computed" in rig.handoff_log()
+
+
+def test_the_post_compact_reminder_finds_a_handoff_lifted_from_a_subdir(rig):
+    proj = rig.project()
+    rig.transcript([proj / "pkg"])
+    rig.tick()
+    assert rig.anchored_cwd() == str(proj)
+    assert "[context-lifecycle]" in rig.reinject_hook(proj / "pkg")
+
+
+def test_a_session_side_handoff_from_a_subdir_is_resumed_at_the_root(rig):
+    proj = rig.project()
+    t = rig.transcript([proj / "pkg"])
+    rig.session_side_mission(t, proj / "pkg")
+    rig.tick()
+    assert len(rig.calls("mission")) == 1
+    assert len(rig.calls("fork")) == 1
+    assert not (proj / "pkg" / "tasks").exists()
 
 
 def test_a_second_session_on_the_same_handoff_does_not_rerun_it(rig):

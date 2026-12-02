@@ -1022,14 +1022,23 @@ mission_handoff_dir()      { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/handoff"; 
 mission_handoff_path()     { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/handoff/mission.md"; }
 mission_handoff_cwd_path() { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/cwd"; }
 
+# mission_project_root <dir> — the project a handoff is filed under: the git
+# toplevel of <dir>, or <dir> itself outside git. Mission mode records it and
+# mission_resolve_handoff looks it up, so a session in repo/pkg, its PreCompact
+# pre-fire and the idle timer (which lifts to the toplevel) all name one project.
+mission_project_root() {
+  local top
+  top="$(timeout 5 git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  printf '%s' "${top:-$1}"
+}
+
 # mission_resolve_handoff <project_cwd> [sid] — print the AUTHORITATIVE handoff for
 # that project, or return 1. With <sid>, only that session's handoff is a candidate:
 # a caller asking "is there a handoff for THIS session" must not have a newer
 # handoff from another session shadow its own.
 #
-# ARGUMENT UNIT: the PROJECT ROOT, as it appeared in the hook payload's `cwd`
-# (both ends read it from the same place: mission mode records the payload cwd,
-# idle-handoff.sh extracts `.cwd` from the transcript). Compared literally.
+# ARGUMENT UNIT: any directory of the project; it is mapped through
+# mission_project_root and compared literally with the `cwd` sidecar.
 #
 # Newest-by-mtime among $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md whose
 # `cwd` file — one level UP, outside the fork's write grant — names this project.
@@ -1054,6 +1063,7 @@ mission_resolve_handoff() {
     echo "reflect: mission handoff resolution needs a project cwd" >&2
     return 1
   fi
+  want="$(mission_project_root "$want")"
   local sessions_root="$CLAUDE_SESSIONS_DIR"
   if [[ ! -d "$sessions_root" ]]; then
     echo "reflect: no sessions root at $sessions_root — no mission handoff can exist yet" >&2

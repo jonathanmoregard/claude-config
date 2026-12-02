@@ -46,8 +46,8 @@
 #  13. per-run + per-cwd 24h fork budget
 #  14. ## Next non-empty and not "(none)" / "- (none)"
 #  15. staleness gate: DENY (skip) when uncheckable; non-git cwd = skip;
-#      and no fork when the last fork of this handoff here left the tree unchanged
-#      and the transcript has not moved since
+#      and no fork when the last fork of this handoff here wrote back to it but left
+#      the tree unchanged, and the transcript has not moved since
 #  16. RE-scan live cwds; abort spawn if any claude proc entered this cwd
 #  17. the fork's authority is restrictable (every required flag advertised, matched on
 #      a flag boundary), permissions.deny is PROVEN to be enforced by the installed
@@ -336,11 +336,12 @@ last_fork_record() {
 }
 
 # tree_digest <cwd> <exclude pathspecs...> — HEAD plus every change git reports
-# outside our own writes. Non-zero when git cannot answer.
+# outside our own writes. Non-zero when git cannot answer; an unborn HEAD counts
+# as that, and such a tree is already refused by the post-write check.
 tree_digest() {
   local cwd="$1" head status
   shift
-  head="$(timeout 5 git -C "$cwd" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
+  head="$(timeout 5 git -C "$cwd" rev-parse -q --verify HEAD 2>/dev/null)" || return 1
   status="$(timeout 5 sh -c 'cd "$1" || exit 1; shift; exec git status --porcelain --untracked-files=all -- "$@"' \
               _ "$cwd" "$@" 2>/dev/null)" || return 1
   printf '%s\n%s' "$head" "$status" | sha256sum | cut -c1-64
@@ -1718,8 +1719,10 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   # Same handoff, same tree, and no session activity since that fork means the same
   # inputs: one no-op fork is the most such a mission costs. Keyed on the handoff,
   # not the candidate's sid, because a second session anchored to the same project
-  # resolves and runs the same handoff. The fork's own write-back to the handoff is
-  # not progress, so its digest is logged, not compared.
+  # resolves and runs the same handoff. The handoff digest is the evidence that the
+  # fork ran at all: it must write back before it stops, so a handoff unchanged
+  # since that fork means it died first (429, auth, a unit that never started) and
+  # it is retried as on master, under the per-cwd budget.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))
@@ -1728,9 +1731,10 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   fi
   fork_handoff_digest="$(sha256sum < "$mission_path" | cut -c1-64)"
   if IFS=$'\t' read -r last_epoch last_tree last_handoff_digest < <(last_fork_record "$mission_path" "$candidate_cwd") \
-     && [[ "$last_epoch" =~ ^[0-9]+$ && "$last_tree" == "$fork_tree" ]] && (( mtime <= last_epoch )); then
+     && [[ "$last_epoch" =~ ^[0-9]+$ && "$last_tree" == "$fork_tree" ]] && (( mtime <= last_epoch )) \
+     && [[ "$last_handoff_digest" != "$fork_handoff_digest" ]]; then
     count_skipped_no_progress=$((count_skipped_no_progress + 1))
-    log "autofork skipped: no_progress sid=$sid cwd=$candidate_cwd (the fork of $mission_path at $last_epoch left the tree as it is now and the transcript has not moved since; handoff digest then=${last_handoff_digest:0:12} now=${fork_handoff_digest:0:12})"
+    log "autofork skipped: no_progress sid=$sid cwd=$candidate_cwd (the fork of $mission_path at $last_epoch wrote back to the handoff but left the tree as it is now, and the transcript has not moved since; handoff digest then=${last_handoff_digest:0:12} now=${fork_handoff_digest:0:12})"
     continue
   fi
 
