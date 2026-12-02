@@ -116,6 +116,11 @@ at `REFLECT_EXCERPT_BYTES`. An unparseable envelope is recorded as
 `envelope_unparseable` with an excerpt of whatever did come back: "the CLI
 printed a usage error" and "the CLI printed nothing" are different diagnoses.
 
+A transcript that is absent or zero bytes (`--no-session-persistence` runs,
+sessions that end before their first write) makes no model call: the mode is
+recorded as `status: "skipped"` with `reason` `transcript_missing` or
+`transcript_empty` and the payload `cwd`, and no `final.json` is written.
+
 The terminal `skipped_duplicate` case is recorded as a side-file under
 `duplicates/` rather than mutating the manifest, preserving evidence.
 

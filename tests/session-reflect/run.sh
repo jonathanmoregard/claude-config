@@ -127,6 +127,7 @@ cat > "$STUB_DIR/claude" <<'STUB'
   printf '=== call ==='
   for a in "$@"; do printf ' %s' "$a"; done
   printf '\n'
+  printf '=== env CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-<unset>}"
 } >> "${STUB_ARGV_LOG:-/dev/null}"
 prompt="$(cat || true)"
 {
@@ -1117,6 +1118,94 @@ if [[ -n "$REC_P1" && "$REC_P1" == "$REC_P2" ]]; then
 else
   note "the two fires straddled a second boundary ($REC_P1 vs $REC_P2); the count above is a weaker check this run"
 fi
+
+# ===========================================================================
+# N1 — no transcript, no model call. A `--no-session-persistence` run (every
+# agent-config-e2e session) fires SessionEnd for a transcript that was never
+# written; the fallback then reflected on a placeholder and minted a
+# "complete" artifact out of nothing.
+# ===========================================================================
+# resume_call_config_dir — the CLAUDE_CONFIG_DIR the stub saw on the --resume call.
+resume_call_config_dir() {
+  awk '/^=== call ===/ { r = / --resume / } r && /^=== env CLAUDE_CONFIG_DIR=/ {
+         sub(/^=== env CLAUDE_CONFIG_DIR=/, ""); print; exit }' "$STUB_ARGV_LOG"
+}
+
+no_transcript_case() {
+  # $1=label $2=mode $3=sid $4=transcript_path $5=expected reason
+  local label="$1" mode="$2" sid="$3" tp="$4" reason="$5" mpath rc
+  t_begin "N1: $label"
+  reset_logs
+  jq -cn --arg sid "$sid" --arg tp "$tp" --arg cwd "$PAYLOAD_CWD" \
+    '{session_id:$sid, transcript_path:$tp, cwd:$cwd, hook_event_name:"SessionEnd", reason:"other"}' \
+    | STUB_MODE=ok bash "$REFLECT_SH" "$mode"
+  rc=$?
+  assert "$(( rc == 0 ? 0 : 1 ))" "dispatcher exits 0 (rc=$rc)"
+  sleep 0.5   # a wrongly-spawned worker would have called the stub by now
+  (( $(call_count) == 0 )); assert $? "no model call ($(call_count) seen)"
+  mpath="$REFLECT_ROOT/sessions/$sid/manifest.json"
+  jqe --arg m "$mode" --arg r "$reason" \
+    '.modes[$m].status == "skipped" and .modes[$m].reason == $r' "$mpath"
+  assert $? "manifest records status=skipped reason=$reason"
+  jqe --arg m "$mode" '.modes[$m].final_complete == false' "$mpath"
+  assert $? "a skip does not latch final_complete"
+  [[ ! -f "$REFLECT_ROOT/sessions/$sid/final.json" ]]; assert $? "no final.json"
+}
+
+no_transcript_case "sessionend, transcript file absent" sessionend \
+  "5e551011-1a2b-4c3d-9e8f-000000000101" "$PROJECTS_DIR/5e551011-1a2b-4c3d-9e8f-000000000101.jsonl" \
+  transcript_missing
+EMPTY_TP="$PROJECTS_DIR/5e551011-1a2b-4c3d-9e8f-000000000102.jsonl"
+: > "$EMPTY_TP"
+no_transcript_case "sessionend, transcript file empty" sessionend \
+  "5e551011-1a2b-4c3d-9e8f-000000000102" "$EMPTY_TP" transcript_empty
+no_transcript_case "mission, transcript file absent" mission \
+  "5e551011-1a2b-4c3d-9e8f-000000000103" "$PROJECTS_DIR/5e551011-1a2b-4c3d-9e8f-000000000103.jsonl" \
+  transcript_missing
+
+t_begin "N1 control: a completed sessionend is not overwritten by a later no-transcript fire"
+reset_logs
+NC_SID="5e551011-1a2b-4c3d-9e8f-000000000104"
+NC_TP="$PROJECTS_DIR/$NC_SID.jsonl"
+cp -- "$PARENT_TRANSCRIPT" "$NC_TP"
+STUB_MODE=ok bash "$REFLECT_SH" sessionend <<<"$(sessionend_payload "$NC_SID" "$NC_TP")"
+wait_terminal "$REFLECT_ROOT/sessions/$NC_SID/manifest.json" sessionend
+rm -f -- "$NC_TP"
+STUB_MODE=ok bash "$REFLECT_SH" sessionend <<<"$(sessionend_payload "$NC_SID" "$NC_TP")"
+jqe '.modes.sessionend.status == "complete"' "$REFLECT_ROOT/sessions/$NC_SID/manifest.json"
+assert $? "status stays complete"
+
+# ===========================================================================
+# K1 — a session started under another config root (the editor extension runs
+# with CLAUDE_CONFIG_DIR=~/.local/state/claude-codium) is stored under THAT
+# root's projects/. `claude --resume` only looks under its own config root, so
+# the worker's resume failed with "No conversation found" and every such
+# session fell back to the capped-tail reflection.
+# ===========================================================================
+t_begin "K1: a transcript under another config root resumes against that root"
+reset_logs
+K_SID="c0d1e000-1a2b-4c3d-9e8f-000000000201"
+K_ROOT="$SCRATCH/codium-config"
+K_TP="$K_ROOT/projects/-home-someone-project/$K_SID.jsonl"
+mkdir -p "$(dirname -- "$K_TP")"
+cp -- "$PARENT_TRANSCRIPT" "$K_TP"
+STUB_MODE=ok bash "$REFLECT_SH" sessionend <<<"$(sessionend_payload "$K_SID" "$K_TP")"
+wait_terminal "$REFLECT_ROOT/sessions/$K_SID/manifest.json" sessionend
+[[ "$(resume_call_config_dir)" == "$K_ROOT" ]]
+assert $? "resume call ran with CLAUDE_CONFIG_DIR=$K_ROOT (saw '$(resume_call_config_dir)')"
+
+t_begin "K1 control: a transcript under the default root leaves CLAUDE_CONFIG_DIR unset"
+reset_logs
+KD_SID="c0d1e000-1a2b-4c3d-9e8f-000000000202"
+KD_HOME="$SCRATCH/kd-home"
+KD_TP="$KD_HOME/.claude/projects/-home-someone-project/$KD_SID.jsonl"
+mkdir -p "$(dirname -- "$KD_TP")"
+cp -- "$PARENT_TRANSCRIPT" "$KD_TP"
+env -u CLAUDE_CONFIG_DIR HOME="$KD_HOME" STUB_MODE=ok bash "$REFLECT_SH" sessionend \
+  <<<"$(sessionend_payload "$KD_SID" "$KD_TP")"
+wait_terminal "$REFLECT_ROOT/sessions/$KD_SID/manifest.json" sessionend
+[[ "$(resume_call_config_dir)" == "<unset>" ]]
+assert $? "resume call inherits no CLAUDE_CONFIG_DIR (saw '$(resume_call_config_dir)')"
 
 # ===========================================================================
 # P1 — pipeline-internal sessions never mint a reflection.

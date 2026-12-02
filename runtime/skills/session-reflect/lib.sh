@@ -1263,6 +1263,21 @@ reflect_file_size() {
   printf '%s' "$n"
 }
 
+# reflect_resume_config_dir <transcript> — the CLAUDE_CONFIG_DIR a `--resume` of
+# this transcript needs, or nothing when the ambient config root already holds it.
+# A session lives at <root>/projects/<project>/<sid>.jsonl and `--resume` searches
+# only its own root (every project in it, so the cwd does not matter; measured on
+# 2.1.311 and 2.1.334). Exporting the DEFAULT root is not a no-op: it moves the
+# global .claude.json into the config dir, so the variable is set only on a mismatch.
+reflect_resume_config_dir() {
+  local tp="${1:-}" project_dir root
+  project_dir="$(dirname -- "$tp")"
+  [[ "$(basename -- "$(dirname -- "$project_dir")")" == projects ]] || return 0
+  root="$(dirname -- "$(dirname -- "$project_dir")")"
+  [[ "$(realpath -m -- "$root")" == "$(realpath -m -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")" ]] && return 0
+  printf '%s' "$root"
+}
+
 # reflect_jsonl_to_text — stdin: Claude Code transcript JSONL. stdout: one
 # `role: body` paragraph per message that has human-legible content.
 #

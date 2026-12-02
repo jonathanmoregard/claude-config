@@ -823,6 +823,30 @@ fi
 # fd 9 stays open for the rest of this process; when we detach the worker,
 # we release the lock BEFORE the detach so the worker isn't holding it.
 
+# --- No transcript, no model call ---------------------------------------------
+# `--no-session-persistence` runs (every agent-config-e2e session) and sessions
+# that end before their first write still fire the hooks. With nothing to read,
+# the resume fails and the fallback reflects on a placeholder, so the corpus got
+# "complete" artifacts made of hook banners. Placed after the idempotency guard so
+# a late fire cannot overwrite a finished mode's status.
+if [[ ! -s "$TRANSCRIPT_PATH" ]]; then
+  _no_tp_reason="transcript_empty"
+  [[ -e "$TRANSCRIPT_PATH" ]] || _no_tp_reason="transcript_missing"
+  write_manifest "$manifest_path" "$SESSION_ID" "$MODE" "skipped" \
+    "$(jq -cn \
+      --arg tp "$TRANSCRIPT_PATH" \
+      --arg event "$HOOK_EVENT" \
+      --arg parent "$PARENT_SID" \
+      --arg reason "$_no_tp_reason" \
+      --arg cwd "$CWD" \
+      '{source_transcript:$tp,
+        hook_event_name:$event,
+        parent_session_id:(if $parent == "" then null else $parent end),
+        reason:$reason,
+        cwd:$cwd}')"
+  exit 0
+fi
+
 # --- Extra manifest fields ----------------------------------------------------
 #
 # `source_transcript` is whatever this mode actually reflects on, which for
@@ -896,9 +920,11 @@ fi  # end IS_WORKER == 0 setup block
 # attributes the resulting skip marker. Inline `env FOO=bar` scopes both to the
 # child — no export leak into this worker or into the manifest-writing path.
 #
-# CWD: `claude --resume <sid>` is cwd-scoped — Claude Code looks conversations up
-# under the current project's transcript dir, so resuming from the wrong cwd errors
-# with "No conversation found". The hook payload always carries the originating
+# CONFIG ROOT: `claude --resume <sid>` searches only its own config root's
+# projects/ and errors "No conversation found" elsewhere; see
+# reflect_resume_config_dir. Within the root it finds the session from any cwd.
+#
+# CWD: the hook payload always carries the originating
 # cwd; use it, falling back to $HOME when the project is gone (deleted between hook
 # fire and worker start). A bad --resume from $HOME fails loud, which beats
 # succeeding against the wrong project. The no-resume shape does not care where it
@@ -908,9 +934,12 @@ REFLECT_CALL_RC=0
 reflect_claude_call() {
   local _prompt="$1" _budget="$2" _resume="$3" _out="$4" _err="$5"
 
-  local -a _args=( -p )
+  local -a _args=( -p ) _env=( REFLECT_SUBPROCESS=1 REFLECT_PARENT_SID="$SESSION_ID" )
   if [[ -n "$_resume" ]]; then
     _args+=( --resume "$_resume" --fork-session )
+    local _config_dir
+    _config_dir="$(reflect_resume_config_dir "$TRANSCRIPT_PATH")"
+    [[ -z "$_config_dir" ]] || _env+=( CLAUDE_CONFIG_DIR="$_config_dir" )
   fi
   _args+=( --model "$REFLECT_MODEL" --output-format json --tools "" --strict-mcp-config )
   # Never write the reflection's own session .jsonl into the project transcript
@@ -932,8 +961,7 @@ reflect_claude_call() {
   # dispatcher (e.g. idle-handoff's `timeout 90`) cannot reach into the group to
   # kill it. Advisor P1R3.
   REFLECT_CALL_ENVELOPE=$(cd "$_cwd" && timeout -k "$REFLECT_KILL_GRACE_SECONDS" "$_budget" env \
-    REFLECT_SUBPROCESS=1 \
-    REFLECT_PARENT_SID="$SESSION_ID" \
+    "${_env[@]}" \
     claude "${_args[@]}" <<<"$_prompt" 2>>"$_err")
   REFLECT_CALL_RC=$?
   set -e
