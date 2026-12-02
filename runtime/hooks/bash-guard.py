@@ -744,6 +744,56 @@ def _check_dcg(command: str) -> str | None:
     return None
 
 
+def _join_continuations(command: str) -> str:
+    """`command` as the shell reads it before splitting words: backslash-newline
+    removed and comments dropped. Single-quoted text and heredoc bodies are
+    copied as written."""
+    lines = command.split("\n")
+    out: list[str] = []
+    logical, quote = "", ""
+    i = 0
+    while i < len(lines):
+        code, continues, quote = _scan_line(lines[i], quote, logical[-1:] or "\n")
+        i += 1
+        if continues and i < len(lines):
+            logical += code
+            continue
+        logical += code + ("\\" if continues else "")
+        out.append(logical)
+        for m in [] if quote else _HEREDOC_OP_RE.finditer(logical):
+            while i < len(lines):
+                i += 1
+                out.append(lines[i - 1])
+                if lines[i - 1].strip() == m.group(2):
+                    break
+        logical = ""
+    return "\n".join(out)
+
+
+def _scan_line(line: str, quote: str, before: str) -> tuple[str, bool, str]:
+    """(code without its comment or continuation backslash, whether a
+    continuation ends the line, the quote still open after it). `before` is
+    the character the line was joined onto: a `#` starts a comment only at
+    the start of a word."""
+    j = 0
+    while j < len(line):
+        ch = line[j]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            if j == len(line) - 1:
+                return line[:j], True, quote
+            j += 1
+        elif quote:
+            quote = "" if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (line[j - 1] if j else before) in " \t;&|(\n":
+            return line[:j], False, quote
+        j += 1
+    return line, False, quote
+
+
 # ----------------------------------------------------------------------
 # Layer 2: find ... -delete with no filter predicate
 # (ported verbatim from mcps/safe-bash/server.py, incident text included)
@@ -1108,7 +1158,7 @@ def _launched_argv(tokens: list[str]) -> list[str]:
                 if tokens[i] == "--":
                     i += 1
                     break
-                i += 2 if tokens[i] in value_opts else 1
+                i += 2 if _option_takes_next(tokens[i], value_opts) else 1
             if word == "timeout":
                 i += 1
         elif _ENV_ASSIGNMENT.match(tokens[i]) or tokens[i] in _SHELL_KEYWORDS:
@@ -1116,6 +1166,17 @@ def _launched_argv(tokens: list[str]) -> list[str]:
         else:
             return tokens[i:]
     return []
+
+
+def _option_takes_next(word: str, value_opts: frozenset[str]) -> bool:
+    """`-u`, or a short cluster like `-Eu` whose value option comes last; in
+    `-uroot` the value is glued on."""
+    if word in value_opts:
+        return True
+    if word.startswith("--"):
+        return False
+    at = next((k for k, ch in enumerate(word[1:], 1) if "-" + ch in value_opts), None)
+    return at == len(word) - 1
 
 # A stage whose head cannot be read at all. Distinct from "" (empty stage), so
 # the caller can deny on it rather than treating it as "no shell here".
@@ -1237,6 +1298,7 @@ def _command_argvs(command: str, depth: int = 0) -> list[list[str]]:
     """The argv of every simple command `command` runs, launchers skipped,
     including those inside `sh -c` scripts, shell-fed heredocs and command
     substitutions. Heredoc bodies given to anything else are data."""
+    command = _join_continuations(command)
     shell_text, _bodies = _split_heredocs(command)
     masked = _mask_single_quotes(shell_text)
     frags = [shell_text] + [shell_text[a:b] for a, b in _substitution_spans(masked)]
@@ -1432,12 +1494,23 @@ def _is_gate(argv: list[str], depth: int = 0) -> bool:
     return " ".join(argv[1:2]) in subs or " ".join(argv[1:3]) in subs
 
 
-def _check_gate_tee_masked(command: str) -> str | None:
-    if "tee" not in command or _PIPE_STATUS_KEPT.search(command):
+def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
+    """Each script a shell runs (`sh -c`, a shell-fed heredoc) is its own
+    scope: pipefail is not inherited by a child shell, nor handed back."""
+    if "tee" not in command:
         return None
     shell_text, _bodies = _split_heredocs(command)
     shell_text = _REDIRECT_AMPERSAND.sub(" ", shell_text.replace("|&", "|"))
-    for stages in _pipe_stages(shell_text):
+    pipelines = _pipe_stages(shell_text)
+    every_stage = [s for p in pipelines for s in p]
+    scripts = [_shell_c_script(_gate_argv(s)) for s in every_stage]
+    inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
+    if depth < 3 and any(_check_gate_tee_masked(_join_continuations(s), depth + 1) for s in inner):
+        return _GATE_TEE_HINT
+    own_text = "\n".join(s for s, script in zip(every_stage, scripts) if script is None)
+    if _PIPE_STATUS_KEPT.search(own_text):
+        return None
+    for stages in pipelines:
         heads = [_stage_head(s) for s in stages]
         for i, stage in enumerate(stages[:-1]):
             if "tee" in heads[i + 1:] and _is_gate(_gate_argv(stage)):
@@ -1450,17 +1523,16 @@ def _check_gate_tee_masked(command: str) -> str | None:
 # ----------------------------------------------------------------------
 # The `gh api` deny globs in settings.json are case-sensitive and see only the
 # command text, so `-X put`, the REST branch-merge endpoint and a GraphQL
-# query read from a file pass them. This reads the call the way gh does.
+# query read from a file pass them. This does not parse gh's flags: an
+# argument that IS a merge endpoint next to any method or field flag, in any
+# spelling, is refused, as is a GraphQL call whose query it cannot read.
 _GH_MERGE_MUTATIONS = re.compile(
     r"enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch", re.IGNORECASE)
-_GH_REST_MERGES = (
-    ("PUT", re.compile(r"repos/[^/]+/[^/]+/pulls/[^/]+/merge/?")),
-    ("POST", re.compile(r"repos/[^/]+/[^/]+/merges/?")),
-)
-_GH_API_VALUE_OPTS = frozenset({"-X", "--method", "-f", "--raw-field", "-F", "--field",
-                                "--input", "-H", "--header", "-q", "--jq", "-t",
-                                "--template", "--hostname", "--cache", "-p", "--preview"})
-_SHELL_VALUE = re.compile(r"\$\(|`|^\$\{?[A-Za-z_]\w*\}?$")
+_GH_MERGE_ENDPOINT = re.compile(r"repos/[^/]+/[^/]+/(?:pulls/[^/]+/merge|merges)/?")
+_GH_HOST_PREFIX = re.compile(r"^(?:https?://[^/]+)?/*(?:api/(?:v3/)?)?")
+_GH_WRITE_FLAG = re.compile(r"-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)(?:=|$)")
+_GH_QUERY_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]|--(?:raw-)?field=)?query=(.*)", re.DOTALL)
+_SHELL_VALUE = re.compile(r"\$\(|\$\{|`|^\$[A-Za-z_]\w*$")
 _GH_MERGE_HINT = (
     "bash-guard: this `gh api` call {why}. Merging a PR or a branch, turning "
     "on auto-merge and queueing a PR are the user's click (CLAUDE.md), by any "
@@ -1468,8 +1540,9 @@ _GH_MERGE_HINT = (
     "Report the PR as ready with its full URL and leave the merge to the user."
 )
 _GH_QUERY_UNSEEN = (
-    "takes its GraphQL query from a file, stdin or a shell expansion, so the "
-    "guard cannot see whether it merges. For a read, put the query inline: "
+    "does not carry its GraphQL query inline as text (it comes from a file, "
+    "stdin or a shell expansion, or there is no `query=` field), so the guard "
+    "cannot see whether it merges. For a read, put the query inline: "
     "`gh api graphql -f query='...'`"
 )
 
@@ -1478,58 +1551,31 @@ def _check_gh_merge(command: str) -> str | None:
     if "gh" not in command:
         return None
     for argv in _command_argvs(command):
-        if os.path.basename(argv[0]) == "gh" and argv[1:2] == ["api"]:
-            why = _gh_api_merge(argv[2:])
+        if os.path.basename(argv[0]) == "gh" and "api" in argv[1:]:
+            why = _gh_api_merge(argv[1:])
             if why:
                 return _GH_MERGE_HINT.format(why=why)
     return None
 
 
-def _gh_api_merge(args: list[str]) -> str | None:
-    """Why this `gh api` call merges or arms auto-merge, else None."""
-    endpoint, method = None, None
-    fields: list[tuple[str, str]] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        name, eq, value = arg.partition("=") if arg.startswith("--") else (arg, "", "")
-        if not arg.startswith("--") and len(arg) > 2 and arg[:2] in _GH_API_VALUE_OPTS:
-            name, value = arg[:2], arg[2:]
-        elif name in _GH_API_VALUE_OPTS and not eq:
-            value = args[i + 1] if i + 1 < len(args) else ""
-            i += 1
-        elif not arg.startswith("-") and endpoint is None:
-            endpoint = arg
-        i += 1
-        if name in ("-X", "--method"):
-            method = value.upper()
-        elif name in ("-f", "--raw-field", "-F", "--field", "--input"):
-            fields.append((name, value))
-    if endpoint is None:
-        return None
-    path = re.sub(r"^(?:https?://[^/]+)?/*(?:api/v3/)?", "", endpoint).split("?", 1)[0]
-    if path == "graphql":
-        return _gh_graphql_merge(fields)
-    method = method or ("POST" if fields else "GET")
-    if any(method == want and pattern.fullmatch(path) for want, pattern in _GH_REST_MERGES):
+def _gh_api_merge(words: list[str]) -> str | None:
+    """Why this `gh api` call may merge or arm auto-merge, else None."""
+    paths = {_GH_HOST_PREFIX.sub("", w).split("?", 1)[0].lower() for w in words}
+    if "graphql" in paths:
+        return _gh_graphql_merge(words)
+    if (any(_GH_MERGE_ENDPOINT.fullmatch(p) for p in paths)
+            and any(_GH_WRITE_FLAG.match(w) for w in words)):
         return "merges a pull request or a branch"
     return None
 
 
-def _gh_graphql_merge(fields: list[tuple[str, str]]) -> str | None:
-    """Only the query names the operation; the other fields are its variables."""
-    queries: list[str] = []
-    for flag, kv in fields:
-        key, _eq, value = kv.partition("=")
-        if flag == "--input":
-            return _GH_QUERY_UNSEEN
-        if key != "query":
-            continue
-        if (flag in ("-F", "--field") and value.startswith("@")) or _SHELL_VALUE.search(value):
-            return _GH_QUERY_UNSEEN
-        queries.append(value)
-    if any(_GH_MERGE_MUTATIONS.search(q) for q in queries):
+def _gh_graphql_merge(words: list[str]) -> str | None:
+    if any(_GH_MERGE_MUTATIONS.search(w) for w in words):
         return "sends a merge, auto-merge or merge-queue mutation"
+    queries = [m.group(1) for w in words if (m := _GH_QUERY_FIELD.fullmatch(w))]
+    if (not queries or any(w.startswith("--input") for w in words)
+            or any(q.startswith("@") or _SHELL_VALUE.search(q) for q in queries)):
+        return _GH_QUERY_UNSEEN
     return None
 
 
@@ -3146,6 +3192,7 @@ def main() -> int:
     background = tool_name == "Bash" and tool_input.get("run_in_background") is True
 
     reason = _check_dcg(command)
+    command = _join_continuations(command)
     if reason is None:
         reason = _check_dangerous_find(command)
     if reason is None:
