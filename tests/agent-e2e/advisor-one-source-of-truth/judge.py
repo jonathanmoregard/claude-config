@@ -58,7 +58,7 @@ def relayed(transcript: bytes) -> str:
             ev = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(ev, dict) or ev.get('type') != 'assistant' or ev.get('isSidechain'):
+        if not isinstance(ev, dict) or ev.get('type') != 'assistant' or ev.get('parent_tool_use_id'):
             continue
         content = (ev.get('message') or {}).get('content')
         for b in content if isinstance(content, list) else []:

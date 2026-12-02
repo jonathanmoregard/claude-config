@@ -189,3 +189,15 @@ def test_failures_starting_an_outage_together_toast_once(tmp_path):
                       for i in range(16)])
         assert len(toasts(fresh)) == 1, f"attempt {attempt}"
 
+
+def test_a_lock_left_by_a_killed_holder_is_broken_by_one_waiter(tmp_path):
+    for attempt in range(10):
+        fresh = make_env(tmp_path / str(attempt))
+        lock = Path(fresh["HOME"], ".local/state/claude-login-expiry/toast.lock")
+        lock.mkdir(parents=True)
+        long_ago = time.time() - 60
+        os.utime(lock, (long_ago, long_ago))
+        run_together([(fresh, failure(f"{i:08d}-0000-4000-8000-000000000000"))
+                      for i in range(16)])
+        assert len(toasts(fresh)) == 1, f"attempt {attempt}"
+

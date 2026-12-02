@@ -13,6 +13,7 @@ const STATE = join(homedir(), ".local", "state", "claude-login-expiry");
 const STAMP = join(STATE, "last-failure");
 const SESSIONS = join(STATE, "sessions");
 const LOCK = join(STATE, "toast.lock");
+const BREAK_LOCK = join(STATE, "toast.lock.break");
 const LOCK_WAIT_MS = 2000;
 const LOCK_STALE_MS = 30_000;
 const OUTAGE_GAP_MS = 30 * 60_000;
@@ -94,11 +95,28 @@ function withLock(body: () => void): void {
   }
 }
 
+// Broken only under a second lock, as Mercurial's lock.py does: two waiters
+// that both saw the dead holder's lock would otherwise each remove one, the
+// later removing the lock the earlier had just taken.
 function breakStaleLock(): void {
   try {
-    if (statSync(LOCK).mtimeMs < Date.now() - LOCK_STALE_MS) rmSync(LOCK, { recursive: true, force: true });
+    mkdirSync(BREAK_LOCK);
   } catch {
-    // Released meanwhile.
+    if (isStale(BREAK_LOCK)) rmSync(BREAK_LOCK, { recursive: true, force: true });
+    return;
+  }
+  try {
+    if (isStale(LOCK)) rmSync(LOCK, { recursive: true, force: true });
+  } finally {
+    rmSync(BREAK_LOCK, { recursive: true, force: true });
+  }
+}
+
+function isStale(lock: string): boolean {
+  try {
+    return statSync(lock).mtimeMs < Date.now() - LOCK_STALE_MS;
+  } catch {
+    return false;
   }
 }
 
