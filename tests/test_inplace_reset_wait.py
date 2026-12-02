@@ -221,3 +221,69 @@ def test_the_drain_ceiling_is_three_hours_and_exceeds_staleness():
     assert ir.SUBAGENT_STALE_SECONDS < ir.SUBAGENT_WAIT_CAP_SECONDS
     # ...but must still clear the longest observed silent gap in a live agent.
     assert ir.SUBAGENT_STALE_SECONDS >= 900
+
+
+# --- Draining background wait-for waiters before the clear --------------------
+#
+# A `wait-for` the session started in the background reports back into the
+# session's context. Clearing while it runs loses that result, so the reset
+# waits these out too. Real processes, so the process-tree reading is exercised.
+
+@pytest.fixture
+def session(tmp_path):
+    """Start fake sessions whose children run a stand-in `wait-for`."""
+    import subprocess
+    import time
+    waitfor = tmp_path / "wait-for"
+    waitfor.write_text("#!/bin/sh\nsleep 30\n")
+    waitfor.chmod(0o755)
+    procs = []
+
+    def start(*waits, nested=False):
+        # nested: the shape Claude Code's Bash tool runs, a shell evaluating
+        # the command in the foreground.
+        calls = [f"bash -p {waitfor} {w}" for w in waits]
+        jobs = " ".join(f"sh -c '{c}; true' &" if nested else f"{c} &" for c in calls)
+        p = subprocess.Popen(["bash", "-c", f"{jobs} wait"])
+        procs.append(p)
+        deadline = time.time() + 5
+        while time.time() < deadline and len(ir.live_waiters(p.pid)) < sum(
+                not w.startswith("agent") for w in waits):
+            time.sleep(0.05)
+        return p
+
+    yield start
+    for p in procs:
+        subprocess.run(["pkill", "-P", str(p.pid)], check=False)
+        p.kill()
+        p.wait()
+
+
+def test_a_running_waiter_holds_the_reset(session):
+    p = session("pr 406")
+    assert ir.live_waiters(p.pid) == ["pr 406"]
+
+
+def test_a_waiter_under_a_nested_shell_holds_the_reset(session):
+    p = session("job lane-1 -- true", nested=True)
+    assert ir.live_waiters(p.pid) == ["job lane-1"]
+
+
+def test_an_agent_waiter_does_not_hold_the_reset(session):
+    # The subagent drain already waits on the agent it watches.
+    p = session("agent a31d1d5af265cdfb9")
+    assert ir.live_waiters(p.pid) == []
+
+
+def test_another_session_s_waiter_is_not_waited_on(session):
+    session("pr 1")
+    mine = session()
+    assert ir.live_waiters(mine.pid) == []
+
+
+def test_a_finished_waiter_no_longer_holds_the_reset(session):
+    import subprocess
+    p = session("pr 406")
+    subprocess.run(["pkill", "-P", str(p.pid)], check=False)
+    p.wait(timeout=5)
+    assert ir.live_waiters(p.pid) == []

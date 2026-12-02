@@ -174,6 +174,29 @@ def handoff_path(sid: str) -> Path:
     return sessions_root() / sid / "handoff" / "mission.md"
 
 
+def reset_lock_path(sid: str) -> Path:
+    return sessions_root() / sid / "reset.lock"
+
+
+def reset_in_progress(sid: str) -> bool:
+    """Whether another process holds this session's reset lock right now.
+
+    A report, not a guard: the lock taken in main() stays the only thing that
+    stops two resets. The probe's own flock lasts microseconds.
+    """
+    try:
+        fd = os.open(str(reset_lock_path(sid)), os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def registry_session_id(spid: int) -> str | None:
     """The session id Claude Code currently associates with this pid, or None.
 
@@ -305,6 +328,55 @@ def live_subagents(sid: str) -> list[str]:
         name = p.stem
         live.append(name[len("agent-"):] if name.startswith("agent-") else name)
     return live
+
+
+# `agent` is absent on purpose: the subagent drain already waits on the agent
+# such a waiter watches.
+DRAINED_WAIT_MODES = ("pr", "run", "unit", "job")
+
+
+def _process_table() -> dict[int, tuple[int, list[str]]]:
+    table: dict[int, tuple[int, list[str]]] = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{entry.name}/stat").read_text()
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            raw = Path(f"/proc/{entry.name}/cmdline").read_bytes()
+        except (OSError, ValueError, IndexError):
+            continue
+        table[int(entry.name)] = (ppid, [a.decode(errors="replace") for a in raw.split(b"\0") if a])
+    return table
+
+
+def live_waiters(spid: int) -> list[str]:
+    """`wait-for` calls running under the session process, as "<mode> <target>".
+
+    Read from the process tree, not from a registry the waiter writes: a killed
+    waiter leaves nothing stale behind, and the session pid is already the
+    anchor the window guards use.
+    """
+    table = _process_table()
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    live: list[str] = []
+    stack = list(children.get(spid, []))
+    while stack:
+        pid = stack.pop()
+        stack.extend(children.get(pid, []))
+        argv = table[pid][1]
+        for i, arg in enumerate(argv[:3]):
+            call = argv[i + 1:i + 3]
+            if os.path.basename(arg) == "wait-for" and call and call[0] in DRAINED_WAIT_MODES:
+                live.append(" ".join(call))
+                break
+    return sorted(live)
+
+
+def still_running(sid: str, spid: int) -> list[str]:
+    return live_subagents(sid) + [f"wait-for {w}" for w in live_waiters(spid)]
 
 
 def wait_for_turn_to_end(spid: int, sid: str, deadline_seconds: float | None = None) -> bool:
@@ -583,9 +655,9 @@ def main(argv: list[str]) -> int:
     # lock is held for the whole sequence and released when the process exits,
     # including on a crash, because the fd dies with it.
     try:
-        lock_dir = sessions_root() / sid
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        lock_fd = os.open(str(lock_dir / "reset.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        lock_path = reset_lock_path(sid)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     # ONLY a held lock (LOCK_NB flock, EWOULDBLOCK → BlockingIOError) is a
     # refusal in favour of a live holder. Any other OSError here (mkdir/open:
@@ -631,24 +703,25 @@ def main(argv: list[str]) -> int:
     # DRAIN BEFORE CLEARING, and before the handoff is even requested -- so the
     # handoff describes settled state rather than work that lands seconds later
     # with nobody left to receive it.
-    live = live_subagents(sid)
+    live = still_running(sid, spid)
     if live:
-        log(f"sid={sid} waiting for {len(live)} running subagent(s) before clearing: "
-            f"{', '.join(live)}")
+        log(f"sid={sid} waiting for {len(live)} running subagent(s) or wait-for call(s) "
+            f"before clearing: {', '.join(live)}")
         drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
         while time.time() < drain_deadline:
-            live = live_subagents(sid)
+            live = still_running(sid, spid)
             if not live:
                 break
             time.sleep(SUBAGENT_POLL_SECONDS)
         if live:
-            log(f"sid={sid} NOT CLEARING: {len(live)} subagent(s) still running after the "
-                f"{SUBAGENT_WAIT_CAP_SECONDS // 3600}h drain ceiling ({', '.join(live)}). "
-                "Clearing now would interrupt them mid-flight and orphan their transcripts. "
-                "Nothing was destroyed; re-run once they finish.")
-            write_outcome(sid, "aborted", "subagent_drain_ceiling")
+            log(f"sid={sid} NOT CLEARING: {len(live)} subagent(s) or wait-for call(s) still "
+                f"running after the {SUBAGENT_WAIT_CAP_SECONDS // 3600}h drain ceiling "
+                f"({', '.join(live)}). Clearing now would interrupt them or lose the results "
+                "they report back. Nothing was destroyed; re-run once they finish.")
+            reason = "subagent_drain_ceiling" if live_subagents(sid) else "waiter_drain_ceiling"
+            write_outcome(sid, "aborted", reason)
             return 1
-        log(f"sid={sid} subagents drained; proceeding")
+        log(f"sid={sid} drained; proceeding")
 
     target = handoff_path(sid)
     try:

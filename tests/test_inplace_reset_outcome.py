@@ -203,3 +203,51 @@ def test_successful_reset_writes_ok_outcome_and_consumes_marker(
     assert not (sessions / SID / "request.json").exists()
     assert (sessions / SID / "consumed.json").exists()
     assert sent[1] == "/clear"
+
+
+@pytest.fixture
+def waiter(tmp_path):
+    """A background `wait-for pr 406` stand-in, a child of this (session) pid."""
+    import subprocess
+    script = tmp_path / "wait-for"
+    procs = []
+
+    def start(seconds):
+        script.write_text(f"#!/bin/sh\nsleep {seconds}\n")
+        p = subprocess.Popen(["bash", "-p", str(script), "pr", "406"])
+        procs.append(p)
+        return p
+
+    yield start
+    for p in procs:
+        p.kill()
+        p.wait()
+
+
+def test_the_handoff_is_requested_only_after_a_waiter_reports(
+        sessions, registry, monkeypatch, waiter):
+    proc = waiter(1)
+    waiter_done_at_first_send = []
+
+    def watch(socket, wid, spid, text, submit=False):
+        waiter_done_at_first_send.append(proc.poll() is not None)
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", watch)
+    monkeypatch.setattr(ir, "SUBAGENT_POLL_SECONDS", 0.1)
+    monkeypatch.setattr(ir, "WRITE_IDLE_GRACE_SECONDS", 0)
+    registry("idle")
+    # No handoff ever appears, so this aborts; what matters is when it asked.
+    assert ir.main(["--sid", SID, "--session-pid", str(os.getpid())]) == 1
+    assert waiter_done_at_first_send[:1] == [True]
+
+
+def test_a_waiter_outlasting_the_ceiling_refuses_the_reset(
+        sessions, registry, monkeypatch, waiter):
+    waiter(30)
+    monkeypatch.setattr(ir, "SUBAGENT_WAIT_CAP_SECONDS", 0)
+    rc, sent = drive_main(monkeypatch, sessions, registry, still_mid_turn=False)
+    assert rc == 1
+    assert sent == []
+    assert read_outcome(sessions)["reason"] == "waiter_drain_ceiling"

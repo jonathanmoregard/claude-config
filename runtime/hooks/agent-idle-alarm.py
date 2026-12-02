@@ -4,9 +4,9 @@
 PostToolUse on Agent fires at LAUNCH for a background dispatch, with
 ``tool_response = {"status": "async_launched", "agentId": ...}`` (measured on
 Claude Code 2.1.322). This hook adds one line of context naming the
-``wait-for agent <id>`` call to run in the background. That call exits 5 when
-the agent's transcript has been quiet for the idle limit, which wakes the
-parent; it has no "finished" exit, so the parent stops it with the result.
+``wait-for agent <id>`` call to run in the background. That call exits 0 when
+the agent finishes, and 5 when the agent's transcript has been quiet for the
+idle limit, which wakes the parent.
 
 Main session only: a subagent's background Bash is not promised to wake it.
 Prints nothing for any other call, and fails open on every error.
@@ -38,12 +38,13 @@ def context_for(payload: object) -> str | None:
     return (
         f"Background agent {agent} has no idle alarm yet. Arm "
         f"`~/.claude/scripts/wait-for agent {agent}` in the background "
-        "(Bash, run_in_background: true). It exits 5 when the agent's "
+        "(Bash, run_in_background: true). It exits 0 by itself once the "
+        "agent finishes. It exits 5 when the agent's "
         f"transcript has been quiet for {quiet}, which usually means it "
         "stalled or ended its turn waiting on something: then read the "
         "transcript tail and unblock it, replace it, or re-arm with a longer "
         "--idle. This alarm fires once: an agent that carries on after it "
-        "(unblocked, or its replacement) needs a new waiter. Stop the waiter (TaskStop) once you have the agent's result. "
+        "(unblocked, or its replacement) needs a new waiter. "
         "Exit 124 means the wait timed out; arm it again."
     )
 
