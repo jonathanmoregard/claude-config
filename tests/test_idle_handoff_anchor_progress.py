@@ -172,6 +172,12 @@ class Rig:
         p = self.reflect_root / "idle-handoff-logs" / "handoff.log"
         return p.read_text() if p.exists() else ""
 
+    def backdate_forks(self, seconds):
+        ledger = self.reflect_root / "idle-handoff-state" / "fork-ledger.log"
+        rows = [ln.split("\t") for ln in ledger.read_text().splitlines()]
+        ledger.write_text("".join("\t".join([str(int(r[0]) - seconds), *r[1:]]) + "\n"
+                                  for r in rows))
+
     def anchored_cwd(self):
         p = self.sessions / SID / "cwd"
         return p.read_text().strip() if p.exists() else None
@@ -249,6 +255,47 @@ def test_a_fork_that_never_ran_is_retried(rig):
     assert "autofork skipped: no_progress " not in rig.handoff_log()
 
 
+def test_a_dead_fork_is_retried_after_the_timer_rewrites_its_handoff(rig):
+    proj = rig.project()
+    t = rig.transcript([proj])
+    (rig.log.parent / (rig.log.name + ".die-once")).touch()
+    rig.tick()
+    # The state the context path leaves: the fork ran on a handoff that predates the
+    # transcript, so once it is old enough the timer writes it again.
+    handoff = rig.sessions / SID / "handoff" / "mission.md"
+    when = int(t.stat().st_mtime) - 31 * 60
+    os.utime(handoff, (when, when))
+    rig.tick()
+    assert len(rig.calls("mission")) == 2
+    assert len(rig.calls("fork")) == 2
+    assert "autofork skipped: no_progress " not in rig.handoff_log()
+    rig.tick()
+    assert len(rig.calls("fork")) == 2
+    assert rig.handoff_log().count("autofork skipped: no_progress ") == 1
+
+
+@pytest.mark.parametrize("writer", ["precompact_prefire", "live_session_write"])
+def test_a_dead_fork_is_retried_after_its_session_rewrites_the_handoff(rig, writer):
+    proj = rig.project()
+    t = rig.transcript([proj])
+    (rig.log.parent / (rig.log.name + ".die-once")).touch()
+    rig.tick()
+    rig.backdate_forks(4000)
+    with t.open("a") as f:
+        f.write(json.dumps({"type": "user", "sessionId": SID, "cwd": str(proj),
+                            "message": {"role": "user", "content": "resumed"}}) + "\n")
+    when = int(time.time()) - 3000
+    os.utime(t, (when, when))
+    if writer == "precompact_prefire":
+        rig.session_side_mission(t, proj)
+    else:
+        with (rig.sessions / SID / "handoff" / "mission.md").open("a") as f:
+            f.write("\n## Done\n- written by the session before /clear\n")
+    rig.tick()
+    assert len(rig.calls("fork")) == 2
+    assert "autofork skipped: no_progress " not in rig.handoff_log()
+
+
 def test_an_unanswered_head_lookup_denies_the_fork(rig):
     real_git = shutil.which("git")
     broken = rig.root / "head-lookup-fails"
@@ -311,9 +358,7 @@ def test_new_session_activity_allows_the_next_fork(rig):
     proj = rig.project()
     t = rig.transcript([proj])
     rig.tick()
-    ledger = rig.reflect_root / "idle-handoff-state" / "fork-ledger.log"
-    rows = [ln.split("\t") for ln in ledger.read_text().splitlines()]
-    ledger.write_text("".join("\t".join([str(int(r[0]) - 4000), *r[1:]]) + "\n" for r in rows))
+    rig.backdate_forks(4000)
     when = int(time.time()) - 3000
     os.utime(t, (when, when))
     rig.tick()

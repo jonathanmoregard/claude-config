@@ -335,6 +335,25 @@ last_fork_record() {
                 END { if (last != "") print last }' "$FORK_LEDGER"
 }
 
+# rebase_fork_handoff_digest <handoff> <cwd> <digest> — set the handoff digest of the
+# newest fork row for this handoff and cwd to <digest>.
+rebase_fork_handoff_digest() {
+  local tmp
+  tmp="$(mktemp -p "$IDLE_HANDOFF_STATE_DIR" ".fork-ledger-XXXXXX")" || return 1
+  if IDLE_HANDOFF_LEDGER_HANDOFF="$1" IDLE_HANDOFF_LEDGER_CWD="$2" IDLE_HANDOFF_LEDGER_DIGEST="$3" \
+       awk -F'\t' -v OFS='\t' \
+         'BEGIN { h = ENVIRON["IDLE_HANDOFF_LEDGER_HANDOFF"]; c = ENVIRON["IDLE_HANDOFF_LEDGER_CWD"]
+                  d = ENVIRON["IDLE_HANDOFF_LEDGER_DIGEST"] }
+          NR == FNR { if ($2 == c && $3 == h) last = FNR; next }
+          FNR == last { $5 = d }
+          { print }' "$FORK_LEDGER" "$FORK_LEDGER" > "$tmp" \
+     && mv -f -- "$tmp" "$FORK_LEDGER"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
 # tree_digest <cwd> <exclude pathspecs...> — HEAD plus every change git reports
 # outside our own writes. Non-zero when git cannot answer; an unborn HEAD counts
 # as that, and such a tree is already refused by the post-write check.
@@ -1594,6 +1613,12 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     mission_resolve_rc=0
     mission_path="$(mission_resolve_ours "$candidate_cwd")" || mission_resolve_rc=$?
     (( mission_resolve_rc == 0 )) || mission_path=""
+    # Our own rewrite is not a fork's write-back: move the last fork's recorded
+    # digest with it, so the no_progress guard below sees only other writers.
+    if [[ -n "$mission_path" ]] \
+       && ! rebase_fork_handoff_digest "$mission_path" "$candidate_cwd" "$(sha256sum < "$mission_path" | cut -c1-64)"; then
+      log "WARN sid=$sid: could not record our handoff rewrite in the fork ledger; a dead earlier fork of $mission_path may read as one that ran"
+    fi
   else
     # skip_mission_write==1: the handoff resolved before the write; autofork
     # evaluation uses that same path. No manifest_status check needed.
@@ -1722,7 +1747,9 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   # resolves and runs the same handoff. The handoff digest is the evidence that the
   # fork ran at all: it must write back before it stops, so a handoff unchanged
   # since that fork means it died first (429, auth, a unit that never started) and
-  # it is retried as on master, under the per-cwd budget.
+  # it is retried as on master, under the per-cwd budget. Our own rewrites rebase
+  # the recorded digest (above). The session's own rewrites (PreCompact pre-fire,
+  # self-compact) come with transcript activity, which already lifts this guard.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))
