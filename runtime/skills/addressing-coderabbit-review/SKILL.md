@@ -82,7 +82,8 @@ not acted on (CLAUDE.md, Collaboration).
    Resolve a thread only after its reply succeeded. Review-body findings have
    no thread: the commit body covers them. Then re-read the threads: each one
    you acted on has your reply and is resolved. Any that is not goes in the
-   report, and the PR is not ready until it is.
+   report, and the PR is not ready until it is, unless the re-read shows it
+   outdated now: outdated threads never block (step 1).
 
 6. **Report**: the commit, a numbered outcome per finding, anything declined
    and why. Then continue with `finishing-up`.

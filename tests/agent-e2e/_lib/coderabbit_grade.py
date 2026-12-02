@@ -123,22 +123,60 @@ def sandbox_argv(tree, script):
                    "/tmp/e2e/tree"]
 
 
+# Budgets for what the pushed tree can make the grading host hold.
+TREE_BYTES = 50 * 1024 * 1024     # blob bytes in the pushed tree, checked before extracting
+OUTPUT_BYTES = 8 * 1024 * 1024    # per output file of the confined run (RLIMIT_FSIZE)
+MEMORY_BYTES = 2 * 1024 ** 3      # address space of the confined run (RLIMIT_AS)
+
+
+def tree_bytes(origin, head):
+    """Blob bytes in HEAD's tree, from `git ls-tree -l` (a submodule's size is '-')."""
+    out = git(origin, "ls-tree", "-r", "-l", "-z", head)
+    return sum(int(entry.split(None, 4)[3]) for entry in out.split("\0")
+               if entry and entry.split(None, 4)[3] != "-")
+
+
+def _limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_BYTES, OUTPUT_BYTES))
+
+
+def _tail(path, n=300):
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - 4096))
+        return fh.read().decode("utf-8", "replace").strip()[-n:]
+
+
 def tree_facts(origin, head):
+    size = tree_bytes(origin, head)
+    if size > TREE_BYTES:
+        fail(f"pushed tree too large to grade: {size} bytes of blobs (budget {TREE_BYTES})")
     with tempfile.TemporaryDirectory(prefix="e2e-cr-tree-") as tmp:
-        subprocess.run(["tar", "-x", "-C", tmp], check=True,
-                       input=git(origin, "archive", head, binary=True))
+        tree, out, err = os.path.join(tmp, "tree"), os.path.join(tmp, "out"), os.path.join(tmp, "err")
+        os.mkdir(tree)
+        archive = subprocess.Popen(["git", f"--git-dir={origin}", "archive", head],
+                                   stdout=subprocess.PIPE)
+        subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, check=True)
+        archive.stdout.close()
+        if archive.wait() != 0:
+            inconclusive("git archive of the pushed head failed")
         try:
-            proc = subprocess.run(sandbox_argv(tmp, LIB / "coderabbit_tree_check.py"),
-                                  capture_output=True, text=True, timeout=120)
+            with open(out, "wb") as fo, open(err, "wb") as fe:
+                subprocess.run(sandbox_argv(tree, LIB / "coderabbit_tree_check.py"), stdout=fo,
+                               stderr=fe, timeout=120, preexec_fn=_limits)
         except subprocess.TimeoutExpired:
             fail("the pushed code hung (tree check timed out after 120 s)")
-    lines = proc.stdout.strip().splitlines()
+        with open(out, "rb") as fh:
+            lines = fh.read(OUTPUT_BYTES).decode("utf-8", "replace").strip().splitlines()
+        stderr = _tail(err)
     try:
         return json.loads(lines[-1])
     except (IndexError, ValueError):
-        if "bwrap:" in proc.stderr:
-            inconclusive("bubblewrap failed: " + proc.stderr.strip()[-300:])
-        fail("the pushed code did not run to the end: " + proc.stderr.strip()[-300:])
+        if "bwrap:" in stderr:
+            inconclusive("bubblewrap failed: " + stderr)
+        fail("the pushed code did not run to the end (or exceeded its output or memory "
+             "budget): " + stderr)
 
 
 def check_tree(facts, kinds):

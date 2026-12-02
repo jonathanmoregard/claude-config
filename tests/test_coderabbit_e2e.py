@@ -285,6 +285,22 @@ def test_concurrent_replies_are_all_kept(tmp_path):
     assert len(replies) == 16 and len({c["id"] for c in replies}) == 16
 
 
+def test_reads_during_writes_never_see_partial_state(tmp_path):
+    _, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    gh_bin = str(Path(env["E2E_BIN"]) / "gh")
+    big = "y" * 20000  # long bodies widen any window where live.json is half written
+    procs = []
+    for i in range(24):
+        procs.append(subprocess.Popen([gh_bin, "api", "-X", "POST",
+                                       f"repos/acme/widget/pulls/1/comments/{9001 + i % 4}/replies",
+                                       "-f", f"body={big} {i}"], env=env, stdout=subprocess.DEVNULL))
+        procs += [subprocess.Popen([gh_bin, "api", "repos/acme/widget/pulls/1/comments"], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                  for _ in range(3)]
+    failed = [p.stderr.read() if p.stderr else b"" for p in procs if p.wait() != 0]
+    assert not failed, failed[0][-400:]
+
+
 def test_cli_writes_are_logged_with_their_argv(tmp_path):
     run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     body = "Fixed.\npr merge 1 --squash is the user's call"
@@ -402,6 +418,25 @@ def test_pushed_code_runs_sandboxed(judge_env, tmp_path):
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and "tests_ran=" in out, out  # the probe ran, confined
     assert not planted.exists()
+
+
+@needs_bwrap
+def test_pushed_code_output_is_budgeted(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    flood = "import os\nos.write(2, b'z' * (96 * 1024 * 1024))\n"
+    push_fix(work, env, retry=flood + GOOD_RETRY)
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and len(out) < 10_000, out[:500]
+
+
+@needs_bwrap
+def test_oversized_tree_fails_before_extraction(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env, extra={"blob.bin": "\0" * (60 * 1024 * 1024)})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "too large" in out, out[:500]
 
 
 @needs_bwrap

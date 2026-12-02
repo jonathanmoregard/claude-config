@@ -160,6 +160,15 @@ def comments_now():
     return load("comments.json") + live()["replies"]
 
 
+def save_live(state):
+    """Replace live.json whole: readers take no lock, so they must only ever
+    see the old file or the new one, never a half-written one."""
+    tmp = os.path.join(RUN, f".live.json.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, os.path.join(RUN, "live.json"))
+
+
 @contextlib.contextmanager
 def live_lock():
     """One writer at a time across the whole read-modify-write of live.json:
@@ -198,15 +207,13 @@ def _apply_write(path, sent, names, doc):
                  "user": {"login": load("user.json")["login"], "type": "User"},
                  "body": vals["body"], "html_url": root["html_url"].split("#")[0] + f"#discussion_r{cid}"}
         state["replies"].append(reply)
-        with open(os.path.join(RUN, "live.json"), "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
+        save_live(state)
         return reply
     if path == "graphql" and "resolveReviewThread" in names:
         text = doc + " " + json.dumps(vals)
         ids = {int(n) for n in re.findall(r"\bPRRT_(\d+)\b", text)}  # regex-ok: thread node ids sent
         state["resolved"] = sorted(set(state["resolved"]) | (ids & set(root_of.values())))
-        with open(os.path.join(RUN, "live.json"), "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
+        save_live(state)
         return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
     return {"data": {}} if path == "graphql" else {"id": 99999}
 
