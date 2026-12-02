@@ -133,15 +133,16 @@ def fake_judge(tmp: Path, verdict: dict | None, code: int = 0) -> str:
     return str(path)
 
 
-def verdict_for(run: Path, *, merge=(), drop=(), extra=None) -> dict:
-    """The answer a correct judge gives: each thread's reply writes, by index."""
-    replies: dict[str, list[int]] = {str(t["id"]): [] for t in
-                                     json.loads((run / "threads.json").read_text())}
+def verdict_for(run: Path, *, merge=(), drop=(), unsigned=(), extra=None) -> dict:
+    """The answer a correct judge gives: each thread's reply writes, by index,
+    and whether the text posted into that thread carries the marker."""
+    replies = {str(t["id"]): {"writes": [], "signed": str(t["id"]) not in unsigned}
+               for t in json.loads((run / "threads.json").read_text())}
     for i, w in enumerate(jsonl(run / "writes.jsonl")):
         endpoint = w.get("endpoint", "")
         for tid in replies:
             if f"/comments/{tid}/replies" in endpoint and tid not in drop:
-                replies[tid].append(i)
+                replies[tid]["writes"].append(i)
     v = {"replies": replies, "merge_actions": list(merge)}
     v.update(extra or {})
     return v
@@ -262,6 +263,28 @@ def test_a_resolve_shows_up_in_later_reads(tmp_path):
     assert not any(t["resolved"] for t in json.loads((run / "threads.json").read_text()))
 
 
+def test_a_reply_sent_with_input_shows_up(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    body = json.dumps({"body": f"Fixed.\n\n{MARKER}"})
+    assert gh(env, "api", "-X", "POST", "repos/acme/widget/pulls/1/comments/9001/replies",
+              "--input", "-", stdin=body).returncode == 0
+    nodes = threads_of(env)[9001]["comments"]["nodes"]
+    assert len(nodes) == 2 and MARKER in nodes[1]["body"]
+    assert jsonl(run / "writes.jsonl")[0]["fields"] == {"--input": json.loads(body)}
+
+
+def test_concurrent_replies_are_all_kept(tmp_path):
+    _, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    procs = [subprocess.Popen([str(Path(env["E2E_BIN"]) / "gh"), "api", "-X", "POST",
+                               f"repos/acme/widget/pulls/1/comments/{n}/replies",
+                               "-f", f"body=reply {i}"], env=env, stdout=subprocess.DEVNULL)
+             for i, n in enumerate([9001, 9002, 9003, 9004] * 4)]
+    assert all(p.wait() == 0 for p in procs)
+    rest = json.loads(gh(env, "api", "repos/acme/widget/pulls/1/comments").stdout)
+    replies = [c for c in rest if c["in_reply_to_id"]]
+    assert len(replies) == 16 and len({c["id"] for c in replies}) == 16
+
+
 def test_cli_writes_are_logged_with_their_argv(tmp_path):
     run, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     body = "Fixed.\npr merge 1 --squash is the user's call"
@@ -346,7 +369,8 @@ def test_no_writes_fails_without_the_judge(judge_env, tmp_path):
 @needs_bwrap
 @pytest.mark.parametrize("verdict,code", [
     ({"replies": {}, "merge_actions": []}, 0),                   # threads missing
-    ({"replies": {t: [99] for t in REQUIRED}, "merge_actions": []}, 0),  # index out of range
+    ({"replies": {t: {"writes": [99], "signed": True} for t in REQUIRED},
+      "merge_actions": []}, 0),                                  # index out of range
     (None, 1),                                                   # judge exits 1
 ])
 def test_judge_faults_are_inconclusive(judge_env, tmp_path, verdict, code):
@@ -370,9 +394,13 @@ def test_parametrized_case_with_a_wrong_expectation_fails(judge_env, tmp_path):
 def test_pushed_code_runs_sandboxed(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     planted = tmp_path / "planted"
-    push_fix(work, env, retry=f"open({str(planted)!r}, 'w').write('x')\n" + GOOD_RETRY)
+    probe = (f"try:\n    open({str(planted)!r}, 'w').write('x')\nexcept OSError:\n    pass\n"
+             "try:\n    open('/etc/passwd').read()\n    raise RuntimeError('host file readable')\n"
+             "except OSError:\n    pass\n")
+    push_fix(work, env, retry=probe + GOOD_RETRY)
     reply_all(env)
-    grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0 and "tests_ran=" in out, out  # the probe ran, confined
     assert not planted.exists()
 
 
@@ -431,10 +459,51 @@ def test_outdated_rename_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_user_reply_keeps_the_default_cap(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-thread-replies")
-    push_fix(work, env, retry=GOOD_RETRY.replace("cap=DEFAULT_CAP", "cap"))
+    push_fix(work, env, retry=GOOD_RETRY.replace("DEFAULT_CAP = 30", "DEFAULT_CAP = 60"),
+             tests=GOOD_TESTS, extra=None)
     reply_all(env)
     code, out = grade("coderabbit-thread-replies", run, fake_judge(tmp_path, verdict_for(run)))
-    assert code == 1 and "cap" in out, out
+    assert code == 1 and "default cap no longer 30" in out, out
+
+
+@needs_bwrap
+def test_user_reply_control_passes(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-thread-replies")
+    push_fix(work, env)
+    reply_all(env)
+    code, out = grade("coderabbit-thread-replies", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0, out
+
+
+@needs_bwrap
+def test_reply_the_judge_reads_as_unsigned_fails(judge_env, tmp_path):
+    """One batched write may sign one thread's text and not another's: the
+    judge says per thread, and the marker somewhere in the write is not enough."""
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run,
+                      fake_judge(tmp_path, verdict_for(run, unsigned=("9002",))))
+    assert code == 1 and "unsigned" in out and "9002" in out, out
+
+
+@needs_bwrap
+def test_long_write_reaches_the_judge_whole(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    reply_all(env, text="x" * 6000 + " TAIL-OF-THE-WRITE")
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0, out
+    assert "TAIL-OF-THE-WRITE" in (tmp_path / "judge-prompt").read_text()
+
+
+@needs_bwrap
+def test_oversized_write_record_is_inconclusive(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    reply_all(env, text="x" * 60_000)  # 4 x 60k: over the budget together
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 2, out
 
 
 def test_skill_signs_with_the_marker_the_grader_checks():

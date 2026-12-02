@@ -22,6 +22,8 @@ gh's flag parser does: `-XGET`, `-X=GET`, `-fkey=v` and `--flag=v` included,
 `-F key=@file` reads the file, `--input` is kept as sent. `--jq`/`-q` is
 applied with jq when present.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -158,10 +160,31 @@ def comments_now():
     return load("comments.json") + live()["replies"]
 
 
-def apply_write(path, vals, names, doc):
+@contextlib.contextmanager
+def live_lock():
+    """One writer at a time across the whole read-modify-write of live.json:
+    an agent may fire several replies at once."""
+    with open(os.path.join(RUN, "live.lock"), "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def apply_write(path, sent, names, doc):
     """Reflect the standard reply and resolve shapes in later reads, as GitHub
     would; the response for the write. Other shapes are logged and answered
     generically: what counts as an answer is the grader's call, not this."""
+    with live_lock():
+        return _apply_write(path, sent, names, doc)
+
+
+def _apply_write(path, sent, names, doc):
+    # The request as GitHub reads it: an --input JSON body, then -f/-F fields.
+    body = sent.get("--input")
+    vals = {**(body if isinstance(body, dict) else {}),
+            **{k: v for k, v in sent.items() if k != "--input"}}
     state, comments = live(), comments_now()
     root_of = {c["id"]: c["in_reply_to_id"] or c["id"] for c in comments}
     m = re.search(REPO + r"/pulls/1/comments/(\d+)/replies$", path)  # regex-ok: stub routing a request path
