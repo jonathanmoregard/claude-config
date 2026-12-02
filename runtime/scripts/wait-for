@@ -46,8 +46,10 @@
 # ~/.claude/projects/*/*/subagents/. It exits 0 once the meta file says
 # `"finished": true`, which Claude Code writes when the agent's run ends and
 # removes when the agent is resumed; it never reads the transcript. It exits 5
-# when both files are older than the idle limit (the agent stalled, or ended its
-# turn waiting on something; a long silent job gives a false alarm by design).
+# when both files are older than the idle limit while the run has not ended (the
+# agent stalled; a long silent tool call gives a false alarm by design). An agent
+# that ended its turn waiting on something counts as finished: its final message,
+# which the parent receives, says what it waits on.
 # The exit wakes the parent session that armed it; there is no desktop
 # notification (the user did not ask for one).
 # Exit 3 when no transcript appears within 120 s or it disappears; 64 for a bad
@@ -826,7 +828,7 @@ wait_agent() {
     [ -n "$transcript" ] || transcript=$(agent_file .jsonl) || transcript=""
     [ -n "$meta" ] || meta=$(agent_file .meta.json) || meta=""
     if [ -n "$meta" ] && jq -e '.finished == true' "$meta" >/dev/null 2>&1; then
-      echo "agent $target finished; its idle alarm is no longer needed"
+      echo "agent $target ended its turn; its idle alarm is no longer needed"
       exit 0
     fi
     if [ -z "$transcript" ]; then
