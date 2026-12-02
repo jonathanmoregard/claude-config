@@ -15,8 +15,7 @@ looking, not inability to notice.**
 This skill is the **review discipline**: a matrix that guarantees coverage,
 a checklist applied to every capture, a coverage ledger that proves it. It
 is not a capture tool alone. It handles the *looking* — defect detection,
-not taste. For opinionated design/taste, request a dedicated UI review;
-`advice-refine-test-loop` only consumes this skill's empirical evidence at close-out.
+not taste. For opinionated design/taste, request a dedicated UI review
 (taste-critic round).
 
 Adapted from HartreeWorks/skill--visual-review and mickzijdel/vischeck.

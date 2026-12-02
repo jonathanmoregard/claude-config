@@ -14,13 +14,10 @@ script-driven, the same derivation CI builds. It proves things like
 "the unit reaches active", "the binary is on PATH", "the script's
 output matches this jq pattern". Pass → green. Fail → traceback.
 
-For **interactive smoke-testing** (boot a real feature VM, drive it
-via SSH/QMP/screencap, click on the actual login screen, watch a
-service start in real time), use the `nixos-agent-testing` skill
-instead. The two are complementary — this skill runs every PR; the
-interactive VM is what you reach for when logic in a change needs
-human-style verification before merge (any branching code or
-multistep script).
+It does not boot a feature VM or drive it interactively. A change
+whose logic needs human-style verification before merge (any
+branching code or multistep script) also gets an interactive smoke
+test in the feature VM.
 
 ## Lanes
 
@@ -165,8 +162,7 @@ phase tears down the VM and you've lost the chance to introspect.
   Then read it from the testScript: `print(machine.succeed("cat /tmp/debug.log"))`.
   Direct disk-write is launch-method-agnostic and can't disappear.
   Past incident (kitty/glfw-x11 patch debug): hours burned adding more
-  `fprintf(stderr, ...)` blocks before switching to file logging. See
-  `nixos-binary-debug` skill for the wider patched-binary debug flow.
+  `fprintf(stderr, ...)` blocks before switching to file logging.
 
 ## Failure modes
 
@@ -193,13 +189,9 @@ of scope:
   rendering, X clients connecting, GPU acceleration)
 - Logic branches the test doesn't construct inputs for
 
-For those use the **`nixos-agent-testing`** skill — interactive
-feature VM with SSH/QMP/screencap/sendkey, exact same dellan
-configuration, lets you drive the real code paths and capture
-proof. The two skills are intentional complements: this one is the
-automated assertion gate every PR runs; agent-testing is the
-human-style verification you reach for when assertions alone can't
-prove the change.
+Prove those in the interactive feature VM (SSH/QMP/screencap/sendkey,
+the host's own configuration), which drives the real code paths and
+captures proof.
 
 ## `systemd-analyze` asserts less than it appears to
 
@@ -225,7 +217,7 @@ manager.
 point `OnFailure=` at a unit that does not exist and `verify` raises
 no complaint. So it cannot be used to prove a failure-notification
 wiring is correct. Assert the relationship in the rendered unit text,
-or exercise it for real in the feature VM via `nixos-agent-testing`.
+or exercise it for real in the feature VM.
 
 Corollary for any cached derivation: `nix flake check` prints
 `running 0 flake checks` when the check is already in the store,

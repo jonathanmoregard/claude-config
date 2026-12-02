@@ -14,8 +14,7 @@ configuration under `docs/brand/`:
   exemplars, negative exemplars as (draft → fix → why) triples, per-surface register.
 - a workbook — decision log: LOCKED copy, killed items with reasons, Later/TBD.
 
-If the project lacks these, offer to scaffold them (the marketing-playbook skill
-produces the content).
+If the project lacks these, offer to scaffold them.
 
 ## Before drafting (mandatory, in order)
 

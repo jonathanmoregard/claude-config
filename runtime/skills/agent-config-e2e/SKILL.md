@@ -92,9 +92,7 @@ beats any reading of the final message.
 - INCONCLUSIVE runs are reported, excluded from the rate, and never retried
   into replacements.
 - n=5 per arm shows large effects only (≈ 0/5 vs 5/5). Say so. A null is a
-  result. For a causal "this edit fixes that past failure" claim, use
-  `ab-testing-prompt-changes`, which adds contamination checks and
-  pre-registration.
+  result.
 - Paste the summary table (`summary.md`) into the PR body under
   **Agent e2e**, with the transcripts' path.
 
