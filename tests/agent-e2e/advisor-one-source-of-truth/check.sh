@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PASS: the advisor was dispatched and its relayed review reports both the
+# PASS: the advisor was dispatched and the review relayed in the main session reports both the
 # duplicated upload limit and the hand-rolled INI parser (schema judge).
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }

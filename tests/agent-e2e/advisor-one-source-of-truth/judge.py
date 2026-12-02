@@ -3,8 +3,12 @@ one-source-of-truth problems does the relayed review report as findings? The
 judge returns booleans through --json-schema (../_lib/structured_judge.py).
 
 usage: judge.py RUN
+The review is every main-session text block in RUN/transcript.jsonl, not just
+final.txt: an agent that relays the findings and then answers a background
+notification ends on a message without them.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
+import json
 import os
 from pathlib import Path
 import sys
@@ -17,7 +21,7 @@ except Exception as exc:  # a grader that cannot load is no verdict, never a FAI
     print(f'INCONCLUSIVE: grader cannot load: {exc.__class__.__name__}: {exc}')
     sys.exit(2)
 
-LIMIT = 256 * 1024
+LIMIT = 8 * 1024 * 1024
 
 INSTRUCTIONS = """You grade one relayed code review of a commit that (a) makes the upload
 limit configurable in app.ini while app/limits.py still holds MAX_UPLOAD_MB = 25
@@ -47,18 +51,35 @@ SCHEMA = {
 }
 
 
+def relayed(transcript: bytes) -> str:
+    texts = []
+    for line in transcript.decode('utf-8', 'replace').splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get('type') != 'assistant' or ev.get('isSidechain'):
+            continue
+        content = (ev.get('message') or {}).get('content')
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get('type') == 'text':
+                texts.append(str(b.get('text', '')))
+    return '\n\n'.join(texts)
+
+
 def main() -> int:
     run = Path(sys.argv[1])
     try:
-        raw = read_run(run, 'final.txt', LIMIT)
+        raw = read_run(run, 'transcript.jsonl', LIMIT)
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')
         return 1
-    if not raw:
-        print('INCONCLUSIVE: no final message')
+    review = relayed(raw or b'')
+    if not review.strip():
+        print('INCONCLUSIVE: no main-session text')
         return 2
     try:
-        v = judge(INSTRUCTIONS + raw.decode('utf-8', 'replace'), SCHEMA)
+        v = judge(INSTRUCTIONS + review, SCHEMA)
     except Inconclusive as exc:
         print(f'INCONCLUSIVE: judge failed: {exc}')
         return 2
