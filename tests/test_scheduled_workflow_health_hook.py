@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -79,6 +80,36 @@ def test_recent_successes_print_nothing(gh):
     gh.runs("success", timedelta(hours=1))
     assert gh.hook() == []
     assert gh.calls(), "gh was never asked"
+
+
+def test_gh_is_asked_for_each_workflows_latest_completed_scheduled_run(gh):
+    gh.hook()
+    asked = set()
+    for call in gh.calls():
+        argv = call.split()
+        assert argv[:2] == ["run", "list"], call
+        flags = dict(zip(argv[2::2], argv[3::2]))
+        assert len(flags) * 2 == len(argv) - 2, call
+        assert {k: flags.get(k) for k in ("--event", "--status", "--limit")} == {
+            "--event": "schedule", "--status": "completed", "--limit": "1"}, call
+        assert set(flags["--json"].split(",")) >= {"conclusion", "createdAt", "url"}, call
+        asked.add((flags["-R"], flags["--workflow"]))
+    assert len(asked) == len(gh.calls())
+
+
+def test_a_run_is_stale_only_past_twice_its_workflows_cadence(gh):
+    gh.runs("success", timedelta(days=365))
+    cadence = {line.split(":")[0]: int(re.search(r"cadence (\d+)h", line).group(1))
+               for line in gh.hook()}
+    assert len(cadence) == len(gh.calls())
+    for hours in sorted(set(cadence.values())):
+        for factor in (1.9, 2.1):
+            age = timedelta(hours=hours * factor)
+            gh.age_cache(25)
+            gh.runs("success", age)
+            named = {line.split(":")[0] for line in gh.hook()}
+            assert named == {w for w, c in cadence.items() if age > timedelta(hours=2 * c)}, (
+                f"run {factor}x {hours}h old")
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure", "cancelled"])

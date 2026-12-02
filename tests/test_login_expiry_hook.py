@@ -6,10 +6,13 @@ StopFailure carries `error: "authentication_failed"` when the login is gone
 so the session hears about it on its next UserPromptSubmit.
 
 Invariants:
-  * one critical toast per outage, however many sessions and subagents fail;
+  * one critical toast per outage, however many sessions and subagents fail,
+    together or apart;
+  * a toast that did not reach the desktop is owed to the next failure;
   * a failure after a quiet gap is a new outage and toasts again;
   * only authentication_failed counts;
-  * the stalled session, and only it, gets the context once;
+  * the stalled session, and only it, gets the context once, every failure in
+    it included, however they interleave with its prompts;
   * bad input and a missing notify-send never fail the hook.
 """
 from __future__ import annotations
@@ -19,6 +22,7 @@ import os
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -35,8 +39,12 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node not on PATH")
 
 @pytest.fixture
 def env(tmp_path: Path) -> dict[str, str]:
+    return make_env(tmp_path)
+
+
+def make_env(tmp_path: Path) -> dict[str, str]:
     home = tmp_path / "home"
-    home.mkdir()
+    home.mkdir(parents=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "notify.log"
@@ -122,10 +130,62 @@ def test_bad_input_exits_zero_and_says_nothing(env, stdin):
     proc = run(env, stdin)
     assert proc.returncode == 0
     assert proc.stdout == ""
-    assert not list(Path(env["HOME"]).rglob("*.json"))
+    assert not [p for p in Path(env["HOME"]).rglob("*") if p.is_file()]
 
 
 def test_missing_notify_send_still_records_for_the_session(env):
     Path(env["PATH"].split(":")[0], "notify-send").unlink()
     assert run(env, failure()).returncode == 0
     assert "authentication_failed" in context(run(env, prompt()))
+
+
+def test_a_toast_that_did_not_reach_the_desktop_is_retried(env):
+    stub = Path(env["PATH"].split(":")[0], "notify-send")
+    saved = stub.read_text()
+    stub.unlink()
+    run(env, failure())
+    stub.write_text(saved)
+    stub.chmod(0o755)
+    run(env, failure(OTHER))
+    assert len(toasts(env)) == 1
+
+
+def run_together(envs_payloads: list[tuple[dict[str, str], object]]) -> None:
+    """Start every hook first; each blocks reading stdin until all are released."""
+    procs = [subprocess.Popen([NODE, str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True,
+                              env={k: v for k, v in e.items() if k != "LOG"})
+             for e, _ in envs_payloads]
+    time.sleep(0.5)
+    for proc, (_, payload) in zip(procs, envs_payloads):
+        proc.stdin.write(json.dumps(payload))
+    for proc in procs:
+        proc.stdin.close()
+    for proc in procs:
+        out, _ = proc.communicate(timeout=20)
+        assert proc.returncode == 0 and out == ""
+
+
+def test_parallel_failures_of_one_session_are_all_told(env):
+    agents = [f"worker-{i}" for i in range(8)]
+    run_together([(env, failure(agent_type=a)) for a in agents])
+    told = context(run(env, prompt()))
+    assert [a for a in agents if a not in told] == []
+
+
+def test_failures_landing_while_the_session_is_told_are_told_exactly_once(env):
+    agents = [f"worker-{i:02d}" for i in range(40)]
+    with ThreadPoolExecutor(40) as pool:
+        told = list(pool.map(lambda p: context(run(env, p)),
+                             [p for a in agents for p in (failure(agent_type=a), prompt())]))
+    told.append(context(run(env, prompt())))
+    assert sorted(a for a in agents for t in told if a in t) == agents
+
+
+def test_failures_starting_an_outage_together_toast_once(tmp_path):
+    for attempt in range(5):
+        fresh = make_env(tmp_path / str(attempt))
+        run_together([(fresh, failure(f"{i:08d}-0000-4000-8000-000000000000"))
+                      for i in range(16)])
+        assert len(toasts(fresh)) == 1, f"attempt {attempt}"
+
