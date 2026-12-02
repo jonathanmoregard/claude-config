@@ -16,6 +16,9 @@ Load-bearing line: *"If they don't buy your diagnosis, they won't buy your presc
 options (A/B/C personas with sample copy) before doing the POV work. Users reject these
 as costumes. Voice = the founder's real voice carrying a belief they actually hold.
 
+A one-off post or campaign in an already-established voice skips this protocol:
+invoke `content-engine` for it.
+
 ## The protocol (in order, iteratively; ONE question per message)
 
 1. **Voice profile**: invoke `brand-voice` on the founder's real writing
