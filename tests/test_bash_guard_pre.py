@@ -3231,7 +3231,7 @@ section("bash-guard: a gate piped into tee without pipefail is denied")
 # `<gate> | tee LOG` exits with tee's status, so a failing build or test run
 # reports exit 0, in the foreground as in the background.
 TEE_MARKER = "pipefail"
-for _label, _cmd, _bg in (
+TEE_MASKED = (
     ("nix build into tee", "nix build .#checks.x86_64-linux.vm-base 2>&1 | tee /tmp/b.log", False),
     ("cargo test after cd", "cd /tmp/x && cargo test -p web 2>&1 | tee test.log", False),
     ("pytest in the background", "pytest -q tests/ 2>&1 | tee /tmp/t.log", True),
@@ -3257,7 +3257,8 @@ for _label, _cmd, _bg in (
     ("pipefail outside, tee inside bash -c", "set -o pipefail; bash -c 'cargo test | tee log'", False),
     ("pipefail inside bash -c, tee outside", "bash -c 'set -o pipefail; cargo test' | tee log", False),
     ("a continuation inside the gate", "cargo \\\n  test 2>&1 | tee log", False),
-):
+)
+for _label, _cmd, _bg in TEE_MASKED:
     _dec, _why = bg_guard(_cmd, background=_bg)
     check(f"tee-masked gate, {_label}: deny naming the fix",
           _dec == "deny" and TEE_MARKER in _why and "tee" in _why,
@@ -3466,7 +3467,7 @@ section("bash-guard: gh api calls that merge or arm auto-merge")
 # lowercase method, the REST branch-merge endpoint and a query read from a
 # file pass them. Merging stays the user's click.
 MERGE_MARKER = "the user's click"
-for _label, _cmd in (
+MERGE_ROUTES = (
     ("REST branch merge, explicit POST", "gh api -X POST repos/o/r/merges -f base=main -f head=feat"),
     ("REST branch merge, implicit POST", "gh api repos/o/r/merges -f base=main -f head=feat"),
     ("PR merge, lowercase method", "gh api -X put repos/o/r/pulls/5/merge"),
@@ -3506,7 +3507,15 @@ for _label, _cmd in (
      "echo a\\\n#b; gh api -X PUT repos/o/r/pulls/5/merge"),
     ("after a heredoc body ending in a backslash",
      "cat <<'EOF'\nx \\\nEOF\ngh api -X PUT repos/o/r/pulls/5/merge"),
-):
+    ("after a heredoc inside a quoted substitution, its body ending in a backslash",
+     "git commit -m \"$(cat <<'EOF'\nx \\\nEOF\n)\"; gh api -X put repos/o/r/pulls/5/merge"),
+    ("after quotes nested in a quoted substitution, then ` #`",
+     "n=\"$(grep -c \" #x\" f)\"; gh api -X put repos/o/r/pulls/5/merge"),
+    ("owner and repo in one variable", "gh api -X put \"repos/$REPO/pulls/5/merge\""),
+    ("every segment a variable", "gh api --method PUT \"repos/${OWNER}/${REPO}/pulls/$PR/merge\""),
+    ("a variable base before /merges", "gh api \"$BASE/merges\" -f base=main -f head=feat"),
+)
+for _label, _cmd in MERGE_ROUTES:
     _dec, _why = guard(_cmd)
     check(f"merge route, {_label}: deny saying merging is the user's click",
           _dec == "deny" and MERGE_MARKER in _why, f"decision={_dec!r} {_why[:200]}")
@@ -3528,9 +3537,38 @@ for _label, _cmd in (
      "gh api -X POST repos/o/r/issues/5/comments -f body='mergePullRequest is the users click'"),
     ("GraphQL read with the query clustered after -i",
      "gh api graphql -if query='{ viewer { login } }'"),
+    ("merged-status read with owner and repo in a variable", "gh api \"repos/$REPO/pulls/5/merge\""),
 ):
     _dec, _why = guard(_cmd)
     check(f"merge control, {_label}: allowed", _dec is None, f"decision={_dec!r} {_why[:200]}")
+
+
+# ----------------------------------------------------------------------
+section("bash-guard: the joined view can only add refusals")
+# Every layer reads the command as written and as joined; whatever the joiner
+# returns, a refusal the written text earns stands.
+_UNION_CORPUS = ([(c, False) for _l, c in FIND_EVASIONS + PIPE_TO_SHELL_DENIED + list(MERGE_ROUTES)]
+                 + [(c, bg) for _l, c, bg in TEE_MASKED])
+
+
+def _refused_with_joiner(joiner) -> set:
+    real = bash_guard._join_continuations
+    bash_guard._join_continuations = joiner
+    try:
+        return {(c, bg) for c, bg in _UNION_CORPUS
+                if bash_guard._layer_refusal(c, pre_payload(c), None, bg) is not None}
+    finally:
+        bash_guard._join_continuations = real
+
+
+_as_written = _refused_with_joiner(lambda c: c)
+check("the corpus read as written earns refusals", len(_as_written) > 40, str(len(_as_written)))
+for _name, _joiner in (("an empty string", lambda c: ""),
+                       ("garbage", lambda c: "'\"$(`\\\n# }"),
+                       ("the text reversed", lambda c: c[::-1])):
+    _lifted = _as_written - _refused_with_joiner(_joiner)
+    check(f"a joiner returning {_name} lifts no refusal", not _lifted,
+          "; ".join(repr(c[:80]) for c, _bg in sorted(_lifted)[:5]))
 
 
 # ----------------------------------------------------------------------

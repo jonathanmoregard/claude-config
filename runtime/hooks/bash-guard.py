@@ -744,10 +744,17 @@ def _check_dcg(command: str) -> str | None:
     return None
 
 
+def _views(command: str) -> list[str]:
+    """`command` as written, then joined if that differs. A layer refuses if it
+    refuses either, so the joiner, a best-effort lexer, can add refusals but
+    never lift one."""
+    joined = _join_continuations(command)
+    return [command] if joined == command else [command, joined]
+
+
 def _join_continuations(command: str) -> str:
-    """`command` as the shell reads it before splitting words: backslash-newline
-    removed and comments dropped. Single-quoted text and heredoc bodies are
-    copied as written."""
+    """`command` with backslash-newline removed and comments dropped, single-
+    quoted text and heredoc bodies copied as written. Read through `_views`."""
     lines = command.split("\n")
     out: list[str] = []
     logical, quote = "", ""
@@ -1298,7 +1305,10 @@ def _command_argvs(command: str, depth: int = 0) -> list[list[str]]:
     """The argv of every simple command `command` runs, launchers skipped,
     including those inside `sh -c` scripts, shell-fed heredocs and command
     substitutions. Heredoc bodies given to anything else are data."""
-    command = _join_continuations(command)
+    return [argv for view in _views(command) for argv in _view_argvs(view, depth)]
+
+
+def _view_argvs(command: str, depth: int) -> list[list[str]]:
     shell_text, _bodies = _split_heredocs(command)
     masked = _mask_single_quotes(shell_text)
     frags = [shell_text] + [shell_text[a:b] for a, b in _substitution_spans(masked)]
@@ -1505,7 +1515,7 @@ def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
     every_stage = [s for p in pipelines for s in p]
     scripts = [_shell_c_script(_gate_argv(s)) for s in every_stage]
     inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
-    if depth < 3 and any(_check_gate_tee_masked(_join_continuations(s), depth + 1) for s in inner):
+    if depth < 3 and any(_check_gate_tee_masked(v, depth + 1) for s in inner for v in _views(s)):
         return _GATE_TEE_HINT
     own_text = "\n".join(s for s, script in zip(every_stage, scripts) if script is None)
     if _PIPE_STATUS_KEPT.search(own_text):
@@ -1524,11 +1534,12 @@ def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
 # The `gh api` deny globs in settings.json are case-sensitive and see only the
 # command text, so `-X put`, the REST branch-merge endpoint and a GraphQL
 # query read from a file pass them. This does not parse gh's flags: an
-# argument that IS a merge endpoint next to any method or field flag, in any
-# spelling, is refused, as is a GraphQL call whose query it cannot read.
+# argument ending in a merge endpoint (owner/repo may be variables) next to any
+# method or field flag, in any spelling, is refused, as is a GraphQL call whose
+# query it cannot read.
 _GH_MERGE_MUTATIONS = re.compile(
     r"enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch", re.IGNORECASE)
-_GH_MERGE_ENDPOINT = re.compile(r"repos/[^/]+/[^/]+/(?:pulls/[^/]+/merge|merges)/?")
+_GH_MERGE_ENDPOINT = re.compile(r"\S*/(?:pulls/[^/\s]+/merge|merges)/?")
 _GH_HOST_PREFIX = re.compile(r"^(?:https?://[^/]+)?/*(?:api/(?:v3/)?)?")
 _GH_WRITE_FLAG = re.compile(r"-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)(?:=|$)")
 _GH_QUERY_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]|--(?:raw-)?field=)?query=(.*)", re.DOTALL)
@@ -3192,41 +3203,54 @@ def main() -> int:
     background = tool_name == "Bash" and tool_input.get("run_in_background") is True
 
     reason = _check_dcg(command)
-    command = _join_continuations(command)
     if reason is None:
-        reason = _check_dangerous_find(command)
-    if reason is None:
-        reason = _check_pipe_to_shell(command)
-    if reason is None:
-        reason = _check_bg_status_masked(command, background)
-    if reason is None:
-        reason = _check_gate_tee_masked(command)
-    if reason is None:
-        reason = _check_gh_merge(command)
-    if reason is None:
-        reason = _check_nixos_push(command, cwd if isinstance(cwd, str) else None)
-        if reason is not None:
-            reason = "bash-guard: " + reason
-    if reason is None:
-        reason = _check_ci_poll(command, background)
-    if reason is None:
-        # After the CI layer, so a CI poll keeps its more specific wait-for hint.
-        # Fail-open, unlike the rest of this file: it judges how to wait, not
-        # whether a command is safe, so its own parse bug must not become the
-        # guard's deny-everything.
-        try:
-            if _local_poll_applies(payload, os.environ.get("CLAUDE_CODE_ENTRYPOINT")):
-                reason = _check_local_poll(command, background)
-        except Exception:  # noqa: BLE001
-            reason = None
-    if reason is None:
-        reason = _check_redaction_marker(command)
+        reason = _layer_refusal(command, payload, cwd if isinstance(cwd, str) else None, background)
 
     _disarm_watchdog()
     if reason is not None:
         _emit_deny(reason)
     # Allow: say nothing, so settings.json permissions.deny still decides.
     return 0
+
+
+def _layer_refusal(command: str, payload: dict, cwd: str | None, background: bool) -> str | None:
+    """The first refusal of the Python layers, each reading every view of `command`."""
+    layers = (
+        _check_dangerous_find,
+        _check_pipe_to_shell,
+        lambda c: _check_bg_status_masked(c, background),
+        _check_gate_tee_masked,
+        _check_gh_merge,
+        lambda c: _nixos_push_reason(c, cwd),
+        lambda c: _check_ci_poll(c, background),
+        # After the CI layer, so a CI poll keeps its more specific wait-for hint.
+        lambda c: _local_poll_reason(c, payload, background),
+        _check_redaction_marker,
+    )
+    views = _views(command)
+    for layer in layers:
+        for view in views:
+            reason = layer(view)
+            if reason is not None:
+                return reason
+    return None
+
+
+def _nixos_push_reason(command: str, cwd: str | None) -> str | None:
+    reason = _check_nixos_push(command, cwd)
+    return None if reason is None else "bash-guard: " + reason
+
+
+def _local_poll_reason(command: str, payload: dict, background: bool) -> str | None:
+    """Fail-open, unlike the rest of this file: it judges how to wait, not
+    whether a command is safe, so its own parse bug must not become the
+    guard's deny-everything."""
+    try:
+        if _local_poll_applies(payload, os.environ.get("CLAUDE_CODE_ENTRYPOINT")):
+            return _check_local_poll(command, background)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 if __name__ == "__main__":
