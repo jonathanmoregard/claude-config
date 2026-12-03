@@ -785,3 +785,54 @@ def test_a_slow_coderabbit_read_keeps_the_hook_inside_its_budget(w):
     took = time.monotonic() - t0
     assert took < 9.5, took
     assert "failing checks: tests" in out and "could not read CodeRabbit" in out, out
+
+
+# CodeRabbit on claude-config #128, review of b906bf8 --------------------------
+
+def test_gaps_found_before_a_failed_read_are_kept(w):
+    repo = w.repo()
+    wt = w.tmp / "wt"
+    sh(repo, "worktree", "add", "-q", "-b", "feat/y", str(wt))
+    sh(wt, "commit", "-q", "--allow-empty", "-m", "work")
+    sh(wt, "push", "-q", "-u", "origin", "feat/y")
+    (wt / "scratch.txt").write_text("wip\n")
+    w.bash(f"git worktree add -b feat/y {wt}", repo)
+    w.gh(fail=True)
+    out = ctx(w.run())
+    assert "uncommitted changes in a worktree this session created" in out and "could not measure" in out, out
+
+
+def test_a_quoted_clean_phrase_does_not_hide_actionable_findings(w):
+    body = "## Actionable comments\n\nHandle the literal `No actionable comments` correctly."
+    _opened(w, reviews=[cr_review("h1", "APPROVED", body)])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_an_unreadable_coderabbit_state_points_at_the_filtered_reader(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]}, graphql_fail=True)
+    out = ctx(w.run())
+    assert "could not read CodeRabbit" in out and "coderabbit-pr-read.mts" in out, out
+    assert "--json reviews" not in out, out
+
+
+def test_a_repo_without_coderabbit_is_not_queried_on_every_prompt(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]})
+    w.run()
+    w.run()
+    assert sum("api graphql" in c for c in w.gh_calls()) == 1, w.gh_calls()
+
+
+def test_a_coderabbit_check_bypasses_the_no_coderabbit_memory(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]})
+    w.run()
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS"), ("CodeRabbit", None)])]})
+    assert "has not reviewed its head" in ctx(w.run())

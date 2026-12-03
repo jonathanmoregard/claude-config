@@ -92,15 +92,24 @@ dismiss a review: those are the user's.
    (to reply). Outdated threads get no edit but are listed in the report.
 
    An interrupted round is recovered from the threads and the branch, never
-   from memory. A thread `coderabbit` started with no `agent` reply after its
-   last `coderabbit` comment is owed one, resolved or not: CodeRabbit resolves
-   threads a push addressed, so a run stopped between push and reply leaves
-   them resolved but unanswered. Reply with the verdict the round's commit
-   body gives it (step 4). A thread whose last comment is `agent` needs no
-   second reply only while that reply holds on this head: a fix it claims is
-   in a commit on the branch (`git merge-base --is-ancestor <sha> HEAD`) and
-   the finding no longer reproduces. Then resolve it if it is still open (an
-   earlier run stopped between reply and resolve); otherwise judge it again.
+   from memory, and only on the PR's head: first check out the reader's
+   `headRefOid` (`git fetch` it and confirm `git rev-parse HEAD` equals it);
+   when it differs, the head moved, so read again and revalidate as step 4
+   says. Then:
+   - A thread `coderabbit` started with no `agent` reply after its last
+     `coderabbit` comment is owed one, resolved or not: CodeRabbit resolves
+     threads a push addressed, so a run stopped between push and reply
+     leaves them resolved but unanswered. Its verdict is the one a round's
+     commit body on the branch gives it (step 4); with none there (the run
+     stopped before its commit, or someone else fixed it), judge it now as
+     step 2 says. Reply with that verdict.
+   - A thread whose last comment is `agent` needs no second reply while that
+     reply still holds on this head. A claimed fix holds when its commit is
+     on the head (`git merge-base --is-ancestor <sha> HEAD`) and the finding
+     no longer reproduces; a no-change verdict (wrong, not reproducible, not
+     actionable, already addressed) holds when step 2's check gives it
+     again. Then resolve the thread if it is still open (an earlier run
+     stopped between reply and resolve). Otherwise judge it again.
 
 2. **Test each finding, then record its verdict, before editing.** Severity
    alone is no reason to edit, and neither is the bot's confidence. A finding

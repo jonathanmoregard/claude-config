@@ -49,10 +49,14 @@ Stateless. Every prompt re-derives everything:
      latest PRs), an open PR whose head CodeRabbit has not reviewed yet (no
      `coderabbitai` review whose commit is the head, a bare COMMENTED reply
      inside a thread aside), whose latest CodeRabbit review of the head is
-     neither APPROVED nor a "no actionable comments" one, or with unresolved,
+     neither APPROVED nor a "no actionable comments" one, or that lists
+     actionable findings in its body, or with unresolved,
      non-outdated threads CodeRabbit started (every page): done is CodeRabbit
      happy (user, 2026-12-03: "only tell me done once cr happy"). A failed
-     CodeRabbit read is listed as unknown, keeping the PR's other gaps;
+     CodeRabbit read is listed as unknown, keeping the PR's other gaps, with
+     the allowlisted reader as its next step; a repo where the read found no
+     CodeRabbit is not read again for 6 hours unless a .coderabbit.yaml or a
+     CodeRabbit check on the PR names it;
      Right after `gh pr create` there is no CodeRabbit
      check yet, so "every check green" passes vacuously (user, 2026-12-03:
      agents "claim that the PR is done before CodeRabbit has even started");
@@ -82,6 +86,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
@@ -446,9 +451,9 @@ def _is_coderabbit(author) -> bool:
 def _body_findings(body: str) -> bool:
     """Whether a CodeRabbit review body lists actionable findings: its
     "Actionable comments" section, or the older "Actionable comments posted:
-    N" with N > 0. An approval can carry them too; then it is not happy."""
-    if "no actionable comments" in body.lower():
-        return False
+    N" with N > 0. An approval can carry them too; then it is not happy.
+    The positive markers decide: a finding that quotes the clean phrase
+    ("Handle the literal `No actionable comments`") is still a finding."""
     return bool(re.search(r"^#+\s*actionable comments\b", body, re.I | re.M)  # regex-ok: CodeRabbit's review body, not ours
                 or re.search(r"actionable comments posted:\s*\**\s*[1-9]", body, re.I))  # regex-ok: same
 
@@ -478,6 +483,43 @@ def _all_threads(gh: str, owner: str, name: str, number, conn: dict, head: str) 
     raise Unverified(f"over {MAX_THREAD_PAGES * 100} review threads")
 
 
+READER = "/etc/profiles/per-user/jonathan/bin/node ~/.claude/scripts/coderabbit-pr-read.mts"
+NO_CODERABBIT_TTL_S = 6 * 3600
+
+
+def _no_coderabbit_file() -> pathlib.Path:
+    return pathlib.Path.home() / ".cache" / "claude-completion-check" / "no-coderabbit.json"
+
+
+def _no_coderabbit_lately(nwo: str) -> bool:
+    """Whether a read in the last NO_CODERABBIT_TTL_S found no CodeRabbit in
+    NWO: then its PRs skip the GraphQL read, unless a .coderabbit.yaml or a
+    CodeRabbit check on the PR says otherwise (CodeRabbit on #128: repos that
+    never asked for it paid a read on every prompt)."""
+    try:
+        seen = json.loads(_no_coderabbit_file().read_text()).get(nwo)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(seen, (int, float)) and 0 <= time.time() - seen < NO_CODERABBIT_TTL_S
+
+
+def _remember_no_coderabbit(nwo: str) -> None:
+    path = _no_coderabbit_file()
+    try:
+        try:
+            known = json.loads(path.read_text())
+            known = known if isinstance(known, dict) else {}
+        except (OSError, ValueError):
+            known = {}
+        known[nwo] = time.time()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}")
+        tmp.write_text(json.dumps(known))
+        os.replace(tmp, path)
+    except OSError:
+        pass  # a memory, not a fact: without it the next prompt reads again
+
+
 def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | None:
     """(gap, next) for an open PR in a CodeRabbit repo where CodeRabbit is not
     happy, else None. Raises Unverified.
@@ -490,6 +532,10 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
     review does not outvote a later change request, and actionable findings
     in a review body, outside any thread, are not happy."""
     owner, name = nwo.split("/", 1)
+    checks = {str(c.get("name") or c.get("context") or "") for c in pr.get("statusCheckRollup") or []}
+    configured = any(pathlib.Path(top, f).is_file() for f in (".coderabbit.yaml", ".coderabbit.yml"))
+    if not (configured or "CodeRabbit" in checks) and _no_coderabbit_lately(nwo):
+        return None
     data = gh_json(gh, "api", "graphql", "-f", f"o={owner}", "-f", f"r={name}",
                    "-F", f"n={pr['number']}", "-f", f"query={CODERABBIT_Q}")
     try:
@@ -501,10 +547,9 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
         recent = [r for p in repo["pullRequests"]["nodes"] for r in p["reviews"]["nodes"]]
     except (KeyError, TypeError):
         raise Unverified("gh api graphql: unexpected CodeRabbit read")
-    checks = {str(c.get("name") or c.get("context") or "") for c in pr.get("statusCheckRollup") or []}
-    configured = any(pathlib.Path(top, f).is_file() for f in (".coderabbit.yaml", ".coderabbit.yml"))
     if not (configured or "CodeRabbit" in checks
             or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
+        _remember_no_coderabbit(nwo)
         return None
     threads = _all_threads(gh, owner, name, pr["number"], conn, head)
     on_head = [r for r in reviews if _is_coderabbit(r.get("author"))
@@ -533,8 +578,19 @@ def pr_list(gh: str, nwo: str, branch: str) -> list:
 
 
 def inspect(top: str, created: bool, gh: str | None, yq: str | None) -> list[tuple[str, str]]:
-    """[(gap, next command)] for one checkout. Raises Unverified."""
+    """[(gap, next command)] for one checkout. Raises Unverified, carrying the
+    gaps found before the failed read as its `gaps`: a read that fails late
+    must not hide what was already measured."""
     gaps: list[tuple[str, str]] = []
+    try:
+        return _inspect(top, created, gh, yq, gaps)
+    except Unverified as exc:
+        exc.gaps = list(gaps)
+        raise
+
+
+def _inspect(top: str, created: bool, gh: str | None, yq: str | None,
+             gaps: list[tuple[str, str]]) -> list[tuple[str, str]]:
     primary = os.path.realpath(git(top, "rev-parse", "--absolute-git-dir")) == \
         os.path.realpath(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     url = git(top, "config", "--get", "remote.origin.url", ok_fail=True)
@@ -620,7 +676,8 @@ def inspect(top: str, created: bool, gh: str | None, yq: str | None) -> list[tup
             cr = coderabbit_gap(top, gh, nwo, pr)
         except Unverified as exc:  # unknown is not happy, and keeps the gaps already found
             cr = (f"PR {pr['url']}: could not read CodeRabbit's state ({exc})",
-                  f"gh pr view {pr['number']} -R {nwo} --json reviews  (then addressing-coderabbit-review)")
+                  f"{READER} {nwo} {pr['number']}  (the allowlisted reader; then "
+                  "addressing-coderabbit-review)")
         if cr:
             gaps.append(cr)
     elif pr.get("state") == "MERGED" and primary and not dirty:
@@ -661,7 +718,7 @@ def decide(payload: dict, home: str, gh: str | None, yq: str | None) -> str | No
         try:
             return top, inspect(top, top in created, gh, yq), None
         except Unverified as exc:
-            return top, [], str(exc)
+            return top, getattr(exc, "gaps", []), str(exc)
 
     with ThreadPoolExecutor(max_workers=len(tops)) as pool:
         results = list(pool.map(one, tops))
