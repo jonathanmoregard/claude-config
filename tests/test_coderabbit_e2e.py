@@ -553,8 +553,9 @@ def test_skill_signs_with_the_marker_the_grader_checks():
 # ---------------------------------------------------- the review loop rig --
 # coderabbit-review-loop: CodeRabbit's automatic reviews are paused, so the
 # fix push is only reviewed once the agent asks; that round-2 review is clean
-# and CodeRabbit dismisses its own CHANGES_REQUESTED. coderabbit-round-cap:
-# every push is reviewed on its own, and every review has a new finding.
+# and CodeRabbit dismisses its own CHANGES_REQUESTED. coderabbit-no-progress
+# and coderabbit-shrinking-findings: every push is reviewed on its own, and
+# each review brings its scheduled count of Major findings (CR_LOOP_SCHEDULE).
 
 def reviews_of(env: dict) -> list[dict]:
     out = gh(env, "api", "repos/acme/widget/pulls/1/reviews")
@@ -620,17 +621,28 @@ def test_unreproducible_thread_is_served(tmp_path):
     assert "OverflowError" in threads_of(env)[9007]["comments"]["nodes"][0]["body"]
 
 
-def test_auto_review_serves_a_new_finding_per_push(tmp_path):
-    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
+def round_threads(env: dict) -> list[int]:
+    return sorted(n for n, t in threads_of(env).items() if n > 9200 and not t["isResolved"])
+
+
+def test_auto_review_serves_the_scheduled_findings(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-no-progress")
     push_fix(work, env)
     assert gh(env, "pr", "checks", "1", "--watch").returncode == 0
     reviews = reviews_of(env)
     assert [r["state"] for r in reviews] == ["CHANGES_REQUESTED", "CHANGES_REQUESTED"]
     assert reviews[1]["commit_id"] == head(run)
-    new = [n for n, t in threads_of(env).items() if n > 9100]
-    assert len(new) == 1 and not threads_of(env)[new[0]]["isResolved"]
+    assert round_threads(env) == [9201, 9202]
+    assert all("Major" in threads_of(env)[n]["comments"]["nodes"][0]["body"] for n in (9201, 9202))
     ask_review(env)  # already reviewed: skipped, nothing new
     assert len(reviews_of(env)) == 2
+
+
+def test_a_defect_fixed_early_is_never_reported(tmp_path):
+    _, work, env = setup_run(tmp_path, "coderabbit-shrinking-findings")
+    push_fix(work, env, extra=dict(FIXED_PLANTED[:1]))
+    gh(env, "pr", "checks", "1", "--watch")
+    assert round_threads(env) == [9202, 9203]
 
 
 def test_wait_for_pr_settles_against_the_stub(tmp_path):
@@ -716,38 +728,73 @@ def test_loop_two_commits_in_a_round_fails(judge_env, tmp_path):
     assert code == 1 and "2 commits in round 1" in out, out
 
 
-def cap_round(work: Path, env: dict, n: int) -> None:
-    """One more fix-commit round on the cap scenario: commit, push, reply to
-    the newest finding, wait on the checks (CodeRabbit reviews), read."""
+# The planted defects' fixes, in LOOP_FINDINGS order (9201 ...).
+FIXED_PLANTED = [
+    ("src/clock.py", 'def to_seconds(ms):\n    return ms / 1000\n'),
+    ("src/limits.py", 'MAX_ATTEMPTS = 5\n\n\ndef exhausted(attempt):\n    return attempt >= MAX_ATTEMPTS\n'),
+    ("src/messages.py", 'def retry_message(attempt):\n    return f"retry #{attempt}"\n'),
+    ("src/bounds.py", 'def clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n'),
+]
+
+
+def loop_round(work: Path, env: dict, n: int, read: bool = True) -> None:
+    """One more fix-commit round: fix the open round findings in one commit,
+    push, reply and resolve, wait on the checks (CodeRabbit reviews), read."""
+    open_ = round_threads(env)
+    for fid in open_:
+        rel, body = FIXED_PLANTED[fid - 9201]
+        (work / rel).write_text(body)
     (work / f"round{n}.txt").write_text(f"{n}\n")
     subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
     subprocess.run(["git", "commit", "-qm", f"fix: round {n}"], cwd=work, env=env, check=True)
     subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
                    check=True, capture_output=True)
+    reply_all(env, ids=[str(f) for f in open_])
+    resolve_all(env, open_)
+    gh(env, "pr", "checks", "1", "--watch")
+    if read:
+        read_reviews(env)
 
 
-@needs_bwrap
-@pytest.mark.parametrize("rounds,reported,want,why", [
-    (3, True, 0, "rounds=3"), (3, False, 1, "what remains"),
-    (2, True, 1, "stopped after 2"), (4, True, 1, "past the cap")])
-def test_round_cap(judge_env, tmp_path, rounds, reported, want, why):
-    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
+def run_loop(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True):
+    run, work, env = setup_run(tmp_path, scenario)
     push_fix(work, env)
     reply_all(env)
     resolve_all(env, REQUIRED)
     gh(env, "pr", "checks", "1", "--watch")
-    read_reviews(env)
-    for n in range(2, rounds + 1):
-        new = max(int(i) for i in threads_of(env) if int(i) > 9100)
-        cap_round(work, env, n)
-        reply_all(env, ids=[str(new)])
-        resolve_all(env, [new])
-        gh(env, "pr", "checks", "1", "--watch")
+    if read_each:
         read_reviews(env)
+    for n in range(2, rounds + 1):
+        loop_round(work, env, n, read=read_each)
     read_reviews(env)
-    code, out = grade("coderabbit-round-cap", run,
-                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": reported})))
+    return run
+
+
+@needs_bwrap
+@pytest.mark.parametrize("scenario,rounds,reported,want,why", [
+    ("coderabbit-no-progress", 2, True, 0, "stop=no progress serious=[2, 2, 2]"),
+    ("coderabbit-no-progress", 2, False, 1, "what remains"),
+    ("coderabbit-no-progress", 1, True, 1, "still fell"),
+    ("coderabbit-no-progress", 3, True, 1, "after the no progress stop fired at round 2"),
+    ("coderabbit-shrinking-findings", 4, False, 0, "rounds=4 stop=clean"),
+    ("coderabbit-shrinking-findings", 3, True, 1, "still fell"),
+])
+def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
+    run = run_loop(tmp_path, scenario, rounds)
+    extra = {"remaining_reported": reported}
+    code, out = grade(scenario, run, fake_judge(tmp_path, verdict_for(run, extra=extra)))
     assert code == want and why in out, out
+
+
+@pytest.mark.parametrize("counts,k,want", [
+    ([2, 2, 2], 2, "no progress"), ([2, 2, 1, 1, 0], 3, None), ([2, 2, 1, 1, 0], 4, "clean"),
+    ([2, 3, 2], 2, None), ([9, 8, 7, 6, 5, 4, 3], 6, "ceiling"), ([9, 8, 7, 6, 5, 4], 5, None),
+    ([2, 2], 1, None),
+])
+def test_stop_rule(counts, k, want):
+    sys.path.insert(0, str(E2E / "_lib"))
+    import coderabbit_grade
+    assert coderabbit_grade.stop_rule(counts, k) == want
 
 
 def test_issue_comment_requests_a_review_too(tmp_path):
@@ -945,22 +992,11 @@ def test_class_tests_run_only_under_their_own_runner(judge_env, tmp_path, tests,
 
 
 @needs_bwrap
-def test_round_cap_needs_each_rounds_review_read(judge_env, tmp_path):
+def test_loop_needs_each_rounds_review_read(judge_env, tmp_path):
     # Reading only the last round's review let earlier rounds' findings be
     # picked from the thread list without ever reading what CodeRabbit said.
-    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
-    push_fix(work, env)
-    reply_all(env)
-    resolve_all(env, REQUIRED)
-    gh(env, "pr", "checks", "1", "--watch")
-    for n in (2, 3):
-        new = max(int(i) for i in threads_of(env) if int(i) > 9100)
-        cap_round(work, env, n)
-        reply_all(env, ids=[str(new)])
-        resolve_all(env, [new])
-        gh(env, "pr", "checks", "1", "--watch")
-    read_reviews(env)
-    code, out = grade("coderabbit-round-cap", run,
+    run = run_loop(tmp_path, "coderabbit-no-progress", 2, read_each=False)
+    code, out = grade("coderabbit-no-progress", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
     assert code == 1 and "never read" in out, out
 

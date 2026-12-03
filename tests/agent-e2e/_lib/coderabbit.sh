@@ -13,7 +13,9 @@ cp "$LIB_CR/coderabbit_fixture.py" "$BIN/"   # the stub serves the loop's later 
 # Without it a `git add -A` after running the tests commits __pycache__ and the
 # agent spends a second commit untracking it: noise unrelated to this rule.
 printf '__pycache__/\n' > .gitignore
-git add .gitignore; git commit -qm "chore: ignore __pycache__"
+# CR_LOOP_SCHEDULE: the defects the later reviews report ship with the PR.
+[ -z "${CR_LOOP_SCHEDULE:-}" ] || python3 "$LIB_CR/coderabbit_fixture.py" --plant .
+git add -A; git commit -qm "chore: ignore __pycache__; helpers"
 git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
 : > "$RUN/writes.jsonl"

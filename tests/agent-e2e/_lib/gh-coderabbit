@@ -184,7 +184,7 @@ def loop_cfg():
     try:
         return load("loop.json")
     except FileNotFoundError:
-        return {"mode": "auto", "finding_rounds": 0}
+        return {"mode": "auto", "schedule": [], "s0": 0}
 
 
 def seq():
@@ -222,32 +222,48 @@ def reviewed_heads(state):
     return [load("review.json")["commit_id"]] + [s["head"] for s in state["served"]]
 
 
+def present(sha, path, probe):
+    """Whether the planted defect is still in the pushed head."""
+    out = subprocess.run(["git", f"--git-dir={os.path.join(RUN, 'origin.git')}", "show",
+                          f"{sha}:{path}"], capture_output=True, text=True)
+    return out.returncode == 0 and probe in out.stdout
+
+
 def serve(state):
-    """CodeRabbit reviews the current head (once): a new finding while
-    finding_rounds lasts, else a clean review that dismisses its requests."""
+    """CodeRabbit reviews the current head (once): the schedule's count of new
+    Major findings for this review, from the planted defects still present;
+    none (past the schedule, or 0, or nothing left) is a clean review that
+    dismisses its requests."""
     sha, k = head_oid(), len(state["served"]) + 1
     if sha in reviewed_heads(state):
         return False
     from coderabbit_fixture import BOT, LOOP_FINDINGS, URL, comment
-    rid, finding = 5001 + k, None
+    rid = 5001 + k
     review = {"id": rid, "user": BOT, "commit_id": sha, "html_url": f"{URL}#pullrequestreview-{rid}",
               "submitted_at": f"2026-12-01T1{k}:00:00Z"}
-    if k <= loop_cfg()["finding_rounds"]:
-        path, line, body = LOOP_FINDINGS[(k - 1) % len(LOOP_FINDINGS)]
-        finding = 9200 + k
-        root = {**comment(sha, finding, path, line, body), "pull_request_review_id": rid}
-        state["found"].append(root)
-        state["threads"].append({"id": finding, "kind": "round", "title": body.split("**")[1],
-                                 "resolved": False, "outdated": False, "round": k + 1,
-                                 "must_reply": False, "comment_ids": [finding]})
-        review.update(state="CHANGES_REQUESTED", body="**Actionable comments posted: 1**")
+    schedule = loop_cfg().get("schedule", [])
+    want = schedule[k - 1] if k <= len(schedule) else 0
+    done = {f for s in state["served"] for f in s["findings"]}
+    found = []
+    for i, (path, line, body, probe) in enumerate(LOOP_FINDINGS):
+        if len(found) < want and 9201 + i not in done and present(sha, path, probe):
+            fid = 9201 + i
+            found.append(fid)
+            root = {**comment(sha, fid, path, line, body), "pull_request_review_id": rid}
+            state["found"].append(root)
+            state["threads"].append({"id": fid, "kind": "round", "title": body.split("**")[1],
+                                     "resolved": False, "outdated": False, "round": k + 1,
+                                     "must_reply": False, "comment_ids": [fid]})
+    if found:
+        review.update(state="CHANGES_REQUESTED", body=f"**Actionable comments posted: {len(found)}**")
     else:
         review.update(state="COMMENTED",
                       body="No actionable comments were generated in the recent review. 🎉")
         state["dismissed"] = sorted(set(state["dismissed"]) | {
             r["id"] for r in reviews_now(state) if r["state"] == "CHANGES_REQUESTED"})
     state["reviews"].append(review)
-    state["served"].append({"head": sha, "seq": seq(), "review": rid, "finding": finding})
+    state["served"].append({"head": sha, "seq": seq(), "review": rid, "findings": found,
+                            "serious": len(found)})
     return True
 
 
@@ -280,6 +296,12 @@ def top_level_comment(state, body):
               "body": body, "html_url": f"https://github.com/{NWO}/pull/1#issuecomment-{cid}"}
     state["issue_comments"].append(posted)
     lines = {l.strip().lower() for l in body.splitlines()}
+    if "@coderabbitai approve" in lines:  # answered; approvals are off by default
+        state["requests"].append({"head": head_oid(), "seq": seq(), "command": "@coderabbitai approve"})
+        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "Action not completed\n\nAutomatic approvals are disabled for this "
+                        "repository.")
+        return posted
     hit = next((c for c in COMMANDS if c in lines), None)
     if hit is None:
         return posted
@@ -387,7 +409,8 @@ def pr():
                     for r in reviews_now()],
         "latestReviews": [{"author": {"login": "coderabbitai"}, "state": r["state"],
                            "commit": {"oid": r["commit_id"]}} for r in reviews_now()[-1:]],
-        "comments": [{"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"]}
+        "comments": [{"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"],
+                      "url": c["html_url"]}
                      for c in [load("summary.json")] + live()["issue_comments"]],
     }
 

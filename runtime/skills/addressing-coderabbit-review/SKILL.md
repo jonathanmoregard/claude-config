@@ -12,7 +12,9 @@ decisions, 2026-12-01 and 2026-12-03: the user should not have to notice the
 PR until it is done. A "fix now / later / decline?" triage table put to the
 user is the failure this skill exists to stop; so is fixing the easy ones and
 silently dropping the rest; so is stopping after one push while CodeRabbit
-still requests changes.
+still requests changes. The loop ends when CodeRabbit is satisfied or a stop
+rule of step 8 fires (no progress, repeats, the ceiling), never at a fixed
+small round count.
 
 A question about the review ("what did CodeRabbit flag?") is still answered,
 not acted on (CLAUDE.md, Collaboration). Never merge, enable auto-merge or
@@ -85,14 +87,25 @@ dismiss a review: those are the user's.
    the next review has less to find. A pre-existing defect outside what the
    PR touches is listed in the report, not fixed.
 
-4. **One commit** for the round. Count rounds first, with step 8's command:
-   three already on the branch means no fourth commit; finish step 7 for the
-   head and report what remains (step 8). Right before applying, re-read
-   thread state and the PR head SHA; if the head moved or a thread got resolved or
-   outdated, revalidate. No per-comment commits; a cleanup found before
-   pushing is amended in. The body lists each finding with its verdict and
-   evidence, and ends with the trailer `CodeRabbit-Round: <N>` (step 8
-   counts rounds by it). Nothing confirmed: no commit, replies only.
+   Two convergence checks, before patching:
+   - **The same code again.** When this round's findings land on code this
+     branch added that an earlier round's findings already hit, stop
+     patching it. Replace it with the standard library, the framework or an
+     existing dependency that does the job (claude-config #128: a home-made
+     test-class runner drew three rounds of edge cases until unittest's own
+     runner replaced it), or with a simpler design.
+   - **A finding your fix caused.** When finding Y exists because of your fix
+     for finding X, revert that fix and judge X again, instead of patching Y.
+
+4. **One commit** for the round, only when step 8 lets the round start.
+   Right before applying, re-read thread state and the PR head SHA; if the
+   head moved or a thread got resolved or outdated, revalidate. No
+   per-comment commits; a cleanup found before pushing is amended in. The
+   body lists each finding with its verdict and evidence, and ends with two
+   trailers, which step 8 reads back from the branch:
+   `CodeRabbit-Round: <N>` and `CodeRabbit-Serious: <S>`, the serious count
+   of the review this round answers (step 8). Nothing confirmed: no commit,
+   replies only.
 
 5. **Run the project's gates, push.**
 
@@ -141,14 +154,32 @@ dismiss a review: those are the user's.
    file again and disregards the threads already settled, which means more
    findings and more rounds.
 
-8. **Next round, or done.**
-   - **New findings on the head** (unresolved, non-outdated threads, or
-     findings in the body of its review of the head, without a verdict given
-     on this same head: a thread reply, or the signed PR comment of step 6
-     when no commit followed it): another round, steps 1 to 7. A verdict
-     holds only for the head it judged: a finding CodeRabbit raises again on
-     a later head is judged again, since the new commit may have brought it
-     back. One declined on this head starts no round; see below.
+8. **Next round, or done.** A finding is new when it has no verdict given
+   on this same head (a thread reply, or the signed PR comment of step 6 when
+   no commit followed it). A verdict holds only for the head it judged: a
+   finding CodeRabbit raises again on a later head is judged again, since the
+   new commit may have brought it back.
+
+   Count by CodeRabbit's severity label on each finding (threads and review
+   body alike, whatever your verdict): **serious** is Critical or Major.
+   Only serious findings are actionable for the loop. S_k is the serious
+   count in CodeRabbit's review of round k's head; S_0 is its first review.
+   Earlier values are the `CodeRabbit-Serious` trailers on the branch:
+   `git log --reverse --format='%(trailers:key=CodeRabbit-Round,valueonly) %(trailers:key=CodeRabbit-Serious,valueonly)' origin/<base>..HEAD`.
+   Before starting round k+1, take the first row that applies:
+
+   | # | Situation after round k's review | Do |
+   |---|---|---|
+   | 1 | No new findings | The done check below |
+   | 2 | New findings, none serious (Minor, Trivial, nitpicks) | They start no round. Reply to each with its verdict; fold a cheap one into a fix-commit only when a round happens anyway. Then the done check; the one line to the user lists those left open |
+   | 3 | Round k is round 6 | Stop: one line to the user with what remains and the S history. The ceiling is a backstop, not a target |
+   | 4 | No progress: k ≥ 2 and S_k ≥ S_(k-1) ≥ S_(k-2), so two consecutive fix rounds did not lower the serious count | Stop: one line to the user with the S history and what remains |
+   | 5 | Round k's findings repeat round k-1's, or a finding flips: one you fixed is reported again, or a later fix undid it | Stop: one line to the user naming the finding and the rounds |
+   | 6 | New serious findings, and the count fell (or held for one round only) | Another round, steps 1 to 7 |
+
+   A stop is not a pass: answer and resolve the threads you judged, leave
+   the rest open, and the PR is not ready.
+
    - **Done** when all of these hold: CodeRabbit reviewed the head (step 7);
      no unresolved, non-outdated CodeRabbit thread; CodeRabbit's latest
      review that is not a plain comment is not CHANGES_REQUESTED (a dismissed
@@ -161,21 +192,21 @@ dismiss a review: those are the user's.
      body is `@coderabbitai approve`, once per head, right after a read shows
      `headRefOid` still the head you judged (one already posted after that
      head's review counts); CodeRabbit then clears its own review if its
-     approval settings allow. Then re-read `headRefOid` and the threads:
+     approval settings allow. Wait for its answer to that comment before
+     anything else, backgrounded:
+     `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --answer-to <comment-id> --timeout 900`
+     (`<comment-id>` is the approve comment's numeric id). No answer by the
+     timeout: the state is incomplete; one line to the user, stop. After the
+     answer, re-read `headRefOid` and the threads:
      an approval on another commit than that head is no approval of it
      (step 7 for the head), and threads on a newer head that the approve
      resolved were never judged. Step 1 skips resolved threads, so reopen
      each first (step 6's mutation, as `unresolveReviewThread`), then
      another round.
      Never use it, or `@coderabbitai resolve`, to get past a finding you did
-     not fix: when the
-     only findings left are ones you judged wrong or not reproducible and
-     CodeRabbit still requests changes, one line to the user names them, and
-     stop.
-   - **Round cap: 3.** Count rounds on the branch, not in your memory:
-     `git log --format='%(trailers:key=CodeRabbit-Round,valueonly)' origin/<base>..HEAD`.
-     After round 3's push and review, anything still open goes to the user
-     in a single line saying what remains; no fourth fix-commit.
+     not fix: when the only findings left are ones you judged wrong or not
+     reproducible and CodeRabbit still requests changes, one line to the user
+     names them, and stop.
 
 9. **Report**: per round, the commit and a numbered verdict per finding with
    its evidence; anything declined and why; the final state (CodeRabbit's

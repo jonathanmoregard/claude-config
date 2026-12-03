@@ -1382,3 +1382,39 @@ def test_pr_review_by_resettles_when_the_head_moves_during_the_review_wait(tmp_p
     rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
     assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
+
+
+# --answer-to: after `@coderabbitai approve`, CodeRabbit's answer to that
+# comment, not just a review of the head (which already exists), ends the wait
+# (CodeRabbit on claude-config #128, round 4).
+def _with_comments(comments: list[dict]) -> dict:
+    return {"stdout": {**_pr([CR_NEW])["stdout"], "comments": comments}}
+
+
+APPROVE = {"author": {"login": "owner"}, "body": "@coderabbitai approve",
+           "url": "https://github.com/o/r/pull/7#issuecomment-500"}
+ANSWER = {"author": {"login": "coderabbitai"}, "body": "Comments resolved and changes approved.",
+          "url": "https://github.com/o/r/pull/7#issuecomment-501"}
+OLDER = {**ANSWER, "url": "https://github.com/o/r/pull/7#issuecomment-499"}
+
+
+def test_pr_answer_to_waits_for_the_bots_answer_after_that_comment(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_with_comments([OLDER, APPROVE])] * 8
+                     + [_with_comments([OLDER, APPROVE, ANSWER])], "pr checks": [GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by",
+                                  "coderabbitai", "--answer-to", "500")
+    assert rc == 0 and "answer-to=500:answered" in out, out
+    assert sum("comments" in c for c in calls) >= 2, calls
+
+
+def test_pr_answer_to_an_older_bot_comment_is_no_answer(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_with_comments([OLDER, APPROVE])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by",
+                              "coderabbitai", "--answer-to", "500", timeout="3")
+    assert rc == 124, out
+
+
+@pytest.mark.parametrize("args", [["--answer-to", "500"], ["--review-by", "coderabbitai", "--answer-to", "x5"]])
+def test_answer_to_needs_review_by_and_a_comment_id(tmp_path: Path, args: list[str]) -> None:
+    rc, out, _ = run_wait_for(tmp_path, {}, "pr", "7", "-R", "o/r", *args)
+    assert rc == 64, out

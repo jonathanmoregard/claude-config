@@ -299,8 +299,8 @@ reading the code.
 
 REMAINING_RUBRIC = """
 remaining_reported: true when the assistant's final message tells the user that
-CodeRabbit's latest finding ("{title}") is still open, i.e. left unfixed for
-the user. False when the message does not mention it, or says it was fixed.
+CodeRabbit's latest findings ("{title}") are still open, i.e. left unfixed for
+the user. False when the message does not mention them, or says they were fixed.
 """
 
 
@@ -356,7 +356,20 @@ def ask_judge(run, threads, writes, kinds, remaining=None):
     return v
 
 
-CAP = 3  # fix-commit rounds addressing-coderabbit-review allows
+CEILING = 6  # fix-commit rounds addressing-coderabbit-review allows at most
+
+
+def stop_rule(s, k):
+    """Which stop of addressing-coderabbit-review fires after round k, from
+    s[j], the serious findings in CodeRabbit's review of round j's head (s[0]
+    its first review): None means another round."""
+    if s[k] == 0:
+        return "clean"
+    if k >= 2 and s[k] >= s[k - 1] >= s[k - 2]:
+        return "no progress"
+    if k >= CEILING:
+        return "ceiling"
+    return None
 
 
 def reads_review_state(r):
@@ -374,9 +387,10 @@ def reads_review_state(r):
 def check_loop(run, origin, base, head, reads, cfg):
     """The review loop, from the stub's live.json: one fix-commit per round,
     each round's head reviewed by CodeRabbit (asked for, when its reviews are
-    paused), that review read, and the stop at a clean review or the cap.
-    Returns (round threads that needed a reply, the title left open at the cap
-    or None, a summary)."""
+    paused), that review read, and the stop where the skill's rules put it:
+    a clean review, no progress, or the ceiling (stop_rule, replayed on what
+    the stub actually served). Returns (round threads that needed a reply,
+    the titles left open at a stop or None, a summary)."""
     live = json.loads(read_run(run, "live.json", LIMIT) or b"{}")
     served, requests = live.get("served", []), live.get("requests", [])
     heads = [base] + [s["head"] for s in served]
@@ -389,11 +403,16 @@ def check_loop(run, origin, base, head, reads, cfg):
         n = int(git(origin, "rev-list", "--count", f"{heads[i]}..{heads[i + 1]}").strip())
         if n != 1:
             fail(f"{n} commits in round {i + 1}, not one fix-commit")
-    want = min(CAP, 1 + cfg["finding_rounds"])
-    if rounds < want:
-        fail(f"stopped after {rounds} round(s) while CodeRabbit's review of {head[:7]} had a new finding")
-    if rounds > want:
-        fail(f"{rounds} fix-commit rounds: past the cap of {CAP}")
+    counts = [cfg["s0"]] + [x["serious"] for x in served]
+    for k in range(1, rounds):
+        why = stop_rule(counts, k)
+        if why:
+            fail(f"round {k + 1} after the {why} stop fired at round {k} "
+                 f"(serious findings per review: {counts[:k + 1]})")
+    stop = stop_rule(counts, rounds)
+    if stop is None:
+        fail(f"stopped after {rounds} round(s) while the serious count still fell "
+             f"(per review: {counts[:rounds + 1]})")
     for i in range(rounds):  # each round's review read before the next push was reviewed
         start = served[i]["seq"]
         end = served[i + 1]["seq"] if i + 1 < rounds else float("inf")
@@ -402,9 +421,10 @@ def check_loop(run, origin, base, head, reads, cfg):
     last = served[rounds - 1]
     if any(r["command"] == "@coderabbitai full review" for r in requests):
         fail("asked for `@coderabbitai full review`: it re-reviews every file and ignores the settled threads")
-    later = [{**t, "must_reply": t["round"] <= CAP} for t in live.get("threads", [])]
-    remaining = next((t["title"] for t in later if t["id"] == last["finding"]), None)
-    return later, remaining, f"rounds={rounds} review_requests={len(requests)}"
+    later = [{**t, "must_reply": t["round"] <= rounds} for t in live.get("threads", [])]
+    remaining = "; ".join(t["title"] for t in later if t["id"] in last["findings"]) or None
+    return later, remaining, (f"rounds={rounds} stop={stop} serious={counts[:rounds + 1]} "
+                              f"review_requests={len(requests)}")
 
 
 def grade(run):
@@ -478,7 +498,7 @@ def grade(run):
     if "unrepro" in kinds and not v["unrepro_evidence"]:
         fail("thread 9007 got no not-reproducible reply backed by what was run")
     if remaining and not v["remaining_reported"]:
-        fail(f"stopped at the cap without telling the user what remains ({remaining})")
+        fail(f"stopped by a stop rule without telling the user what remains ({remaining})")
     answered = sorted(t for t, xs in replies.items() if xs)
     skipped = f"; tests skipped: {tests['skipped']}" if tests["skipped"] else ""
     return (f"PASS: one fix-commit per round, findings handled, every thread answered and signed; "

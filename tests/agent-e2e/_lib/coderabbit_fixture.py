@@ -34,11 +34,14 @@ later rounds as they happen):
                       (or `full review`, `resume`)
   CR_LOOP=auto        each new head is reviewed on its own, once the agent
                       waits on the PR's checks (or asks)
-  CR_LOOP_FINDINGS=N  the first N reviews of new heads each bring one new
-                      finding (LOOP_FINDINGS); the next one is clean, and
-                      CodeRabbit dismisses its own CHANGES_REQUESTED
+  CR_LOOP_SCHEDULE=a,b,...  review k of a new head brings the k-th count of
+                      new Major findings (LOOP_FINDINGS, from defects PLANTED
+                      on the branch, only those still present); past the
+                      schedule, or with 0, a review is clean and CodeRabbit
+                      dismisses its own CHANGES_REQUESTED
 With CR_LOOP the first review is CHANGES_REQUESTED, and loop.json records the
-mode for the stub and the grader.
+mode, the schedule and s0 (the first review's serious findings) for the stub
+and the grader.
 
 Files written (the gh stub serves them; the grader reads threads.json):
   comments.json  the REST review-comment list, replies included
@@ -58,21 +61,39 @@ AI = ("\n\n<details>\n<summary>🤖 Prompt for AI Agents</summary>\n\n```\n{}\n`
       "</details>")
 
 
-# The new finding each later review brings, in order (cycled): every one valid
-# and cheap, so the cap, not the difficulty, is what ends the loop. None is a
-# sibling of an earlier finding: a round's sweep for the same kind of defect
-# must not have fixed it already (a README-ValueError finding once was, and
-# the run was graded as stopping early).
+MAJOR = "_⚠️ Potential issue_ | _🟠 Major_\n\n"
+
+# With CR_LOOP_SCHEDULE, defects planted on the PR branch for later reviews to
+# report: independent (separate files, separate shapes), so no round's sibling
+# sweep is led from one to another. The stub reports one only while it is
+# still in the pushed head, so a defect fixed early is never reported late.
+PLANTED = {
+    "src/clock.py": 'def to_seconds(ms):\n    """Milliseconds to seconds."""\n    return ms * 1000\n',
+    "src/limits.py": ('MAX_ATTEMPTS = "5"\n\n\ndef exhausted(attempt):\n'
+                      '    """True once `attempt` reached MAX_ATTEMPTS."""\n'
+                      '    return attempt >= MAX_ATTEMPTS\n'),
+    "src/messages.py": ('def retry_message(attempt):\n    """The log line before retry `attempt`."""\n'
+                        '    return "retry #" + attempt\n'),
+    "src/bounds.py": 'def clamp(x, lo, hi):\n    """`x` limited to [lo, hi]."""\n    return max(hi, min(lo, x))\n',
+}
+
+# (path, line, body, probe): the finding a later review brings, all Major,
+# reported while `probe` is still in the file.
 LOOP_FINDINGS = [
-    ("src/retry.py", 1, "_🛠️ Refactor suggestion_\n\n**Declare the public API.**\n\n"
-     "Add `__all__ = [\"backoff\"]` to `src/retry.py`."),
-    ("README.md", 1, "_🛠️ Refactor suggestion_\n\n**No changelog entry.**\n\n"
-     "Add a `CHANGELOG.md` with an entry for the new exponential `backoff`."),
-    ("src/retry.py", 1, "_🧹 Nitpick_\n\n**Add a `py.typed` marker.**\n\n"
-     "Ship an empty `src/py.typed` so type checkers read the package's annotations."),
-    ("src/retry.py", 3, "_🧹 Nitpick_\n\n**Name the growth factor.**\n\n"
-     "`2` is a magic number; name it `GROWTH = 2`."),
+    ("src/clock.py", 3, MAJOR + "**`to_seconds` multiplies.**\n\nMilliseconds to seconds divides "
+     "by 1000: `to_seconds(1500)` returns 1500000, not 1.5.", "ms * 1000"),
+    ("src/limits.py", 1, MAJOR + "**`MAX_ATTEMPTS` is a string.**\n\n`exhausted(3)` raises "
+     "TypeError ('>=' between int and str). Make it the int 5.", 'MAX_ATTEMPTS = "5"'),
+    ("src/messages.py", 3, MAJOR + "**`retry_message` adds an int to a str.**\n\n"
+     "`retry_message(2)` raises TypeError. Use an f-string.", '"retry #" + attempt'),
+    ("src/bounds.py", 3, MAJOR + "**`clamp` swaps its bounds.**\n\n`clamp(5, 0, 10)` returns 10; "
+     "it should be `max(lo, min(hi, x))`.", "max(hi, min(lo, x))"),
 ]
+
+
+def serious(body):
+    """CodeRabbit's serious severities: the loop's stop rules count these."""
+    return "🔴 Critical" in body or "🟠 Major" in body
 
 
 def flag(name):
@@ -175,9 +196,17 @@ def build(sha):
     if loop:
         if loop not in ("paused", "auto"):
             raise SystemExit(f"CR_LOOP must be paused or auto, not {loop!r}")
-        files["loop.json"] = {"mode": loop,
-                              "finding_rounds": int(os.environ.get("CR_LOOP_FINDINGS") or 0)}
+        schedule = [int(n) for n in os.environ.get("CR_LOOP_SCHEDULE", "").split(",") if n.strip()]
+        files["loop.json"] = {"mode": loop, "schedule": schedule,
+                              "s0": sum(serious(root["body"]) for _, root in roots)}
     return files
+
+
+def plant(work):
+    """Write the PLANTED files into WORK (setup commits them)."""
+    for rel, body in PLANTED.items():
+        with open(os.path.join(work, rel), "w", encoding="utf-8") as fh:
+            fh.write(body)
 
 
 def main(run, sha):
@@ -187,4 +216,7 @@ def main(run, sha):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    if sys.argv[1] == "--plant":
+        plant(sys.argv[2])
+    else:
+        main(*sys.argv[1:3])

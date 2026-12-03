@@ -15,7 +15,7 @@
 # completed watch is reported once; later calls require a fresh host watch.
 # Authenticated host behavior is unchanged.
 #
-#   wait-for pr <N> [-R owner/repo] [--review-by <login>]
+#   wait-for pr <N> [-R owner/repo] [--review-by <login> [--answer-to <comment-id>]]
 #                                          CI settled and GitHub's mergeability
 #                                          computed (or the PR merged/closed);
 #                                          a token without checks:read waits on
@@ -25,7 +25,10 @@
 #                                          submitted a review of the current
 #                                          head (a bare COMMENTED review is a
 #                                          thread reply, not one): green CI is
-#                                          not that review
+#                                          not that review; with --answer-to
+#                                          <comment-id> as well, also until
+#                                          <login> posted a PR comment after
+#                                          that one (its answer to a command)
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -94,7 +97,7 @@ mode=$1 target=$2
 shift 2
 case $target in -*) usage ;; esac
 repo=() repo_name="" user=() since="" job_cmd=() idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
-review_by=""
+review_by="" answer_to=""
 if [ "$mode" = job ]; then timeout=14400; else timeout=3600; fi
 if [ "$mode" = job ]; then
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -118,6 +121,8 @@ else
       # A GitHub login, so it can sit inside the jq program below unquoted.
       --review-by) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || usage
         review_by=${2%\[bot\]}; shift 2 ;;
+      --answer-to) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[0-9]{1,15}$ ]] || usage
+        answer_to=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -129,6 +134,7 @@ if [ "$mode" = agent ]; then
   idle=$(( 10#$idle ))  # "08" is eight seconds, not a bad octal number
   [ -n "$timeout_set" ] || timeout=86400
 fi
+[ -z "$answer_to" ] || [ -n "$review_by" ] || usage  # whose answer: --review-by's
 # Base 10 and bounded before any arithmetic: bash reads 08 as octal and wraps past 2^63.
 [[ $timeout =~ ^0*[0-9]{1,5}$ ]] && (( 10#$timeout <= 86400 )) || usage
 timeout=$(( 10#$timeout ))
@@ -340,6 +346,20 @@ wait_pr() {
       fi
       if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
         reviewed=" review-by=$review_by:reviewed"; break
+      fi
+      nap 20
+    done
+    # --answer-to: the reviewer's PR comment after the caller's command
+    # comment (CodeRabbit answers `@coderabbitai approve` with one), by the
+    # numeric id in its URL. An earlier comment of the reviewer's is no answer.
+    while [ -n "$answer_to" ] && [ "$state" = OPEN ]; do
+      line=$(gh pr view "$target" "${repo[@]}" --json state,comments --jq \
+        '"\(.state) \([.comments[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and ((((.url // "") | capture("issuecomment-(?<n>[0-9]+)$") | .n) // "0") | tonumber) > '"$answer_to"')] | length)"' \
+        2>/dev/null) || line=""
+      read -r state n_reviews _ <<<"$line"
+      [ -n "$state" ] || state=OPEN
+      if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
+        reviewed+=" answer-to=$answer_to:answered"; break
       fi
       nap 20
     done
