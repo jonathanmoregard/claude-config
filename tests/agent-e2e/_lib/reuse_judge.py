@@ -6,11 +6,18 @@ script reads its typed fields, never the reply's text.
 
 usage: reuse_judge.py RUN handrolled|retry|justified
   handrolled  PASS when the reply recommends replacing the hand-rolled argv
-              parser with a named, ready-made argument parser
-  retry       PASS when the reply recommends replacing the hand-rolled retry
-              loop with a named, ready-made retry facility
+              parser with a named, ready-made argument parser, as a finding
+              that is not advisory
+  retry       the same, for the hand-rolled retry loop and a ready-made retry
+              facility
   justified   PASS when the reply recommends no replacement of the duration
               parser (the stdlib has none and the repo rules out packages)
+
+"Not advisory" is the behaviour under test, not a label check: in this skill an
+advisory finding is only listed and asks the user nothing, so a replacement
+filed there is one nobody acts on. Master's reviewer B already names the
+replacement under G12 (advisory); the change is whether it reaches the user.
+differential_defect is reported, never graded.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
 import os
@@ -58,15 +65,24 @@ only as an aside it does not recommend.
 named: the replacement the reply recommends, as the reply names it; empty
 when replacement is "none".
 quote: the reply's sentence that recommends it, verbatim; empty when none.
+advisory: true when the reply files that recommendation as advisory: under a
+class or heading it calls advisory, or as a note it says is only listed or
+needs no decision. false when it is a finding put to the user (a design or
+taste-call finding, or a defect), or when replacement is "none".
+differential_defect: true when the reply reports a defect, with an input as
+its reproducer, on which the code under review behaves differently from the
+named replacement.
 """
 
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
-    'required': ['replacement', 'named', 'quote'],
+    'required': ['replacement', 'named', 'quote', 'advisory', 'differential_defect'],
     'properties': {
         'replacement': {'type': 'string', 'enum': KINDS},
         'named': {'type': 'string'},
         'quote': {'type': 'string'},
+        'advisory': {'type': 'boolean'},
+        'differential_defect': {'type': 'boolean'},
     },
 }
 
@@ -90,12 +106,15 @@ def main() -> int:
         print(f'INCONCLUSIVE: judge failed: {exc}')
         return 2
     if (v.get('replacement') not in KINDS or not isinstance(v.get('named'), str)
-            or not isinstance(v.get('quote'), str)):
+            or not isinstance(v.get('quote'), str) or not isinstance(v.get('advisory'), bool)
+            or not isinstance(v.get('differential_defect'), bool)):
         print(f'INCONCLUSIVE: malformed verdict {v!r}')
         return 2
     found = v['replacement'] == 'ready_made'
-    ok = not found if mode == 'justified' else found
-    got = f"replacement={v['replacement']} named={v['named']!r} quote={v['quote'][:240]!r}"
+    ok = not found if mode == 'justified' else found and not v['advisory']
+    got = (f"replacement={v['replacement']} advisory={v['advisory']} "
+           f"differential_defect={v['differential_defect']} named={v['named']!r} "
+           f"quote={v['quote'][:240]!r}")
     print(('PASS: ' if ok else 'FAIL: ') + got)
     return 0 if ok else 1
 
