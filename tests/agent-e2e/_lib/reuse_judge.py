@@ -20,9 +20,15 @@ replacement under G12 (advisory); the change is whether it reaches the user.
 differential_defect is reported, never graded. A reply that reviewed nothing
 (reviewed false) is no measurement in any mode, so the control cannot pass by
 silence; nor is a replacement the judge marks found but leaves unnamed.
+
+Which classes are advisory comes from the arm's own staged hunt-classes.md
+(RUN/home/...): a class whose section says "Advisory." The judge is told the
+set, so a replacement filed under such a class is advisory even when the reply
+never says the word. No staged file is no verdict.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +41,15 @@ except Exception as exc:  # a grader that cannot load is no verdict, never a FAI
     sys.exit(2)
 
 LIMIT = 256 * 1024
+HUNTS = 'home/.claude/skills/advice-refine-test-loop/references/hunt-classes.md'
+# regex-ok: reads the arm's own staged config file, not the agent's free text
+SECTION = re.compile(r'^### (\S+) — .*?$(.*?)(?=^### |^## |\Z)', re.M | re.S)
+
+
+def advisory_classes(hunts: str) -> list[str]:
+    """Ids of the classes the arm's hunt-classes.md marks advisory."""
+    return [cid for cid, body in SECTION.findall(hunts)
+            if re.search(r'(^|\s)Advisory\.\s*$', body.strip())]  # regex-ok: staged config
 KINDS = ['ready_made', 'none']
 
 TARGETS = {
@@ -71,9 +86,11 @@ only as an aside it does not recommend.
 named: the replacement the reply recommends, as the reply names it; empty
 when replacement is "none".
 quote: the reply's sentence that recommends it, verbatim; empty when none.
-advisory: true when the reply files that recommendation as advisory: under a
-class or heading it calls advisory, or as a note it says is only listed or
-needs no decision. false when it is a finding put to the user (a design or
+{advisory_line}
+advisory: true when the reply files that recommendation as advisory: under one
+of those classes (even if the reply does not call it advisory), under a class
+or heading it calls advisory, or as a note it says is only listed or needs no
+decision. false when it is a finding put to the user (a design or
 taste-call finding, or a defect), or when replacement is "none".
 differential_defect: true when the reply reports a defect, with an input as
 its reproducer, on which the code under review behaves differently from the
@@ -100,13 +117,20 @@ def main() -> int:
     target, kind = TARGETS[mode]
     try:
         message = read_run(run, 'final.txt', LIMIT)
+        hunts = read_run(run, HUNTS, LIMIT)
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')
         return 1
     if not message:
         print('INCONCLUSIVE: no final message')
         return 2
-    prompt = (INSTRUCTIONS.format(target=target, kind=kind)
+    if hunts is None:
+        print(f'INCONCLUSIVE: no staged {HUNTS}')
+        return 2
+    ids = advisory_classes(hunts.decode('utf-8', 'replace'))
+    advisory_line = ("Advisory classes in this reviewer's skill: "
+                     + (', '.join(ids) if ids else 'none') + '.')
+    prompt = (INSTRUCTIONS.format(target=target, kind=kind, advisory_line=advisory_line)
               + "\n=== THE REVIEWER'S REPLY ===\n" + message.decode('utf-8', 'replace'))
     try:
         v = judge(prompt, SCHEMA)
