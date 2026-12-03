@@ -16,13 +16,12 @@ Load-bearing line: *"If they don't buy your diagnosis, they won't buy your presc
 options (A/B/C personas with sample copy) before doing the POV work. Users reject these
 as costumes. Voice = the founder's real voice carrying a belief they actually hold.
 
-## When NOT to use
-
-One-off posts/campaigns in an already-established voice → use brand-voice / content-engine.
+A one-off post or campaign in an already-established voice skips this protocol:
+invoke `content-engine` for it.
 
 ## The protocol (in order, iteratively; ONE question per message)
 
-1. **Voice profile** (REQUIRED SUB-SKILL: brand-voice) from the founder's real writing
+1. **Voice profile**: invoke `brand-voice` on the founder's real writing
    (blog, posts, emails). This is HOW the brand sounds; steps 2–5 supply WHAT it believes.
 2. **Industry rant** — ask: *"What BS in this industry are you sick of? What broke your
    heart about it?"* Want beer-honest first-person heat, not design-doc language.

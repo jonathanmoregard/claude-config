@@ -31,7 +31,7 @@ For each screen, in order, the reviewer answers (prompt verbatim, then the scree
 
 After the last screen: the comprehension questions, answered from the screens alone, with "can't tell" allowed.
 
-Runs: 3 per walkthrough, at least two model families when available (Claude plus Codex via `ai-router`). Personas add little; if used, at most two that differ in a way that matters (e.g. phone-only first-timer reading Swedish; the organiser).
+Runs: 3 per walkthrough, at least two model families when available (Claude plus Codex). Personas add little; if used, at most two that differ in a way that matters (e.g. phone-only first-timer reading Swedish; the organiser).
 
 ## Expert pass (separate calls, one criterion each)
 

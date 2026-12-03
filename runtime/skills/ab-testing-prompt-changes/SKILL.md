@@ -75,7 +75,7 @@ arms, the task prompt and the rubric, say so.
   containing the answer, inflating both arms.
 - **`run` takes ~8 min for 20 runs** at concurrency 4 and outlives your shell
   wrapper; `nohup` dies with the session, so launch it detached with
-  `systemd-run --user` (see `detached-long-commands`). It resumes: finished runs
+  `systemd-run --user`. It resumes: finished runs
   are skipped, so a killed batch never silently re-spends.
 - **Watch secondaries for opposite-direction effects**: one reference primary
   went 3/6 → 4/6 (null) while a declared secondary went 4/6 → **1/6**.

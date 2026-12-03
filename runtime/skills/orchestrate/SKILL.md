@@ -5,15 +5,14 @@ description: Use for substantial multi-part implementation, migrations, redesign
 
 # Autonomous Orchestration
 
-The mission files carry state across turns and compactions. `finishing-up`
-defines delivery done. Orchestrate sequences the work; it does not duplicate
-either.
+The mission files carry state across turns and compactions. Orchestrate
+sequences the work; the delivery gate in Close The Loop defines done.
 
 ## Start Once
 
 1. Write `tasks/mission.md` with the goal, checkbox acceptance criteria, and the
    project's verifier command. The mission is done only after integrated
-   verification, close-out review, and `finishing-up`'s delivery gate.
+   verification, close-out review, and the delivery gate.
 2. Create `tasks/progress.md`. Read `tasks/session-constraints.md`, creating it
    if absent. Durable user directives go there immediately and are pasted
    verbatim into every subagent brief.
@@ -42,6 +41,12 @@ Use judgment about delegation and context depth:
 - Brief the subagent with its acceptance criterion, worktree, constraints,
   relevant evidence, and required checks. Do not mandate separate spec and
   quality reviewers for every increment.
+- Give each delegated task its own scratch directory, named in its brief
+  (`<scratchpad>/<task-slug>/`); no two tasks write the same file.
+- Durable outputs — anything a later session, handoff or review needs, such as
+  analysis dumps, helper scripts, generated reports — go under
+  `tasks/artifacts/` (`<notes>/artifacts/`), never only in the session
+  scratchpad.
 - Keep verbose tool output in the working context that needs it. Return a terse
   result: behavior changed, files touched, checks run, decisions, and blocker.
 
@@ -74,7 +79,7 @@ Once all implementation criteria are checked:
 5. Report the mission done only after criteria, verification, review, and
    delivery state make that literally true.
 
-When `finishing-up` proves that no productive action remains because CI,
+When the delivery checks prove that no productive action remains because CI,
 credentials, or a human action must happen later, create its durable follow-up
 first, then report the measured blocker. Never burn turns waiting, and never
 stop merely because work is difficult.
