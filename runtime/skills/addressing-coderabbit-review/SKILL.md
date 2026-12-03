@@ -34,7 +34,7 @@ Run both from the PR branch's checkout, with
 
 ```bash
 node ~/.claude/scripts/coderabbit-round.mts plan  <owner>/<repo> <n>
-node ~/.claude/scripts/coderabbit-round.mts apply <owner>/<repo> <n>
+node ~/.claude/scripts/coderabbit-round.mts apply <owner>/<repo> <n> <verdicts.json>
 ```
 
 `plan` reads the PR through `coderabbit-pr-read.mts`. It reads text from three
@@ -42,7 +42,7 @@ accounts only, matched by login and account type: `coderabbitai` (Bot),
 `jonathanmoregard` (User) and `claude-code-dev-box` (Bot). HTML comments are
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
 `onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
-(their bodies hold review-body findings), and `files.verdicts`. `apply` checks
+(their bodies hold review-body findings). `apply` checks
 your verdicts against the round's rules, pushes your fix-commit, replies to
 every thread, and resolves the threads it may. Read PR text no other way:
 `gh pr view --comments` and raw `gh api` reads bring back text from everyone.
@@ -102,7 +102,8 @@ Agents" block only tells you where to look.
    commit body lists each finding with its verdict, and the commit ends with
    the trailer `CodeRabbit-Round: <N>`, where N is the plan's round. Do not
    push it yourself.
-6. **Write the verdicts** to the plan's `files.verdicts`, then run `apply`:
+6. **Write the verdicts** to a JSON file outside the repository (your
+   scratchpad; never under `.git`), then run `apply` with its path:
 
    ```json
    {"threads": {"<thread id>": {"verdict": "fixed", "reply": "<what changed, or the evidence>"}},
@@ -114,10 +115,11 @@ Agents" block only tells you where to look.
    findings to the same head (a user's `@coderabbitai review`, say), and any
    open thread goes through step 3. With none left, check done.
 
-**Interrupted** (a session stopped mid-round): run `apply` again. It finds the
-round's plan and verdicts in the checkout's git directory, sends only what is
-missing, and never sends a reply twice. With no verdicts file, judge the
-plan's threads again from step 3.
+**Interrupted** (a session stopped mid-round): run `apply` again, without a
+verdicts path. It finds the round's plan and its own copy of the verdicts in
+the checkout's git directory, sends only what is missing, and never sends a
+reply twice. If it refuses with `missing-verdict`, judge the plan's threads
+again from step 3.
 
 ## Rounds
 

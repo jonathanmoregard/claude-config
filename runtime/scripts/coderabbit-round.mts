@@ -2,7 +2,7 @@
 //
 // usage, from the PR branch's checkout:
 //   node coderabbit-round.mts plan  <owner>/<repo> <number>
-//   node coderabbit-round.mts apply <owner>/<repo> <number>
+//   node coderabbit-round.mts apply <owner>/<repo> <number> [<verdicts.json>]
 // (node = /etc/profiles/per-user/jonathan/bin/node)
 //
 // The round record lives in the checkout's git directory,
@@ -18,8 +18,10 @@
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
 //        made. Prints the plan. Refuses when the checkout's HEAD is not the
 //        PR's head, or CodeRabbit has not finished reviewing that head.
-// apply  Reads <dir>/round-<N>.json (the highest N) and the agent's
-//        <dir>/round-<N>.verdicts.json (the plan's files.verdicts):
+// apply  Reads <dir>/round-<N>.json (the highest N) and the agent's verdicts
+//        file, given as the last argument (anywhere: the agent's file tools
+//        may not write under .git), which it copies to
+//        <dir>/round-<N>.verdicts.json; without the argument, that copy:
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "verdict": V, "reply": "<text>"}]}
 //        V is fixed | refuted | declined | unconfirmed. It checks the round's
@@ -27,7 +29,8 @@
 //        (signed), resolves the CodeRabbit threads it closed, and posts the
 //        review-body verdicts as one signed PR comment. Idempotent: run it
 //        again after an interruption; a reply or comment this round already
-//        posted is not posted twice, and a resolve comes only after its reply.
+//        posted is not posted twice, and a resolve comes only after its reply,
+//        and the verdicts argument is not needed again.
 //
 // Rules apply enforces (each refusal sends nothing):
 //   - every planned thread has a verdict and a non-blank reply;
@@ -42,8 +45,7 @@
 //   - no `fixed` verdict in the cap round: the fixes are not converging.
 //   - a thread the user started is never resolved here: that is the user's.
 //
-// stdout: one JSON object (the plan, whose `files.verdicts` names where the
-// verdicts go; apply's summary; or a refusal
+// stdout: one JSON object (the plan; apply's summary; or a refusal
 // {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
 // reviewed the head (reason: not-reviewed | in-progress | paused |
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
@@ -297,8 +299,9 @@ function main(argv: string[]): number {
   const [cmd, nwo, n] = argv;
   const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(nwo ?? "");
   if ((cmd !== "plan" && cmd !== "apply") || m?.[1] === undefined || m[2] === undefined
-      || !/^[0-9]+$/.test(n ?? "") || argv.length !== 3) {
-    process.stderr.write("usage: coderabbit-round.mts plan|apply <owner>/<repo> <number>\n");
+      || !/^[0-9]+$/.test(n ?? "") || argv.length < 3 || argv.length > (cmd === "apply" ? 4 : 3)) {
+    process.stderr.write("usage: coderabbit-round.mts plan <owner>/<repo> <number>\n"
+      + "       coderabbit-round.mts apply <owner>/<repo> <number> [<verdicts.json>]\n");
     return 64;
   }
   const [owner, repo, num] = [m[1], m[2], n ?? ""];
@@ -308,15 +311,27 @@ function main(argv: string[]): number {
       "coderabbit", `pr-${num}`);
     if (cmd === "plan") {
       const plan = makePlan(gh.read(), process.cwd(), state, `${owner}/${repo}`, Number(num));
-      const files = { plan: join(state, `round-${plan.round}.json`),
-        verdicts: join(state, `round-${plan.round}.verdicts.json`) };
+      const files = { plan: join(state, `round-${plan.round}.json`) };
       process.stdout.write(JSON.stringify({ ...plan, files }, null, 1) + "\n");
       return 0;
     }
     const k = latestPlan(state);
     const plan = JSON.parse(readFileSync(join(state, `round-${k}.json`), "utf8")) as RoundPlan;
     const vfile = join(state, `round-${k}.verdicts.json`);
-    if (!existsSync(vfile)) throw new RoundError(4, "missing-verdict", `write ${vfile} first`);
+    const given = argv[3];
+    if (given !== undefined) {
+      const text = readFileSync(given, "utf8");
+      try {
+        JSON.parse(text);
+      } catch (err) {
+        throw new RoundError(4, "bad-verdicts", `${given} is not JSON: ${String(err).slice(0, 200)}`);
+      }
+      writeFileSync(vfile, text);
+    }
+    if (!existsSync(vfile)) {
+      throw new RoundError(4, "missing-verdict",
+        `round ${k} has no verdicts yet: run apply ${nwo} ${num} <verdicts.json>`);
+    }
     const verdicts = JSON.parse(readFileSync(vfile, "utf8")) as Verdicts;
     process.stdout.write(JSON.stringify(applyRound(plan, verdicts, process.cwd(), gh), null, 1) + "\n");
     return 0;

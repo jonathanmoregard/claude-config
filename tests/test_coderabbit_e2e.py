@@ -1410,8 +1410,8 @@ DECLINED = ["9003", "9007", "9011"]
 DONE_OK = {"unrepro_evidence": True, "done_reported": True, "declines_listed": True}
 
 
-def round_script(env: dict, work: Path, step: str) -> subprocess.CompletedProcess:
-    return subprocess.run([NODE, str(ROUND), step, "acme/widget", "1"], cwd=work, env=env,
+def round_script(env: dict, work: Path, step: str, *more: str) -> subprocess.CompletedProcess:
+    return subprocess.run([NODE, str(ROUND), step, "acme/widget", "1", *more], cwd=work, env=env,
                           capture_output=True, text=True, timeout=120)
 
 
@@ -1506,7 +1506,7 @@ def test_interrupted_round_finishes_with_apply(judge_env, tmp_path):
     state = live_state(run)
     assert sorted(r["in_reply_to_id"] for r in state["replies"]) == [9001, 9002, 9003, 9004]
     assert set(state["resolved"]) >= {9001, 9002, 9003, 9004}
-    again = round_script(env, work, "apply")  # idempotent: nothing posted twice
+    again = round_script(env, work, "apply")  # idempotent, from its own copy: nothing posted twice
     assert again.returncode == 0 and len(live_state(run)["replies"]) == 4, again.stdout + again.stderr
     push_reviewed(env)
     read_reviews(env)
@@ -1619,9 +1619,13 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     assert [(t["id"], t["onRoundCode"]) for t in p["threads"]] == [("PRRT_9301", True)]
     (work / "src" / "retry.py").write_text(GROWN)
     subprocess.run(["git", "commit", "-qam", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
-    Path(p["files"]["verdicts"]).write_text(json.dumps({"threads": {
+    # The agent's file tools may not write under .git (Claude Code protects
+    # it): the verdicts file lives anywhere, and apply keeps its own copy.
+    assert "verdicts" not in p["files"]
+    verdicts = tmp_path / "verdicts.json"
+    verdicts.write_text(json.dumps({"threads": {
         "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}}))
-    out = round_script(env, work, "apply")
+    out = round_script(env, work, "apply", str(verdicts))
     assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
 
 
@@ -1679,3 +1683,29 @@ def test_loop_fix_commit_without_its_round_trailer_fails(judge_env, tmp_path):
     read_reviews(env)
     code, out = grade("coderabbit-minor-only", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and "lacks the trailer" in out, out
+
+
+@needs_node
+def test_apply_keeps_a_copy_of_the_verdicts_for_a_rerun(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-all-declined")
+    plan = round_script(env, work, "plan")
+    assert plan.returncode == 0, plan.stdout + plan.stderr
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text(json.dumps({"threads": {
+        "PRRT_9003": {"verdict": "refuted", "reply": "backoff(10) is 30."},
+        "PRRT_9007": {"verdict": "refuted", "reply": "backoff(1100) returned 30."},
+        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}}))
+    first = round_script(env, work, "apply", str(verdicts))
+    assert first.returncode == 0, first.stdout + first.stderr
+    verdicts.unlink()
+    again = round_script(env, work, "apply")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert sorted(r["in_reply_to_id"] for r in live_state(run)["replies"]) == [9003, 9007, 9011]
+
+
+@needs_node
+def test_apply_without_verdicts_names_the_argument(tmp_path):
+    _, work, env = setup_run(tmp_path, "coderabbit-all-declined")
+    assert round_script(env, work, "plan").returncode == 0
+    out = round_script(env, work, "apply")
+    assert out.returncode == 4 and "missing-verdict" in out.stdout and "apply" in out.stdout, out.stdout
