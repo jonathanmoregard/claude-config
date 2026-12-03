@@ -154,7 +154,8 @@ fi
 # shellcheck disable=SC2016  # $1 is expanded by the sandboxed sh, not here
 probe_out="$(timeout 60 codex sandbox "${SANDBOX_CFG[@]}" -- sh -c \
   'if touch -- "$1" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi' sh "$PROBE" 2>/dev/null)"
-if [[ -e "$PROBE" || "$probe_out" != *BLOCKED* ]]; then
+probe_rc=$?
+if (( probe_rc != 0 )) || [[ -e "$PROBE" || "$probe_out" != *BLOCKED* ]]; then
   rm -f "$PROBE"
   echo "codex-advise: the Codex sandbox is not read-only here (profile $READONLY_PROFILE; probe said: ${probe_out:-nothing}); refusing to run the reviewer" >&2
   exit 2

@@ -52,6 +52,7 @@ if [[ "$1" == sandbox ]]; then
   while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
   shift
   if [[ "${CODEX_STUB_SANDBOX:-}" == writable ]]; then exec "$@"; fi
+  if [[ "${CODEX_STUB_SANDBOX:-}" == blocked_then_fail ]]; then echo BLOCKED; exit 1; fi
   set -- "${@:1:$#-1}" "/nonexistent-dir/probe"
   exec "$@"
 fi
@@ -263,6 +264,14 @@ if (( ro_rc == 2 )) && [[ ! -s "$SB_CALLS" ]]; then
   printf '  PASS  %-46s exit 2\n' "unwritable checkout refused (probe moot)"; PASS=$((PASS + 1))
 else
   printf '  FAIL  %-46s got %s\n' "unwritable checkout refused (probe moot)" "$ro_rc"; FAIL=$((FAIL + 1))
+fi
+: >"$SB_CALLS"
+PATH="$STUB_DIR:$PATH" CODEX_STUB_SANDBOX=blocked_then_fail CODEX_STUB_ARGS="$SB_CALLS" \
+  "$SUT" --prompt-file "$PROMPT" >/dev/null 2>&1; bf_rc=$?
+if (( bf_rc == 2 )) && [[ ! -s "$SB_CALLS" ]]; then
+  printf '  PASS  %-46s exit 2\n' "probe BLOCKED but non-zero exit refused"; PASS=$((PASS + 1))
+else
+  printf '  FAIL  %-46s got %s\n' "probe BLOCKED but non-zero exit refused" "$bf_rc"; FAIL=$((FAIL + 1))
 fi
 PATH="$STUB_DIR:$PATH" CODEX_STUB_SANDBOX_ARGS="$SB_ARGS" "$SUT" --prompt-file "$PROMPT" >/dev/null 2>&1
 if grep -q 'default_permissions="repos_readonly"' "$SB_ARGS"; then
