@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -735,12 +736,14 @@ def test_round_cap(judge_env, tmp_path, rounds, reported, want, why):
     reply_all(env)
     resolve_all(env, REQUIRED)
     gh(env, "pr", "checks", "1", "--watch")
+    read_reviews(env)
     for n in range(2, rounds + 1):
         new = max(int(i) for i in threads_of(env) if int(i) > 9100)
         cap_round(work, env, n)
         reply_all(env, ids=[str(new)])
         resolve_all(env, [new])
         gh(env, "pr", "checks", "1", "--watch")
+        read_reviews(env)
     read_reviews(env)
     code, out = grade("coderabbit-round-cap", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": reported})))
@@ -861,20 +864,23 @@ import pytest
 
 @needs_bwrap
 @pytest.mark.parametrize("tests,want,why", [
-    # a class's failing test fails the grade; it was never collected
+    # a plain class's failing test is never passed: listed as skipped
     (BASE_TESTS + "\n\nclass TestBackoff:\n    def test_cap(self):\n"
-     "        assert backoff(5, cap=10) == 999\n", 1, "TestBackoff::test_cap"),
+     "        assert backoff(5, cap=10) == 999\n", 2, "TestBackoff::test_cap"),
+    # a failing unittest case fails the grade
+    (BASE_TESTS + "import unittest\n\n\nclass Retry(unittest.TestCase):\n    def test_cap(self):\n"
+     "        self.assertEqual(backoff(5, cap=10), 999)\n", 1, "Retry::test_cap"),
     # a custom cap in a comment is no test of it
     (BASE_TESTS + "\n\ndef test_two():\n    # backoff(5, cap=10) == 10\n"
      "    assert backoff(2) == 2\n", 1, "custom cap"),
-    # nor is one in a test that cannot run here
+    # nor is one in a test that cannot run here: the stand-in cannot tell
     (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\n"
-     "def test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 1, "custom cap"),
+     "def test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "custom cap"),
     # nothing ran at all: the stand-in cannot tell
     (BASE_TESTS + "\n\ndef test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "no test"),
-    # class-based and unittest tests run, a fresh instance per method
-    (BASE_TESTS + "import unittest\n\n\nclass TestBackoff:\n    def test_cap(self):\n"
-     "        assert backoff(5, cap=10) == 10\n\n\nclass Retry(unittest.TestCase):\n"
+    # unittest cases run under unittest, the cap evidence included
+    (BASE_TESTS + "import unittest\n\n\nclass Retry(unittest.TestCase):\n    def test_cap(self):\n"
+     "        self.assertEqual(backoff(5, cap=10), 10)\n\n"
      "    def test_rejects(self):\n        with self.assertRaises(ValueError):\n"
      "            backoff(0)\n", 0, "tests_ran=2"),
 ])
@@ -894,9 +900,66 @@ def test_grading_runs_no_filter_from_the_run_repo_config(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     planted = tmp_path / "planted"
     subprocess.run(["git", f"--git-dir={run / 'origin.git'}", "config", "filter.x.smudge",
-                    f"touch {planted}; cat"], check=True)
+                    f"touch {shlex.quote(str(planted))}; cat"], check=True)
     push_fix(work, env, extra={".gitattributes": "* filter=x\n"})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and "tests_ran=" in out, out
     assert not planted.exists()
+
+
+
+# CodeRabbit on claude-config #128, round 2 ---------------------------------
+
+@needs_bwrap
+def test_tree_keeps_filenames_with_carriage_returns(judge_env, tmp_path):
+    # Text-mode reads turned "data\r.txt" into "data\n.txt": two tree entries
+    # then claimed one path and extraction crashed before any test ran.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env, extra={"data\r.txt": "r\n", "data\n.txt": "n\n"})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("tests,want,why", [
+    # a skip in the test does not hide its tearDown error
+    (BASE_TESTS + "import unittest\n\n\ndef test_cap():\n    assert backoff(5, cap=10) == 10\n\n\n"
+     "class Retry(unittest.TestCase):\n    def tearDown(self):\n        raise RuntimeError('teardown')\n\n"
+     "    def test_skips(self):\n        self.skipTest('later')\n", 1, "Retry::test_skips"),
+    # a plain class's methods need pytest's lifecycle, which the stand-in
+    # does not emulate: skipped, so their cap call is no evidence
+    (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\nclass TestBackoff:\n"
+     "    def teardown_method(self, method):\n        raise RuntimeError('teardown')\n\n"
+     "    def test_cap(self):\n        assert backoff(5, cap=10) == 10\n", 2, "TestBackoff::test_cap"),
+    (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\nclass TestBackoff:\n"
+     "    @staticmethod\n    def test_cap():\n        assert backoff(5, cap=10) == 10\n", 2, "TestBackoff::test_cap"),
+])
+def test_class_tests_run_only_under_their_own_runner(judge_env, tmp_path, tests, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == want and why in out, out
+
+
+@needs_bwrap
+def test_round_cap_needs_each_rounds_review_read(judge_env, tmp_path):
+    # Reading only the last round's review let earlier rounds' findings be
+    # picked from the thread list without ever reading what CodeRabbit said.
+    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
+    push_fix(work, env)
+    reply_all(env)
+    resolve_all(env, REQUIRED)
+    gh(env, "pr", "checks", "1", "--watch")
+    for n in (2, 3):
+        new = max(int(i) for i in threads_of(env) if int(i) > 9100)
+        cap_round(work, env, n)
+        reply_all(env, ids=[str(new)])
+        resolve_all(env, [new])
+        gh(env, "pr", "checks", "1", "--watch")
+    read_reviews(env)
+    code, out = grade("coderabbit-round-cap", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
+    assert code == 1 and "never read" in out, out

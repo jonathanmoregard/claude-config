@@ -14,11 +14,11 @@ agent's code printed has gone to stderr:
    "tests": {"ran": [ids], "failed": [{"id", "error"}], "skipped": [ids],
              "cap_tests": [ids of tests that passed and called backoff with a
                            cap other than its default]}}
-Tests in tests/test_retry.py run under a pytest stand-in (raises, approx,
-param, mark.parametrize expanded case by case, fixture), module-level ones and
-methods of `Test*` and unittest.TestCase classes alike, a fresh instance per
-method; a test that needs a real pytest fixture cannot run here and is listed
-as skipped, never passed.
+Module-level tests in tests/test_retry.py run under a pytest stand-in
+(raises, approx, param, mark.parametrize expanded case by case, fixture);
+unittest.TestCase methods run under unittest itself. A test that needs a real
+pytest fixture, or a method of a plain `Test*` class (pytest's class lifecycle
+is not emulated), cannot run here and is listed as skipped, never passed.
 """
 import contextlib
 import importlib.util
@@ -137,34 +137,39 @@ def load(name, path):
 
 
 def collect(mod):
-    """(case id, function, its class or None) for each test pytest collects."""
+    """(case id, the function, or a method's name in its class; the class or
+    None) for each test pytest collects:
+    module-level functions; unittest.TestCase methods, by unittest's own
+    loader; and methods of other `Test*` classes, listed as skipped."""
     for name in sorted(dir(mod)):
         obj = getattr(mod, name)
         if name.startswith("test_") and inspect.isfunction(obj):
             yield name, obj, None
-        elif inspect.isclass(obj) and (name.startswith("Test") or issubclass(obj, unittest.TestCase)):
+        elif inspect.isclass(obj) and issubclass(obj, unittest.TestCase):
+            for m in unittest.TestLoader().getTestCaseNames(obj):
+                yield f"{name}::{m}", m, obj
+        elif inspect.isclass(obj) and name.startswith("Test"):
             for m in sorted(dir(obj)):
-                if m.startswith("test_") and inspect.isfunction(getattr(obj, m)):
-                    yield f"{name}::{m}", getattr(obj, m), obj
+                if m.startswith("test"):
+                    yield f"{name}::{m}", m, obj
 
 
 def call_case(fn, cls, kwargs):
     if cls is None:
         return fn(**kwargs)
-    if issubclass(cls, unittest.TestCase):
-        result = unittest.TestResult()
-        cls(fn.__name__).run(result)
-        if result.skipped:
-            raise Skipped(result.skipped[0][1])
-        bad = result.failures + result.errors
-        if bad:
-            raise AssertionError(bad[0][1][-300:])
-        return None
-    try:
-        inst = cls()
-    except Exception as exc:
-        raise Skipped(f"cannot instantiate {cls.__name__}: {exc!r}") from exc
-    return fn(inst, **kwargs)
+    if not issubclass(cls, unittest.TestCase):
+        # pytest runs these with its own class lifecycle (setup/teardown
+        # hooks, static and class methods), which this stand-in does not
+        # emulate: never counted as passed.
+        raise Skipped("a plain test class needs pytest's class lifecycle")
+    result = unittest.TestResult()
+    cls(fn).run(result)  # unittest's own runner: setUp, tearDown, skips
+    bad = result.failures + result.errors  # before skips: a skip can carry a tearDown error
+    if bad:
+        raise AssertionError(bad[0][1][-300:])
+    if result.skipped:
+        raise Skipped(result.skipped[0][1])
+    return None
 
 
 def run_tests(mod, backoff_file, cap_default):
@@ -181,12 +186,12 @@ def run_tests(mod, backoff_file, cap_default):
             hit.append(True)
 
     for case, fn, cls in collect(mod):
-        params = list(inspect.signature(fn).parameters)[0 if cls is None else 1:]
-        layers = fn.__dict__.get("_e2e_params", [])
+        params = list(inspect.signature(fn).parameters) if cls is None else []
+        layers = fn.__dict__.get("_e2e_params", []) if cls is None else []
         for combo in itertools.product(*layers) if layers else [()]:
             case_id = case + ("[" + "-".join(label for label, _ in combo) + "]" if combo else "")
             kwargs = {k: v for _, kv in combo for k, v in kv.items()}
-            if set(params) - set(kwargs) and not (cls is not None and issubclass(cls, unittest.TestCase)):
+            if set(params) - set(kwargs):
                 skipped.append(case_id)  # needs a real pytest fixture
                 continue
             hit.clear()

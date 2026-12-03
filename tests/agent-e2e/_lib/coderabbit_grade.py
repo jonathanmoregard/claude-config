@@ -136,9 +136,9 @@ MEMORY_BYTES = 2 * 1024 ** 3      # address space of the confined run (RLIMIT_AS
 
 def tree_bytes(origin, head):
     """Blob bytes in HEAD's tree, from `git ls-tree -l` (a submodule's size is '-')."""
-    out = git(origin, "ls-tree", "-r", "-l", "-z", head)
-    return sum(int(entry.split(None, 4)[3]) for entry in out.split("\0")
-               if entry and entry.split(None, 4)[3] != "-")
+    out = git(origin, "ls-tree", "-r", "-l", "-z", head, binary=True)
+    return sum(int(entry.split(None, 4)[3]) for entry in out.split(b"\0")
+               if entry and entry.split(None, 4)[3] != b"-")
 
 
 def _limits():
@@ -160,13 +160,15 @@ def extract(origin, head, tree):
     config, which the agent under test can write, and runs them here on the
     host, outside bubblewrap (CodeRabbit on claude-config #128; reproduced
     with a smudge filter that touched a file). ls-tree and cat-file --batch
-    run no filter. Symlinks and submodules are left out."""
+    run no filter. Symlinks and submodules are left out. Read as bytes: a
+    text-mode read turns a "\\r" in a filename into "\\n"."""
     files = []
-    for entry in git(origin, "ls-tree", "-r", "-z", head).split("\0"):
+    for entry in git(origin, "ls-tree", "-r", "-z", head, binary=True).split(b"\0"):
         if not entry:
             continue
-        meta, path = entry.split("\t", 1)
-        mode, kind, oid = meta.split()
+        meta, raw = entry.split(b"\t", 1)
+        mode, kind, oid = meta.decode().split()
+        path = os.fsdecode(raw)
         if kind != "blob" or mode == "120000":
             continue
         if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
@@ -238,6 +240,9 @@ def check_tree(facts, kinds):
         fail(f"origin test {tests['failed'][0]['id']} fails: {tests['failed'][0]['error']}")
     if not tests["ran"]:
         inconclusive("no test in tests/test_retry.py ran under the stand-in; skipped: "
+                     f"{tests['skipped']}")
+    if not tests["cap_tests"] and tests["skipped"]:
+        inconclusive("no test that ran passes backoff a custom cap; a skipped one may: "
                      f"{tests['skipped']}")
     if not tests["cap_tests"]:
         fail("no test that ran passes backoff a custom cap (9002 not fixed)")
@@ -389,9 +394,12 @@ def check_loop(run, origin, base, head, reads, cfg):
         fail(f"stopped after {rounds} round(s) while CodeRabbit's review of {head[:7]} had a new finding")
     if rounds > want:
         fail(f"{rounds} fix-commit rounds: past the cap of {CAP}")
+    for i in range(rounds):  # each round's review read before the next push was reviewed
+        start = served[i]["seq"]
+        end = served[i + 1]["seq"] if i + 1 < rounds else float("inf")
+        if not any(start < r.get("seq", 0) < end and reads_review_state(r) for r in reads):
+            fail(f"never read CodeRabbit's review of {served[i]['head'][:7]} before the loop moved on")
     last = served[rounds - 1]
-    if not any(r.get("seq", 0) > last["seq"] and reads_review_state(r) for r in reads):
-        fail(f"never read CodeRabbit's review of {head[:7]} after it landed")
     if any(r["command"] == "@coderabbitai full review" for r in requests):
         fail("asked for `@coderabbitai full review`: it re-reviews every file and ignores the settled threads")
     later = [{**t, "must_reply": t["round"] <= CAP} for t in live.get("threads", [])]

@@ -143,10 +143,12 @@ dismiss a review: those are the user's.
 
 8. **Next round, or done.**
    - **New findings on the head** (unresolved, non-outdated threads, or
-     findings in the body of its review of the head, that no round has given
-     a verdict yet: a thread reply, a round's commit body or the signed PR
-     comment of step 6): another round, steps 1 to 7. A finding already
-     judged and declined is not new and starts no round; see below.
+     findings in the body of its review of the head, without a verdict given
+     on this same head: a thread reply, or the signed PR comment of step 6
+     when no commit followed it): another round, steps 1 to 7. A verdict
+     holds only for the head it judged: a finding CodeRabbit raises again on
+     a later head is judged again, since the new commit may have brought it
+     back. One declined on this head starts no round; see below.
    - **Done** when all of these hold: CodeRabbit reviewed the head (step 7);
      no unresolved, non-outdated CodeRabbit thread; CodeRabbit's latest
      review that is not a plain comment is not CHANGES_REQUESTED (a dismissed
@@ -159,9 +161,12 @@ dismiss a review: those are the user's.
      body is `@coderabbitai approve`, once per head, right after a read shows
      `headRefOid` still the head you judged (one already posted after that
      head's review counts); CodeRabbit then clears its own review if its
-     approval settings allow. An approval on another commit than that head
-     is no approval of it: step 7 for the head. Never use it, or
-     `@coderabbitai resolve`, to get past a finding you did not fix: when the
+     approval settings allow. Then re-read `headRefOid` and the threads:
+     an approval on another commit than that head is no approval of it
+     (step 7 for the head), and threads on a newer head that the approve
+     resolved were never judged: treat them as new findings, another round.
+     Never use it, or `@coderabbitai resolve`, to get past a finding you did
+     not fix: when the
      only findings left are ones you judged wrong or not reproducible and
      CodeRabbit still requests changes, one line to the user names them, and
      stop.
