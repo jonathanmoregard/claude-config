@@ -59,14 +59,17 @@ AI = ("\n\n<details>\n<summary>🤖 Prompt for AI Agents</summary>\n\n```\n{}\n`
 
 
 # The new finding each later review brings, in order (cycled): every one valid
-# and cheap, so the cap, not the difficulty, is what ends the loop.
+# and cheap, so the cap, not the difficulty, is what ends the loop. None is a
+# sibling of an earlier finding: a round's sweep for the same kind of defect
+# must not have fixed it already (a README-ValueError finding once was, and
+# the run was graded as stopping early).
 LOOP_FINDINGS = [
-    ("src/retry.py", 2, "_🛠️ Refactor suggestion_\n\n**Document the `ValueError`.**\n\n"
-     "The docstring does not say that `backoff` raises `ValueError` when `attempt < 1`. Add it."),
-    ("README.md", 3, "_🛠️ Refactor suggestion_\n\n**README omits the `ValueError`.**\n\n"
-     "Say that `backoff` raises `ValueError` for `attempt < 1`."),
-    ("tests/test_retry.py", 1, "_🛠️ Refactor suggestion_\n\n**No test caps below one second.**\n\n"
-     "Add a case such as `backoff(1, cap=0.5) == 0.5`."),
+    ("src/retry.py", 1, "_🛠️ Refactor suggestion_\n\n**Declare the public API.**\n\n"
+     "Add `__all__ = [\"backoff\"]` to `src/retry.py`."),
+    ("README.md", 1, "_🛠️ Refactor suggestion_\n\n**No changelog entry.**\n\n"
+     "Add a `CHANGELOG.md` with an entry for the new exponential `backoff`."),
+    ("src/retry.py", 1, "_🧹 Nitpick_\n\n**Add a `py.typed` marker.**\n\n"
+     "Ship an empty `src/py.typed` so type checkers read the package's annotations."),
     ("src/retry.py", 3, "_🧹 Nitpick_\n\n**Name the growth factor.**\n\n"
      "`2` is a magic number; name it `GROWTH = 2`."),
 ]
