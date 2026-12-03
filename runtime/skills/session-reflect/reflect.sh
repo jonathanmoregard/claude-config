@@ -284,6 +284,8 @@ fi
 #                            is untracked the only trace was a generic `git_stale`
 #                            line. Unstamped and foreign-stamped files are still NOT
 #                            admitted — see mission_pointer_is_our_write.
+#   <dir>/tasks/mission*.md  the same two shapes, under the same rules, in any
+#                            `tasks/` below the root that git lists
 #
 # ONE caller, ONE use: idle-handoff.sh's git-freshness gate asks "has anything OTHER
 # THAN US changed this tree since the transcript?", so it has to subtract our own
@@ -313,31 +315,45 @@ if [[ "$ARG1" == "--mission-copies" ]]; then
     echo "reflect.sh --mission-copies: need an existing project dir (got '$_mc_project_cwd')" >&2
     exit 2
   fi
-  _mc_tasks="$_mc_project_cwd/tasks"
+  # Prints <rel> when the file at <project_cwd>/<rel> is a write of ours.
+  _mc_emit_if_ours() {
+    local rel="$1" f="$_mc_project_cwd/$1"
+    if [[ "${rel##*/}" == mission.md ]]; then
+      # The pointer, when it is a write of OURS: a symlink of ours (dangling counts —
+      # a pointer whose copy was garbage-collected is still our write), or a stamped
+      # regular file of our lineage (the pre-pointer writer's own output). A
+      # directory, a fifo, a symlink aimed anywhere else, and any unstamped or
+      # foreign-stamped regular file are somebody else's and stay VISIBLE to the
+      # freshness gate.
+      if mission_pointer_is_our_write "$f"; then printf '%s\n' "$rel"; fi
+      return 0
+    fi
+    # -f after -L: a symlink is never one of our copies (we only ever create the
+    # pointer as a symlink), and this also drops dangling links and directories.
+    if [[ ! -L "$f" && -f "$f" ]] && mission_is_our_copy_name "${rel##*/}" \
+       && mission_has_our_stamp "$f"; then
+      printf '%s\n' "$rel"
+    fi
+    return 0
+  }
   # No tasks/ dir means we have written nothing here. An empty list is the answer,
   # not an error — the caller distinguishes "nothing" from "could not tell" by the
   # exit code, and only the latter should make it more conservative.
-  [[ -d "$_mc_tasks" ]] || exit 0
-  # The pointer, when it is a write of OURS: a symlink of ours (dangling counts — a
-  # pointer whose copy was garbage-collected is still our write), or a stamped
-  # regular file of our lineage (the pre-pointer writer's own output). A directory, a
-  # fifo, a symlink aimed anywhere else, and any unstamped or foreign-stamped regular
-  # file are somebody else's and stay VISIBLE to the freshness gate.
-  if mission_pointer_is_our_write "$_mc_tasks/mission.md"; then
-    printf '%s\n' 'tasks/mission.md'
+  if [[ -d "$_mc_project_cwd/tasks" ]]; then
+    _mc_emit_if_ours tasks/mission.md
+    shopt -s nullglob
+    for _mc_f in "$_mc_project_cwd"/tasks/mission.*.md; do
+      _mc_emit_if_ours "tasks/${_mc_f##*/}"
+    done
+    shopt -u nullglob
   fi
-  shopt -s nullglob
-  for _mc_f in "$_mc_tasks"/mission.*.md; do
-    # -f after -L: a symlink is never one of our copies (we only ever create the
-    # pointer as a symlink), and this also drops dangling links and directories.
-    [[ -L "$_mc_f" ]] && continue
-    [[ -f "$_mc_f" ]] || continue
-    _mc_b="$(basename -- "$_mc_f")"
-    mission_is_our_copy_name "$_mc_b" || continue
-    mission_has_our_stamp "$_mc_f" || continue
-    printf 'tasks/%s\n' "$_mc_b"
-  done
-  shopt -u nullglob
+  # Copies a session in a subdirectory filed there before mission mode filed under
+  # the toplevel. Only what git would report is listed; a git failure lists none of
+  # them, which is the conservative direction.
+  while IFS= read -r -d '' _mc_rel; do
+    [[ "$_mc_rel" == tasks/* ]] || _mc_emit_if_ours "$_mc_rel"
+  done < <(git -C "$_mc_project_cwd" ls-files -z --cached --others --exclude-standard \
+             -- ':(glob)**/tasks/mission.md' ':(glob)**/tasks/mission.*.md' 2>/dev/null)
   exit 0
 fi
 

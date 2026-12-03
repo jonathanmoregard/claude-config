@@ -67,7 +67,8 @@ jq -cn '{type:"result",subtype:"success",is_error:false,
 
 
 def _git(cwd, *args, when=OLD):
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = dict(inherited, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
                GIT_AUTHOR_DATE=f"@{when}", GIT_COMMITTER_DATE=f"@{when}",
                GIT_CONFIG_GLOBAL="/dev/null")
@@ -145,6 +146,12 @@ class Rig:
                               "cwd": str(cwd), "hook_event_name": "PreCompact"})
         subprocess.run(["bash", str(SKILL / "reflect.sh"), "mission"], input=payload, text=True,
                        env=self.env(), capture_output=True, timeout=120, check=True)
+
+    def pre_lift_subdir_handoff(self, transcript, proj):
+        """What mission mode left for a session in proj/pkg before it filed under the toplevel."""
+        self.session_side_mission(transcript, proj)
+        (proj / "tasks").rename(proj / "pkg" / "tasks")
+        (self.sessions / SID / "cwd").write_text(str(proj / "pkg"))
 
     def reinject_hook(self, cwd):
         return subprocess.run(["bash", str(HOOK)], cwd=cwd, env=self.env(), text=True,
@@ -320,6 +327,45 @@ def test_the_post_compact_reminder_finds_a_handoff_lifted_from_a_subdir(rig):
     rig.tick()
     assert rig.anchored_cwd() == str(proj)
     assert "[context-lifecycle]" in rig.reinject_hook(proj / "pkg")
+
+
+def test_a_subdir_copy_filed_before_the_lift_does_not_block_the_root(rig):
+    proj = rig.project()
+    t = rig.transcript([proj / "pkg"])
+    rig.pre_lift_subdir_handoff(t, proj)
+    rig.tick()
+    assert len(rig.calls("fork")) == 1
+    assert "pkg/tasks/mission" not in rig.handoff_log()
+
+
+def test_an_unstamped_mission_file_in_a_subdir_still_blocks_the_fork(rig):
+    proj = rig.project()
+    rig.transcript([proj / "pkg"])
+    (proj / "pkg" / "tasks").mkdir()
+    (proj / "pkg" / "tasks" / f"mission.{SID}.md").write_text("# my own notes\n")
+    rig.tick()
+    assert rig.calls("fork") == []
+    assert f"[?? pkg/tasks/mission.{SID}.md]" in rig.handoff_log()
+
+
+def test_a_handoff_recorded_under_a_subdir_before_the_lift_still_resolves(rig):
+    proj = rig.project()
+    t = rig.transcript([proj / "pkg"])
+    rig.pre_lift_subdir_handoff(t, proj)
+    resolved = subprocess.run(["bash", str(SKILL / "reflect.sh"), "--mission-path", str(proj / "pkg"),
+                               SID], env=rig.env(), capture_output=True, text=True, timeout=60)
+    assert resolved.stdout.strip() == str(rig.sessions / SID / "handoff" / "mission.md")
+
+
+def test_fixture_git_leaves_the_callers_repository_alone(rig, monkeypatch):
+    victim = rig.root / "victim"
+    _git(rig.root, "init", "-q", str(victim))
+    monkeypatch.setenv("GIT_DIR", str(victim / ".git"))
+    proj = rig.project()
+    assert (proj / ".git").is_dir()
+    monkeypatch.delenv("GIT_DIR")
+    assert subprocess.run(["git", "-C", str(victim), "rev-parse", "-q", "--verify", "HEAD"],
+                          capture_output=True).returncode != 0
 
 
 def test_a_session_side_handoff_from_a_subdir_is_resumed_at_the_root(rig):

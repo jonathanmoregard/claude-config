@@ -750,8 +750,7 @@ mission_excludes_for() {
     # basename reaching a git pathspec is worth one cheap check: `:(exclude)`
     # pathspecs are magic strings, and a filename carrying magic of its own must
     # not widen what we hide.
-    if [[ "$line" != "tasks/mission.md" ]] \
-       && [[ ! "$line" =~ ^tasks/mission\.[A-Za-z0-9._-]+\.md$ ]]; then
+    if [[ ! "$line" =~ ^([A-Za-z0-9._-]+/)*tasks/mission(\.[A-Za-z0-9._-]+)?\.md$ ]]; then
       log "WARN cwd=$project_cwd: ignoring unexpected --mission-copies output '$line'"
       continue
     fi

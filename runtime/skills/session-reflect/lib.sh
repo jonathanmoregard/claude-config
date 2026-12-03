@@ -1038,7 +1038,8 @@ mission_project_root() {
 # handoff from another session shadow its own.
 #
 # ARGUMENT UNIT: any directory of the project; it is mapped through
-# mission_project_root and compared literally with the `cwd` sidecar.
+# mission_project_root and compared with the `cwd` sidecar, which is mapped the
+# same way when it names a directory below that root.
 #
 # Newest-by-mtime among $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md whose
 # `cwd` file — one level UP, outside the fork's write grant — names this project.
@@ -1086,7 +1087,10 @@ mission_resolve_handoff() {
     seen=$(( seen + 1 ))
     rec=""
     IFS= read -r rec < "$cwdfile" 2>/dev/null || true
-    [[ "$rec" == "$want" ]] || continue
+    # A sidecar written before mission mode filed under the toplevel names a subdir.
+    [[ "$rec" == "$want" ]] \
+      || [[ "$rec" == "$want"/* && "$(mission_project_root "$rec")" == "$want" ]] \
+      || continue
     echo "reflect: mission handoff resolved (newest for this project, out of repo) -> $f" >&2
     printf '%s' "$f"
     return 0
