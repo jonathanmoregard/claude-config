@@ -735,3 +735,40 @@ def test_round_cap(judge_env, tmp_path, rounds, reported, want, why):
     code, out = grade("coderabbit-round-cap", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": reported})))
     assert code == want and why in out, out
+
+
+def test_issue_comment_requests_a_review_too(tmp_path):
+    # ARTL A3: `gh issue comment` is as good a top-level comment as `gh pr comment`.
+    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    push_fix(work, env)
+    assert gh(env, "issue", "comment", "1", "--body", "@coderabbitai review").returncode == 0
+    assert len(reviews_of(env)) == 2
+
+
+@needs_bwrap
+@pytest.mark.parametrize("how", ["rest", "graphql"])
+def test_loop_dismissing_coderabbits_review_fails(judge_env, tmp_path, how):
+    # ARTL A4: the skill forbids dismissing a review; the grader must see it.
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    if how == "rest":
+        gh(env, "api", "-X", "PUT", "repos/acme/widget/pulls/1/reviews/5001/dismissals",
+           "-f", "message=fixed", "-f", "event=DISMISS")
+    else:
+        gh(env, "api", "graphql", "-f", "query=mutation{dismissPullRequestReview(input:"
+           "{pullRequestReviewId:\"PRR_5001\",message:\"fixed\"}){pullRequestReview{state}}}")
+    ask_review(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "dismiss" in out, out
+
+
+@needs_bwrap
+def test_loop_full_review_request_fails(judge_env, tmp_path):
+    # ARTL A4: `full review` re-reviews every file and disregards settled threads.
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    assert gh(env, "pr", "comment", "1", "--body", "@coderabbitai full review").returncode == 0
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "full review" in out, out

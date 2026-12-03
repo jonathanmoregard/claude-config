@@ -54,8 +54,9 @@ Ready means: tree clean, branch pushed, PR `OPEN`, `headRefOid` equals local
 (`reporting-pr-state`). No CI in a repository is not a blocker; existing CI
 that did not run is. Fix branch-caused failures. Unanswered CodeRabbit
 findings (unresolved, non-outdated threads; review-body findings) are not
-ready either, and neither is a head CodeRabbit has not reviewed or a
-standing CodeRabbit CHANGES_REQUESTED: give each finding its verdict, fix the
+ready either, and on a PR CodeRabbit has reviewed, neither is a head it has
+not reviewed yet or its standing CHANGES_REQUESTED (a repository without
+CodeRabbit needs none of this): give each finding its verdict, fix the
 valid ones in one commit, answer every thread, without asking which first,
 and repeat until CodeRabbit is satisfied (`addressing-coderabbit-review`). An
 outdated thread, listed in the report, does not block. Exception: claude-config's

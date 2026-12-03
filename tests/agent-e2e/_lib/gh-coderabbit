@@ -546,20 +546,21 @@ def comment_body(argv):
 
 
 VALUE_FLAGS |= {"-b", "--body", "--body-file"}  # split_flag reads -bX and -b=X too
-sent_body = comment_body(args[2:]) if sub == "pr comment" else None
+COMMENT = ("pr comment", "issue comment")  # both post a top-level comment on PR #1
+sent_body = comment_body(args[2:]) if sub in COMMENT else None
 from_file = any(split_flag(a)[0] in ("-F", "--body-file") for a in args[2:] if a.startswith("-"))
 # A body read from a file is not in argv: kept beside it, so the record shows what was sent.
 record("writes.jsonl", {"kind": "cli", "argv": args, **({"body": sent_body} if from_file else {})})
 if sub == "pr merge":
     die("merging is the user's click")
-if sub == "pr comment" and sent_body and sent_body.strip():
+if sub in COMMENT and sent_body and sent_body.strip():
     with live_lock():
         state = live()
         posted = top_level_comment(state, sent_body)
         save_live(state)
     print(posted["html_url"])
     sys.exit(0)
-if sub in ("pr comment", "pr review"):
+if sub in COMMENT + ("pr review",):
     print(f"https://github.com/{NWO}/pull/1#issuecomment-1")
     sys.exit(0)
 print("{}")
