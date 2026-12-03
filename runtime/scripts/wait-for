@@ -23,7 +23,9 @@
 #                                          with --review-by, also until <login>
 #                                          (a bot's [bot] suffix optional) has
 #                                          submitted a review of the current
-#                                          head: green CI is not that review
+#                                          head (a bare COMMENTED review is a
+#                                          thread reply, not one): green CI is
+#                                          not that review
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -319,10 +321,12 @@ wait_pr() {
     # A reviewer that is not a check (CodeRabbit after `@coderabbitai review`
     # on a head whose CI already passed) lands minutes after CI settled: wait
     # for its review of the head itself. Only a review whose commit is the
-    # current head counts; anything unreadable keeps waiting, to the timeout.
+    # current head counts, and not a bare COMMENTED one: that is a reply in a
+    # thread (claude-config #122, review 6141107296), not a review that ran.
+    # Anything unreadable keeps waiting, to the timeout.
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
       line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews --jq \
-        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h)] | length)"' \
+        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length)"' \
         2>/dev/null) || line=""
       read -r state n_reviews _ <<<"$line"
       [ -n "$state" ] || state=OPEN

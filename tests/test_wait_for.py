@@ -1295,7 +1295,8 @@ def _pr(reviews: list[dict]) -> dict:
 
 
 CR_OLD = {"author": {"login": "coderabbitai"}, "state": "CHANGES_REQUESTED", "commit": {"oid": "head1"}}
-CR_NEW = {"author": {"login": "coderabbitai"}, "state": "COMMENTED", "commit": {"oid": "head2"}}
+CR_NEW = {"author": {"login": "coderabbitai"}, "state": "COMMENTED", "commit": {"oid": "head2"},
+          "body": "No actionable comments were generated in the recent review."}
 GREEN = {"stdout": [{"bucket": "pass"}]}
 
 
@@ -1341,3 +1342,21 @@ def test_review_by_without_gh_auth_is_unknown_not_ignored(tmp_path: Path) -> Non
     script = {"gh": {"auth token": [{"rc": 1}], "pr view": [_pr([CR_NEW])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
     assert rc == 3 and "--review-by" in out, out
+
+
+def test_pr_review_by_a_reply_only_review_is_no_review(tmp_path: Path) -> None:
+    # claude-config #122, review 6141107296: CodeRabbit's reply inside a thread
+    # is a COMMENTED review with an empty body on the then head. It is not a
+    # review of that head and must not end the wait.
+    reply = {**CR_NEW, "body": ""}
+    script = {"gh": {"pr view": [_pr([CR_OLD, reply])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="30")
+    assert rc == 124, out
+
+
+def test_pr_review_by_an_approval_without_a_body_counts(tmp_path: Path) -> None:
+    approve = {**CR_NEW, "state": "APPROVED", "body": ""}
+    script = {"gh": {"pr view": [_pr([approve])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
