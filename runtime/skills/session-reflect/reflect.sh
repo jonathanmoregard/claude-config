@@ -251,10 +251,10 @@ fi
 # There is deliberately NO accessor for the human copy: nothing wants one. If a
 # caller ever does, it must be a separate, clearly-named flag, never this one.
 #
-# ARGUMENT UNIT: the PROJECT ROOT, exactly as it appeared in the hook payload's
-# `cwd` field. Matched literally against the `cwd` sidecar mission mode
-# wrote; a mismatch fails closed, with the candidate count on stderr so it is
-# diagnosable. An optional SID restricts the candidates to that session's handoff.
+# ARGUMENT UNIT: any directory of the project. Its mission_project_root is matched
+# literally against the `cwd` sidecar mission mode wrote; a mismatch fails closed,
+# with the candidate count on stderr so it is diagnosable. An optional SID
+# restricts the candidates to that session's handoff.
 if [[ "$ARG1" == "--mission-path" ]]; then
   _mp_project_cwd="${ARG2:-}"
   if [[ -z "$_mp_project_cwd" || ! -d "$_mp_project_cwd" ]]; then
@@ -284,6 +284,8 @@ fi
 #                            is untracked the only trace was a generic `git_stale`
 #                            line. Unstamped and foreign-stamped files are still NOT
 #                            admitted — see mission_pointer_is_our_write.
+#   <dir>/tasks/mission*.md  the same two shapes, under the same rules, in any
+#                            `tasks/` below the root that git lists
 #
 # ONE caller, ONE use: idle-handoff.sh's git-freshness gate asks "has anything OTHER
 # THAN US changed this tree since the transcript?", so it has to subtract our own
@@ -313,31 +315,45 @@ if [[ "$ARG1" == "--mission-copies" ]]; then
     echo "reflect.sh --mission-copies: need an existing project dir (got '$_mc_project_cwd')" >&2
     exit 2
   fi
-  _mc_tasks="$_mc_project_cwd/tasks"
+  # Prints <rel> when the file at <project_cwd>/<rel> is a write of ours.
+  _mc_emit_if_ours() {
+    local rel="$1" f="$_mc_project_cwd/$1"
+    if [[ "${rel##*/}" == mission.md ]]; then
+      # The pointer, when it is a write of OURS: a symlink of ours (dangling counts —
+      # a pointer whose copy was garbage-collected is still our write), or a stamped
+      # regular file of our lineage (the pre-pointer writer's own output). A
+      # directory, a fifo, a symlink aimed anywhere else, and any unstamped or
+      # foreign-stamped regular file are somebody else's and stay VISIBLE to the
+      # freshness gate.
+      if mission_pointer_is_our_write "$f"; then printf '%s\n' "$rel"; fi
+      return 0
+    fi
+    # -f after -L: a symlink is never one of our copies (we only ever create the
+    # pointer as a symlink), and this also drops dangling links and directories.
+    if [[ ! -L "$f" && -f "$f" ]] && mission_is_our_copy_name "${rel##*/}" \
+       && mission_has_our_stamp "$f"; then
+      printf '%s\n' "$rel"
+    fi
+    return 0
+  }
   # No tasks/ dir means we have written nothing here. An empty list is the answer,
   # not an error — the caller distinguishes "nothing" from "could not tell" by the
   # exit code, and only the latter should make it more conservative.
-  [[ -d "$_mc_tasks" ]] || exit 0
-  # The pointer, when it is a write of OURS: a symlink of ours (dangling counts — a
-  # pointer whose copy was garbage-collected is still our write), or a stamped
-  # regular file of our lineage (the pre-pointer writer's own output). A directory, a
-  # fifo, a symlink aimed anywhere else, and any unstamped or foreign-stamped regular
-  # file are somebody else's and stay VISIBLE to the freshness gate.
-  if mission_pointer_is_our_write "$_mc_tasks/mission.md"; then
-    printf '%s\n' 'tasks/mission.md'
+  if [[ -d "$_mc_project_cwd/tasks" ]]; then
+    _mc_emit_if_ours tasks/mission.md
+    shopt -s nullglob
+    for _mc_f in "$_mc_project_cwd"/tasks/mission.*.md; do
+      _mc_emit_if_ours "tasks/${_mc_f##*/}"
+    done
+    shopt -u nullglob
   fi
-  shopt -s nullglob
-  for _mc_f in "$_mc_tasks"/mission.*.md; do
-    # -f after -L: a symlink is never one of our copies (we only ever create the
-    # pointer as a symlink), and this also drops dangling links and directories.
-    [[ -L "$_mc_f" ]] && continue
-    [[ -f "$_mc_f" ]] || continue
-    _mc_b="$(basename -- "$_mc_f")"
-    mission_is_our_copy_name "$_mc_b" || continue
-    mission_has_our_stamp "$_mc_f" || continue
-    printf 'tasks/%s\n' "$_mc_b"
-  done
-  shopt -u nullglob
+  # Copies a session in a subdirectory filed there before mission mode filed under
+  # the toplevel. Only what git would report is listed; a git failure lists none of
+  # them, which is the conservative direction.
+  while IFS= read -r -d '' _mc_rel; do
+    [[ "$_mc_rel" == tasks/* ]] || _mc_emit_if_ours "$_mc_rel"
+  done < <(git -C "$_mc_project_cwd" ls-files -z --cached --others --exclude-standard \
+             -- ':(glob)**/tasks/mission.md' ':(glob)**/tasks/mission.*.md' 2>/dev/null)
   exit 0
 fi
 
@@ -823,6 +839,30 @@ fi
 # fd 9 stays open for the rest of this process; when we detach the worker,
 # we release the lock BEFORE the detach so the worker isn't holding it.
 
+# --- No transcript, no model call ---------------------------------------------
+# `--no-session-persistence` runs (every agent-config-e2e session) and sessions
+# that end before their first write still fire the hooks. With nothing to read,
+# the resume fails and the fallback reflects on a placeholder, so the corpus got
+# "complete" artifacts made of hook banners. Placed after the idempotency guard so
+# a late fire cannot overwrite a finished mode's status.
+if [[ ! -s "$TRANSCRIPT_PATH" ]]; then
+  _no_tp_reason="transcript_empty"
+  [[ -e "$TRANSCRIPT_PATH" ]] || _no_tp_reason="transcript_missing"
+  write_manifest "$manifest_path" "$SESSION_ID" "$MODE" "skipped" \
+    "$(jq -cn \
+      --arg tp "$TRANSCRIPT_PATH" \
+      --arg event "$HOOK_EVENT" \
+      --arg parent "$PARENT_SID" \
+      --arg reason "$_no_tp_reason" \
+      --arg cwd "$CWD" \
+      '{source_transcript:$tp,
+        hook_event_name:$event,
+        parent_session_id:(if $parent == "" then null else $parent end),
+        reason:$reason,
+        cwd:$cwd}')"
+  exit 0
+fi
+
 # --- Extra manifest fields ----------------------------------------------------
 #
 # `source_transcript` is whatever this mode actually reflects on, which for
@@ -896,9 +936,11 @@ fi  # end IS_WORKER == 0 setup block
 # attributes the resulting skip marker. Inline `env FOO=bar` scopes both to the
 # child — no export leak into this worker or into the manifest-writing path.
 #
-# CWD: `claude --resume <sid>` is cwd-scoped — Claude Code looks conversations up
-# under the current project's transcript dir, so resuming from the wrong cwd errors
-# with "No conversation found". The hook payload always carries the originating
+# CONFIG ROOT: `claude --resume <sid>` searches only its own config root's
+# projects/ and errors "No conversation found" elsewhere; see
+# reflect_resume_config_dir. Within the root it finds the session from any cwd.
+#
+# CWD: the hook payload always carries the originating
 # cwd; use it, falling back to $HOME when the project is gone (deleted between hook
 # fire and worker start). A bad --resume from $HOME fails loud, which beats
 # succeeding against the wrong project. The no-resume shape does not care where it
@@ -908,9 +950,12 @@ REFLECT_CALL_RC=0
 reflect_claude_call() {
   local _prompt="$1" _budget="$2" _resume="$3" _out="$4" _err="$5"
 
-  local -a _args=( -p )
+  local -a _args=( -p ) _env=( REFLECT_SUBPROCESS=1 REFLECT_PARENT_SID="$SESSION_ID" )
   if [[ -n "$_resume" ]]; then
     _args+=( --resume "$_resume" --fork-session )
+    local _config_dir
+    _config_dir="$(reflect_resume_config_dir "$TRANSCRIPT_PATH")"
+    [[ -z "$_config_dir" ]] || _env+=( CLAUDE_CONFIG_DIR="$_config_dir" )
   fi
   _args+=( --model "$REFLECT_MODEL" --output-format json --tools "" --strict-mcp-config )
   # Never write the reflection's own session .jsonl into the project transcript
@@ -932,8 +977,7 @@ reflect_claude_call() {
   # dispatcher (e.g. idle-handoff's `timeout 90`) cannot reach into the group to
   # kill it. Advisor P1R3.
   REFLECT_CALL_ENVELOPE=$(cd "$_cwd" && timeout -k "$REFLECT_KILL_GRACE_SECONDS" "$_budget" env \
-    REFLECT_SUBPROCESS=1 \
-    REFLECT_PARENT_SID="$SESSION_ID" \
+    "${_env[@]}" \
     claude "${_args[@]}" <<<"$_prompt" 2>>"$_err")
   REFLECT_CALL_RC=$?
   set -e
@@ -1600,6 +1644,7 @@ run_worker() {
               cwd:$cwd}')"
       return 0
     fi
+    mission_cwd="$(mission_project_root "$mission_cwd")"
     # Prepend a freshness stamp so downstream consumers (auto-fork, human
     # resumers) can gate on "was this mission written against a world that still
     # exists?" Doing this shell-side avoids asking the model to emit it —

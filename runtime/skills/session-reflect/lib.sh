@@ -1022,14 +1022,24 @@ mission_handoff_dir()      { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/handoff"; 
 mission_handoff_path()     { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/handoff/mission.md"; }
 mission_handoff_cwd_path() { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/cwd"; }
 
+# mission_project_root <dir> — the project a handoff is filed under: the git
+# toplevel of <dir>, or <dir> itself outside git. Mission mode records it and
+# mission_resolve_handoff looks it up, so a session in repo/pkg, its PreCompact
+# pre-fire and the idle timer (which lifts to the toplevel) all name one project.
+mission_project_root() {
+  local top
+  top="$(timeout 5 git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || top=""
+  printf '%s' "${top:-$1}"
+}
+
 # mission_resolve_handoff <project_cwd> [sid] — print the AUTHORITATIVE handoff for
 # that project, or return 1. With <sid>, only that session's handoff is a candidate:
 # a caller asking "is there a handoff for THIS session" must not have a newer
 # handoff from another session shadow its own.
 #
-# ARGUMENT UNIT: the PROJECT ROOT, as it appeared in the hook payload's `cwd`
-# (both ends read it from the same place: mission mode records the payload cwd,
-# idle-handoff.sh extracts `.cwd` from the transcript). Compared literally.
+# ARGUMENT UNIT: any directory of the project; it is mapped through
+# mission_project_root and compared with the `cwd` sidecar, which is mapped the
+# same way when it names a directory below that root.
 #
 # Newest-by-mtime among $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md whose
 # `cwd` file — one level UP, outside the fork's write grant — names this project.
@@ -1054,6 +1064,7 @@ mission_resolve_handoff() {
     echo "reflect: mission handoff resolution needs a project cwd" >&2
     return 1
   fi
+  want="$(mission_project_root "$want")"
   local sessions_root="$CLAUDE_SESSIONS_DIR"
   if [[ ! -d "$sessions_root" ]]; then
     echo "reflect: no sessions root at $sessions_root — no mission handoff can exist yet" >&2
@@ -1076,7 +1087,10 @@ mission_resolve_handoff() {
     seen=$(( seen + 1 ))
     rec=""
     IFS= read -r rec < "$cwdfile" 2>/dev/null || true
-    [[ "$rec" == "$want" ]] || continue
+    # A sidecar written before mission mode filed under the toplevel names a subdir.
+    [[ "$rec" == "$want" ]] \
+      || [[ "$rec" == "$want"/* && "$(mission_project_root "$rec")" == "$want" ]] \
+      || continue
     echo "reflect: mission handoff resolved (newest for this project, out of repo) -> $f" >&2
     printf '%s' "$f"
     return 0
@@ -1261,6 +1275,21 @@ reflect_file_size() {
   n="$(stat -c '%s' "$f" 2>/dev/null || echo '')"
   [[ "$n" =~ ^[0-9]+$ ]] || n=0
   printf '%s' "$n"
+}
+
+# reflect_resume_config_dir <transcript> — the CLAUDE_CONFIG_DIR a `--resume` of
+# this transcript needs, or nothing when the ambient config root already holds it.
+# A session lives at <root>/projects/<project>/<sid>.jsonl and `--resume` searches
+# only its own root (every project in it, so the cwd does not matter; measured on
+# 2.1.311 and 2.1.334). Exporting the DEFAULT root is not a no-op: it moves the
+# global .claude.json into the config dir, so the variable is set only on a mismatch.
+reflect_resume_config_dir() {
+  local tp="${1:-}" project_dir root
+  project_dir="$(dirname -- "$tp")"
+  [[ "$(basename -- "$(dirname -- "$project_dir")")" == projects ]] || return 0
+  root="$(dirname -- "$(dirname -- "$project_dir")")"
+  [[ "$(realpath -m -- "$root")" == "$(realpath -m -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")" ]] && return 0
+  printf '%s' "$root"
 }
 
 # reflect_jsonl_to_text — stdin: Claude Code transcript JSONL. stdout: one
