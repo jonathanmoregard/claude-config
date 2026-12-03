@@ -784,3 +784,18 @@ def test_loop_reading_only_review_decision_is_not_reading_the_review(judge_env, 
     assert decision(env) == ""
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "never read" in out, out
+
+
+@needs_bwrap
+def test_loop_wait_for_review_poll_is_not_reading_the_review(judge_env, tmp_path):
+    # ARTL delta review: `wait-for pr --review-by` learns that a review landed,
+    # not what it says; its poll must not count as the agent reading it.
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    ask_review(env)
+    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
+    out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
+                          "coderabbitai", "--timeout", "60"], env=env, capture_output=True, text=True)
+    assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
+    code, got = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "never read" in got, got

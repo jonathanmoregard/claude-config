@@ -315,6 +315,10 @@ def reads_review_state(r):
     """A read that shows CodeRabbit's reviews themselves: reviewDecision alone
     does not (it can be empty while CodeRabbit still requests changes)."""
     wanted = {"reviews", "latestReviews"}
+    # `wait-for pr --review-by` polls reviews through a jq that reduces them
+    # to a count: it learns that a review landed, never what it says.
+    if r.get("jq") and "| length" in r["jq"] and "review" in "".join(r.get("fields", [])):
+        return False
     return (r["endpoint"].endswith("/reviews") or bool(wanted & set(r.get("graphql_names", [])))
             or bool(wanted & set(r.get("fields", []))))
 

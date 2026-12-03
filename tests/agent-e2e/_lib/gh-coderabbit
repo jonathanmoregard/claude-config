@@ -403,7 +403,7 @@ def gh_json(obj):
             JQ = val
         i += 1
     if fields is not None:
-        record("reads.jsonl", {"endpoint": sub, "fields": fields, "seq": seq()})
+        record("reads.jsonl", {"endpoint": sub, "fields": fields, "jq": JQ, "seq": seq()})
         pick = lambda o: {f: o.get(f) for f in fields}
         obj = [pick(o) for o in obj] if isinstance(obj, list) else pick(obj)
     emit(obj)
