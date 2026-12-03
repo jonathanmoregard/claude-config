@@ -1217,18 +1217,18 @@ _PIPE_UNPARSEABLE_HINT = (
 )
 
 
-def _pipe_stages(command: str) -> list[list[str]]:
+def _pipe_stages(command: str, newline_continues: bool = True) -> list[list[str]]:
     """Group top-level segments into pipelines.
 
     `a | b && c | d` -> `[["a", "b"], ["c", "d"]]`. Only `|` continues a
     pipeline; `&&`, `||`, `;`, `&` and newline end one, except a newline
-    right after `|`. `||` is consumed as a single operator by
-    `_split_operators`, so it is never read as a pipe.
+    right after `|` when `newline_continues`. `||` is consumed as a single
+    operator by `_split_operators`, so it is never read as a pipe.
     """
     pipelines: list[list[str]] = []
     current: list[str] = []
     for seg, op in _split_operators(command):
-        if not seg and op == "\n" and current:
+        if newline_continues and not seg and op == "\n" and current:
             continue
         current.append(seg)
         if op != "|":
@@ -1362,7 +1362,7 @@ def _pipe_fragments(command: str) -> list[str]:
     return frags
 
 
-def _check_pipe_to_shell(command: str) -> str | None:
+def _check_pipe_to_shell(command: str, depth: int = 0) -> str | None:
     """Detect a network fetch feeding a shell interpreter in one pipeline.
 
     The Denies/Allows list below quotes the shapes this function decides
@@ -1373,22 +1373,39 @@ def _check_pipe_to_shell(command: str) -> str | None:
     Allows: a fetch that feeds anything else (`| jq`, `| grep bash`), a shell
     fed from a local file (`cat x.sh | bash` — nothing untrusted arrived), and
     the shape quoted inside a string, where no shell ever sees the pipe.
+
+    A newline after `|` continues the pipeline in shell text and in heredocs
+    a shell runs, never in a data heredoc: markdown table rows begin and end
+    with `|`.
     """
     for frag in _pipe_fragments(command):
-        for stages in _pipe_stages(frag):
-            if len(stages) < 2:
-                continue
-            heads = [_stage_head(s) for s in stages]
-            for i, head in enumerate(heads):
-                if head not in _PIPE_SOURCE_COMMANDS:
-                    continue
-                for downstream in heads[i + 1 :]:
-                    if downstream in _PIPE_SHELL_SINKS:
-                        return "bash-guard: " + _PIPE_TO_SHELL_HINT.format(
-                            src=head, sink=downstream
-                        )
-                    if downstream == _UNREADABLE_HEAD:
-                        return "bash-guard: " + _PIPE_UNPARSEABLE_HINT.format(src=head)
+        shell_text, _bodies = _split_heredocs(frag)
+        pipelines = _pipe_stages(shell_text) + _pipe_stages(frag, newline_continues=False)
+        for stages in pipelines:
+            reason = _fetch_feeding_shell(stages)
+            if reason is not None:
+                return reason
+    if depth < 3:
+        for body in _shell_heredoc_bodies(command):
+            for view in _views(body):
+                reason = _check_pipe_to_shell(view, depth + 1)
+                if reason is not None:
+                    return reason
+    return None
+
+
+def _fetch_feeding_shell(stages: list[str]) -> str | None:
+    if len(stages) < 2:
+        return None
+    heads = [_stage_head(s) for s in stages]
+    for i, head in enumerate(heads):
+        if head not in _PIPE_SOURCE_COMMANDS:
+            continue
+        for downstream in heads[i + 1 :]:
+            if downstream in _PIPE_SHELL_SINKS:
+                return "bash-guard: " + _PIPE_TO_SHELL_HINT.format(src=head, sink=downstream)
+            if downstream == _UNREADABLE_HEAD:
+                return "bash-guard: " + _PIPE_UNPARSEABLE_HINT.format(src=head)
     return None
 
 
