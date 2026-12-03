@@ -161,9 +161,9 @@ Common causes:
   if you need clean text for further grep chains.
 - The agent's GitHub identity cannot re-run a workflow: `gh run rerun`
   answers HTTP 403 "Resource not accessible by integration", through
-  any broker too. To get a re-run, find the newest run of that workflow
-  for the PR head (`gh pr view <pr> --json headRefOid`, then
-  `gh run list --commit <headRefOid> --workflow <file> --limit 1 --json databaseId,headSha,url`),
+  any broker too. To get a re-run, find the newest failed run of that
+  workflow for the PR head (`gh pr view <pr> --json headRefOid`, then
+  `gh run list --commit <headRefOid> --workflow <file> --status failure --limit 1 --json databaseId,headSha,url`),
   check its `headSha` equals `headRefOid`, and give the user that run's
   URL for one "Re-run failed jobs" click.
 

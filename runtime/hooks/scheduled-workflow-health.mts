@@ -1,7 +1,8 @@
 // SessionStart: name each watched scheduled GitHub workflow whose latest
 // scheduled run did not succeed or is older than twice its cadence. gh runs at
 // most once a day; the cached lines are printed every session. Healthy prints
-// nothing; a gh that cannot answer prints "could not check", never nothing.
+// nothing; a gh that cannot answer prints "could not check", never nothing, and
+// is not cached, so the next session asks again.
 
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -27,6 +28,11 @@ const GH_TIMEOUT_MS = 10_000;
 const PREFIX = "[scheduled-workflow]";
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g;
 
+interface Verdict {
+  readonly line: string | null;
+  readonly checked: boolean;
+}
+
 interface Run {
   readonly conclusion: string;
   readonly createdAt: string;
@@ -34,13 +40,18 @@ interface Run {
 }
 
 async function main(): Promise<void> {
-  const cached = readCache();
-  const lines = cached ?? (await Promise.all(WATCHED.map(check))).filter((l) => l !== null);
-  if (cached === undefined) writeCache(lines);
+  const lines = readCache() ?? (await checkAll());
   for (const line of lines) process.stdout.write(`${line}\n`);
 }
 
-async function check(w: Watched): Promise<string | null> {
+async function checkAll(): Promise<string[]> {
+  const verdicts = await Promise.all(WATCHED.map(check));
+  const lines = verdicts.flatMap((v) => (v.line === null ? [] : [v.line]));
+  if (verdicts.every((v) => v.checked)) writeCache(lines);
+  return lines;
+}
+
+async function check(w: Watched): Promise<Verdict> {
   const name = `${PREFIX} ${w.repo} ${w.workflow}:`;
   let stdout: string;
   try {
@@ -48,11 +59,16 @@ async function check(w: Watched): Promise<string | null> {
       "--event", "schedule", "--status", "completed", "--limit", "1",
       "--json", "conclusion,createdAt,url"], { timeout: GH_TIMEOUT_MS }));
   } catch (error) {
-    return `${name} could not check: ${oneLine(ghReason(error))}`;
+    return { line: `${name} could not check: ${oneLine(ghReason(error))}`, checked: false };
   }
   const runs = parseRuns(stdout);
-  if (runs === undefined) return `${name} could not check: gh answered ${oneLine(stdout) || "nothing"}`;
-  const latest = runs[0];
+  if (runs === undefined) {
+    return { line: `${name} could not check: gh answered ${oneLine(stdout) || "nothing"}`, checked: false };
+  }
+  return { line: judge(name, w, runs[0]), checked: true };
+}
+
+function judge(name: string, w: Watched, latest: Run | undefined): string | null {
   if (latest === undefined) return `${name} no completed scheduled run on record`;
   if (latest.conclusion !== "success") {
     return `${name} latest scheduled run concluded ${latest.conclusion} — ${latest.url}`;

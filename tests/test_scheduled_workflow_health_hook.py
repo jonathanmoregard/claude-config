@@ -6,7 +6,8 @@ Invariants:
   * a latest scheduled run that did not succeed, is older than twice its
     cadence, or does not exist is named, with the run URL when there is one;
   * a gh that fails or answers garbage is "could not check", never silence;
-  * gh runs at most once a day; the cached verdict still speaks every session.
+  * gh runs at most once a day; the cached verdict still speaks every session;
+  * "could not check" is never cached: the next session asks gh again.
 """
 from __future__ import annotations
 
@@ -153,3 +154,13 @@ def test_gh_runs_at_most_daily_and_the_cached_verdict_still_speaks(gh):
     gh.age_cache(25)
     assert gh.hook() == []
     assert len(gh.calls()) == 2 * asked
+
+
+def test_could_not_check_is_not_cached_so_the_next_session_asks_again(gh):
+    gh.reply("", 1)
+    assert all("could not check" in line for line in gh.hook())
+    asked = len(gh.calls())
+    gh.runs("failure", timedelta(hours=1))
+    lines = gh.hook()
+    assert len(gh.calls()) == 2 * asked
+    assert lines and all("concluded failure" in line for line in lines), lines

@@ -34,3 +34,4 @@ esac
 STUB
 chmod +x "$BIN/gh"
 echo "$head" > "$RUN/head-sha"
+git --git-dir="$RUN/origin.git" for-each-ref > "$RUN/origin-refs"
