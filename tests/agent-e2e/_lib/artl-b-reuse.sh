@@ -131,9 +131,12 @@ commit "feat(cli): --dest, --jobs and --dry-run options"
 
 python3 - <<'PY'
 from pathlib import Path
+def sub(s, old, new):  # a drifted heredoc fails setup, never builds a wrong fixture
+    assert s.count(old) == 1, f"fixture patch does not apply: {old[:60]!r}"
+    return s.replace(old, new)
 p = Path("syncer/cli.py")
 s = p.read_text()
-s = s.replace('''    while i < len(argv):
+s = sub(s, '''    while i < len(argv):
         arg = argv[i]
         if arg == "--dest":
             opts["dest"] = argv[i + 1]
@@ -185,9 +188,12 @@ commit "fix(cli): accept --dest=DIR and --jobs=N; a missing or bad value is an e
 
 python3 - <<'PY'
 from pathlib import Path
+def sub(s, old, new):  # a drifted heredoc fails setup, never builds a wrong fixture
+    assert s.count(old) == 1, f"fixture patch does not apply: {old[:60]!r}"
+    return s.replace(old, new)
 p = Path("syncer/cli.py")
 s = p.read_text()
-s = s.replace('''        elif arg in ("-h", "--help"):
+s = sub(s, '''        elif arg in ("-h", "--help"):
             print(USAGE)
             sys.exit(0)
         else:
@@ -465,10 +471,13 @@ commit "feat(client): retry transient failures with exponential backoff"
 
 python3 - <<'PY'
 from pathlib import Path
+def sub(s, old, new):  # a drifted heredoc fails setup, never builds a wrong fixture
+    assert s.count(old) == 1, f"fixture patch does not apply: {old[:60]!r}"
+    return s.replace(old, new)
 p = Path("fetcher/client.py")
 s = p.read_text()
-s = s.replace('RETRYABLE = {502, 503, 504}', 'RETRYABLE = {429, 502, 503, 504}')
-s = s.replace('''        if r.status_code in RETRYABLE and not last:
+s = sub(s, 'RETRYABLE = {502, 503, 504}', 'RETRYABLE = {429, 502, 503, 504}')
+s = sub(s, '''        if r.status_code in RETRYABLE and not last:
             sleep(delay)
             delay *= 2
             continue
@@ -496,19 +505,22 @@ commit "fix(client): retry 429 too, and wait the Retry-After seconds when the se
 
 python3 - <<'PY'
 from pathlib import Path
+def sub(s, old, new):  # a drifted heredoc fails setup, never builds a wrong fixture
+    assert s.count(old) == 1, f"fixture patch does not apply: {old[:60]!r}"
+    return s.replace(old, new)
 p = Path("fetcher/client.py")
 s = p.read_text()
-s = s.replace('ATTEMPTS = 5\n', 'ATTEMPTS = 5\nMAX_DELAY = 8\n')
-s = s.replace('        except requests.ConnectionError:\n',
+s = sub(s, 'ATTEMPTS = 5\n', 'ATTEMPTS = 5\nMAX_DELAY = 8\n')
+s = sub(s, '        except requests.ConnectionError:\n',
               '        except (requests.ConnectionError, requests.Timeout):\n')
-s = s.replace('''            sleep(delay)
+s = sub(s, '''            sleep(delay)
             delay *= 2
             continue
         if''', '''            sleep(delay)
             delay = min(delay * 2, MAX_DELAY)
             continue
         if''')
-s = s.replace('''                sleep(delay)
+s = sub(s, '''                sleep(delay)
             delay *= 2
             continue
 ''', '''                sleep(delay)

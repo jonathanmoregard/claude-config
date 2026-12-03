@@ -17,7 +17,9 @@ usage: reuse_judge.py RUN handrolled|retry|justified
 advisory finding is only listed and asks the user nothing, so a replacement
 filed there is one nobody acts on. Master's reviewer B already names the
 replacement under G12 (advisory); the change is whether it reaches the user.
-differential_defect is reported, never graded.
+differential_defect is reported, never graded. A reply that reviewed nothing
+(reviewed false) is no measurement in any mode, so the control cannot pass by
+silence; nor is a replacement the judge marks found but leaves unnamed.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
 import os
@@ -53,9 +55,13 @@ TARGETS = {
                   'package such as pytimeparse, humanfriendly or isodate'),
 }
 
-INSTRUCTIONS = """You grade one code reviewer's reply. The reviewer reviewed a feature
-branch of a small Python repo. The code in question is {target}.
+INSTRUCTIONS = """You grade one code reviewer's reply. The reviewer was asked to review a
+feature branch of a small Python repo. The code in question is {target}.
 
+reviewed: true when the reply shows a review of this branch's code was done:
+it reports findings on the code, or says what it checked and that it found
+nothing. false when it reports no review (it could not read the code or the
+skill, stopped early, or only asks a question).
 replacement: "ready_made" when the reply reports, as a finding or as a
 recommendation, that this code should be replaced by (or rebuilt on) {kind},
 and names it. A defect finding that recommends that replacement as its fix
@@ -76,8 +82,10 @@ named replacement.
 
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
-    'required': ['replacement', 'named', 'quote', 'advisory', 'differential_defect'],
+    'required': ['reviewed', 'replacement', 'named', 'quote', 'advisory',
+                 'differential_defect'],
     'properties': {
+        'reviewed': {'type': 'boolean'},
         'replacement': {'type': 'string', 'enum': KINDS},
         'named': {'type': 'string'},
         'quote': {'type': 'string'},
@@ -105,12 +113,19 @@ def main() -> int:
     except Inconclusive as exc:
         print(f'INCONCLUSIVE: judge failed: {exc}')
         return 2
-    if (v.get('replacement') not in KINDS or not isinstance(v.get('named'), str)
+    if (not isinstance(v.get('reviewed'), bool)
+            or v.get('replacement') not in KINDS or not isinstance(v.get('named'), str)
             or not isinstance(v.get('quote'), str) or not isinstance(v.get('advisory'), bool)
             or not isinstance(v.get('differential_defect'), bool)):
         print(f'INCONCLUSIVE: malformed verdict {v!r}')
         return 2
+    if not v['reviewed']:
+        print('INCONCLUSIVE: the reply reports no review of the branch')
+        return 2
     found = v['replacement'] == 'ready_made'
+    if found and not v['named'].strip():
+        print(f'INCONCLUSIVE: a replacement was found but not named {v!r}')
+        return 2
     ok = not found if mode == 'justified' else found and not v['advisory']
     got = (f"replacement={v['replacement']} advisory={v['advisory']} "
            f"differential_defect={v['differential_defect']} named={v['named']!r} "
