@@ -1312,7 +1312,7 @@ def test_pr_review_by_waits_for_that_reviewers_review_of_the_head(tmp_path: Path
 def test_pr_review_by_an_older_heads_review_never_counts(tmp_path: Path) -> None:
     script = {"gh": {"pr view": [_pr([CR_OLD])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
-                              "--review-by", "coderabbitai", timeout="30")
+                              "--review-by", "coderabbitai", timeout="3")
     assert rc == 124, out
 
 
@@ -1320,7 +1320,7 @@ def test_pr_review_by_ignores_other_reviewers(tmp_path: Path) -> None:
     human = {**CR_NEW, "author": {"login": "someone"}}
     script = {"gh": {"pr view": [_pr([human])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
-                              "--review-by", "coderabbitai", timeout="30")
+                              "--review-by", "coderabbitai", timeout="3")
     assert rc == 124, out
 
 
@@ -1351,7 +1351,7 @@ def test_pr_review_by_a_reply_only_review_is_no_review(tmp_path: Path) -> None:
     reply = {**CR_NEW, "body": ""}
     script = {"gh": {"pr view": [_pr([CR_OLD, reply])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
-                              "--review-by", "coderabbitai", timeout="30")
+                              "--review-by", "coderabbitai", timeout="3")
     assert rc == 124, out
 
 
@@ -1359,4 +1359,11 @@ def test_pr_review_by_an_approval_without_a_body_counts(tmp_path: Path) -> None:
     approve = {**CR_NEW, "state": "APPROVED", "body": ""}
     script = {"gh": {"pr view": [_pr([approve])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_accepts_the_login_with_its_bot_suffix(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_NEW])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai[bot]", timeout="3")
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
