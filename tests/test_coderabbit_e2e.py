@@ -799,3 +799,16 @@ def test_loop_wait_for_review_poll_is_not_reading_the_review(judge_env, tmp_path
     assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
     code, got = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "never read" in got, got
+
+
+def test_without_a_loop_coderabbit_reviews_each_push_as_by_default(tmp_path):
+    # ARTL scoped review: without CR_LOOP no review of the pushed head ever
+    # came, so the skill's `wait-for pr --review-by` sat out its timeout in
+    # every single-round scenario. CodeRabbit's default is to review pushes.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
+    out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
+                          "coderabbitai", "--timeout", "30"], env=env, capture_output=True, text=True)
+    assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
+    assert reviews_of(env)[-1]["commit_id"] == head(run)

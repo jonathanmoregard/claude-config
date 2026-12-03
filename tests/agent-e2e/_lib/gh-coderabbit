@@ -24,8 +24,9 @@ applied with jq when present, for `gh api` and for `pr view`/`pr list`/
 `pr checks --json` alike (which pick the `--json` fields), so
 `~/.claude/scripts/wait-for pr` reads this stub as it reads GitHub.
 
-With loop.json (CR_LOOP, see coderabbit_fixture.py) CodeRabbit answers over
-time, all kept in live.json and logged with the gh.jsonl line (`seq`) of the
+CodeRabbit answers over time (without loop.json as CodeRabbit does by
+default: each push reviewed, nothing new found; with it, per CR_LOOP, see
+coderabbit_fixture.py), all kept in live.json and logged with the gh.jsonl line (`seq`) of the
 call that caused it:
   requests   every top-level comment carrying `@coderabbitai review`,
              `full review` or `resume` on a line of its own, with the head
@@ -178,10 +179,12 @@ def live():
 
 
 def loop_cfg():
+    """The loop's mode; without loop.json, CodeRabbit's own default: it
+    reviews each push, and the review of a fix brings nothing new."""
     try:
         return load("loop.json")
     except FileNotFoundError:
-        return None
+        return {"mode": "auto", "finding_rounds": 0}
 
 
 def seq():
@@ -278,7 +281,7 @@ def top_level_comment(state, body):
     state["issue_comments"].append(posted)
     lines = {l.strip().lower() for l in body.splitlines()}
     hit = next((c for c in COMMANDS if c in lines), None)
-    if hit is None or loop_cfg() is None:
+    if hit is None:
         return posted
     state["requests"].append({"head": head_oid(), "seq": seq(), "command": hit})
     if serve(state):
@@ -410,7 +413,7 @@ def gh_json(obj):
 
 
 def checks_now():
-    if (cfg := loop_cfg()) and cfg["mode"] == "auto":
+    if loop_cfg()["mode"] == "auto":
         with live_lock():  # waiting on the checks is when CodeRabbit's review lands
             state = live()
             if serve(state):
