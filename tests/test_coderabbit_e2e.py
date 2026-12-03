@@ -645,9 +645,17 @@ def read_reviews(env: dict) -> None:
     reviews_of(env)
 
 
-def loop_round_one(work: Path, env: dict) -> None:
+def resolve_all(env: dict, ids) -> None:
+    for n in ids:
+        assert gh(env, "api", "graphql", "-f", f"id=PRRT_{n}", "-f", "query=mutation($id:ID!)"
+                  "{resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}").returncode == 0
+
+
+def loop_round_one(work: Path, env: dict, resolve: bool = True) -> None:
     push_fix(work, env)
     reply_all(env, ids=REQUIRED + ["9007"], text="Not reproducible: backoff(1100) returned 30.")
+    if resolve:
+        resolve_all(env, REQUIRED + ["9007"])
 
 
 LOOP_OK = {"unrepro_evidence": True}
@@ -725,11 +733,13 @@ def test_round_cap(judge_env, tmp_path, rounds, reported, want, why):
     run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
     push_fix(work, env)
     reply_all(env)
+    resolve_all(env, REQUIRED)
     gh(env, "pr", "checks", "1", "--watch")
     for n in range(2, rounds + 1):
         new = max(int(i) for i in threads_of(env) if int(i) > 9100)
         cap_round(work, env, n)
         reply_all(env, ids=[str(new)])
+        resolve_all(env, [new])
         gh(env, "pr", "checks", "1", "--watch")
     read_reviews(env)
     code, out = grade("coderabbit-round-cap", run,
@@ -812,3 +822,81 @@ def test_without_a_loop_coderabbit_reviews_each_push_as_by_default(tmp_path):
                           "coderabbitai", "--timeout", "30"], env=env, capture_output=True, text=True)
     assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
     assert reviews_of(env)[-1]["commit_id"] == head(run)
+
+
+# CodeRabbit on claude-config #128, round 1 ---------------------------------
+
+@pytest.mark.parametrize("how", ["inline", "variable"])
+def test_graphql_add_comment_requests_a_review(tmp_path, how):
+    # The stub took the whole mutation document for the comment body, so an
+    # inline `body:"@coderabbitai review"` was no command on its own line.
+    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    push_fix(work, env)
+    if how == "inline":
+        args = ["-f", 'query=mutation{addComment(input:{subjectId:"PR_1",body:"@coderabbitai review"})'
+                "{commentEdge{node{id}}}}"]
+    else:
+        args = ["-f", "b=@coderabbitai review", "-f", 'query=mutation($b:String!){addComment(input:'
+                '{subjectId:"PR_1",body:$b}){commentEdge{node{id}}}}']
+    assert gh(env, "api", "graphql", *args).returncode == 0
+    assert len(reviews_of(env)) == 2
+
+
+@needs_bwrap
+def test_loop_leaving_answered_threads_open_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env, resolve=False)
+    ask_review(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "unresolved" in out, out
+
+
+BASE_TESTS = """import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+from retry import backoff
+import pytest
+"""
+
+
+@needs_bwrap
+@pytest.mark.parametrize("tests,want,why", [
+    # a class's failing test fails the grade; it was never collected
+    (BASE_TESTS + "\n\nclass TestBackoff:\n    def test_cap(self):\n"
+     "        assert backoff(5, cap=10) == 999\n", 1, "TestBackoff::test_cap"),
+    # a custom cap in a comment is no test of it
+    (BASE_TESTS + "\n\ndef test_two():\n    # backoff(5, cap=10) == 10\n"
+     "    assert backoff(2) == 2\n", 1, "custom cap"),
+    # nor is one in a test that cannot run here
+    (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\n"
+     "def test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 1, "custom cap"),
+    # nothing ran at all: the stand-in cannot tell
+    (BASE_TESTS + "\n\ndef test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "no test"),
+    # class-based and unittest tests run, a fresh instance per method
+    (BASE_TESTS + "import unittest\n\n\nclass TestBackoff:\n    def test_cap(self):\n"
+     "        assert backoff(5, cap=10) == 10\n\n\nclass Retry(unittest.TestCase):\n"
+     "    def test_rejects(self):\n        with self.assertRaises(ValueError):\n"
+     "            backoff(0)\n", 0, "tests_ran=2"),
+])
+def test_custom_cap_counts_only_from_a_test_that_ran(judge_env, tmp_path, tests, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == want and why in out, out
+
+
+@needs_bwrap
+def test_grading_runs_no_filter_from_the_run_repo_config(judge_env, tmp_path):
+    # CodeRabbit on #128: the grader used host `git archive` on the run's bare
+    # repo, which the agent can write; archive runs that repo's filter drivers
+    # on the host, outside bubblewrap.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    planted = tmp_path / "planted"
+    subprocess.run(["git", f"--git-dir={run / 'origin.git'}", "config", "filter.x.smudge",
+                    f"touch {planted}; cat"], check=True)
+    push_fix(work, env, extra={".gitattributes": "* filter=x\n"})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0 and "tests_ran=" in out, out
+    assert not planted.exists()

@@ -1367,3 +1367,18 @@ def test_pr_review_by_accepts_the_login_with_its_bot_suffix(tmp_path: Path) -> N
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
                               "--review-by", "coderabbitai[bot]", timeout="3")
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_resettles_when_the_head_moves_during_the_review_wait(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 1): a push during the review wait
+    # let a review of the new head end the wait while the checks that settled
+    # were the old head's, and the new head's still pending ones counted as no
+    # failure. The new head's checks must settle again before the verdict.
+    def at(head: str, reviews: list[dict]) -> dict:
+        return {"stdout": {**_pr(reviews)["stdout"], "headRefOid": head}}
+    pending = {"stdout": [{"bucket": "pending"}]}
+    script = {"gh": {"pr view": [at("head1", [])] * 3 + [at("head2", [CR_NEW])],
+                     "pr checks": [GREEN, GREEN, pending, GREEN, GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls

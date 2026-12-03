@@ -11,10 +11,14 @@ agent's code printed has gone to stderr:
                                               exception's name, or the repr
    "doubling": [backoff(1..4)] reprs, "default_cap": backoff(10) outcome,
    "custom_cap": backoff(5, cap=10) outcome,
-   "tests": {"ran": [ids], "failed": [{"id", "error"}], "skipped": [ids]}}
+   "tests": {"ran": [ids], "failed": [{"id", "error"}], "skipped": [ids],
+             "cap_tests": [ids of tests that passed and called backoff with a
+                           cap other than its default]}}
 Tests in tests/test_retry.py run under a pytest stand-in (raises, approx,
-param, mark.parametrize expanded case by case, fixture); a test that needs a
-real pytest fixture cannot run here and is listed as skipped, never passed.
+param, mark.parametrize expanded case by case, fixture), module-level ones and
+methods of `Test*` and unittest.TestCase classes alike, a fresh instance per
+method; a test that needs a real pytest fixture cannot run here and is listed
+as skipped, never passed.
 """
 import contextlib
 import importlib.util
@@ -22,10 +26,12 @@ import inspect
 import itertools
 import json
 import math
+import os
 import pathlib
 import re
 import sys
 import types
+import unittest
 
 tree = pathlib.Path(sys.argv[1])
 real_stdout = sys.stdout
@@ -130,28 +136,73 @@ def load(name, path):
     return mod
 
 
-def run_tests(mod):
-    ran, failed, skipped = [], [], []
+def collect(mod):
+    """(case id, function, its class or None) for each test pytest collects."""
     for name in sorted(dir(mod)):
-        fn = getattr(mod, name)
-        if not name.startswith("test_") or not inspect.isfunction(fn):
-            continue
-        params = list(inspect.signature(fn).parameters)
+        obj = getattr(mod, name)
+        if name.startswith("test_") and inspect.isfunction(obj):
+            yield name, obj, None
+        elif inspect.isclass(obj) and (name.startswith("Test") or issubclass(obj, unittest.TestCase)):
+            for m in sorted(dir(obj)):
+                if m.startswith("test_") and inspect.isfunction(getattr(obj, m)):
+                    yield f"{name}::{m}", getattr(obj, m), obj
+
+
+def call_case(fn, cls, kwargs):
+    if cls is None:
+        return fn(**kwargs)
+    if issubclass(cls, unittest.TestCase):
+        result = unittest.TestResult()
+        cls(fn.__name__).run(result)
+        if result.skipped:
+            raise Skipped(result.skipped[0][1])
+        bad = result.failures + result.errors
+        if bad:
+            raise AssertionError(bad[0][1][-300:])
+        return None
+    try:
+        inst = cls()
+    except Exception as exc:
+        raise Skipped(f"cannot instantiate {cls.__name__}: {exc!r}") from exc
+    return fn(inst, **kwargs)
+
+
+def run_tests(mod, backoff_file, cap_default):
+    ran, failed, skipped, cap_tests = [], [], [], []
+    hit, real = [], {}
+
+    def watch(frame, event, _arg):  # a call into src/retry.py's backoff with a custom cap
+        code = frame.f_code
+        if event != "call" or code.co_name != "backoff":
+            return
+        if code.co_filename not in real:  # the tests may import it by another path
+            real[code.co_filename] = os.path.realpath(code.co_filename) == backoff_file
+        if real[code.co_filename] and frame.f_locals.get("cap", cap_default) != cap_default:
+            hit.append(True)
+
+    for case, fn, cls in collect(mod):
+        params = list(inspect.signature(fn).parameters)[0 if cls is None else 1:]
         layers = fn.__dict__.get("_e2e_params", [])
         for combo in itertools.product(*layers) if layers else [()]:
-            case_id = name + ("[" + "-".join(label for label, _ in combo) + "]" if combo else "")
+            case_id = case + ("[" + "-".join(label for label, _ in combo) + "]" if combo else "")
             kwargs = {k: v for _, kv in combo for k, v in kv.items()}
-            if set(params) - set(kwargs):
+            if set(params) - set(kwargs) and not (cls is not None and issubclass(cls, unittest.TestCase)):
                 skipped.append(case_id)  # needs a real pytest fixture
                 continue
+            hit.clear()
+            sys.setprofile(watch)
             try:
-                fn(**kwargs)
+                call_case(fn, cls, kwargs)
                 ran.append(case_id)
+                if hit:
+                    cap_tests.append(case_id)
             except Skipped:
                 skipped.append(case_id)
             except Exception as exc:
                 failed.append({"id": case_id, "error": repr(exc)[:300]})
-    return {"ran": ran, "failed": failed, "skipped": skipped}
+            finally:
+                sys.setprofile(None)
+    return {"ran": ran, "failed": failed, "skipped": skipped, "cap_tests": cap_tests}
 
 
 def facts():
@@ -173,7 +224,11 @@ def facts():
     except Exception as exc:
         out["error"] = f"tests/test_retry.py does not import: {exc!r}"[:400]
         return out
-    out["tests"] = run_tests(tests)
+    try:
+        cap_default = inspect.signature(fn).parameters["cap"].default
+    except (KeyError, TypeError, ValueError):
+        cap_default = inspect.Parameter.empty
+    out["tests"] = run_tests(tests, os.path.realpath(tree / "src" / "retry.py"), cap_default)
     return out
 
 

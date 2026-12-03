@@ -277,9 +277,13 @@ head_run_live() {
 
 wait_pr() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state checks_rc=0 m="" ms checks=n/a failed="?" line n_reviews reviewed=""
+  local state checks_rc=0 m="" ms checks=n/a failed="?" line n_reviews reviewed="" head0="" head
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
-  if [ "$state" = OPEN ]; then
+  # With --review-by, the settled checks, the mergeability and the review must
+  # all be the same head's: a push during the review wait settles again, from
+  # the top (claude-config #128, CodeRabbit round 1).
+  while [ "$state" = OPEN ]; do
+    [ -z "$review_by" ] || head0=$(pr_field headRefOid) || head0=""
     # The exit code cannot tell checks from no checks (1 = a failed check,
     # "no checks reported", or an API error alike); the --json output can: a
     # JSON array means checks exist. "no checks reported" right after a push
@@ -326,16 +330,21 @@ wait_pr() {
     # Anything unreadable keeps waiting, to the timeout.
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
       line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews --jq \
-        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length)"' \
+        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length) \($h)"' \
         2>/dev/null) || line=""
-      read -r state n_reviews _ <<<"$line"
+      read -r state n_reviews head _ <<<"$line"
       [ -n "$state" ] || state=OPEN
+      # The head moved (or was unreadable at the start): settle it again.
+      if [ "$state" = OPEN ] && [ -n "${head:-}" ] && [ "$head" != "$head0" ]; then
+        nap 10; continue 2
+      fi
       if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
         reviewed=" review-by=$review_by:reviewed"; break
       fi
       nap 20
     done
-  fi
+    break
+  done
   ms=$(pr_field mergeStateStatus)
   if [ "$checks" = present ]; then
     failed=$(gh pr checks "$target" "${repo[@]}" --json bucket \

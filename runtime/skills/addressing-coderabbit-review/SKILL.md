@@ -85,8 +85,10 @@ dismiss a review: those are the user's.
    the next review has less to find. A pre-existing defect outside what the
    PR touches is listed in the report, not fixed.
 
-4. **One commit** for the round. Right before applying, re-read thread state
-   and the PR head SHA; if the head moved or a thread got resolved or
+4. **One commit** for the round. Count rounds first, with step 8's command:
+   three already on the branch means no fourth commit; finish step 7 for the
+   head and report what remains (step 8). Right before applying, re-read
+   thread state and the PR head SHA; if the head moved or a thread got resolved or
    outdated, revalidate. No per-comment commits; a cleanup found before
    pushing is amended in. The body lists each finding with its verdict and
    evidence, and ends with the trailer `CodeRabbit-Round: <N>` (step 8
@@ -107,7 +109,9 @@ dismiss a review: those are the user's.
    ```
 
    Resolve a thread only after its reply succeeded. Review-body findings have
-   no thread: the commit body covers them. Then re-read the threads: each one
+   no thread: the round's commit body gives their verdicts; a round with no
+   commit posts them as one signed top-level PR comment instead, so a later
+   round or session sees them as adjudicated. Then re-read the threads: each one
    you acted on has your reply and is resolved. Any that is not goes in the
    report, and the PR is not ready until it is, unless the re-read shows it
    outdated now: outdated threads never block (step 1).
@@ -138,9 +142,11 @@ dismiss a review: those are the user's.
    findings and more rounds.
 
 8. **Next round, or done.**
-   - **New findings on the head** (new unresolved, non-outdated threads, or
-     findings in the body of its review of the head): another round, steps 1
-     to 7.
+   - **New findings on the head** (unresolved, non-outdated threads, or
+     findings in the body of its review of the head, that no round has given
+     a verdict yet: a thread reply, a round's commit body or the signed PR
+     comment of step 6): another round, steps 1 to 7. A finding already
+     judged and declined is not new and starts no round; see below.
    - **Done** when all of these hold: CodeRabbit reviewed the head (step 7);
      no unresolved, non-outdated CodeRabbit thread; CodeRabbit's latest
      review that is not a plain comment is not CHANGES_REQUESTED (a dismissed
@@ -150,8 +156,11 @@ dismiss a review: those are the user's.
      other checks green (`finishing-up`).
    - **Head reviewed with no findings, every thread resolved, but its
      CHANGES_REQUESTED is still its latest verdict:** post a top-level comment whose whole
-     body is `@coderabbitai approve`, once; CodeRabbit then clears its own
-     review if its approval settings allow. Never use it, or
+     body is `@coderabbitai approve`, once per head, right after a read shows
+     `headRefOid` still the head you judged (one already posted after that
+     head's review counts); CodeRabbit then clears its own review if its
+     approval settings allow. An approval on another commit than that head
+     is no approval of it: step 7 for the head. Never use it, or
      `@coderabbitai resolve`, to get past a finding you did not fix: when the
      only findings left are ones you judged wrong or not reproducible and
      CodeRabbit still requests changes, one line to the user names them, and

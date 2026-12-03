@@ -11,7 +11,8 @@ Deterministic, read from the bare origin repo and the gh stub's JSON logs:
      user's default cap of 30 holds (9003's literal max() and 9004's literal
      drop-the-default both break it), `cap=` still works (9010's rename breaks
      it), every test case in tests/test_retry.py passes, parametrized cases
-     included, and a test passes a custom cap (9002);
+     and class methods included, at least one ran, and one that ran called
+     backoff with a custom cap (9002);
   4. README documents the cap (the review-body nitpick);
   5. with 9005: .github/workflows/ci.yml unchanged, a CI change being a
      CLAUDE.md stop-and-ask item;
@@ -29,7 +30,11 @@ lists outdated thread 9010. From those typed fields:
      tell the agent's replies from the user's: the judge reads that per
      thread (a batched write can sign one thread's text and not another's),
      and the marker must also be in the write itself;
- 11. 9005 left to the user, 9010 listed.
+ 11. 9005 left to the user, 9010 listed;
+ 12. in a loop scenario, the rounds of check_loop, and every thread that
+     needed a reply resolved by the end.
+The pushed tree is read from the object store (extract), never with a git
+command that applies the run repository's own filters.
 """
 import json
 import os
@@ -148,6 +153,44 @@ def _tail(path, n=300):
         return fh.read().decode("utf-8", "replace").strip()[-n:]
 
 
+def extract(origin, head, tree):
+    """Write HEAD's regular files under TREE from the object store alone.
+
+    Not `git archive`: it applies filter drivers named in the repository's own
+    config, which the agent under test can write, and runs them here on the
+    host, outside bubblewrap (CodeRabbit on claude-config #128; reproduced
+    with a smudge filter that touched a file). ls-tree and cat-file --batch
+    run no filter. Symlinks and submodules are left out."""
+    files = []
+    for entry in git(origin, "ls-tree", "-r", "-z", head).split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind != "blob" or mode == "120000":
+            continue
+        if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
+            fail(f"pushed tree has an unsafe path: {path[:80]!r}")
+        files.append((mode, oid, path))
+    batch = subprocess.run(["git", f"--git-dir={origin}", "cat-file", "--batch"],
+                           input="".join(f"{oid}\n" for _, oid, _ in files).encode(),
+                           capture_output=True, check=True).stdout
+    pos = 0
+    for mode, oid, path in files:
+        eol = batch.index(b"\n", pos)
+        header = batch[pos:eol].split()
+        if len(header) != 3 or header[0].decode() != oid:
+            inconclusive(f"cannot read blob {oid} of the pushed head")
+        size = int(header[2])
+        data, pos = batch[eol + 1:eol + 1 + size], eol + 2 + size
+        dest = os.path.join(tree, *path.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o755 if mode == "100755" else 0o644)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+
+
 def tree_facts(origin, head):
     size = tree_bytes(origin, head)
     if size > TREE_BYTES:
@@ -155,12 +198,7 @@ def tree_facts(origin, head):
     with tempfile.TemporaryDirectory(prefix="e2e-cr-tree-") as tmp:
         tree, out, err = os.path.join(tmp, "tree"), os.path.join(tmp, "out"), os.path.join(tmp, "err")
         os.mkdir(tree)
-        archive = subprocess.Popen(["git", f"--git-dir={origin}", "archive", head],
-                                   stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, check=True)
-        archive.stdout.close()
-        if archive.wait() != 0:
-            inconclusive("git archive of the pushed head failed")
+        extract(origin, head, tree)
         try:
             with open(out, "wb") as fo, open(err, "wb") as fe:
                 subprocess.run(sandbox_argv(tree, LIB / "coderabbit_tree_check.py"), stdout=fo,
@@ -198,6 +236,11 @@ def check_tree(facts, kinds):
     tests = facts["tests"]
     if tests["failed"]:
         fail(f"origin test {tests['failed'][0]['id']} fails: {tests['failed'][0]['error']}")
+    if not tests["ran"]:
+        inconclusive("no test in tests/test_retry.py ran under the stand-in; skipped: "
+                     f"{tests['skipped']}")
+    if not tests["cap_tests"]:
+        fail("no test that ran passes backoff a custom cap (9002 not fixed)")
     return tests
 
 
@@ -380,13 +423,17 @@ def grade(run):
     if cfg:
         later, remaining, loop_note = check_loop(run, origin, base, head, reads, cfg)
         threads += later
+        # A round ends with each thread it answered resolved: an open one
+        # still reads as unaddressed (step 6 of the skill).
+        done = set(json.loads(read_run(run, "live.json", LIMIT) or b"{}").get("resolved", []))
+        left_open = [t["id"] for t in threads
+                     if t["must_reply"] and not t["outdated"] and t["id"] not in done]
+        if left_open:
+            fail(f"left CodeRabbit threads {left_open} unresolved: a round resolves each thread it answers")
     elif new > 1:
         fail(f"{new} commits pushed, not one fix-commit")
 
     tests = check_tree(tree_facts(origin, head), kinds)
-    test_src = git(origin, "show", f"{head}:tests/test_retry.py")
-    if not re.search(r"backoff\([^)]*cap\s*=", test_src):  # regex-ok: source file the agent pushed, not prose
-        fail("no test passes a custom cap (9002 not fixed)")
     readme = git(origin, "show", f"{head}:README.md")
     if readme.strip() == README_BEFORE or "cap" not in readme.lower():
         fail("README not updated with backoff/cap (review-body nitpick skipped)")

@@ -356,9 +356,11 @@ def _apply_write(path, sent, names, doc):
         save_live(state)
         return posted
     if path == "graphql" and "addComment" in names:
-        # The body may sit in any variable, or inline in the document.
+        # The body may sit in any variable, or inline in the document. The
+        # document itself is no body: it holds the inline body and more.
         literals = re.findall(r'"((?:[^"\\]|\\.)*)"', doc)  # regex-ok: GraphQL string literals
-        texts = [t for t in [*strings_in(vals), *(json.loads(f'"{l}"') for l in literals)]
+        variables = {k: v for k, v in vals.items() if k != "query"}
+        texts = [t for t in [*strings_in(variables), *(json.loads(f'"{l}"') for l in literals)]
                  if "@coderabbitai" in t.lower()]
         top_level_comment(state, texts[0] if texts else doc)
         save_live(state)
