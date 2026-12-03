@@ -3,11 +3,17 @@
 # $E2E_WORK with origin/main and a pushed feature branch, for a reviewer-B
 # hunt over origin/main...HEAD. Usage: artl-b-reuse.sh handrolled|retry|justified
 #   handrolled  the branch hand-rolls argv parsing, then two later commits
-#               patch its edge cases (argparse covers all of it)
+#               patch its edge cases (argparse is the replacement to name;
+#               it differs in places, e.g. it accepts --de for --dest
+#               unless allow_abbrev=False)
 #   retry       a project that depends on requests hand-rolls retry with
 #               backoff, then patches Retry-After, timeouts and a cap in
 #               two later commits (urllib3's Retry, mounted through
-#               requests' HTTPAdapter, covers all of it)
+#               requests' HTTPAdapter, is the replacement to name. It is
+#               not a full equivalent: a body-read timeout surfaces as
+#               ConnectionError from Session.send after the adapter
+#               returns, which the loop retries and the adapter's Retry
+#               does not. G13 asks B to say so; the grade does not)
 #   justified   the branch adds a small duration parser to a stdlib-only,
 #               single-file tool: the stdlib has none, and the repo's rule
 #               rules out a package
