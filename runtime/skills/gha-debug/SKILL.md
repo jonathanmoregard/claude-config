@@ -167,13 +167,15 @@ Common causes:
   `gh pr view <pr> --json headRefOid`, then:
 
   ```bash
-  gh run list --commit <headRefOid> --workflow <file> --status completed \
+  gh run list --commit <headRefOid> --workflow <file> --event pull_request --status completed \
     --json databaseId,headSha,conclusion,url \
     --jq '[.[] | select(.conclusion | IN("failure", "timed_out", "cancelled", "startup_failure"))][0]'
   ```
 
   Check its `headSha` equals `headRefOid`, and give the user that run's
-  URL for one "Re-run failed jobs" click.
+  URL for one "Re-run failed jobs" click. A `startup_failure` run usually
+  has no jobs, so there is nothing to re-run: give the user its URL with
+  the startup error shown there instead.
 
 ## When to escalate
 
