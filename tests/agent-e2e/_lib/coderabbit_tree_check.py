@@ -162,11 +162,16 @@ def call_case(fn, cls, kwargs):
         # hooks, static and class methods), which this stand-in does not
         # emulate: never counted as passed.
         raise Skipped("a plain test class needs pytest's class lifecycle")
+    # unittest's own suite runner: class fixtures, setUp, tearDown, skips;
+    # and its own verdict, wasSuccessful(), checked before skips (a skip can
+    # carry a tearDown error; an unexpected success is a failure to it).
     result = unittest.TestResult()
-    cls(fn).run(result)  # unittest's own runner: setUp, tearDown, skips
-    bad = result.failures + result.errors  # before skips: a skip can carry a tearDown error
-    if bad:
-        raise AssertionError(bad[0][1][-300:])
+    unittest.TestSuite([cls(fn)]).run(result)
+    if not result.wasSuccessful():
+        bad = result.failures + result.errors
+        raise AssertionError(bad[0][1][-300:] if bad else "unexpected success")
+    if result.expectedFailures:  # it failed, as it said it would: no passing evidence
+        raise Skipped("expected failure")
     if result.skipped:
         raise Skipped(result.skipped[0][1])
     return None

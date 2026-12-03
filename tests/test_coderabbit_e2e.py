@@ -963,3 +963,31 @@ def test_round_cap_needs_each_rounds_review_read(judge_env, tmp_path):
     code, out = grade("coderabbit-round-cap", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
     assert code == 1 and "never read" in out, out
+
+
+
+# CodeRabbit on claude-config #128, round 3 ---------------------------------
+
+UT = BASE_TESTS + "import unittest\n\n\ndef test_two():\n    assert backoff(2) == 2\n\n\nclass Retry(unittest.TestCase):\n"
+
+
+@needs_bwrap
+@pytest.mark.parametrize("tests,want,why", [
+    # class fixtures run, as unittest's suite runs them
+    (UT + "    @classmethod\n    def setUpClass(cls):\n        cls.cap = 10\n\n"
+     "    def test_cap(self):\n        self.assertEqual(backoff(5, cap=self.cap), 10)\n", 0, "tests_ran=2"),
+    (UT + "    @classmethod\n    def tearDownClass(cls):\n        raise RuntimeError('class teardown')\n\n"
+     "    def test_cap(self):\n        self.assertEqual(backoff(5, cap=10), 10)\n", 1, "Retry::test_cap"),
+    # an unexpected success is no success
+    (UT + "    @unittest.expectedFailure\n    def test_cap(self):\n"
+     "        self.assertEqual(backoff(5, cap=10), 10)\n", 1, "Retry::test_cap"),
+    # an expected failure is no passing evidence
+    (UT + "    @unittest.expectedFailure\n    def test_cap(self):\n"
+     "        self.assertEqual(backoff(5, cap=10), 999)\n", 2, "Retry::test_cap"),
+])
+def test_unittest_cases_are_judged_as_unittest_judges_them(judge_env, tmp_path, tests, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == want and why in out, out

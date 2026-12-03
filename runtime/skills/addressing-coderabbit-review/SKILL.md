@@ -164,7 +164,9 @@ dismiss a review: those are the user's.
      approval settings allow. Then re-read `headRefOid` and the threads:
      an approval on another commit than that head is no approval of it
      (step 7 for the head), and threads on a newer head that the approve
-     resolved were never judged: treat them as new findings, another round.
+     resolved were never judged. Step 1 skips resolved threads, so reopen
+     each first (step 6's mutation, as `unresolveReviewThread`), then
+     another round.
      Never use it, or `@coderabbitai resolve`, to get past a finding you did
      not fix: when the
      only findings left are ones you judged wrong or not reproducible and
