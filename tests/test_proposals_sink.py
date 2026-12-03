@@ -584,6 +584,8 @@ class TestCallbackContainment(FixtureCase):
         """Anything the user owns, an agent running as the user could have
         written. The CLI trusts only root and the projection's deploy user,
         as sshd trusts only root for AuthorizedKeysCommand."""
+        if os.getuid() in gate.trusted_callback_owners():
+            self.skipTest("the invoking uid is itself a trusted owner")
         self.fx.build()
         self.run_script(CUTOVER_SCRIPT, expect=0)
         proposal = self.fx.write_proposal(
