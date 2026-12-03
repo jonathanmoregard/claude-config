@@ -355,6 +355,7 @@ def live_subagents(sid: str) -> list[str]:
 # `agent` is absent on purpose: the subagent drain already waits on the agent
 # such a waiter watches.
 DRAINED_WAIT_MODES = ("pr", "run", "unit", "job")
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 
 
 def _process_table() -> dict[int, tuple[int, list[str]]]:
@@ -410,8 +411,13 @@ def _invokes_drained_waiter(command: str) -> bool:
         tokens = list(lexer)
     except ValueError:
         tokens = command.split()
-    return any(os.path.basename(token) == "wait-for" and tokens[i + 1] in DRAINED_WAIT_MODES
-               for i, token in enumerate(tokens[:-1]))
+    for i, token in enumerate(tokens[:-1]):
+        if os.path.basename(token) == "wait-for" and tokens[i + 1] in DRAINED_WAIT_MODES:
+            return True
+        if (i and os.path.basename(tokens[i - 1]) in _SHELLS and re.fullmatch(r"-[a-z]*c", token)
+                and _invokes_drained_waiter(tokens[i + 1])):
+            return True
+    return False
 
 
 def launched_work(sid: str) -> set[str]:
@@ -783,9 +789,9 @@ def main(argv: list[str]) -> int:
     drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
     target = handoff_path(sid)
     for _ in range(HANDOFF_ROUNDS_CAP):
+        launched = launched_work(sid)
         reason = drain(sid, spid, drain_deadline)
         if not reason:
-            launched = launched_work(sid)
             reason = obtain_handoff(sid, socket, wid, spid, target, instructions)
         if reason:
             write_outcome(sid, "aborted", reason)

@@ -369,6 +369,41 @@ def test_a_subagent_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
     assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
 
 
+def test_a_waiter_launched_as_the_drain_returns_gets_a_fresh_handoff(
+        sessions, registry, monkeypatch):
+    handoff = ir.handoff_path(SID)
+    transcript = Path.home() / ".claude" / "projects" / "-some-project" / f"{SID}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    real_drain, sent = ir.drain, []
+
+    def drain_then_launch(sid, spid, deadline):
+        reason = real_drain(sid, spid, deadline)
+        if not transcript.exists():
+            transcript.write_text(transcript_entry({
+                "type": "tool_use", "id": "toolu_gap", "name": "Bash",
+                "input": {"command": "~/.claude/scripts/wait-for pr 406 --merged",
+                          "run_in_background": True}}))
+        return reason
+
+    def fake_send(socket, wid, spid, text, submit=False):
+        sent.append(text)
+        if text == "/clear":
+            registry("idle", sid="post-clear-new-sid")
+        elif text.startswith("Your context is about to be cleared"):
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            handoff.write_text(f"# mission {len(sent)}\n")
+        return None
+
+    monkeypatch.setattr(ir, "drain", drain_then_launch)
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", fake_send)
+    monkeypatch.setattr(ir.time, "sleep", lambda _s: None)
+    registry("idle")
+    assert ir.main(["--sid", SID, "--session-pid", str(os.getpid())]) == 0
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
 def drive_with_a_launch_every_handoff(monkeypatch, registry, command, background):
     """Every handoff turn logs one Bash call. Past 10 requests the send fails, so
     a reset that never stops asking ends instead of hanging the suite."""

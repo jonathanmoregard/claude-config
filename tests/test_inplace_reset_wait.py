@@ -362,6 +362,9 @@ def test_an_exited_unreaped_waiter_no_longer_holds_the_reset(ended_waiter):
      " --since now; echo done)", True),
     ("~/.claude/scripts/wait-for agent a31d1d5af265cdfb9", False),
     ("pgrep -af 'wait-for'; grep -n 'wait-for pr' notes.md", False),
+    ("sh -c '~/.claude/scripts/wait-for pr 406 --merged'", True),
+    ("bash -lc 'cd /tmp && wait-for run 77'", True),
+    ("grep -c 'wait-for pr' notes.md", False),
 ])
 def test_launched_work_reads_waiter_calls_from_the_transcript(
         tmp_path, monkeypatch, command, counts):
