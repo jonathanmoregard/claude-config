@@ -278,9 +278,16 @@ def test_the_handoff_is_requested_only_after_a_waiter_reports(
     assert waiter_done_at_first_send[:1] == [True]
 
 
-def drive_with_late_waiter(monkeypatch, registry, waiter, seconds):
+def transcript_entry(block):
+    return json.dumps({"type": "assistant", "message": {
+        "role": "assistant", "stop_reason": "tool_use", "content": [block]}}) + "\n"
+
+
+def drive_with_late_waiter(monkeypatch, registry, waiter, seconds, ends_in_turn=False):
     """A session that arms a `wait-for` in the turn the handoff request wakes."""
     handoff = ir.handoff_path(SID)
+    project = Path.home() / ".claude" / "projects" / "-some-project"
+    project.mkdir(parents=True, exist_ok=True)
     sent, late, done_at_clear = [], [], []
 
     def fake_send(socket, wid, spid, text, submit=False):
@@ -289,9 +296,16 @@ def drive_with_late_waiter(monkeypatch, registry, waiter, seconds):
             registry("idle", sid="post-clear-new-sid")
         elif text.startswith("Your context is about to be cleared"):
             if not late:
+                with (project / f"{SID}.jsonl").open("a") as t:
+                    t.write(transcript_entry({
+                        "type": "tool_use", "id": "toolu_late", "name": "Bash",
+                        "input": {"command": "~/.claude/scripts/wait-for pr 406 --merged",
+                                  "run_in_background": True}}))
                 late.append(waiter(seconds))
             handoff.parent.mkdir(parents=True, exist_ok=True)
             handoff.write_text(f"# mission {len(sent)}\n")
+            if ends_in_turn:
+                late[0].wait()
         sent.append(text)
         return None
 
@@ -313,6 +327,45 @@ def test_a_waiter_armed_after_the_handoff_request_holds_the_clear(
     assert rc == 0
     assert done_at_clear == [True]
     # The first handoff predates the waiter's result; the one resumed from must not.
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
+def test_a_waiter_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
+        sessions, registry, monkeypatch, waiter):
+    # e.g. `wait-for pr N --merged` on a PR that had already merged: it reports
+    # after the handoff was written and is gone before the turn ends.
+    rc, sent, _ = drive_with_late_waiter(monkeypatch, registry, waiter, 0,
+                                         ends_in_turn=True)
+    assert rc == 0
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
+def test_a_subagent_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
+        sessions, registry, monkeypatch):
+    handoff = ir.handoff_path(SID)
+    subagents = Path.home() / ".claude" / "projects" / "-some-project" / SID / "subagents"
+    sent = []
+
+    def fake_send(socket, wid, spid, text, submit=False):
+        if text == "/clear":
+            registry("idle", sid="post-clear-new-sid")
+        elif text.startswith("Your context is about to be cleared"):
+            if not subagents.exists():
+                subagents.mkdir(parents=True)
+                (subagents / "agent-late.jsonl").write_text(json.dumps({"message": {
+                    "role": "assistant", "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "result"}]}}) + "\n")
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            handoff.write_text(f"# mission {len(sent)}\n")
+        sent.append(text)
+        return None
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", fake_send)
+    monkeypatch.setattr(ir.time, "sleep", lambda _s: None)
+    registry("idle")
+    assert ir.main(["--sid", SID, "--session-pid", str(os.getpid())]) == 0
     assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
 
 

@@ -324,6 +324,14 @@ def test_pr_merged_survives_a_transient_read_failure(tmp_path: Path) -> None:
     assert rc == 0, out
 
 
+def test_pr_merged_survives_a_failed_first_read(tmp_path: Path) -> None:
+    script = _pr_states("OPEN")
+    script["gh"]["pr view"] = [{"rc": 1, "stderr": "HTTP 502"},
+                               {"stdout": {"state": "MERGED"}}]
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 0, out
+
+
 def test_pr_merged_that_stays_unreadable_is_an_error_not_a_timeout(tmp_path: Path) -> None:
     # Auth lost or repo gone mid-wait: every later read fails. That is not a PR
     # still open, so it must not run out the clock and report "timed out".

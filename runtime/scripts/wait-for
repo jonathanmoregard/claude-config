@@ -344,13 +344,15 @@ wait_pr() {
 wait_pr_merged() {
   case $target in ''|*[!0-9]*) usage ;; esac
   local state misses=0
-  state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
-  while [ "$state" = OPEN ]; do
-    nap 30
-    if state=$(pr_field state); then misses=0; else
-      state=OPEN misses=$((misses + 1))
+  while :; do
+    if state=$(pr_field state); then
+      [ "$state" = OPEN ] || break
+      misses=0
+    else
+      misses=$((misses + 1))
       [ $misses -lt $max_misses ] || { echo "wait-for: cannot read PR $target"; exit 1; }
     fi
+    nap 30
   done
   echo "PR #$target $state"
   case $state in

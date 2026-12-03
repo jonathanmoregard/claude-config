@@ -354,3 +354,22 @@ def test_a_finished_waiter_no_longer_holds_the_reset(ended_waiter):
 def test_an_exited_unreaped_waiter_no_longer_holds_the_reset(ended_waiter):
     p = ended_waiter(reaped=False)
     assert ir.live_waiters(p.pid) == []
+
+
+@pytest.mark.parametrize("command, counts", [
+    ("~/.claude/scripts/wait-for pr 125 --merged", True),
+    ("mkdir -p /tmp/x && (/home/u/.claude/scripts/wait-for unit nixos-deploy.service"
+     " --since now; echo done)", True),
+    ("~/.claude/scripts/wait-for agent a31d1d5af265cdfb9", False),
+    ("pgrep -af 'wait-for'; grep -n 'wait-for pr' notes.md", False),
+])
+def test_launched_work_reads_waiter_calls_from_the_transcript(
+        tmp_path, monkeypatch, command, counts):
+    home = tmp_path / "home"
+    project = home / ".claude" / "projects" / "-some-project"
+    project.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    (project / f"{SID}.jsonl").write_text(json.dumps({"message": {"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+         "input": {"command": command, "run_in_background": True}}]}}) + "\n")
+    assert ir.launched_work(SID) == ({"toolu_1"} if counts else set())

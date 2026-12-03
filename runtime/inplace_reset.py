@@ -87,6 +87,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -397,6 +398,51 @@ def live_waiters(spid: int) -> list[str]:
 
 def still_running(sid: str, spid: int) -> list[str]:
     return live_subagents(sid) + [f"wait-for {w}" for w in live_waiters(spid)]
+
+
+def _invokes_drained_waiter(command: str) -> bool:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        tokens = list(lexer)
+    except ValueError:
+        tokens = command.split()
+    return any(os.path.basename(token) == "wait-for" and tokens[i + 1] in DRAINED_WAIT_MODES
+               for i, token in enumerate(tokens[:-1]))
+
+
+def launched_work(sid: str) -> set[str]:
+    """Every subagent and drained `wait-for` call this session has launched.
+
+    Read from the session's transcripts, not the process tree: a waiter armed in
+    the handoff turn that ended before the turn did is gone from the tree, yet
+    its result came after the handoff was written.
+    """
+    launched = {p.stem for p in subagent_transcripts(sid)}
+    try:
+        transcripts = [proj / f"{sid}.jsonl"
+                       for proj in (Path.home() / ".claude" / "projects").iterdir()]
+    except Exception:
+        return launched
+    for path in transcripts:
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if "wait-for" not in line:
+                continue
+            try:
+                content = (json.loads(line).get("message") or {}).get("content")
+            except (ValueError, AttributeError):
+                continue
+            for block in content if isinstance(content, list) else []:
+                if not (isinstance(block, dict) and block.get("type") == "tool_use"):
+                    continue
+                tool_input = block.get("input")
+                command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                if isinstance(command, str) and _invokes_drained_waiter(command):
+                    launched.add(str(block.get("id")))
+    return launched
 
 
 def wait_for_turn_to_end(spid: int, sid: str, deadline_seconds: float | None = None) -> bool:
@@ -723,13 +769,16 @@ def main(argv: list[str]) -> int:
     # DRAIN BEFORE CLEARING, and before the handoff is even requested -- so the
     # handoff describes settled state rather than work that lands seconds later
     # with nobody left to receive it. Work the session starts while writing the
-    # handoff (a waiter armed in that turn) is drained the same way, under the
-    # same deadline, and then answered by a fresh handoff that includes it.
+    # handoff (a waiter armed in that turn, even one already done) is drained the
+    # same way, under the same deadline, and then answered by a fresh handoff
+    # that includes it.
     drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
     target = handoff_path(sid)
     while True:
-        reason = (drain(sid, spid, drain_deadline)
-                  or obtain_handoff(sid, socket, wid, spid, target, instructions))
+        reason = drain(sid, spid, drain_deadline)
+        if not reason:
+            launched = launched_work(sid)
+            reason = obtain_handoff(sid, socket, wid, spid, target, instructions)
         if reason:
             write_outcome(sid, "aborted", reason)
             return 1
@@ -755,7 +804,7 @@ def main(argv: list[str]) -> int:
             # instead of stretching over a handoff that only goes staler.
             write_outcome(sid, "aborted", "mid_turn_timeout")
             return 1
-        if not still_running(sid, spid):
+        if not still_running(sid, spid) and launched_work(sid) <= launched:
             break
         log(f"sid={sid} work started while the handoff was written; draining it, then "
             "asking for a fresh handoff")
