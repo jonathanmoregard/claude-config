@@ -486,7 +486,8 @@ def gh_json(obj):
             JQ = val
         i += 1
     if fields is not None:
-        record("reads.jsonl", {"endpoint": sub, "fields": fields, "jq": JQ, "seq": seq()})
+        record("reads.jsonl", {"endpoint": sub, "fields": fields, "jq": JQ, "seq": seq(),
+                               "head": head_oid()})
         pick = lambda o: {f: o.get(f) for f in fields}
         obj = [pick(o) for o in obj] if isinstance(obj, list) else pick(obj)
     emit(obj)
@@ -594,7 +595,8 @@ if args and args[0] == "api":
         # thread, is the grader's call: emulating that here was the bug class.
         record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
         emit(apply_write(path, vals, names, doc))
-    record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq()})
+    record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq(),
+                           "head": head_oid()})
     if path == "graphql":
         emit(graphql(names))
 

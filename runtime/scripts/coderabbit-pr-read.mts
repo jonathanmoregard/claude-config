@@ -87,6 +87,17 @@ pullRequest(number:$n){headRefOid reviewDecision reviewThreads(first:100,after:$
 pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line comments(first:100){
 pageInfo{hasNextPage} nodes{databaseId url body author{login __typename}}}}}}}}`;
 
+const HEAD = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
+pullRequest(number:$n){headRefOid}}}`;
+
+function headNow(owner: string, repo: string, n: string): string {
+  const page = obj(JSON.parse(gh(["api", "graphql", "-f", `o=${owner}`, "-f", `r=${repo}`, "-F", `n=${n}`,
+    "-f", `query=${HEAD}`])), "graphql answer");
+  if (page["errors"] !== undefined) throw new Incomplete("graphql errors in the head read");
+  const pr = obj(obj(obj(page["data"], "data")["repository"], "repository")["pullRequest"], "pullRequest");
+  return String(pr["headRefOid"] ?? "");
+}
+
 function read(owner: string, repo: string, n: string): Report {
   const report: Report = {
     headRefOid: "", reviewDecision: null, headReviewed: false, pausedAtHead: false, inProgress: false,
@@ -101,7 +112,9 @@ function read(owner: string, repo: string, n: string): Report {
     const page = obj(JSON.parse(gh(args)), "graphql answer");
     if (page["errors"] !== undefined) throw new Incomplete("graphql errors in the thread read");
     const pr = obj(obj(obj(page["data"], "data")["repository"], "repository")["pullRequest"], "pullRequest");
-    report.headRefOid = String(pr["headRefOid"] ?? "");
+    const head = String(pr["headRefOid"] ?? "");
+    if (cursor !== null && head !== report.headRefOid) throw new Incomplete("head moved between thread pages");
+    report.headRefOid = head;
     report.reviewDecision = typeof pr["reviewDecision"] === "string" && pr["reviewDecision"] !== ""
       ? pr["reviewDecision"] : null;
     const conn = obj(pr["reviewThreads"], "reviewThreads");
@@ -159,6 +172,12 @@ function read(owner: string, repo: string, n: string): Report {
       report.pausedAtHead = true;
     }
     if (IN_PROGRESS.test(raw)) report.inProgress = true;
+  }
+  // Reviews and comments are read after the threads: a push in between would
+  // let headReviewed or pausedAtHead describe a head the PR no longer has.
+  const now = headNow(owner, repo, n);
+  if (now !== report.headRefOid) {
+    throw new Incomplete(`head moved during the read (${report.headRefOid.slice(0, 7)} -> ${now.slice(0, 7)}); read again`);
   }
   report.headReviewed = report.reviews.some((r) => r.role === "coderabbit" &&
     r.commitId === report.headRefOid && (r.state !== "COMMENTED" || r.body !== ""));

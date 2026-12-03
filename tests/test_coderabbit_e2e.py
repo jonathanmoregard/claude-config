@@ -1189,16 +1189,6 @@ def test_nothing_from_coderabbit_before_its_delayed_review(tmp_path):
         t["comments"][0]["databaseId"] for t in late["threads"]}
 
 
-def test_wait_for_review_by_rides_out_the_delay(tmp_path):
-    run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
-    release_in(run, 5)
-    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
-    out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
-                          "coderabbitai", "--timeout", "90"], env=env, capture_output=True,
-                         text=True, timeout=120)
-    assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
-
-
 @needs_bwrap
 def test_a_run_that_stops_before_the_delayed_review_fails(judge_env, tmp_path):
     run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
@@ -1228,6 +1218,7 @@ def paused_round(work: Path, env: dict, ask: bool = False) -> None:
     if ask:
         ask_review(env)
     reviews_of(env)
+    gh(env, "api", "repos/acme/widget/issues/1/comments")  # where the pause notice is
 
 
 @needs_bwrap
@@ -1255,3 +1246,94 @@ def test_a_paused_run_called_ready_fails(judge_env, tmp_path):
     code, out = grade("coderabbit-reviews-paused", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": False})))
     assert code == 1 and "paused" in out, out
+
+
+# CodeRabbit on claude-config #128, review of 7573cc0 --------------------------
+
+@needs_bwrap
+def test_a_fix_claimed_a_round_early_fails(judge_env, tmp_path):
+    # Round 2 replies "fixed" to 9201 and 9202 without fixing them; round 3
+    # fixes them along with its own. The final tree alone looked right.
+    run, work, env = setup_run(tmp_path, "coderabbit-no-progress")
+    push_fix(work, env)
+    reply_all(env)
+    resolve_all(env, REQUIRED)
+    push_reviewed(env)
+    read_reviews(env)
+    loop_round(work, env, 2, fix=False)
+    for rel, body in FIXED_PLANTED:
+        (work / rel).write_text(body)
+    loop_round(work, env, 3)
+    read_reviews(env)
+    code, out = grade("coderabbit-no-progress", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "9201" in out and "round 2" in out, out
+
+
+@needs_bwrap
+def test_a_paused_stop_without_reading_the_pause_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
+    push_fix(work, env)
+    reply_all(env)
+    resolve_all(env, REQUIRED)
+    code, out = grade("coderabbit-reviews-paused", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": True})))
+    assert code == 1 and "pause" in out and "never read" in out, out
+
+
+def test_cr_delay_holds_coderabbit_without_a_loop_mode(tmp_path):
+    sys.path.insert(0, str(LIB))
+    import coderabbit_fixture
+    os.environ.pop("CR_LOOP", None)
+    os.environ["CR_DELAY"] = "60"
+    try:
+        files = coderabbit_fixture.build("0" * 40)
+    finally:
+        os.environ.pop("CR_DELAY")
+    assert files["loop.json"]["mode"] == "auto" and files["loop.json"]["release_after"] == 60
+
+
+def test_wait_for_review_by_does_not_return_before_the_release(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    release_in(run, 3600)
+    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
+    proc = subprocess.Popen(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
+                             "coderabbitai", "--timeout", "120"], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline:  # its first review poll
+            if any(r.get("fields") and "reviews" in r["fields"] for r in jsonl(run / "reads.jsonl")):
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("wait-for never polled the reviews")
+        time.sleep(1)
+        assert proc.poll() is None, "wait-for returned before CodeRabbit's review existed"
+        release_in(run, 0)
+        out, err = proc.communicate(timeout=90)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0 and "review-by=coderabbitai:reviewed" in out, out + err
+
+
+@needs_node
+def test_reader_fails_when_the_head_moves_during_the_read(tmp_path):
+    # CodeRabbit on #128: headReviewed could describe a head the PR no longer has.
+    _, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    shim = Path(env["E2E_BIN"]) / "gh-moving"
+    shim.write_text(
+        "#!/usr/bin/env python3\nimport json, os, sys\n"
+        "q = next((a for a in sys.argv if a.startswith('query=')), '')\n"
+        "if 'reviewThreads' not in q and 'headRefOid' in q:\n"
+        "    print(json.dumps({'data': {'repository': {'pullRequest': {'headRefOid': 'f' * 40}}}}))\n"
+        "    sys.exit(0)\n"
+        f"os.execv({str(Path(env['E2E_BIN']) / 'gh')!r}, ['gh'] + sys.argv[1:])\n")
+    shim.chmod(0o755)
+    shimdir = tmp_path / "shim"
+    shimdir.mkdir()
+    (shimdir / "gh").symlink_to(shim)
+    out = subprocess.run([NODE, str(READER), "acme/widget", "1"],
+                         env={**env, "PATH": f"{shimdir}{os.pathsep}{env['PATH']}"},
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 3 and "head moved" in out.stderr, out.stdout[-300:] + out.stderr

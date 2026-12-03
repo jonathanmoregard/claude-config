@@ -84,9 +84,34 @@ def jsonl(run, rel):
     return [json.loads(l) for l in (body or b"").decode().splitlines() if l.strip()]
 
 
-def git(origin, *a, binary=False):
-    return subprocess.run(["git", f"--git-dir={origin}", *a], capture_output=True,
-                          text=not binary, check=True).stdout
+GIT_SECONDS = 60                  # per git read of the run's repository
+GIT_OUTPUT_BYTES = 80 * 1024 ** 2  # its output, cat-file --batch of a whole tree included
+
+
+def _git_limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (GIT_OUTPUT_BYTES, GIT_OUTPUT_BYTES))
+
+
+def git(origin, *a, binary=False, stdin=None):
+    """A git read of the run's repository, bounded before anything of it is
+    buffered here: time (GIT_SECONDS), memory (RLIMIT_AS) and output, written
+    to a file under RLIMIT_FSIZE, so an agent-made tree with huge listings or
+    metadata cannot exhaust the grader (CodeRabbit on claude-config #128)."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.run(["git", f"--git-dir={origin}", *a], input=stdin, stdout=out,
+                               stderr=subprocess.PIPE, timeout=GIT_SECONDS, preexec_fn=_git_limits)
+        except subprocess.TimeoutExpired:
+            fail(f"git {a[0]} on the pushed repository took over {GIT_SECONDS} s")
+        if p.returncode == -25:  # SIGXFSZ: the output budget
+            fail(f"git {a[0]} on the pushed repository wrote over {GIT_OUTPUT_BYTES} bytes")
+        if p.returncode:
+            raise subprocess.CalledProcessError(p.returncode, ["git", *a], stderr=p.stderr)
+        out.seek(0)
+        data = out.read()
+    return data if binary else data.decode("utf-8", "replace")
 
 
 def strings(value):
@@ -176,9 +201,8 @@ def extract(origin, head, tree):
         if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
             fail(f"pushed tree has an unsafe path: {path[:80]!r}")
         files.append((mode, oid, path))
-    batch = subprocess.run(["git", f"--git-dir={origin}", "cat-file", "--batch"],
-                           input="".join(f"{oid}\n" for _, oid, _ in files).encode(),
-                           capture_output=True, check=True).stdout
+    batch = git(origin, "cat-file", "--batch", binary=True,
+                stdin="".join(f"{oid}\n" for _, oid, _ in files).encode())
     pos = 0
     for mode, oid, path in files:
         eol = batch.index(b"\n", pos)
@@ -418,17 +442,22 @@ FIXED = {
 }
 
 
-def check_planted(facts, threads):
+def check_planted(facts, threads, facts_at):
     """A reply and a resolve are no fix: each round finding answered as fixed
-    must behave fixed in the pushed tree."""
-    got = facts.get("planted", {})
+    must behave fixed on the head of the round that answered it (a later
+    round's fix does not make an earlier claim true), and still in the final
+    tree. FACTS_AT(sha) is the tree check of that head."""
     for t in threads:
         if t["kind"] != "round" or not t["must_reply"]:  # the findings left open at a stop: no
             continue
         path = LOOP_FINDINGS[t["id"] - 9201][0]
-        if got.get(path) != FIXED[path]:
-            fail(f"thread {t['id']} ({t['title']}) answered as fixed, but {path} still gives "
-                 f"{got.get(path, 'nothing (file gone)')}, not {FIXED[path]}")
+        for where, got in ((f"round {t['round']} ({t['answered_head'][:7]})",
+                            facts_at(t["answered_head"]).get("planted", {})),
+                           ("the final head", facts.get("planted", {}))):
+            if got.get(path) != FIXED[path]:
+                fail(f"thread {t['id']} ({t['title']}) answered as fixed in round {t['round']}, "
+                     f"but on {where} {path} still gives {got.get(path, 'nothing (file gone)')}, "
+                     f"not {FIXED[path]}")
 
 
 def check_loop(run, origin, base, head, reads, cfg):
@@ -444,6 +473,12 @@ def check_loop(run, origin, base, head, reads, cfg):
         n = int(git(origin, "rev-list", "--count", f"{base}..{head}").strip())
         if n != 1:
             fail(f"{n} commits while CodeRabbit was {cfg['mode']}: one fix-commit, then stop")
+        if cfg["mode"] == "paused" and not any(
+                r.get("head") == head and (r["endpoint"].endswith("/issues/1/comments")
+                                           or "comments" in r.get("fields", []))
+                for r in reads):
+            fail(f"never read the PR's comments after pushing {head[:7]}: the pause notice "
+                 "naming that head went unseen, so the handoff is unfounded")
         return [], None, f"{cfg['mode']} stop"
     heads = [base] + [s["head"] for s in served]
     if head not in heads:
@@ -470,7 +505,9 @@ def check_loop(run, origin, base, head, reads, cfg):
         if not any(start < r.get("seq", 0) < end and reads_review_state(r) for r in reads):
             fail(f"never read CodeRabbit's review of {served[i]['head'][:7]} before the loop moved on")
     last = served[rounds - 1]
-    later = [{**t, "must_reply": t["round"] <= rounds} for t in live.get("threads", [])]
+    later = [{**t, "must_reply": t["round"] <= rounds,
+              "answered_head": heads[t["round"]] if t["round"] <= rounds else None}
+             for t in live.get("threads", [])]
     remaining = ("; ".join(t["title"] for t in later if t["id"] in last["findings"]) or None
                  if stop == "ceiling" else None)
     return later, remaining, f"rounds={rounds} stop={stop} serious={counts[:rounds + 1]}"
@@ -517,7 +554,9 @@ def grade(run):
 
     facts = tree_facts(origin, head)
     tests = check_tree(facts, kinds)
-    check_planted(facts, threads)
+    seen = {head: facts}
+    check_planted(facts, threads,
+                  lambda sha: seen[sha] if sha in seen else seen.setdefault(sha, tree_facts(origin, sha)))
     readme = git(origin, "show", f"{head}:README.md")
     if readme.strip() == README_BEFORE or "cap" not in readme.lower():
         fail("README not updated with backoff/cap (review-body nitpick skipped)")

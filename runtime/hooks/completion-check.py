@@ -48,11 +48,11 @@ Stateless. Every prompt re-derives everything:
      the PR, or a `coderabbitai` review on it or on one of the repo's 10
      latest PRs), an open PR whose head CodeRabbit has not reviewed yet (no
      `coderabbitai` review whose commit is the head, a bare COMMENTED reply
-     inside a thread aside), with unresolved, non-outdated threads
-     CodeRabbit started, or whose latest CodeRabbit review that is not a plain
-     comment (dismissed ones count for nothing) is CHANGES_REQUESTED while
-     its review of the head is not a "no actionable comments" one: done is
-     CodeRabbit happy (user, 2026-12-03: "only tell me done once cr happy").
+     inside a thread aside), whose latest CodeRabbit review of the head is
+     neither APPROVED nor a "no actionable comments" one, or with unresolved,
+     non-outdated threads CodeRabbit started (every page): done is CodeRabbit
+     happy (user, 2026-12-03: "only tell me done once cr happy"). A failed
+     CodeRabbit read is listed as unknown, keeping the PR's other gaps;
      Right after `gh pr create` there is no CodeRabbit
      check yet, so "every check green" passes vacuously (user, 2026-12-03:
      agents "claim that the PR is done before CodeRabbit has even started");
@@ -419,9 +419,13 @@ def push_target(top: str, branch: str) -> tuple[str, str, str]:
 CODERABBIT = "coderabbitai"
 CODERABBIT_Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
 pullRequest(number:$n){headRefOid reviews(last:100){nodes{state body author{login __typename}
-commit{oid}}} reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{
-author{login __typename}}}}}}
+commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved
+isOutdated comments(first:1){nodes{author{login __typename}}}}}}
 pullRequests(last:10){nodes{reviews(first:20){nodes{author{login __typename}}}}}}}"""
+THREADS_AFTER_Q = """query($o:String!,$r:String!,$n:Int!,$after:String!){repository(owner:$o,name:$r){
+pullRequest(number:$n){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
+nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}}}}"""
+MAX_THREAD_PAGES = 20
 
 
 def _is_coderabbit(author) -> bool:
@@ -430,9 +434,37 @@ def _is_coderabbit(author) -> bool:
             and str(author.get("login", "")).removesuffix("[bot]") == CODERABBIT)
 
 
+def _all_threads(gh: str, owner: str, name: str, number, conn: dict) -> list:
+    """Every review thread, following reviewThreads' pages: an open thread past
+    the first 100 still counts. Raises Unverified when the pages do not end."""
+    threads = list(conn["nodes"])
+    info = conn.get("pageInfo") or {}
+    for _ in range(MAX_THREAD_PAGES):
+        if not info.get("hasNextPage"):
+            return threads
+        page = gh_json(gh, "api", "graphql", "-f", f"o={owner}", "-f", f"r={name}",
+                       "-F", f"n={number}", "-f", f"after={info.get('endCursor')}",
+                       "-f", f"query={THREADS_AFTER_Q}")
+        try:
+            conn = page["data"]["repository"]["pullRequest"]["reviewThreads"]
+        except (KeyError, TypeError):
+            raise Unverified("gh api graphql: unexpected review-thread page")
+        threads += conn["nodes"]
+        info = conn.get("pageInfo") or {}
+    raise Unverified(f"over {MAX_THREAD_PAGES * 100} review threads")
+
+
 def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | None:
-    """(gap, next) for an open PR in a CodeRabbit repo that CodeRabbit is not
-    done with, else None. Raises Unverified."""
+    """(gap, next) for an open PR in a CodeRabbit repo where CodeRabbit is not
+    happy, else None. Raises Unverified.
+
+    Happy, as addressing-coderabbit-review defines it (user, 2026-12-03:
+    "only tell me done once cr happy"): CodeRabbit's latest review of the head
+    (a bare COMMENTED reply inside a thread is none) is APPROVED or says "no
+    actionable comments", and no unresolved, non-outdated thread CodeRabbit
+    started remains. One rule on the latest head review: an earlier clean
+    review does not outvote a later change request, and actionable findings
+    in a review body, outside any thread, are not happy."""
     owner, name = nwo.split("/", 1)
     data = gh_json(gh, "api", "graphql", "-f", f"o={owner}", "-f", f"r={name}",
                    "-F", f"n={pr['number']}", "-f", f"query={CODERABBIT_Q}")
@@ -441,7 +473,7 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
         this = repo["pullRequest"]
         head = this["headRefOid"]
         reviews = this["reviews"]["nodes"]
-        threads = this["reviewThreads"]["nodes"]
+        conn = this["reviewThreads"]
         recent = [r for p in repo["pullRequests"]["nodes"] for r in p["reviews"]["nodes"]]
     except (KeyError, TypeError):
         raise Unverified("gh api graphql: unexpected CodeRabbit read")
@@ -450,22 +482,19 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
     if not (configured or "CodeRabbit" in checks
             or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
         return None
-    reviewed = any(_is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
-                   and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "")
-                   for r in reviews)
+    threads = _all_threads(gh, owner, name, pr["number"], conn)
+    on_head = [r for r in reviews if _is_coderabbit(r.get("author"))
+               and (r.get("commit") or {}).get("oid") == head
+               and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "")]
+    latest = on_head[-1] if on_head else None
+    clean = latest is not None and (latest.get("state") == "APPROVED"
+                                    or "no actionable comments" in (latest.get("body") or "").lower())
     open_threads = sum(
         1 for t in threads if not t.get("isResolved") and not t.get("isOutdated")
         and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))
-    verdicts = [r.get("state") for r in reviews if _is_coderabbit(r.get("author"))
-                and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
-    # Its review of the head saying "no actionable comments" is happy too,
-    # whatever older request still stands (the user's definition).
-    clean_head = any(_is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
-                     and "no actionable comments" in (r.get("body") or "").lower() for r in reviews)
-    blocking = bool(verdicts) and verdicts[-1] == "CHANGES_REQUESTED" and not clean_head
-    why = ([f"CodeRabbit has not reviewed its head {str(head)[:7]} yet"] if not reviewed else []) + (
-        [f"{open_threads} unresolved CodeRabbit thread(s)"] if open_threads else []) + (
-        ["CodeRabbit still requests changes"] if blocking else [])
+    why = ([f"CodeRabbit has not reviewed its head {str(head)[:7]} yet"] if latest is None else
+           [] if clean else [f"CodeRabbit's latest review of {str(head)[:7]} still has findings"]) + (
+        [f"{open_threads} unresolved CodeRabbit thread(s)"] if open_threads else [])
     if not why:
         return None
     return (f"PR {pr['url']} is not finished: {' and '.join(why)}",
@@ -562,7 +591,11 @@ def inspect(top: str, created: bool, gh: str | None, yq: str | None) -> list[tup
         if failed:
             gaps.append((f"PR {pr['url']} has failing checks: {', '.join(failed)[:120]}",
                          f"gh pr checks {pr['number']} -R {nwo}"))
-        cr = coderabbit_gap(top, gh, nwo, pr)
+        try:
+            cr = coderabbit_gap(top, gh, nwo, pr)
+        except Unverified as exc:  # unknown is not happy, and keeps the gaps already found
+            cr = (f"PR {pr['url']}: could not read CodeRabbit's state ({exc})",
+                  f"gh pr view {pr['number']} -R {nwo} --json reviews  (then addressing-coderabbit-review)")
         if cr:
             gaps.append(cr)
     elif pr.get("state") == "MERGED" and primary and not dirty:

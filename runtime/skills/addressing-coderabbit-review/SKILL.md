@@ -169,8 +169,9 @@ dismiss a review: those are the user's.
    no thread: the round's commit body gives their verdicts; a round with no
    commit posts them as one signed top-level PR comment instead, so a later
    round or session sees them as adjudicated. Then re-read the threads: each one
-   you acted on has your reply and is resolved. Any that is not goes in the
-   report, and the PR is not ready until it is, unless the re-read shows it
+   you acted on has your reply and, unless the user started it, is resolved
+   (a user's thread stays open by design and is not counted). Any that is not
+   goes in the report, and the PR is not ready until it is, unless the re-read shows it
    outdated now: outdated threads never block (step 1).
 
 ## The loop
@@ -205,11 +206,11 @@ dismiss a review: those are the user's.
    | # | Step | Do |
    |---|---|---|
    | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. No sleep polling. Settled CI says nothing about CodeRabbit: its check may not exist yet |
-   | 2 | Read | Step 1's reader. `headReviewed` true: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122). Reviewed: step 8 |
+   | 2 | Read | Step 1's reader. `headReviewed` true and `inProgress` false: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122) and is not reviewing it again. Reviewed: step 8. A read that fails with "head moved" is read again |
    | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | Not a stop: wait out the window it gives, `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout <window + 300>`, backgrounded, then row 2 again. Still not reviewed after the window: "not done, needs you: CodeRabbit was rate-limited and has not reviewed <sha>; please post `@coderabbitai review`". Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
    | 4 | `pausedAtHead` | "Not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume` (or `@coderabbitai review` for this head only)". Then their command brings the review: rows 1 and 2 again when they say so |
-   | 5 | Not reviewed yet: `inProgress`, the `CodeRabbit` check pending or absent, or nothing from CodeRabbit on this head at all | Wait on the review itself, not on CI, which already settled and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
-   | 6 | Still not reviewed after row 5's wait | "Not done, needs you: CodeRabbit has not reviewed <sha>", with what the reader showed, asking them to post `@coderabbitai review` |
+   | 5 | Row 6's wait already timed out on this head | "Not done, needs you: CodeRabbit has not reviewed <sha>", with what the reader showed, asking them to post `@coderabbitai review`. One timed-out wait per head: never a second |
+   | 6 | Not reviewed yet: `inProgress`, the `CodeRabbit` check pending or absent, or nothing from CodeRabbit on this head at all | Wait on the review itself, not on CI, which already settled and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
 
    A full re-review (`@coderabbitai full review`) reviews every file again and
    disregards the threads already settled: only when the user wants one, and
@@ -228,7 +229,7 @@ dismiss a review: those are the user's.
    | # | Situation | Do |
    |---|---|---|
    | 1 | CodeRabbit is happy (the definition at the top) | Done: report it with `finishing-up`. When its review of the head says "no actionable comments" but an older CHANGES_REQUESTED of its still stands, the report adds one line: it may block the merge until the user posts `@coderabbitai approve` or dismisses it (CodeRabbit ignores the command from your account, step 7) |
-   | 2 | Only findings you judged wrong, not reproducible or already addressed remain, each replied to and resolved, and no commit follows | Replies with no push never move CodeRabbit's state: "not done, needs you: CodeRabbit still requests changes for <findings>, which I judged <verdicts>; please post `@coderabbitai approve` or dismiss the review if you agree" |
+   | 2 | Only findings you judged wrong, not reproducible, not actionable or already addressed remain, each replied to and resolved, and no commit follows | Replies with no push never move CodeRabbit's state: "not done, needs you: CodeRabbit still requests changes for <findings>, which I judged <verdicts>; please post `@coderabbitai approve` or dismiss the review if you agree" |
    | 3 | Round k is round 10 | A safety ceiling, not a target: "NOT done: <what CodeRabbit still wants>", with the S history. Never reported as done |
    | 4 | Anything else | Another round, steps 1 to 7, with step 3's strategy switches when the trend says patching is not converging |
 
