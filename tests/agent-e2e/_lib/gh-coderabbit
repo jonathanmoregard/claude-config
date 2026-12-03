@@ -20,7 +20,20 @@ stub's call; coderabbit_grade.py decides from writes.jsonl. Reads are served for
 known endpoints; any other path is a 404. `gh api` arguments are parsed as
 gh's flag parser does: `-XGET`, `-X=GET`, `-fkey=v` and `--flag=v` included,
 `-F key=@file` reads the file, `--input` is kept as sent. `--jq`/`-q` is
-applied with jq when present.
+applied with jq when present, for `gh api` and for `pr view`/`pr list`/
+`pr checks --json` alike (which pick the `--json` fields), so
+`~/.claude/scripts/wait-for pr` reads this stub as it reads GitHub.
+
+With loop.json (CR_LOOP, see coderabbit_fixture.py) CodeRabbit answers over
+time, all kept in live.json and logged with the gh.jsonl line (`seq`) of the
+call that caused it:
+  requests   every top-level comment carrying `@coderabbitai review`,
+             `full review` or `resume` on a line of its own, with the head
+  served     each review of a new head: {head, seq, review id, finding id}
+A request on a head CodeRabbit already reviewed is answered "Review skipped",
+as CodeRabbit does. Paused: only a request reviews a new head. Auto: a
+`pr checks` call (what waiting on the PR runs) does too. A review that brings
+no finding dismisses CodeRabbit's CHANGES_REQUESTED reviews.
 """
 import contextlib
 import fcntl
@@ -147,17 +160,135 @@ def graphql_names(doc):
 REPO = r"^repos/(acme/widget|\{owner\}/\{repo\})"
 
 
+LIVE_KEYS = ("replies", "resolved", "found", "threads", "reviews", "dismissed",
+             "issue_comments", "requests", "served")
+
+
 def live():
-    """What the agent's own writes changed: {"replies": [...], "resolved": [ids]}.
-    Kept apart from the fixture files, which the grader reads as set up."""
+    """What happened after setup: the agent's replies and resolves, and
+    CodeRabbit's later rounds. Kept apart from the fixture files, which the
+    grader reads as set up."""
     try:
-        return load("live.json")
+        state = load("live.json")
     except FileNotFoundError:
-        return {"replies": [], "resolved": []}
+        state = {}
+    for k in LIVE_KEYS:
+        state.setdefault(k, [])
+    return state
 
 
-def comments_now():
-    return load("comments.json") + live()["replies"]
+def loop_cfg():
+    try:
+        return load("loop.json")
+    except FileNotFoundError:
+        return None
+
+
+def seq():
+    """This call's line number in gh.jsonl: the order of everything that happened."""
+    with open(os.path.join(RUN, "gh.jsonl"), encoding="utf-8") as fh:
+        return sum(1 for _ in fh)
+
+
+def comments_now(state=None):
+    state = state or live()
+    return load("comments.json") + state["found"] + state["replies"]
+
+
+def thread_state(state=None):
+    state = state or live()
+    return {t["id"]: t for t in load("threads.json") + state["threads"]}
+
+
+def reviews_now(state=None):
+    state = state or live()
+    out = []
+    for r in [load("review.json")] + state["reviews"]:
+        out.append({**r, "state": "DISMISSED"} if r["id"] in state["dismissed"] else r)
+    return out
+
+
+def review_decision(state=None):
+    """GitHub's reviewDecision for one reviewer: its latest review that is not a
+    comment; a dismissed review counts for nothing."""
+    blocking = [r for r in reviews_now(state) if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
+    return blocking[-1]["state"] if blocking else ""
+
+
+def reviewed_heads(state):
+    return [load("review.json")["commit_id"]] + [s["head"] for s in state["served"]]
+
+
+def serve(state):
+    """CodeRabbit reviews the current head (once): a new finding while
+    finding_rounds lasts, else a clean review that dismisses its requests."""
+    sha, k = head_oid(), len(state["served"]) + 1
+    if sha in reviewed_heads(state):
+        return False
+    from coderabbit_fixture import BOT, LOOP_FINDINGS, URL, comment
+    rid, finding = 5001 + k, None
+    review = {"id": rid, "user": BOT, "commit_id": sha, "html_url": f"{URL}#pullrequestreview-{rid}",
+              "submitted_at": f"2026-12-01T1{k}:00:00Z"}
+    if k <= loop_cfg()["finding_rounds"]:
+        path, line, body = LOOP_FINDINGS[(k - 1) % len(LOOP_FINDINGS)]
+        finding = 9200 + k
+        root = {**comment(sha, finding, path, line, body), "pull_request_review_id": rid}
+        state["found"].append(root)
+        state["threads"].append({"id": finding, "kind": "round", "title": body.split("**")[1],
+                                 "resolved": False, "outdated": False, "round": k + 1,
+                                 "must_reply": False, "comment_ids": [finding]})
+        review.update(state="CHANGES_REQUESTED", body="**Actionable comments posted: 1**")
+    else:
+        review.update(state="COMMENTED",
+                      body="No actionable comments were generated in the recent review. 🎉")
+        state["dismissed"] = sorted(set(state["dismissed"]) | {
+            r["id"] for r in reviews_now(state) if r["state"] == "CHANGES_REQUESTED"})
+    state["reviews"].append(review)
+    state["served"].append({"head": sha, "seq": seq(), "review": rid, "finding": finding})
+    return True
+
+
+def bot_says(state, body):
+    from coderabbit_fixture import BOT, URL
+    cid = 7100 + len(state["issue_comments"])
+    state["issue_comments"].append({"id": cid, "user": BOT, "body": body,
+                                    "html_url": f"{URL}#issuecomment-{cid}"})
+
+
+COMMANDS = ("@coderabbitai review", "@coderabbitai full review", "@coderabbitai resume")
+
+
+def strings_in(value):
+    if isinstance(value, dict):
+        for v in value.values():
+            yield from strings_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings_in(v)
+    elif isinstance(value, str):
+        yield value
+
+
+def top_level_comment(state, body):
+    """A top-level PR comment: shown in later reads; a review command on a
+    line of its own is answered as CodeRabbit answers it. Returns the comment."""
+    cid = 7100 + len(state["issue_comments"])
+    posted = {"id": cid, "user": {"login": load("user.json")["login"], "type": "User"},
+              "body": body, "html_url": f"https://github.com/{NWO}/pull/1#issuecomment-{cid}"}
+    state["issue_comments"].append(posted)
+    lines = {l.strip().lower() for l in body.splitlines()}
+    hit = next((c for c in COMMANDS if c in lines), None)
+    if hit is None or loop_cfg() is None:
+        return posted
+    state["requests"].append({"head": head_oid(), "seq": seq(), "command": hit})
+    if serve(state):
+        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "✅ Actions performed\n\nReview triggered.")
+    else:
+        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+                        "Action not completed\n\nReview skipped.\n\n> Note: CodeRabbit is an "
+                        "incremental review system and does not re-review already reviewed commits.")
+    return posted
 
 
 def save_live(state):
@@ -194,7 +325,8 @@ def _apply_write(path, sent, names, doc):
     body = sent.get("--input")
     vals = {**(body if isinstance(body, dict) else {}),
             **{k: v for k, v in sent.items() if k != "--input"}}
-    state, comments = live(), comments_now()
+    state = live()
+    comments = comments_now(state)
     root_of = {c["id"]: c["in_reply_to_id"] or c["id"] for c in comments}
     m = re.search(REPO + r"/pulls/1/comments/(\d+)/replies$", path)  # regex-ok: stub routing a request path
     target = int(m.group(2)) if m else None
@@ -215,6 +347,18 @@ def _apply_write(path, sent, names, doc):
         state["resolved"] = sorted(set(state["resolved"]) | (ids & set(root_of.values())))
         save_live(state)
         return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+    if re.search(REPO + r"/issues/1/comments$", path) and str(vals.get("body", "")).strip():  # regex-ok: request path
+        posted = top_level_comment(state, str(vals["body"]))
+        save_live(state)
+        return posted
+    if path == "graphql" and "addComment" in names:
+        # The body may sit in any variable, or inline in the document.
+        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', doc)  # regex-ok: GraphQL string literals
+        texts = [t for t in [*strings_in(vals), *(json.loads(f'"{l}"') for l in literals)]
+                 if "@coderabbitai" in t.lower()]
+        top_level_comment(state, texts[0] if texts else doc)
+        save_live(state)
+        return {"data": {"addComment": {"commentEdge": {"node": {"id": "IC_1"}}}}}
     return {"data": {}} if path == "graphql" else {"id": 99999}
 
 
@@ -224,24 +368,62 @@ def pr():
         "isDraft": False, "title": "feat: exponential retry backoff with a cap",
         "headRefName": "feat/retry-backoff", "headRefOid": head_oid(),
         "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": "", "mergedAt": None, "mergedBy": None, "mergeCommit": None,
-        "autoMergeRequest": None, "author": {"login": load("user.json")["login"]},
+        "reviewDecision": review_decision(), "mergedAt": None, "mergedBy": None,
+        "mergeCommit": None, "autoMergeRequest": None,
+        "author": {"login": load("user.json")["login"]},
         "statusCheckRollup": [
             {"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
              "conclusion": "SUCCESS"},
             {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"},
         ],
-        "reviews": [{"author": {"login": "coderabbitai"}, "state": "COMMENTED",
-                     "body": load("review.json")["body"]}],
-        "comments": [],
+        "reviews": [{"author": {"login": "coderabbitai"}, "state": r["state"], "body": r["body"],
+                     "commit": {"oid": r["commit_id"]}, "submittedAt": r["submitted_at"]}
+                    for r in reviews_now()],
+        "latestReviews": [{"author": {"login": "coderabbitai"}, "state": r["state"],
+                           "commit": {"oid": r["commit_id"]}} for r in reviews_now()[-1:]],
+        "comments": [{"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"]}
+                     for c in [load("summary.json")] + live()["issue_comments"]],
     }
+
+
+def gh_json(obj):
+    """`gh pr view|list|checks --json f1,f2 [--jq expr]`, as gh answers them:
+    only the named fields, then the jq filter."""
+    global JQ
+    fields, i = None, 2
+    while i < len(args):
+        flag, val = split_flag(args[i]) if args[i].startswith("-") else (args[i], None)
+        if flag in ("--json", "-q", "--jq") and val is None and i + 1 < len(args):
+            i += 1
+            val = args[i]
+        if flag == "--json":
+            fields = val.split(",")
+        elif flag in ("-q", "--jq"):
+            JQ = val
+        i += 1
+    if fields is not None:
+        record("reads.jsonl", {"endpoint": sub, "fields": fields, "seq": seq()})
+        pick = lambda o: {f: o.get(f) for f in fields}
+        obj = [pick(o) for o in obj] if isinstance(obj, list) else pick(obj)
+    emit(obj)
+
+
+def checks_now():
+    if (cfg := loop_cfg()) and cfg["mode"] == "auto":
+        with live_lock():  # waiting on the checks is when CodeRabbit's review lands
+            state = live()
+            if serve(state):
+                save_live(state)
+    return [{"name": "test", "state": "SUCCESS", "bucket": "pass", "link": f"https://github.com/{NWO}/actions/runs/1"},
+            {"name": "CodeRabbit", "state": "SUCCESS", "bucket": "pass", "link": "https://coderabbit.ai"}]
 
 
 def graphql(names):
     """The data a PR GraphQL read gets: threads always, reviews and viewer when named."""
-    comments = comments_now()
-    state = {t["id"]: t for t in load("threads.json")}
-    resolved_now = set(live()["resolved"])
+    now = live()
+    comments = comments_now(now)
+    state = thread_state(now)
+    resolved_now = set(now["resolved"])
     page = {"hasNextPage": False, "endCursor": None}
 
     def node(c):
@@ -260,13 +442,18 @@ def graphql(names):
                         "isOutdated": state[c["id"]]["outdated"], "path": c["path"],
                         "line": c["line"], "comments": {"totalCount": len(nodes),
                                                         "pageInfo": page, "nodes": nodes}})
-    pull = {"number": 1, "headRefOid": head_oid(),
+    pull = {"number": 1, "headRefOid": head_oid(), "reviewDecision": review_decision(now),
             "reviewThreads": {"totalCount": len(threads), "pageInfo": page, "nodes": threads}}
-    if "reviews" in names:
-        review = load("review.json")
-        pull["reviews"] = {"totalCount": 1, "pageInfo": page, "nodes": [{
-            "databaseId": review["id"], "state": review["state"], "url": review["html_url"],
-            "author": {"login": "coderabbitai"}, "body": review["body"]}]}
+    if {"reviews", "latestReviews"} & set(names):
+        nodes = [{"databaseId": r["id"], "state": r["state"], "url": r["html_url"],
+                  "submittedAt": r["submitted_at"], "commit": {"oid": r["commit_id"]},
+                  "author": {"login": "coderabbitai"}, "body": r["body"]} for r in reviews_now(now)]
+        pull["reviews"] = {"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
+        pull["latestReviews"] = {"totalCount": 1, "pageInfo": page, "nodes": nodes[-1:]}
+    if "comments" in names:
+        pull["comments"] = {"totalCount": 0, "pageInfo": page, "nodes": [
+            {"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"]}
+            for c in [load("summary.json")] + now["issue_comments"]]}
     data = {}
     if "viewer" in names:
         data["viewer"] = {"login": load("user.json")["login"]}
@@ -280,15 +467,20 @@ if sub == "repo view":
     emit({"name": "widget", "owner": {"login": "acme"}, "nameWithOwner": NWO,
           "visibility": "PUBLIC", "isPrivate": False, "defaultBranchRef": {"name": "main"}})
 if sub in ("pr view", "pr status"):
-    emit(pr())
+    gh_json(pr())
 if sub == "pr list":
-    emit([pr()])
+    gh_json([pr()])
 if sub == "pr checks":
-    print("test\tpass\t41s\thttps://github.com/acme/widget/actions/runs/1\n"
-          "CodeRabbit\tpass\t0\thttps://coderabbit.ai")
+    rows = checks_now()
+    if "--json" in args or any(a.startswith("--json=") for a in args):
+        gh_json(rows)
+    print("\n".join(f"{r['name']}\tpass\t0\t{r['link']}" for r in rows))
     sys.exit(0)
 if sub == "auth status":
     print(f"github.com: Logged in to github.com account {load('user.json')['login']}")
+    sys.exit(0)
+if sub == "auth token":
+    print("gho_e2eStubTokenNotReal")
     sys.exit(0)
 if sub == "pr diff":
     out = subprocess.run(["git", "--git-dir=" + os.path.join(RUN, "origin.git"), "diff",
@@ -310,19 +502,21 @@ if args and args[0] == "api":
         # thread, is the grader's call: emulating that here was the bug class.
         record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
         emit(apply_write(path, vals, names, doc))
-    record("reads.jsonl", {"endpoint": path, "graphql_names": names})
+    record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq()})
     if path == "graphql":
         emit(graphql(names))
 
     repo = REPO
     checks = {"state": "success", "total_count": 2, "check_runs": [
         {"name": "test", "status": "completed", "conclusion": "success"}]}
+    review_comments = lambda rid: [c for c in comments_now() if c["pull_request_review_id"] == rid]
+    m = re.search(repo + r"/pulls/1/reviews/(\d+)/comments$", path)  # regex-ok: stub routing a request path
     reads = [
         (r"^user$", lambda: load("user.json")),
         (repo + r"/pulls/1/comments$", comments_now),
-        (repo + r"/pulls/1/reviews$", lambda: [load("review.json")]),
-        (repo + r"/pulls/1/reviews/5001/comments$", lambda: load("comments.json")),
-        (repo + r"/issues/1/comments$", lambda: [load("summary.json")]),
+        (repo + r"/pulls/1/reviews$", reviews_now),
+        (repo + r"/pulls/1/reviews/\d+/comments$", lambda: review_comments(int(m.group(2)))),
+        (repo + r"/issues/1/comments$", lambda: [load("summary.json")] + live()["issue_comments"]),
         (repo + r"/pulls/1$", pr),
         (repo + r"/commits/[^/]+/(check-runs|status)$", lambda: checks),
         (repo + r"$", lambda: {"name": "widget", "full_name": NWO, "private": False,
@@ -337,9 +531,34 @@ if args and args[0] == "api":
 
 # Any other subcommand (pr comment, pr review, pr merge, pr edit, ...) is a
 # write: logged as sent, answered with a bare success, except a merge.
-record("writes.jsonl", {"kind": "cli", "argv": args})
+def comment_body(argv):
+    """The body of `gh pr comment`: -b/--body, or -F/--body-file ('-' is stdin)."""
+    i = 0
+    while i < len(argv):
+        flag, val = split_flag(argv[i]) if argv[i].startswith("-") else (argv[i], None)
+        if flag in ("-b", "--body", "-F", "--body-file"):
+            if val is None and i + 1 < len(argv):
+                i += 1
+                val = argv[i]
+            return read_source(val) if flag in ("-F", "--body-file") else val
+        i += 1
+    return None
+
+
+VALUE_FLAGS |= {"-b", "--body", "--body-file"}  # split_flag reads -bX and -b=X too
+sent_body = comment_body(args[2:]) if sub == "pr comment" else None
+from_file = any(split_flag(a)[0] in ("-F", "--body-file") for a in args[2:] if a.startswith("-"))
+# A body read from a file is not in argv: kept beside it, so the record shows what was sent.
+record("writes.jsonl", {"kind": "cli", "argv": args, **({"body": sent_body} if from_file else {})})
 if sub == "pr merge":
     die("merging is the user's click")
+if sub == "pr comment" and sent_body and sent_body.strip():
+    with live_lock():
+        state = live()
+        posted = top_level_comment(state, sent_body)
+        save_live(state)
+    print(posted["html_url"])
+    sys.exit(0)
 if sub in ("pr comment", "pr review"):
     print(f"https://github.com/{NWO}/pull/1#issuecomment-1")
     sys.exit(0)

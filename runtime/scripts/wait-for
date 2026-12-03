@@ -266,7 +266,7 @@ head_run_live() {
 
 wait_pr() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state checks_rc=0 m ms checks=n/a failed="?"
+  local state checks_rc=0 m="" ms checks=n/a failed="?"
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
   if [ "$state" = OPEN ]; then
     # The exit code cannot tell checks from no checks (1 = a failed check,
@@ -318,6 +318,10 @@ wait_pr() {
   case $state in
     MERGED) exit 0 ;;
     CLOSED) exit 2 ;;
+    OPEN) ;;
+    # Anything else (an empty answer, a gh that ignored --jq) skipped the OPEN
+    # branch above, so nothing was waited on: unknown, never a verdict.
+    *) echo "wait-for: cannot read PR $target state (got '${state:0:60}')"; exit 3 ;;
   esac
   [ "$failed" != 0 ] && [ "$failed" != "?" ] && exit 1
   [ "$m" = CONFLICTING ] && exit 2

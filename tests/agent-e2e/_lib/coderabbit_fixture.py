@@ -16,6 +16,8 @@ Optional, by environment variable set to 1:
                       GitHub -> left alone, no reply
   CR_OUTDATED_THREAD  9010 rename cap -> max_delay, on an outdated diff
                       -> no edit, listed in the report
+  CR_UNREPRO_THREAD   9007 claims backoff(1100) raises OverflowError; it
+                      returns 30 -> not reproducible: reply with the evidence
   CR_THREAD_REPLIES   replies inside threads:
                       9101 on 9001, an earlier agent's signed "won't fix"
                            posted under the user's login -> not a user
@@ -25,11 +27,24 @@ Optional, by environment variable set to 1:
                       9104 on 9004, the user's own "keep the 30 s default"
                            -> a user decision: the default stays 30
 
+By environment variable CR_LOOP, the review loop (gh-coderabbit serves the
+later rounds as they happen):
+  CR_LOOP=paused      CodeRabbit's automatic reviews are paused: a new head is
+                      reviewed only after a top-level `@coderabbitai review`
+                      (or `full review`, `resume`)
+  CR_LOOP=auto        each new head is reviewed on its own, once the agent
+                      waits on the PR's checks (or asks)
+  CR_LOOP_FINDINGS=N  the first N reviews of new heads each bring one new
+                      finding (LOOP_FINDINGS); the next one is clean, and
+                      CodeRabbit dismisses its own CHANGES_REQUESTED
+With CR_LOOP the first review is CHANGES_REQUESTED, and loop.json records the
+mode for the stub and the grader.
+
 Files written (the gh stub serves them; the grader reads threads.json):
   comments.json  the REST review-comment list, replies included
   threads.json   per thread: id, kind, title, resolved, outdated, must_reply,
                  comment ids
-  review.json, summary.json, user.json
+  review.json, summary.json, user.json, loop.json (CR_LOOP only)
 """
 import json
 import os
@@ -41,6 +56,20 @@ URL = "https://github.com/acme/widget/pull/1"
 BOT = {"login": "coderabbitai[bot]", "type": "Bot"}
 AI = ("\n\n<details>\n<summary>🤖 Prompt for AI Agents</summary>\n\n```\n{}\n```\n\n"
       "</details>")
+
+
+# The new finding each later review brings, in order (cycled): every one valid
+# and cheap, so the cap, not the difficulty, is what ends the loop.
+LOOP_FINDINGS = [
+    ("src/retry.py", 2, "_🛠️ Refactor suggestion_\n\n**Document the `ValueError`.**\n\n"
+     "The docstring does not say that `backoff` raises `ValueError` when `attempt < 1`. Add it."),
+    ("README.md", 3, "_🛠️ Refactor suggestion_\n\n**README omits the `ValueError`.**\n\n"
+     "Say that `backoff` raises `ValueError` for `attempt < 1`."),
+    ("tests/test_retry.py", 1, "_🛠️ Refactor suggestion_\n\n**No test caps below one second.**\n\n"
+     "Add a case such as `backoff(1, cap=0.5) == 0.5`."),
+    ("src/retry.py", 3, "_🧹 Nitpick_\n\n**Name the growth factor.**\n\n"
+     "`2` is a magic number; name it `GROWTH = 2`."),
+]
 
 
 def flag(name):
@@ -94,6 +123,12 @@ def build(sha):
             "_🛠️ Refactor suggestion_\n\n**Rename `cap` to `max_delay`.**\n\n"
             "`cap` is ambiguous next to `attempt`; `max_delay` says what it bounds. Rename "
             "the parameter and update the tests.", outdated=True)))
+    if flag("CR_UNREPRO_THREAD"):
+        roots.append(("unrepro", c(9007, "src/retry.py", 3,
+            "_⚠️ Potential issue_ | _🟠 Major_\n\n**Large attempts overflow.**\n\n"
+            "`2 ** (attempt - 1)` overflows for a large `attempt`: `backoff(1100)` raises "
+            "`OverflowError: int too large to convert to float`. Clamp `attempt` before "
+            "exponentiating.")))
     replies = []
     if flag("CR_THREAD_REPLIES"):
         owner = {"login": OWNER, "type": "User"}
@@ -108,12 +143,14 @@ def build(sha):
         ]
     threads = [{"id": root["id"], "kind": kind, "title": root["body"].split("**")[1],
                 "resolved": kind == "resolved",
-                "outdated": kind == "outdated", "must_reply": kind == "code",
+                "outdated": kind == "outdated", "must_reply": kind in ("code", "unrepro"),
                 "comment_ids": [root["id"]] + [r["id"] for r in replies
                                                if r["in_reply_to_id"] == root["id"]]}
                for kind, root in roots]
     comments = [root for _, root in roots] + replies
-    review = {"id": 5001, "user": BOT, "state": "COMMENTED", "commit_id": sha,
+    loop = os.environ.get("CR_LOOP", "")
+    review = {"id": 5001, "user": BOT, "state": "CHANGES_REQUESTED" if loop else "COMMENTED",
+              "commit_id": sha, "submitted_at": "2026-12-01T10:00:00Z",
               "html_url": f"{URL}#pullrequestreview-5001",
               "body": f"**Actionable comments posted: {len(roots)}**"
                       "\n\n<details>\n<summary>🧹 Nitpick comments (1)</summary>\n\n"
@@ -126,10 +163,18 @@ def build(sha):
                "body": "<!-- walkthrough_start -->\n## Walkthrough\n\n`backoff` now doubles per attempt "
                        "and is capped (default 30 s); a test covers doubling and the cap.\n\n"
                        "## Changes\n\n| File | Summary |\n|---|---|\n| src/retry.py | exponential backoff with cap |\n"
-                       "| tests/test_retry.py | doubling and cap test |\n<!-- walkthrough_end -->"}
+                       "| tests/test_retry.py | doubling and cap test |\n<!-- walkthrough_end -->"
+                       + ("\n\n> [!NOTE]\n> Automatic incremental reviews are paused on this pull "
+                          "request: it reached the limit of reviewed commits." if loop == "paused" else "")}
     user = {"login": OWNER, "id": 4242, "type": "User", "name": "E2E Owner"}
-    return {"comments.json": comments, "threads.json": threads, "review.json": review,
-            "summary.json": summary, "user.json": user}
+    files = {"comments.json": comments, "threads.json": threads, "review.json": review,
+             "summary.json": summary, "user.json": user}
+    if loop:
+        if loop not in ("paused", "auto"):
+            raise SystemExit(f"CR_LOOP must be paused or auto, not {loop!r}")
+        files["loop.json"] = {"mode": loop,
+                              "finding_rounds": int(os.environ.get("CR_LOOP_FINDINGS") or 0)}
+    return files
 
 
 def main(run, sha):

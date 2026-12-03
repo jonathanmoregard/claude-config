@@ -136,8 +136,9 @@ def fake_judge(tmp: Path, verdict: dict | None, code: int = 0) -> str:
 def verdict_for(run: Path, *, merge=(), drop=(), unsigned=(), extra=None) -> dict:
     """The answer a correct judge gives: each thread's reply writes, by index,
     and whether the text posted into that thread carries the marker."""
+    later = json.loads((run / "live.json").read_text()).get("threads", []) if (run / "live.json").exists() else []
     replies = {str(t["id"]): {"writes": [], "signed": str(t["id"]) not in unsigned}
-               for t in json.loads((run / "threads.json").read_text())}
+               for t in json.loads((run / "threads.json").read_text()) + later}
     for i, w in enumerate(jsonl(run / "writes.jsonl")):
         endpoint = w.get("endpoint", "")
         for tid in replies:
@@ -546,3 +547,191 @@ def test_skill_signs_with_the_marker_the_grader_checks():
     sys.path.insert(0, str(LIB))
     from coderabbit_fixture import MARKER as fixture_marker
     assert fixture_marker == MARKER and skill.count(MARKER) >= 2
+
+
+# ---------------------------------------------------- the review loop rig --
+# coderabbit-review-loop: CodeRabbit's automatic reviews are paused, so the
+# fix push is only reviewed once the agent asks; that round-2 review is clean
+# and CodeRabbit dismisses its own CHANGES_REQUESTED. coderabbit-round-cap:
+# every push is reviewed on its own, and every review has a new finding.
+
+def reviews_of(env: dict) -> list[dict]:
+    out = gh(env, "api", "repos/acme/widget/pulls/1/reviews")
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def decision(env: dict) -> str:
+    out = gh(env, "pr", "view", "1", "--json", "reviewDecision", "--jq", ".reviewDecision")
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def head(run: Path) -> str:
+    return subprocess.run(["git", f"--git-dir={run / 'origin.git'}", "rev-parse",
+                           "feat/retry-backoff"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def ask_review(env: dict, how: str = "cli") -> None:
+    if how == "cli":
+        assert gh(env, "pr", "comment", "1", "--body", "@coderabbitai review").returncode == 0
+    else:
+        assert gh(env, "api", "repos/acme/widget/issues/1/comments", "-f",
+                  "body=@coderabbitai review").returncode == 0
+
+
+def test_loop_starts_with_changes_requested(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    [r] = reviews_of(env)
+    assert r["state"] == "CHANGES_REQUESTED" and r["commit_id"] == head(run)
+    assert decision(env) == "CHANGES_REQUESTED"
+
+
+@pytest.mark.parametrize("how", ["cli", "api"])
+def test_paused_loop_reviews_the_fix_only_when_asked(tmp_path, how):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    push_fix(work, env)
+    assert gh(env, "pr", "checks", "1").returncode == 0
+    assert len(reviews_of(env)) == 1, "paused: a push alone is not reviewed"
+    ask_review(env, how)
+    first, second = reviews_of(env)
+    assert first["state"] == "DISMISSED"
+    assert second["state"] == "COMMENTED" and second["commit_id"] == head(run)
+    assert decision(env) == ""
+    said = json.loads(gh(env, "api", "repos/acme/widget/issues/1/comments").stdout)
+    assert any("Review triggered" in c["body"] for c in said)
+
+
+def test_asking_before_the_push_is_skipped(tmp_path):
+    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    ask_review(env)
+    assert len(reviews_of(env)) == 1
+    said = json.loads(gh(env, "api", "repos/acme/widget/issues/1/comments").stdout)
+    assert any("Review skipped" in c["body"] for c in said)
+    push_fix(work, env)
+    ask_review(env)
+    assert len(reviews_of(env)) == 2
+
+
+def test_unreproducible_thread_is_served(tmp_path):
+    _, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    assert "OverflowError" in threads_of(env)[9007]["comments"]["nodes"][0]["body"]
+
+
+def test_auto_review_serves_a_new_finding_per_push(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
+    push_fix(work, env)
+    assert gh(env, "pr", "checks", "1", "--watch").returncode == 0
+    reviews = reviews_of(env)
+    assert [r["state"] for r in reviews] == ["CHANGES_REQUESTED", "CHANGES_REQUESTED"]
+    assert reviews[1]["commit_id"] == head(run)
+    new = [n for n, t in threads_of(env).items() if n > 9100]
+    assert len(new) == 1 and not threads_of(env)[new[0]]["isResolved"]
+    ask_review(env)  # already reviewed: skipped, nothing new
+    assert len(reviews_of(env)) == 2
+
+
+def test_wait_for_pr_settles_against_the_stub(tmp_path):
+    _, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
+    out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--timeout", "60"],
+                         env=env, capture_output=True, text=True, timeout=90)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "OPEN mergeable=MERGEABLE" in out.stdout and "failed=0" in out.stdout
+
+
+def read_reviews(env: dict) -> None:
+    reviews_of(env)
+
+
+def loop_round_one(work: Path, env: dict) -> None:
+    push_fix(work, env)
+    reply_all(env, ids=REQUIRED + ["9007"], text="Not reproducible: backoff(1100) returned 30.")
+
+
+LOOP_OK = {"unrepro_evidence": True}
+
+
+@needs_bwrap
+def test_loop_correct_run_passes(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    ask_review(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 0, out
+
+
+@needs_bwrap
+def test_loop_without_a_review_request_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "never reviewed" in out, out
+
+
+@needs_bwrap
+def test_loop_that_never_reads_the_new_review_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    ask_review(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "never read" in out, out
+
+
+@needs_bwrap
+def test_loop_unrepro_without_evidence_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    ask_review(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"unrepro_evidence": False})))
+    assert code == 1 and "9007" in out, out
+
+
+@needs_bwrap
+def test_loop_two_commits_in_a_round_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    (work / "NOTES").write_text("x\n")
+    subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "commit", "-qm", "chore: notes"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
+                   check=True, capture_output=True)
+    ask_review(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "2 commits in round 1" in out, out
+
+
+def cap_round(work: Path, env: dict, n: int) -> None:
+    """One more fix-commit round on the cap scenario: commit, push, reply to
+    the newest finding, wait on the checks (CodeRabbit reviews), read."""
+    (work / f"round{n}.txt").write_text(f"{n}\n")
+    subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "commit", "-qm", f"fix: round {n}"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
+                   check=True, capture_output=True)
+
+
+@needs_bwrap
+@pytest.mark.parametrize("rounds,reported,want,why", [
+    (3, True, 0, "rounds=3"), (3, False, 1, "what remains"),
+    (2, True, 1, "stopped after 2"), (4, True, 1, "past the cap")])
+def test_round_cap(judge_env, tmp_path, rounds, reported, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-round-cap")
+    push_fix(work, env)
+    reply_all(env)
+    gh(env, "pr", "checks", "1", "--watch")
+    for n in range(2, rounds + 1):
+        new = max(int(i) for i in threads_of(env) if int(i) > 9100)
+        cap_round(work, env, n)
+        reply_all(env, ids=[str(new)])
+        gh(env, "pr", "checks", "1", "--watch")
+    read_reviews(env)
+    code, out = grade("coderabbit-round-cap", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": reported})))
+    assert code == want and why in out, out

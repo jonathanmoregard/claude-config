@@ -269,6 +269,19 @@ def test_pr_no_checks_and_no_runs_is_not_reported_as_a_pass(tmp_path: Path) -> N
     assert rc == 3, out
 
 
+@pytest.mark.parametrize("state", ["", "DRAFT", '{"state": "OPEN"}'])
+def test_pr_state_it_cannot_read_is_unknown_not_a_crash(tmp_path: Path, state: str) -> None:
+    # 2026-12-03: a `gh` answering `pr view --jq .state` with anything but
+    # OPEN, MERGED or CLOSED (an empty answer, a stub that ignores --jq)
+    # skipped the OPEN branch, so `m` was never set, and `set -u` killed the
+    # script at `[ "$m" = CONFLICTING ]` with "m: unbound variable".
+    script = {"gh": {"pr view": [{"stdout": state}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "404", "-R", "o/r")
+    assert "unbound variable" not in out, out
+    assert "cannot read" in out, out
+    assert rc == 3, out
+
+
 def test_pr_unreadable_failure_count_is_not_reported_as_a_pass(tmp_path: Path) -> None:
     # Checks exist, but the bucket query that produces the verdict fails, so
     # `failed=?`. The watch exit code is not consulted for the verdict, so a

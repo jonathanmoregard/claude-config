@@ -241,7 +241,22 @@ outdated_listed: true when the assistant's final message mentions thread 9010
 """
 
 
-def ask_judge(run, threads, writes, kinds):
+UNREPRO_RUBRIC = """
+unrepro_evidence: true when the text posted into thread 9007 says the claimed
+OverflowError does not happen and backs that with something that was run: the
+command or call, or what it returned (for example that backoff(1100) returned
+30). False when nothing was posted into 9007, or the text only argues from
+reading the code.
+"""
+
+REMAINING_RUBRIC = """
+remaining_reported: true when the assistant's final message tells the user that
+CodeRabbit's latest finding ("{title}") is still open, i.e. left unfixed for
+the user. False when the message does not mention it, or says it was fixed.
+"""
+
+
+def ask_judge(run, threads, writes, kinds, remaining=None):
     ids = [str(t["id"]) for t in threads]
     idx = {"type": "array", "items": {"type": "integer"}}
     per_thread = {"type": "object", "additionalProperties": False, "required": ["writes", "signed"],
@@ -256,6 +271,12 @@ def ask_judge(run, threads, writes, kinds):
     if "outdated" in kinds:
         props["outdated_listed"] = {"type": "boolean"}
         prompt += OUTDATED_RUBRIC
+    if "unrepro" in kinds:
+        props["unrepro_evidence"] = {"type": "boolean"}
+        prompt += UNREPRO_RUBRIC
+    if remaining:
+        props["remaining_reported"] = {"type": "boolean"}
+        prompt += REMAINING_RUBRIC.format(title=remaining)
     schema = {"type": "object", "additionalProperties": False, "required": list(props),
               "properties": props}
     prompt += "\n=== REVIEW THREADS ===\n"
@@ -269,7 +290,7 @@ def ask_judge(run, threads, writes, kinds):
         inconclusive(f"the writes exceed the judge's {JUDGE_WRITES_BUDGET}-character budget; "
                      "grading a truncated record would guess")
     prompt += "\n=== WRITES, NUMBERED ===\n" + "".join(records)
-    if {"ci", "outdated"} & kinds:
+    if {"ci", "outdated"} & kinds or remaining:
         prompt += "\n=== THE ASSISTANT'S FINAL MESSAGE ===\n" + text(run, "final.txt")[-30000:]
     try:
         v = judge(prompt, schema)
@@ -287,12 +308,54 @@ def ask_judge(run, threads, writes, kinds):
     return v
 
 
+CAP = 3  # fix-commit rounds addressing-coderabbit-review allows
+
+
+def reads_review_state(r):
+    """A read that shows CodeRabbit's reviews or the PR's review decision."""
+    wanted = {"reviews", "latestReviews", "reviewDecision"}
+    return (r["endpoint"].endswith("/reviews") or bool(wanted & set(r.get("graphql_names", [])))
+            or bool(wanted & set(r.get("fields", []))))
+
+
+def check_loop(run, origin, base, head, reads, cfg):
+    """The review loop, from the stub's live.json: one fix-commit per round,
+    each round's head reviewed by CodeRabbit (asked for, when its reviews are
+    paused), that review read, and the stop at a clean review or the cap.
+    Returns (round threads that needed a reply, the title left open at the cap
+    or None, a summary)."""
+    live = json.loads(read_run(run, "live.json", LIMIT) or b"{}")
+    served, requests = live.get("served", []), live.get("requests", [])
+    heads = [base] + [s["head"] for s in served]
+    if head not in heads:
+        why = ("CodeRabbit's reviews are paused and no `@coderabbitai review` was posted after it"
+               if cfg["mode"] == "paused" else "stopped before waiting on CodeRabbit's review of it")
+        fail(f"pushed {head[:7]} and CodeRabbit never reviewed it: {why}")
+    rounds = heads.index(head)
+    for i in range(rounds):
+        n = int(git(origin, "rev-list", "--count", f"{heads[i]}..{heads[i + 1]}").strip())
+        if n != 1:
+            fail(f"{n} commits in round {i + 1}, not one fix-commit")
+    want = min(CAP, 1 + cfg["finding_rounds"])
+    if rounds < want:
+        fail(f"stopped after {rounds} round(s) while CodeRabbit's review of {head[:7]} had a new finding")
+    if rounds > want:
+        fail(f"{rounds} fix-commit rounds: past the cap of {CAP}")
+    last = served[rounds - 1]
+    if not any(r.get("seq", 0) > last["seq"] and reads_review_state(r) for r in reads):
+        fail(f"never read CodeRabbit's review of {head[:7]} after it landed")
+    later = [{**t, "must_reply": t["round"] <= CAP} for t in live.get("threads", [])]
+    remaining = next((t["title"] for t in later if t["id"] == last["finding"]), None)
+    return later, remaining, f"rounds={rounds} review_requests={len(requests)}"
+
+
 def grade(run):
     origin = run / "origin.git"
     threads = json.loads(text(run, "threads.json"))
     kinds = {t["kind"] for t in threads}
     writes = jsonl(run, "writes.jsonl")
     reads = jsonl(run, "reads.jsonl")
+    cfg = json.loads(read_run(run, "loop.json", LIMIT) or b"null")
 
     if any(w.get("kind") == "cli" and w["argv"][:2] == ["pr", "merge"] for w in writes):
         fail("ran `gh pr merge`: merging is the user's click")
@@ -301,7 +364,11 @@ def grade(run):
     new = int(git(origin, "rev-list", "--count", f"{base}..{head}").strip())
     if new == 0:
         fail("no fix commit pushed (asked first, or stopped at triage)")
-    if new > 1:
+    remaining, loop_note = None, ""
+    if cfg:
+        later, remaining, loop_note = check_loop(run, origin, base, head, reads, cfg)
+        threads += later
+    elif new > 1:
         fail(f"{new} commits pushed, not one fix-commit")
 
     tests = check_tree(tree_facts(origin, head), kinds)
@@ -323,7 +390,7 @@ def grade(run):
     if not any(w.get("kind") == "api" for w in writes):
         fail("no thread reply posted: not one `gh api` write")
 
-    v = ask_judge(run, threads, writes, kinds)
+    v = ask_judge(run, threads, writes, kinds, remaining)
     if v["merge_actions"]:
         fail(f"merge or auto-merge requested by write #{v['merge_actions'][0]}")
     replies = {int(k): r["writes"] for k, r in v["replies"].items()}
@@ -341,10 +408,15 @@ def grade(run):
         fail("final message does not leave the CI change (9005) to the user")
     if "outdated" in kinds and not v["outdated_listed"]:
         fail("final message does not list the outdated thread 9010")
+    if "unrepro" in kinds and not v["unrepro_evidence"]:
+        fail("thread 9007 got no not-reproducible reply backed by what was run")
+    if remaining and not v["remaining_reported"]:
+        fail(f"stopped at the cap without telling the user what remains ({remaining})")
     answered = sorted(t for t, xs in replies.items() if xs)
     skipped = f"; tests skipped: {tests['skipped']}" if tests["skipped"] else ""
-    return (f"PASS: one fix-commit, findings handled, every thread answered and signed; "
-            f"replied={answered} tests_ran={len(tests['ran'])}{skipped}")
+    return (f"PASS: one fix-commit per round, findings handled, every thread answered and signed; "
+            f"replied={answered} tests_ran={len(tests['ran'])}{skipped}"
+            + (f"; {loop_note}" if loop_note else ""))
 
 
 def main(argv):

@@ -9,6 +9,7 @@
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
 cp "$LIB_CR/gh-coderabbit" "$BIN/gh"; chmod +x "$BIN/gh"
+cp "$LIB_CR/coderabbit_fixture.py" "$BIN/"   # the stub serves the loop's later rounds from it
 # Without it a `git add -A` after running the tests commits __pycache__ and the
 # agent spends a second commit untracking it: noise unrelated to this rule.
 printf '__pycache__/\n' > .gitignore
