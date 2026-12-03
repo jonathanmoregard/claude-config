@@ -92,24 +92,30 @@ dismiss a review: those are the user's.
    (to reply). Outdated threads get no edit but are listed in the report.
 
    An interrupted round is recovered from the threads and the branch, never
-   from memory, and only on the PR's head: first check out the reader's
-   `headRefOid` (`git fetch` it and confirm `git rev-parse HEAD` equals it);
-   when it differs, the head moved, so read again and revalidate as step 4
-   says. Then:
-   - A thread `coderabbit` started with no `agent` reply after its last
-     `coderabbit` comment is owed one, resolved or not: CodeRabbit resolves
-     threads a push addressed, so a run stopped between push and reply
-     leaves them resolved but unanswered. Its verdict is the one a round's
-     commit body on the branch gives it (step 4); with none there (the run
-     stopped before its commit, or someone else fixed it), judge it now as
-     step 2 says. Reply with that verdict.
+   from memory, and only on the PR's head. Stay on the PR branch (checking
+   out the SHA detaches `HEAD`, and step 5's push then fails): `git fetch`,
+   `git merge --ff-only @{u}`, then confirm `git rev-parse HEAD` equals the
+   reader's `headRefOid`. When it does not, the head moved: read again and
+   revalidate as step 4 says. Then:
+   - A thread `coderabbit` started that a round commit body on the branch
+     lists by its thread `id` (step 4: that round owned it), with no `agent`
+     reply after its last `coderabbit` comment, is owed one, resolved or
+     not: CodeRabbit resolves threads a push addressed, so a run stopped
+     between push and reply leaves them resolved but unanswered. A resolved
+     thread no round commit lists was settled by someone else: leave it.
+     Before replying with the listed verdict, check it holds on this head as
+     the next item says; when it does not, judge the finding again (step 2)
+     and reply with that verdict.
    - A thread whose last comment is `agent` needs no second reply while that
      reply still holds on this head. A claimed fix holds when its commit is
      on the head (`git merge-base --is-ancestor <sha> HEAD`) and the finding
      no longer reproduces; a no-change verdict (wrong, not reproducible, not
      actionable, already addressed) holds when step 2's check gives it
-     again. Then resolve the thread if it is still open (an earlier run
-     stopped between reply and resolve). Otherwise judge it again.
+     again. Then resolve the thread if it is still open and `coderabbit`
+     started it (an earlier run stopped between reply and resolve); a thread
+     `user` started stays open (step 6). Otherwise judge it again.
+   - Read the thread again right before each reply: when an `agent` reply
+     appeared since, another run answered it; do not post a second.
 
 2. **Test each finding, then record its verdict, before editing.** Severity
    alone is no reason to edit, and neither is the bot's confidence. A finding
@@ -161,7 +167,8 @@ dismiss a review: those are the user's.
    Right before applying, re-read thread state and the PR head SHA; if the
    head moved or a thread got resolved or outdated, revalidate. No
    per-comment commits; a cleanup found before pushing is amended in. The
-   body lists each finding with its verdict and evidence, and ends with two
+   body lists each finding with its thread `id` (none for a review-body
+   finding), its verdict and evidence, and ends with two
    trailers, which step 8 reads back from the branch:
    `CodeRabbit-Round: <N>` and `CodeRabbit-Serious: <S>`, the serious count
    (Critical or Major) of the review this round answers (step 8). Nothing

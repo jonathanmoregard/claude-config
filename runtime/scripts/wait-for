@@ -359,6 +359,10 @@ wait_pr() {
       if [ -n "$review_by" ] && [ "$state" = OPEN ] && [[ ${pending:-0} =~ ^[1-9] ]]; then
         nap 10; continue
       fi
+    elif [[ $checks == actions-runs* ]] && [ -n "$review_by" ] && [ "$state" = OPEN ]; then
+      # The Actions fallback was read before the review wait: read it again,
+      # so a re-run during the wait counts (CodeRabbit on #128, round 10).
+      if runs_settled; then checks="actions-runs failed=$failed (checks unreadable)"; else failed="?"; fi
     fi
     # The verdict's reads bracketed by the head: still the settled one after
     # them, or a push landed in between and they may be another head's.

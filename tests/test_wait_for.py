@@ -1411,3 +1411,16 @@ def test_pr_review_by_resettles_when_checks_go_pending_again_on_the_same_head(tm
     rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
     assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
+
+
+def test_pr_review_by_reads_actions_runs_again_after_the_review_wait(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 10 note): with checks unreadable,
+    # the Actions fallback was read before the review wait only, so a re-run
+    # that failed during the wait still exited 0.
+    unreadable = {"rc": 1, "stderr": "GraphQL: Resource not accessible by personal access token"}
+    green = {"stdout": [{"status": "completed", "conclusion": "success", "name": "CI"}]}
+    failed = {"stdout": [{"status": "completed", "conclusion": "failure", "name": "CI"}]}
+    script = {"gh": {"pr view": [_pr([CR_NEW])], "pr checks": [unreadable],
+                     "run list": [green, failed]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 1 and "failed=1" in out, out

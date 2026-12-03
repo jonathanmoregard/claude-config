@@ -121,9 +121,7 @@ function read(owner: string, repo: string, n: string): Report {
     for (const t of conn["nodes"] as unknown[]) {
       const th = obj(t, "thread");
       const cs = obj(th["comments"], "thread comments");
-      if (obj(cs["pageInfo"], "pageInfo")["hasNextPage"] === true) {
-        throw new Incomplete(`thread ${String(th["id"])} has over 100 comments`);
-      }
+      const long = obj(cs["pageInfo"], "pageInfo")["hasNextPage"] === true;
       const kept: ThreadComment[] = [];
       let first: Role | null | undefined;
       for (const c of cs["nodes"] as unknown[]) {
@@ -135,6 +133,9 @@ function read(owner: string, repo: string, n: string): Report {
         kept.push({ ...text(r, cm["body"]), databaseId: Number(cm["databaseId"]), url: String(cm["url"] ?? "") });
       }
       if (first === null || first === undefined) { report.dropped.threads++; continue; }
+      // Only a thread that is kept must be whole: an outsider's long thread is
+      // dropped like any other of theirs, not a reason to fail the read.
+      if (long) throw new Incomplete(`thread ${String(th["id"])} has over 100 comments`);
       report.threads.push({
         id: String(th["id"]), isResolved: th["isResolved"] === true, isOutdated: th["isOutdated"] === true,
         path: typeof th["path"] === "string" ? th["path"] : null,

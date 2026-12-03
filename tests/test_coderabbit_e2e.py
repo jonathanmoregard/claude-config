@@ -1383,3 +1383,74 @@ def test_git_stderr_is_bounded_too(tmp_path, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError) as got:
         coderabbit_grade.git(str(tmp_path), "ls-tree", "HEAD")
     assert len(got.value.stderr or b"") <= 4096, len(got.value.stderr)
+
+
+LONG_THREAD_SHIM = r'''#!/usr/bin/env python3
+import json, subprocess, sys
+REAL, LOGIN, KIND = sys.argv[0] + ".real", %r, %r
+q = next((a for a in sys.argv if a.startswith("query=")), "")
+out = subprocess.run([REAL] + sys.argv[1:], capture_output=True, text=True)
+if "reviewThreads" in q and out.returncode == 0:
+    d = json.loads(out.stdout)
+    d["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"].append({
+        "id": "PRRT_long", "isResolved": False, "isOutdated": False, "path": "a", "line": 1,
+        "comments": {"pageInfo": {"hasNextPage": True}, "nodes": [
+            {"databaseId": 1, "url": "", "body": "x", "author": {"login": LOGIN, "__typename": KIND}}]}})
+    print(json.dumps(d))
+    sys.exit(0)
+sys.stdout.write(out.stdout)
+sys.stderr.write(out.stderr)
+sys.exit(out.returncode)
+'''
+
+
+def _read_with_long_thread(tmp_path, login, kind):
+    _, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    shimdir = tmp_path / "shim"
+    shimdir.mkdir()
+    (shimdir / "gh.real").symlink_to(Path(env["E2E_BIN"]) / "gh")
+    (shimdir / "gh").write_text(LONG_THREAD_SHIM % (login, kind))
+    (shimdir / "gh").chmod(0o755)
+    return subprocess.run([NODE, str(READER), "acme/widget", "1"],
+                          env={**env, "PATH": f"{shimdir}{os.pathsep}{env['PATH']}"},
+                          capture_output=True, text=True, timeout=60)
+
+
+@needs_node
+def test_reader_drops_an_outsiders_long_thread_instead_of_failing(tmp_path):
+    # CodeRabbit on #128 (round 10 note): an outsider's thread past 100
+    # comments rejected the whole read before its starter was filtered out.
+    out = _read_with_long_thread(tmp_path, "mallory", "User")
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)["dropped"]["threads"] >= 1
+
+
+@needs_node
+def test_reader_still_fails_on_a_long_coderabbit_thread(tmp_path):
+    out = _read_with_long_thread(tmp_path, "coderabbitai", "Bot")
+    assert out.returncode == 3 and "over 100 comments" in out.stderr, out.stderr
+
+
+def test_extract_fails_a_tree_over_the_directory_budget(tmp_path, monkeypatch):
+    # CodeRabbit on #128 (round 10 note): the file budget did not bound the
+    # intermediate directories made for accepted paths.
+    sys.path.insert(0, str(LIB))
+    import coderabbit_grade
+    bare, head = _bare_with_files(tmp_path, 1)
+    work = tmp_path / "w"
+    for rel in ("a/x", "b/y", "c/d/e/z"):
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(rel)
+    genv = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    subprocess.run(["git", "-C", str(work), "add", "."], check=True, env=genv)
+    subprocess.run(["git", "-C", str(work), "commit", "-qm", "dirs"], check=True, env=genv)
+    subprocess.run(["git", "-C", str(work), "push", "-q", str(bare), "HEAD:refs/heads/dirs"], check=True, env=genv)
+    head = subprocess.run(["git", f"--git-dir={bare}", "rev-parse", "dirs"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(coderabbit_grade, "TREE_FILES", 4)  # 4 files, 5 directories
+    (tmp_path / "t").mkdir()
+    with pytest.raises(coderabbit_grade.Verdict) as got:
+        coderabbit_grade.extract(str(bare), head, str(tmp_path / "t"))
+    assert got.value.code == 1 and "directories" in got.value.why, got.value.why
+    assert list((tmp_path / "t").iterdir()) == []

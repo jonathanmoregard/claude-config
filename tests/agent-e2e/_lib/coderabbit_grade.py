@@ -164,7 +164,7 @@ def sandbox_argv(tree, script):
 
 # Budgets for what the pushed tree can make the grading host hold.
 TREE_BYTES = 50 * 1024 * 1024     # blob bytes in the pushed tree, checked before extracting
-TREE_FILES = 5000                 # files written for the confined run, checked before writing any
+TREE_FILES = 5000                 # files, and directories, written for the confined run, checked before writing any
 OUTPUT_BYTES = 8 * 1024 * 1024    # per output file of the confined run (RLIMIT_FSIZE)
 MEMORY_BYTES = 2 * 1024 ** 3      # address space of the confined run (RLIMIT_AS)
 
@@ -197,7 +197,7 @@ def extract(origin, head, tree):
     with a smudge filter that touched a file). ls-tree and cat-file --batch
     run no filter. Symlinks and submodules are left out. Read as bytes: a
     text-mode read turns a "\\r" in a filename into "\\n"."""
-    files = []
+    files, dirs = [], set()
     for entry in git(origin, "ls-tree", "-r", "-z", head, binary=True).split(b"\0"):
         if not entry:
             continue
@@ -211,6 +211,10 @@ def extract(origin, head, tree):
         files.append((mode, oid, path))
         if len(files) > TREE_FILES:
             fail(f"pushed tree too large to grade: over {TREE_FILES} files")
+        parts = path.split("/")[:-1]
+        dirs.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+        if len(dirs) > TREE_FILES:
+            fail(f"pushed tree too large to grade: over {TREE_FILES} directories")
     batch = git(origin, "cat-file", "--batch", binary=True,
                 stdin="".join(f"{oid}\n" for _, oid, _ in files).encode())
     pos = 0
