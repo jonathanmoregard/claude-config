@@ -1,9 +1,14 @@
 // One CodeRabbit round on a pull request, for addressing-coderabbit-review.
 //
 // usage, from the PR branch's checkout:
-//   node coderabbit-round.mts plan  <owner>/<repo> <number> --state <dir>
-//   node coderabbit-round.mts apply <owner>/<repo> <number> --state <dir>
+//   node coderabbit-round.mts plan  <owner>/<repo> <number>
+//   node coderabbit-round.mts apply <owner>/<repo> <number>
 // (node = /etc/profiles/per-user/jonathan/bin/node)
+//
+// The round record lives in the checkout's git directory,
+// <git-common-dir>/coderabbit/pr-<number>/ (<dir> below): it survives an
+// interrupted session, is shared by the repo's worktrees, and is never
+// committed.
 //
 // plan   Reads the PR through coderabbit-pr-read.mts (three allowlisted
 //        authors, HTML comments stripped) and writes <dir>/round-<N>.json:
@@ -14,7 +19,7 @@
 //        made. Prints the plan. Refuses when the checkout's HEAD is not the
 //        PR's head, or CodeRabbit has not finished reviewing that head.
 // apply  Reads <dir>/round-<N>.json (the highest N) and the agent's
-//        <dir>/round-<N>.verdicts.json:
+//        <dir>/round-<N>.verdicts.json (the plan's files.verdicts):
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "verdict": V, "reply": "<text>"}]}
 //        V is fixed | refuted | declined | unconfirmed. It checks the round's
@@ -37,7 +42,8 @@
 //   - no `fixed` verdict in the cap round: the fixes are not converging.
 //   - a thread the user started is never resolved here: that is the user's.
 //
-// stdout: one JSON object (the plan; apply's summary; or a refusal
+// stdout: one JSON object (the plan, whose `files.verdicts` names where the
+// verdicts go; apply's summary; or a refusal
 // {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
 // reviewed the head (reason: not-reviewed | in-progress | paused |
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
@@ -288,18 +294,23 @@ function latestPlan(state: string): number {
 }
 
 function main(argv: string[]): number {
-  const [cmd, nwo, n, flag, state] = argv;
+  const [cmd, nwo, n] = argv;
   const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(nwo ?? "");
   if ((cmd !== "plan" && cmd !== "apply") || m?.[1] === undefined || m[2] === undefined
-      || !/^[0-9]+$/.test(n ?? "") || flag !== "--state" || state === undefined || argv.length !== 5) {
-    process.stderr.write("usage: coderabbit-round.mts plan|apply <owner>/<repo> <number> --state <dir>\n");
+      || !/^[0-9]+$/.test(n ?? "") || argv.length !== 3) {
+    process.stderr.write("usage: coderabbit-round.mts plan|apply <owner>/<repo> <number>\n");
     return 64;
   }
   const [owner, repo, num] = [m[1], m[2], n ?? ""];
   const gh = realGh(owner, repo, num);
   try {
+    const state = join(git(process.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      "coderabbit", `pr-${num}`);
     if (cmd === "plan") {
-      process.stdout.write(JSON.stringify(makePlan(gh.read(), process.cwd(), state, `${owner}/${repo}`, Number(num)), null, 1) + "\n");
+      const plan = makePlan(gh.read(), process.cwd(), state, `${owner}/${repo}`, Number(num));
+      const files = { plan: join(state, `round-${plan.round}.json`),
+        verdicts: join(state, `round-${plan.round}.verdicts.json`) };
+      process.stdout.write(JSON.stringify({ ...plan, files }, null, 1) + "\n");
       return 0;
     }
     const k = latestPlan(state);
