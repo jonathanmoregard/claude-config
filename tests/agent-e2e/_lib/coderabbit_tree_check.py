@@ -11,6 +11,9 @@ agent's code printed has gone to stderr:
                                               exception's name, or the repr
    "doubling": [backoff(1..4)] reprs, "default_cap": backoff(10) outcome,
    "custom_cap": backoff(5, cap=10) outcome,
+   "planted": {path: outcome} for each loop-scenario file present
+              (src/clock.py, src/limits.py, src/history.py, src/bounds.py),
+              its function called on the inputs in PLANTED_CALLS,
    "tests": {"ran": [ids], "failed": [{"id", "error"}], "skipped": [ids],
              "cap_tests": [ids of tests that passed and called backoff with a
                            cap other than its default]}}
@@ -215,6 +218,30 @@ def run_tests(mod, backoff_file, cap_default):
     return {"ran": ran, "failed": failed, "skipped": skipped, "cap_tests": cap_tests}
 
 
+# The loop scenarios' planted defects: (module, function, calls). The grader
+# compares each outcome list with the fixed behaviour.
+PLANTED_CALLS = {
+    "src/clock.py": ("clock", "to_seconds", [(1500,)]),
+    "src/limits.py": ("limits", "exhausted", [(3,), (5,)]),
+    "src/history.py": ("history", "last_delay", [([1, 2],)]),
+    "src/bounds.py": ("bounds", "clamp", [(5, 0, 10), (15, 0, 10), (-1, 0, 10)]),
+}
+
+
+def planted():
+    out = {}
+    for rel, (name, func, calls) in PLANTED_CALLS.items():
+        if not (tree / rel).is_file():
+            continue
+        try:
+            fn = getattr(load(name, tree / rel), func)
+        except Exception as exc:
+            out[rel] = [type(exc).__name__]
+            continue
+        out[rel] = [outcome(lambda a=a: fn(*a)) for a in calls]
+    return out
+
+
 def facts():
     sys.path.insert(0, str(tree / "src"))
     try:
@@ -244,4 +271,5 @@ def facts():
 
 with contextlib.redirect_stdout(sys.stderr):
     result = facts()
+    result["planted"] = planted()
 real_stdout.write(json.dumps(result) + "\n")

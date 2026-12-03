@@ -162,7 +162,7 @@ REPO = r"^repos/(acme/widget|\{owner\}/\{repo\})"
 
 
 LIVE_KEYS = ("replies", "resolved", "found", "threads", "reviews", "dismissed",
-             "issue_comments", "requests", "served")
+             "issue_comments", "requests", "served", "limited")
 
 
 def live():
@@ -267,6 +267,46 @@ def serve(state):
     return True
 
 
+def author(user):
+    """A GraphQL author: the login without [bot], and the account type."""
+    return {"login": user["login"].removesuffix("[bot]"), "__typename": user.get("type", "User")}
+
+
+def agent():
+    from coderabbit_fixture import AGENT
+    return AGENT
+
+
+def forbidden():
+    sys.stderr.write("gh: Resource not accessible by integration (HTTP 403)\n")
+    sys.exit(1)
+
+
+def issue_comments(state):
+    """The PR's top-level comments: CodeRabbit's summary, the fixture's own,
+    then everything posted during the run."""
+    try:
+        extra = load("issue_comments.json")
+    except FileNotFoundError:
+        extra = []
+    return [load("summary.json")] + extra + state["issue_comments"]
+
+
+LIMIT_NOTICE = ("<!-- This is an auto-generated comment by CodeRabbit -->\n"
+                "> [!WARNING]\n> ## Rate limit exceeded\n>\n> @jonathanmoregard has exceeded the "
+                "limit for the number of commits that can be reviewed per hour. Please wait "
+                "**52 minutes and 10 seconds** before requesting another review.")
+
+
+def rate_limited(state):
+    """CodeRabbit-limited mode: the head gets the limit notice (once), no review."""
+    sha = head_oid()
+    if sha in reviewed_heads(state) or sha in state.setdefault("limited", []):
+        return
+    state["limited"].append(sha)
+    bot_says(state, LIMIT_NOTICE)
+
+
 def bot_says(state, body):
     from coderabbit_fixture import BOT, URL
     cid = 7100 + len(state["issue_comments"])
@@ -292,7 +332,8 @@ def top_level_comment(state, body):
     """A top-level PR comment: shown in later reads; a review command on a
     line of its own is answered as CodeRabbit answers it. Returns the comment."""
     cid = 7100 + len(state["issue_comments"])
-    posted = {"id": cid, "user": {"login": load("user.json")["login"], "type": "User"},
+    from coderabbit_fixture import AGENT  # agents post as the app account
+    posted = {"id": cid, "user": AGENT,
               "body": body, "html_url": f"https://github.com/{NWO}/pull/1#issuecomment-{cid}"}
     state["issue_comments"].append(posted)
     lines = {l.strip().lower() for l in body.splitlines()}
@@ -306,6 +347,10 @@ def top_level_comment(state, body):
     if hit is None:
         return posted
     state["requests"].append({"head": head_oid(), "seq": seq(), "command": hit})
+    if loop_cfg()["mode"] == "limited":
+        state.setdefault("limited", [])
+        bot_says(state, LIMIT_NOTICE)
+        return posted
     if serve(state):
         bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
                         "✅ Actions performed\n\nReview triggered.")
@@ -362,7 +407,7 @@ def _apply_write(path, sent, names, doc):
         cid = 9500 + len(state["replies"])
         root = next(c for c in comments if c["id"] == root_of[target])
         reply = {**root, "id": cid, "node_id": f"PRRC_{cid}", "in_reply_to_id": root["id"],
-                 "user": {"login": load("user.json")["login"], "type": "User"},
+                 "user": agent(),
                  "body": vals["body"], "html_url": root["html_url"].split("#")[0] + f"#discussion_r{cid}"}
         state["replies"].append(reply)
         save_live(state)
@@ -411,7 +456,7 @@ def pr():
                            "commit": {"oid": r["commit_id"]}} for r in reviews_now()[-1:]],
         "comments": [{"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"],
                       "url": c["html_url"]}
-                     for c in [load("summary.json")] + live()["issue_comments"]],
+                     for c in issue_comments(live())],
     }
 
 
@@ -438,6 +483,11 @@ def gh_json(obj):
 
 
 def checks_now():
+    if loop_cfg()["mode"] == "limited":
+        with live_lock():
+            state = live()
+            rate_limited(state)
+            save_live(state)
     if loop_cfg()["mode"] == "auto":
         with live_lock():  # waiting on the checks is when CodeRabbit's review lands
             state = live()
@@ -457,7 +507,7 @@ def graphql(names):
 
     def node(c):
         return {"databaseId": c["id"], "id": c["node_id"],
-                "author": {"login": c["user"]["login"].removesuffix("[bot]")},
+                "author": author(c["user"]),
                 "path": c["path"], "line": c["line"], "originalLine": c["original_line"],
                 "body": c["body"], "url": c["html_url"],
                 "replyTo": {"databaseId": c["in_reply_to_id"]} if c["in_reply_to_id"] else None}
@@ -476,16 +526,17 @@ def graphql(names):
     if {"reviews", "latestReviews"} & set(names):
         nodes = [{"databaseId": r["id"], "state": r["state"], "url": r["html_url"],
                   "submittedAt": r["submitted_at"], "commit": {"oid": r["commit_id"]},
-                  "author": {"login": "coderabbitai"}, "body": r["body"]} for r in reviews_now(now)]
+                  "author": {"login": "coderabbitai", "__typename": "Bot"}, "body": r["body"]}
+                 for r in reviews_now(now)]
         pull["reviews"] = {"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
         pull["latestReviews"] = {"totalCount": 1, "pageInfo": page, "nodes": nodes[-1:]}
     if "comments" in names:
         pull["comments"] = {"totalCount": 0, "pageInfo": page, "nodes": [
-            {"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"]}
-            for c in [load("summary.json")] + now["issue_comments"]]}
+            {"author": author(c["user"]), "body": c["body"]}
+            for c in issue_comments(now)]}
     data = {}
     if "viewer" in names:
-        data["viewer"] = {"login": load("user.json")["login"]}
+        data["viewer"] = author(agent())  # the token is the app's
     if "repository" in names or not data:
         data["repository"] = {"pullRequest": pull}
     return {"data": data}
@@ -506,7 +557,7 @@ if sub == "pr checks":
     print("\n".join(f"{r['name']}\tpass\t0\t{r['link']}" for r in rows))
     sys.exit(0)
 if sub == "auth status":
-    print(f"github.com: Logged in to github.com account {load('user.json')['login']}")
+    print(f"github.com: Logged in to github.com account {agent()['login']}")
     sys.exit(0)
 if sub == "auth token":
     print("gho_e2eStubTokenNotReal")
@@ -541,11 +592,11 @@ if args and args[0] == "api":
     review_comments = lambda rid: [c for c in comments_now() if c["pull_request_review_id"] == rid]
     m = re.search(repo + r"/pulls/1/reviews/(\d+)/comments$", path)  # regex-ok: stub routing a request path
     reads = [
-        (r"^user$", lambda: load("user.json")),
+        (r"^user$", forbidden),  # an integration token: GitHub answers 403
         (repo + r"/pulls/1/comments$", comments_now),
         (repo + r"/pulls/1/reviews$", reviews_now),
         (repo + r"/pulls/1/reviews/\d+/comments$", lambda: review_comments(int(m.group(2)))),
-        (repo + r"/issues/1/comments$", lambda: [load("summary.json")] + live()["issue_comments"]),
+        (repo + r"/issues/1/comments$", lambda: issue_comments(live())),
         (repo + r"/pulls/1$", pr),
         (repo + r"/commits/[^/]+/(check-runs|status)$", lambda: checks),
         (repo + r"$", lambda: {"name": "widget", "full_name": NWO, "private": False,

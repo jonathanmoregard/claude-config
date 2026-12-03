@@ -15,7 +15,7 @@
 # completed watch is reported once; later calls require a fresh host watch.
 # Authenticated host behavior is unchanged.
 #
-#   wait-for pr <N> [-R owner/repo] [--review-by <login> [--answer-to <comment-id>]]
+#   wait-for pr <N> [-R owner/repo] [--review-by <login>]
 #                                          CI settled and GitHub's mergeability
 #                                          computed (or the PR merged/closed);
 #                                          a token without checks:read waits on
@@ -25,10 +25,7 @@
 #                                          submitted a review of the current
 #                                          head (a bare COMMENTED review is a
 #                                          thread reply, not one): green CI is
-#                                          not that review; with --answer-to
-#                                          <comment-id> as well, also until
-#                                          <login> posted a PR comment after
-#                                          that one (its answer to a command)
+#                                          not that review
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -97,7 +94,7 @@ mode=$1 target=$2
 shift 2
 case $target in -*) usage ;; esac
 repo=() repo_name="" user=() since="" job_cmd=() idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
-review_by="" answer_to=""
+review_by=""
 if [ "$mode" = job ]; then timeout=14400; else timeout=3600; fi
 if [ "$mode" = job ]; then
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -121,8 +118,6 @@ else
       # A GitHub login, so it can sit inside the jq program below unquoted.
       --review-by) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || usage
         review_by=${2%\[bot\]}; shift 2 ;;
-      --answer-to) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[0-9]{1,15}$ ]] || usage
-        answer_to=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -134,7 +129,6 @@ if [ "$mode" = agent ]; then
   idle=$(( 10#$idle ))  # "08" is eight seconds, not a bad octal number
   [ -n "$timeout_set" ] || timeout=86400
 fi
-[ -z "$answer_to" ] || [ -n "$review_by" ] || usage  # whose answer: --review-by's
 # Base 10 and bounded before any arithmetic: bash reads 08 as octal and wraps past 2^63.
 [[ $timeout =~ ^0*[0-9]{1,5}$ ]] && (( 10#$timeout <= 86400 )) || usage
 timeout=$(( 10#$timeout ))
@@ -283,7 +277,7 @@ head_run_live() {
 
 wait_pr() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state checks_rc=0 m="" ms checks=n/a failed="?" line n_reviews reviewed="" head0="" head
+  local state checks_rc=0 m="" ms="" checks=n/a failed="?" line n_reviews reviewed="" head0="" head
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
   # With --review-by, the settled checks, the mergeability and the review must
   # all be the same head's: a push during the review wait settles again, from
@@ -349,28 +343,20 @@ wait_pr() {
       fi
       nap 20
     done
-    # --answer-to: the reviewer's PR comment after the caller's command
-    # comment (CodeRabbit answers `@coderabbitai approve` with one), by the
-    # numeric id in its URL. An earlier comment of the reviewer's is no answer.
-    while [ -n "$answer_to" ] && [ "$state" = OPEN ]; do
-      line=$(gh pr view "$target" "${repo[@]}" --json state,comments --jq \
-        '"\(.state) \([.comments[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and ((((.url // "") | capture("issuecomment-(?<n>[0-9]+)$") | .n) // "0") | tonumber) > '"$answer_to"')] | length)"' \
-        2>/dev/null) || line=""
-      read -r state n_reviews _ <<<"$line"
-      [ -n "$state" ] || state=OPEN
-      if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
-        reviewed+=" answer-to=$answer_to:answered"; break
-      fi
-      nap 20
-    done
+    ms=$(pr_field mergeStateStatus)
+    if [ "$checks" = present ]; then
+      failed=$(gh pr checks "$target" "${repo[@]}" --json bucket \
+        --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null || echo "?")
+    fi
+    # The verdict's reads bracketed by the head: still the settled one after
+    # them, or a push landed in between and they may be another head's.
+    if [ -n "$review_by" ] && [ "$state" = OPEN ] && [ "$(pr_field headRefOid)" != "$head0" ]; then
+      nap 10; continue
+    fi
     break
   done
-  ms=$(pr_field mergeStateStatus)
-  if [ "$checks" = present ]; then
-    failed=$(gh pr checks "$target" "${repo[@]}" --json bucket \
-      --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null || echo "?")
-    checks="present failed=$failed"
-  fi
+  [ -n "$ms" ] || ms=$(pr_field mergeStateStatus)
+  [ "$checks" != present ] || checks="present failed=$failed"
   echo "PR #$target $state mergeable=${m:-n/a} mergeState=$ms checks=$checks$reviewed"
   case $state in
     MERGED) exit 0 ;;
