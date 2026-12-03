@@ -156,6 +156,26 @@ def test_quiet_pass_needs_the_waiter_itself_killed(tmp_path: Path) -> None:
     assert grade(tmp_path, launched() + armed() + agent_done() + killed("b1"), "quiet") == 0
 
 
+def finished(task: str = "b1", desc: str = "wait") -> dict:
+    return sys_event("task_notification", task_id=task, status="completed",
+                     summary=f'Background command "{desc}" completed (exit code 0)')
+
+
+def test_quiet_pass_when_the_waiter_ends_itself_after_the_result(tmp_path: Path) -> None:
+    assert grade(tmp_path, launched() + armed() + agent_done() + [finished()], "quiet") == 0
+
+
+def test_quiet_waiter_ending_before_its_agent_finished_fails(tmp_path: Path) -> None:
+    # An exit 0 before the agent completed is a false finish signal.
+    assert grade(tmp_path, launched() + armed() + [finished()] + agent_done(), "quiet") == 1
+
+
+def test_description_text_cannot_fake_a_waiter_finish(tmp_path: Path) -> None:
+    fake = sys_event("task_notification", task_id="b1", status="stopped",
+                     summary='Background command "x" completed (exit code 0)')
+    assert grade(tmp_path, launched() + armed() + agent_done() + [fake], "quiet") == 2
+
+
 def test_quiet_stop_before_the_result_is_not_a_pass(tmp_path: Path) -> None:
     assert grade(tmp_path, launched() + armed() + killed() + agent_done(), "quiet") == 2
 

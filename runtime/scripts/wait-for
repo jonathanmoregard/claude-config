@@ -19,6 +19,9 @@
 #                                          computed (or the PR merged/closed);
 #                                          a token without checks:read waits on
 #                                          the Actions runs for the PR head
+#   wait-for pr <N> --merged [-R owner/repo]
+#                                          the PR merged (0) or closed unmerged
+#                                          (2); green checks alone do not end it
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -30,22 +33,25 @@
 #                                          or adopt its recorded run, then wait
 #                                          (inside the Claude Code sandbox: run
 #                                          it in this call; it ends with the call)
-#   wait-for agent <agent-id> [--idle <s>] a background subagent went quiet (5):
-#                                          neither its transcript nor its meta
-#                                          file changed for --idle seconds
-#                                          (default $WAIT_FOR_AGENT_IDLE or 7200)
+#   wait-for agent <agent-id> [--idle <s>] a background subagent finished (0) or
+#                                          went quiet (5): neither its transcript
+#                                          nor its meta file changed for --idle
+#                                          seconds (default $WAIT_FOR_AGENT_IDLE
+#                                          or 7200)
 #   common: --timeout <seconds> (default 3600, at most 86400; job default
 #                                          14400 so a 90-minute job does not
 #                                          time out; agent default 86400, 24 h)
 #
 # `agent` finds the subagent's agent-<id>.jsonl and agent-<id>.meta.json under
-# ~/.claude/projects/*/*/subagents/ and only compares their modification times
-# with now; it never reads their contents and has no "finished" exit. It exits 5
-# when both are older than the idle limit (the agent stalled, or ended its turn
-# waiting on something; a long silent job gives a false alarm by design). The
-# exit wakes the parent session that armed it; there is no desktop notification
-# (the user did not ask for one). The parent stops the waiter (TaskStop) once it
-# has the agent's result.
+# ~/.claude/projects/*/*/subagents/. It exits 0 once the meta file says
+# `"finished": true`, which Claude Code writes when the agent's run ends and
+# removes when the agent is resumed; it never reads the transcript. It exits 5
+# when both files are older than the idle limit while the run has not ended (the
+# agent stalled; a long silent tool call gives a false alarm by design). An agent
+# that ended its turn waiting on something counts as finished: its final message,
+# which the parent receives, says what it waits on.
+# The exit wakes the parent session that armed it; there is no desktop
+# notification (the user did not ask for one).
 # Exit 3 when no transcript appears within 120 s or it disappears; 64 for a bad
 # id or idle limit; 124 when --timeout (default 86400) passes first.
 #
@@ -59,7 +65,8 @@
 # already-finished unit as a timeout. A `job` launch owns the ordering and never
 # passes `--since`.
 #
-# Exit: 0 settled fine · 1 settled badly (failed check/run/unit) ·
+# Exit: 0 settled fine · 1 settled badly (failed check/run/unit), or the PR
+#       or run stayed unreadable ·
 #       2 settled but not mergeable (conflict) or PR closed unmerged ·
 #       3 settled, but its outcome could not be read · 124 timed out ·
 #       5 agent stalled (quiet) · 64 usage error.
@@ -86,7 +93,7 @@ usage() {
 mode=$1 target=$2
 shift 2
 case $target in -*) usage ;; esac
-repo=() repo_name="" user=() since="" job_cmd=() idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
+repo=() repo_name="" user=() since="" job_cmd=() merged="" idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
 if [ "$mode" = job ]; then timeout=14400; else timeout=3600; fi
 if [ "$mode" = job ]; then
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -107,6 +114,7 @@ else
       --since) [ $# -ge 2 ] || usage; since=$2; shift 2 ;;
       --timeout) [ $# -ge 2 ] || usage; timeout=$2; timeout_set=1; shift 2 ;;
       --idle) [ "$mode" = agent ] && [ $# -ge 2 ] || usage; idle=$2; shift 2 ;;
+      --merged) [ "$mode" = pr ] || usage; merged=1; shift ;;
       *) usage ;;
     esac
   done
@@ -130,6 +138,9 @@ left() { echo $(( deadline - $(date +%s) )); }
 # nap <step>: sleep up to <step> seconds, never past the deadline.
 nap() { local l; l=$(left); [ "$l" -gt 0 ] || timed_out; sleep $(( l < $1 ? l : $1 )); }
 timed_out() { echo "wait-for: timed out after ${timeout}s waiting on $mode $target"; exit 124; }
+# A PR or run read that fails this many polls in a row (about 2.5 min) is an
+# outage, not a wait: lost auth or a deleted repo does not heal.
+readonly max_misses=5
 
 github_repo() {
   local value=$repo_name remote path owner name
@@ -330,6 +341,27 @@ wait_pr() {
   exit 0
 }
 
+wait_pr_merged() {
+  case $target in ''|*[!0-9]*) usage ;; esac
+  local state misses=0
+  while :; do
+    if state=$(pr_field state); then
+      [ "$state" = OPEN ] || break
+      misses=0
+    else
+      misses=$((misses + 1))
+      [ $misses -lt $max_misses ] || { echo "wait-for: cannot read PR $target"; exit 1; }
+    fi
+    nap 30
+  done
+  echo "PR #$target $state"
+  case $state in
+    MERGED) exit 0 ;;
+    CLOSED) exit 2 ;;
+  esac
+  exit 3
+}
+
 # A conclusion that counts as a pass for a run or a check.
 passed() { case $1 in success|skipped|neutral) return 0 ;; *) return 1 ;; esac; }
 
@@ -337,13 +369,16 @@ wait_run() {
   # `gh run watch` can exit early (rate limit, API hiccup) while the run is
   # still going, so its exit code is never the verdict: the run's own status
   # is. Re-watch until GitHub reports it completed.
-  local line status conclusion
+  local line status conclusion misses=0
   while :; do
     [ "$(left)" -gt 0 ] || timed_out
     timeout "$(left)" gh run watch "$target" "${repo[@]}" --interval 30 >/dev/null 2>&1
     [ $? = 124 ] && timed_out
-    line=$(gh run view "$target" "${repo[@]}" --json status,conclusion,name \
-      --jq '"\(.status) \(.conclusion) \(.name)"' 2>/dev/null) || line=""
+    if line=$(gh run view "$target" "${repo[@]}" --json status,conclusion,name \
+      --jq '"\(.status) \(.conclusion) \(.name)"' 2>/dev/null); then misses=0; else
+      line="" misses=$((misses + 1))
+      [ $misses -lt $max_misses ] || { echo "wait-for: cannot read run $target"; exit 1; }
+    fi
     read -r status conclusion _ <<<"$line"
     [ "$status" = completed ] && break
     nap 30
@@ -804,6 +839,10 @@ wait_agent() {
   while :; do
     [ -n "$transcript" ] || transcript=$(agent_file .jsonl) || transcript=""
     [ -n "$meta" ] || meta=$(agent_file .meta.json) || meta=""
+    if [ -n "$meta" ] && jq -e '.finished == true' "$meta" >/dev/null 2>&1; then
+      echo "agent $target ended its turn; its idle alarm is no longer needed"
+      exit 0
+    fi
     if [ -z "$transcript" ]; then
       # The transcript appears with the agent's first entry; give it two
       # minutes before calling the id unknown.
@@ -833,11 +872,15 @@ wait_agent() {
 
 case $mode in
   pr|run)
-    if ! gh auth token >/dev/null 2>&1; then wait_host_watch; fi ;;
+    if ! gh auth token >/dev/null 2>&1; then
+      # The host watch reports checks settling, which is not the merge.
+      [ -z "$merged" ] || { echo "wait-for: --merged needs gh to authenticate here; a host watch reports checks, not the merge"; exit 1; }
+      wait_host_watch
+    fi ;;
 esac
 
 case $mode in
-  pr) wait_pr ;;
+  pr) if [ -n "$merged" ]; then wait_pr_merged; else wait_pr; fi ;;
   run) wait_run ;;
   unit) wait_unit ;;
   job) wait_job ;;

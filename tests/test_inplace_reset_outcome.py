@@ -139,6 +139,41 @@ def test_a_lock_bounce_cannot_clobber_the_holders_outcome(sessions):
         os.close(fd)
 
 
+def test_a_helper_starting_during_the_running_probe_is_not_turned_away(
+        sessions, monkeypatch):
+    # /self-compact probes reset.lock while the Stop hook's helper may be taking
+    # it. The probe is a report: the helper must still run and leave a record.
+    import threading
+    real_flock = fcntl.flock
+    helper_tried = threading.Event()
+    helper_rc = []
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: None)
+
+    def helper():
+        helper_rc.append(ir.main(["--sid", SID, "--session-pid", str(os.getpid())]))
+
+    def flock(fd, op):
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                return real_flock(fd, op)
+            finally:
+                helper_tried.set()
+        real_flock(fd, op)
+        if op & fcntl.LOCK_UN == 0 and not helper_rc:
+            t = threading.Thread(target=helper)
+            t.start()
+            helper_tried.wait(5)
+            flock.thread = t
+
+    monkeypatch.setattr(ir.fcntl, "flock", flock)
+    (sessions / SID).mkdir(parents=True)
+    (sessions / SID / "reset.lock").touch()
+    assert ir.reset_in_progress(SID) is False
+    flock.thread.join(10)
+    assert helper_rc == [1]
+    assert read_outcome(sessions)["reason"] == "no_socket"
+
+
 # --- End-to-end through the kitty seam ----------------------------------------
 #
 # Only send_text/kitty_socket/resolve_window are stubbed — the drain, the
@@ -203,3 +238,151 @@ def test_successful_reset_writes_ok_outcome_and_consumes_marker(
     assert not (sessions / SID / "request.json").exists()
     assert (sessions / SID / "consumed.json").exists()
     assert sent[1] == "/clear"
+
+
+@pytest.fixture
+def waiter(tmp_path):
+    """A background `wait-for pr 406` stand-in, a child of this (session) pid."""
+    import subprocess
+    script = tmp_path / "wait-for"
+    procs = []
+
+    def start(seconds):
+        script.write_text(f"#!/bin/sh\nsleep {seconds}\n")
+        p = subprocess.Popen(["bash", "-p", str(script), "pr", "406"])
+        procs.append(p)
+        return p
+
+    yield start
+    for p in procs:
+        p.kill()
+        p.wait()
+
+
+def test_the_handoff_is_requested_only_after_a_waiter_reports(
+        sessions, registry, monkeypatch, waiter):
+    proc = waiter(1)
+    waiter_done_at_first_send = []
+
+    def watch(socket, wid, spid, text, submit=False):
+        waiter_done_at_first_send.append(proc.poll() is not None)
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", watch)
+    monkeypatch.setattr(ir, "SUBAGENT_POLL_SECONDS", 0.1)
+    monkeypatch.setattr(ir, "WRITE_IDLE_GRACE_SECONDS", 0)
+    registry("idle")
+    # No handoff ever appears, so this aborts; what matters is when it asked.
+    assert ir.main(["--sid", SID, "--session-pid", str(os.getpid())]) == 1
+    assert waiter_done_at_first_send[:1] == [True]
+
+
+def transcript_entry(block):
+    return json.dumps({"type": "assistant", "message": {
+        "role": "assistant", "stop_reason": "tool_use", "content": [block]}}) + "\n"
+
+
+def drive_with_late_waiter(monkeypatch, registry, waiter, seconds, ends_in_turn=False):
+    """A session that arms a `wait-for` in the turn the handoff request wakes."""
+    handoff = ir.handoff_path(SID)
+    project = Path.home() / ".claude" / "projects" / "-some-project"
+    project.mkdir(parents=True, exist_ok=True)
+    sent, late, done_at_clear = [], [], []
+
+    def fake_send(socket, wid, spid, text, submit=False):
+        if text == "/clear":
+            done_at_clear.append(late[0].poll() is not None)
+            registry("idle", sid="post-clear-new-sid")
+        elif text.startswith("Your context is about to be cleared"):
+            if not late:
+                with (project / f"{SID}.jsonl").open("a") as t:
+                    t.write(transcript_entry({
+                        "type": "tool_use", "id": "toolu_late", "name": "Bash",
+                        "input": {"command": "~/.claude/scripts/wait-for pr 406 --merged",
+                                  "run_in_background": True}}))
+                late.append(waiter(seconds))
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            handoff.write_text(f"# mission {len(sent)}\n")
+            if ends_in_turn:
+                late[0].wait()
+        sent.append(text)
+        return None
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", fake_send)
+    monkeypatch.setattr(ir, "SUBAGENT_POLL_SECONDS", 0.1)
+    for name in ("TURN_SETTLE_SECONDS", "CLEAR_SETTLE_SECONDS"):
+        monkeypatch.setattr(ir, name, 0)
+    registry("idle")
+    rc = ir.main(["--sid", SID, "--session-pid", str(os.getpid())])
+    return rc, sent, done_at_clear
+
+
+def test_a_waiter_armed_after_the_handoff_request_holds_the_clear(
+        sessions, registry, monkeypatch, waiter):
+    # e.g. a `wait-for pr N --merged` started in the turn a finishing waiter woke.
+    rc, sent, done_at_clear = drive_with_late_waiter(monkeypatch, registry, waiter, 1)
+    assert rc == 0
+    assert done_at_clear == [True]
+    # The first handoff predates the waiter's result; the one resumed from must not.
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
+def test_a_waiter_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
+        sessions, registry, monkeypatch, waiter):
+    # e.g. `wait-for pr N --merged` on a PR that had already merged: it reports
+    # after the handoff was written and is gone before the turn ends.
+    rc, sent, _ = drive_with_late_waiter(monkeypatch, registry, waiter, 0,
+                                         ends_in_turn=True)
+    assert rc == 0
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
+def test_a_subagent_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
+        sessions, registry, monkeypatch):
+    handoff = ir.handoff_path(SID)
+    subagents = Path.home() / ".claude" / "projects" / "-some-project" / SID / "subagents"
+    sent = []
+
+    def fake_send(socket, wid, spid, text, submit=False):
+        if text == "/clear":
+            registry("idle", sid="post-clear-new-sid")
+        elif text.startswith("Your context is about to be cleared"):
+            if not subagents.exists():
+                subagents.mkdir(parents=True)
+                (subagents / "agent-late.jsonl").write_text(json.dumps({"message": {
+                    "role": "assistant", "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "result"}]}}) + "\n")
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            handoff.write_text(f"# mission {len(sent)}\n")
+        sent.append(text)
+        return None
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", fake_send)
+    monkeypatch.setattr(ir.time, "sleep", lambda _s: None)
+    registry("idle")
+    assert ir.main(["--sid", SID, "--session-pid", str(os.getpid())]) == 0
+    assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
+
+
+def test_a_late_waiter_outlasting_the_ceiling_refuses_the_clear(
+        sessions, registry, monkeypatch, waiter):
+    monkeypatch.setattr(ir, "SUBAGENT_WAIT_CAP_SECONDS", 0.5)
+    rc, sent, _ = drive_with_late_waiter(monkeypatch, registry, waiter, 30)
+    assert rc == 1
+    assert "/clear" not in sent
+    assert read_outcome(sessions)["reason"] == "waiter_drain_ceiling"
+
+
+def test_a_waiter_outlasting_the_ceiling_refuses_the_reset(
+        sessions, registry, monkeypatch, waiter):
+    waiter(30)
+    monkeypatch.setattr(ir, "SUBAGENT_WAIT_CAP_SECONDS", 0)
+    rc, sent = drive_main(monkeypatch, sessions, registry, still_mid_turn=False)
+    assert rc == 1
+    assert sent == []
+    assert read_outcome(sessions)["reason"] == "waiter_drain_ceiling"
