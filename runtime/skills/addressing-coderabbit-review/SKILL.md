@@ -5,22 +5,36 @@ description: Use when a pull request you own has CodeRabbit (coderabbitai) revie
 
 # Addressing CodeRabbit review
 
-**Run rounds with CodeRabbit until it is satisfied. Each round fixes every
-valid finding in one fix-commit, without first asking which to fix, answers
-every thread, and gets CodeRabbit to review the new head.** Standing user
-decisions, 2026-12-01 and 2026-12-03: the user should not have to notice the
-PR until it is done. A "fix now / later / decline?" triage table put to the
-user is the failure this skill exists to stop; so is fixing the easy ones and
-silently dropping the rest; so is stopping after one push while CodeRabbit
-still requests changes. The loop ends when CodeRabbit is satisfied or a stop
-rule of step 8 fires (no progress, repeats, the ceiling), never at a fixed
-small round count.
+**Run rounds with CodeRabbit until CodeRabbit is happy, and only then call
+the PR done. Each round fixes every valid finding in one fix-commit, without
+first asking which to fix, answers every thread, and pushes, which brings
+CodeRabbit's review of the new head.** The user, 2026-12-03: "just make the
+rabbit loop run until cr is happy, and only tell me done once cr happy".
+Standing decisions, 2026-12-01 and 2026-12-03: the user should not have to
+notice the PR until it is done. A "fix now / later / decline?" triage table
+put to the user is the failure this skill exists to stop; so is fixing the
+easy ones and silently dropping the rest; so is stopping while CodeRabbit
+still wants something.
+
+**CodeRabbit is happy** when all of these hold: it has reviewed the current
+head (step 7); no unresolved, non-outdated CodeRabbit thread remains; its
+review of the head has no actionable findings in its body; and its latest
+review that is not a plain comment is APPROVED, or its CHANGES_REQUESTED was
+dismissed by CodeRabbit, or its review of the head says there are no
+actionable comments (step 8). Nothing else is done, ready or finished: no
+round count, no trend, no green CI.
+
+Only what you truly cannot do pauses the loop: CodeRabbit's reviews paused,
+a rate limit that outlasts its window, a command only the user can post
+(CodeRabbit ignores the agent's account), or a finding that conflicts with
+an explicit user decision. Each gets one line to the user, worded "not done,
+needs you: <what>", and the loop resumes when they act.
 
 **Never done before CodeRabbit reviewed the head.** In a repo that uses
 CodeRabbit (a `.coderabbit.yaml`, or a CodeRabbit check or review on this PR
 or on the repo's recent PRs), a PR you opened or pushed to is not done, ready
 or finished until CodeRabbit has posted its review of the current head and
-this loop has stopped, clean or by a stop rule. Right after `gh pr create`
+CodeRabbit is happy with it. Right after `gh pr create`
 or a push there is no CodeRabbit check yet, so "every check green" holds
 vacuously: agents called PRs done before CodeRabbit had even started (user,
 2026-12-03). So the first read of a round, the first round included, takes
@@ -110,7 +124,8 @@ dismiss a review: those are the user's.
    the next review has less to find. A pre-existing defect outside what the
    PR touches is listed in the report, not fixed.
 
-   Two convergence checks, before patching:
+   Strategy switches, before patching (they change how the loop goes on,
+   never whether it goes on):
    - **The same code again.** When this round's findings land on code this
      branch added that an earlier round's findings already hit, stop
      patching it. Replace it with the standard library, the framework or an
@@ -119,16 +134,22 @@ dismiss a review: those are the user's.
      runner replaced it), or with a simpler design.
    - **A finding your fix caused.** When finding Y exists because of your fix
      for finding X, revert that fix and judge X again, instead of patching Y.
+   - **A repeat or a flip.** When a finding you fixed comes back, or two
+     findings keep undoing each other's fix, judge them again together from
+     the code: one fix that satisfies both, or a simpler design that has
+     neither. When the only fix CodeRabbit accepts would undo an explicit
+     user decision, that is a pause: "not done, needs you: CodeRabbit wants
+     <X>, which undoes your decision <Y>".
 
-4. **One commit** for the round, only when step 8 lets the round start.
+4. **One commit** for the round.
    Right before applying, re-read thread state and the PR head SHA; if the
    head moved or a thread got resolved or outdated, revalidate. No
    per-comment commits; a cleanup found before pushing is amended in. The
    body lists each finding with its verdict and evidence, and ends with two
    trailers, which step 8 reads back from the branch:
    `CodeRabbit-Round: <N>` and `CodeRabbit-Serious: <S>`, the serious count
-   of the review this round answers (step 8). Nothing confirmed: no commit,
-   replies only.
+   (Critical or Major) of the review this round answers (step 8). Nothing
+   confirmed: no commit, replies only.
 
 5. **Run the project's gates, push.**
 
@@ -185,10 +206,10 @@ dismiss a review: those are the user's.
    |---|---|---|
    | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. No sleep polling. Settled CI says nothing about CodeRabbit: its check may not exist yet |
    | 2 | Read | Step 1's reader. `headReviewed` true: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122). Reviewed: step 8 |
-   | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | A terminal stop: the state is incomplete, never a pass. One line to the user: CodeRabbit is limited, with the wait it gave; no further round. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
-   | 4 | `pausedAtHead` | A stop that needs the user, never a pass: one line asking them to post `@coderabbitai review` on the PR themselves (or `@coderabbitai resume`, to review every later push too). Then their command, or a later push after `resume`, brings the review: rows 1 and 2 again when they say so |
+   | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | Not a stop: wait out the window it gives, `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout <window + 300>`, backgrounded, then row 2 again. Still not reviewed after the window: "not done, needs you: CodeRabbit was rate-limited and has not reviewed <sha>; please post `@coderabbitai review`". Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
+   | 4 | `pausedAtHead` | "Not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume` (or `@coderabbitai review` for this head only)". Then their command brings the review: rows 1 and 2 again when they say so |
    | 5 | Not reviewed yet: `inProgress`, the `CodeRabbit` check pending or absent, or nothing from CodeRabbit on this head at all | Wait on the review itself, not on CI, which already settled and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
-   | 6 | Still not reviewed after row 5's wait | A terminal stop, as row 3: one line to the user that CodeRabbit has not reviewed the head, with what the reader showed; the PR is not ready |
+   | 6 | Still not reviewed after row 5's wait | "Not done, needs you: CodeRabbit has not reviewed <sha>", with what the reader showed, asking them to post `@coderabbitai review` |
 
    A full re-review (`@coderabbitai full review`) reviews every file again and
    disregards the threads already settled: only when the user wants one, and
@@ -198,45 +219,40 @@ dismiss a review: those are the user's.
    on this same head (a thread reply, or the signed PR comment of step 6 when
    no commit followed it). A verdict holds only for the head it judged: a
    finding CodeRabbit raises again on a later head is judged again, since the
-   new commit may have brought it back.
+   new commit may have brought it back. Every finding counts, whatever its
+   severity: CodeRabbit is not happy while any of its threads is open.
 
-   Count by CodeRabbit's severity label on each finding (threads and review
-   body alike, whatever your verdict): **serious** is Critical or Major.
-   Only serious findings are actionable for the loop. S_k is the serious
-   count in CodeRabbit's review of round k's head; S_0 is its first review.
-   Earlier values are the `CodeRabbit-Serious` trailers on the branch:
-   `git log --reverse --format='%(trailers:key=CodeRabbit-Round,valueonly) %(trailers:key=CodeRabbit-Serious,valueonly)' origin/<base>..HEAD`.
-   Before starting round k+1, take the first row that applies:
+   After CodeRabbit's review of round k's head, take the first row that
+   applies:
 
-   | # | Situation after round k's review | Do |
+   | # | Situation | Do |
    |---|---|---|
-   | 1 | No new findings | The done check below |
-   | 2 | New findings, none serious (Minor, Trivial, nitpicks) | They start no round. Reply to each with its verdict; fold a cheap one into a fix-commit only when a round happens anyway. Then the done check; the one line to the user lists those left open |
-   | 3 | Round k is round 6 | Stop: one line to the user with what remains and the S history. The ceiling is a backstop, not a target |
-   | 4 | No progress: k ≥ 2 and S_k ≥ S_(k-1) ≥ S_(k-2), so two consecutive fix rounds did not lower the serious count | Stop: one line to the user with the S history and what remains |
-   | 5 | A repeat or a flip: a serious finding you fixed in an earlier round is reported again, or a later fix undid an earlier one | Stop: one line to the user naming the finding and the rounds |
-   | 6 | New serious findings, and the count fell (or held for one round only) | Another round, steps 1 to 7 |
+   | 1 | CodeRabbit is happy (the definition at the top) | Done: report it with `finishing-up`. When its review of the head says "no actionable comments" but an older CHANGES_REQUESTED of its still stands, the report adds one line: it may block the merge until the user posts `@coderabbitai approve` or dismisses it (CodeRabbit ignores the command from your account, step 7) |
+   | 2 | Only findings you judged wrong, not reproducible or already addressed remain, each replied to and resolved, and no commit follows | Replies with no push never move CodeRabbit's state: "not done, needs you: CodeRabbit still requests changes for <findings>, which I judged <verdicts>; please post `@coderabbitai approve` or dismiss the review if you agree" |
+   | 3 | Round k is round 10 | A safety ceiling, not a target: "NOT done: <what CodeRabbit still wants>", with the S history. Never reported as done |
+   | 4 | Anything else | Another round, steps 1 to 7, with step 3's strategy switches when the trend says patching is not converging |
 
-   A stop is not a pass: answer and resolve the threads you judged, leave
-   the rest open, and the PR is not ready. A stop that needs the user (a
-   command only they can post) is reported as that, never as done.
+   The trend is S_k, the serious count in CodeRabbit's review of round k's
+   head (S_0 its first review), read back from the `CodeRabbit-Serious`
+   trailers on the branch:
+   `git log --reverse --format='%(trailers:key=CodeRabbit-Round,valueonly) %(trailers:key=CodeRabbit-Serious,valueonly)' origin/<base>..HEAD`.
+   It never ends the loop; it picks the strategy for the next round:
 
-   - **Done** when all of these hold: CodeRabbit reviewed the head (step 7);
-     no unresolved, non-outdated CodeRabbit thread; CodeRabbit's latest
-     review that is not a plain comment is not CHANGES_REQUESTED: its
-     APPROVED review of the head (Automatic Approvals on) is the clean
-     signal, or, with approvals off, its clean review of the head having
-     dismissed its own request (a dismissed review counts for nothing; an
-     older CHANGES_REQUESTED stays in the list after a later APPROVED, so read
-     the latest; never `reviewDecision` alone, which can be empty while
-     CodeRabbit still requests changes); the other checks green
-     (`finishing-up`).
-   - **Head reviewed with no findings, every thread resolved, but its
-     CHANGES_REQUESTED still stands:** a stop that needs the user, never a
-     pass. One line asking them to post `@coderabbitai approve` on the PR
-     themselves, or to dismiss the review; CodeRabbit ignores the command from
-     your account (step 7). When the only findings left are ones you judged
-     wrong or not reproducible, the same line names them.
+   | # | Trend | Next round's strategy |
+   |---|---|---|
+   | 1 | Falling | Keep going as before |
+   | 2 | No progress: S_k ≥ S_(k-1) ≥ S_(k-2) | Stop patching the code the findings keep landing on: replace it (stdlib, framework, dependency, a simpler design), step 3 |
+   | 3 | A fixed finding reported again, or a flip | Judge the pair again together, or revert the fix that caused the finding, step 3 |
+
+   Reading "happy": its latest review that is not a plain comment decides (a
+   dismissed review counts for nothing; an older CHANGES_REQUESTED stays in
+   the list after a later APPROVED, so read the latest; never
+   `reviewDecision` alone, which can be empty while CodeRabbit still requests
+   changes). With Automatic Approvals on, its APPROVED review of the head is
+   the clean signal; with them off, its clean review dismisses its own
+   CHANGES_REQUESTED (#123). The other checks green too (`finishing-up`).
+   Until it is happy, every message about the PR says "not done", with what
+   CodeRabbit still wants.
 
 9. **Report**: per round, the commit and a numbered verdict per finding with
    its evidence; anything declined and why; the final state (CodeRabbit's

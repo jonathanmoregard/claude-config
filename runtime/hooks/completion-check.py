@@ -48,8 +48,12 @@ Stateless. Every prompt re-derives everything:
      the PR, or a `coderabbitai` review on it or on one of the repo's 10
      latest PRs), an open PR whose head CodeRabbit has not reviewed yet (no
      `coderabbitai` review whose commit is the head, a bare COMMENTED reply
-     inside a thread aside), or with unresolved, non-outdated threads
-     CodeRabbit started. Right after `gh pr create` there is no CodeRabbit
+     inside a thread aside), with unresolved, non-outdated threads
+     CodeRabbit started, or whose latest CodeRabbit review that is not a plain
+     comment (dismissed ones count for nothing) is CHANGES_REQUESTED while
+     its review of the head is not a "no actionable comments" one: done is
+     CodeRabbit happy (user, 2026-12-03: "only tell me done once cr happy").
+     Right after `gh pr create` there is no CodeRabbit
      check yet, so "every check green" passes vacuously (user, 2026-12-03:
      agents "claim that the PR is done before CodeRabbit has even started");
    - a merged PR whose clean PRIMARY checkout still sits on the branch, or a
@@ -452,8 +456,16 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
     open_threads = sum(
         1 for t in threads if not t.get("isResolved") and not t.get("isOutdated")
         and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))
+    verdicts = [r.get("state") for r in reviews if _is_coderabbit(r.get("author"))
+                and r.get("state") in ("APPROVED", "CHANGES_REQUESTED")]
+    # Its review of the head saying "no actionable comments" is happy too,
+    # whatever older request still stands (the user's definition).
+    clean_head = any(_is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
+                     and "no actionable comments" in (r.get("body") or "").lower() for r in reviews)
+    blocking = bool(verdicts) and verdicts[-1] == "CHANGES_REQUESTED" and not clean_head
     why = ([f"CodeRabbit has not reviewed its head {str(head)[:7]} yet"] if not reviewed else []) + (
-        [f"{open_threads} unresolved CodeRabbit thread(s)"] if open_threads else [])
+        [f"{open_threads} unresolved CodeRabbit thread(s)"] if open_threads else []) + (
+        ["CodeRabbit still requests changes"] if blocking else [])
     if not why:
         return None
     return (f"PR {pr['url']} is not finished: {' and '.join(why)}",
@@ -606,7 +618,8 @@ def decide(payload: dict, home: str, gh: str | None, yq: str | None) -> str | No
     facts = ("Completion check: work this session touched is not finished:\n" + "\n".join(lines))
     return facts + (
         "\nDone means pushed, PR open with green checks (the merge click is the user's), "
-        "in a CodeRabbit repo also CodeRabbit's review of the head handled by its loop, "
+        "in a CodeRabbit repo also CodeRabbit is happy with the head (reviewed, no open "
+        "thread, and approved, its request dismissed, or no actionable comments), "
         "and after a merge the primary checkout back on the default branch at latest. "
         "This is status, not an instruction: close what belongs to the current task, and "
         "leave the rest."

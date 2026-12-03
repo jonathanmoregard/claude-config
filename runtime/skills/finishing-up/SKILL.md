@@ -59,7 +59,10 @@ that did not run is. Fix branch-caused failures.
 In a repo that uses CodeRabbit (a `.coderabbit.yaml`, or a CodeRabbit check
 or review on this PR or on the repo's recent PRs), a PR you opened or pushed
 to is not done, ready or finished until CodeRabbit has posted its review of
-the current head and the `addressing-coderabbit-review` loop has stopped.
+the current head and CodeRabbit is happy (`addressing-coderabbit-review`:
+reviewed head, no open CodeRabbit thread or body finding, and its review
+APPROVED, its CHANGES_REQUESTED dismissed by CodeRabbit, or no actionable
+comments). The loop runs until then; a round count or a trend never ends it.
 Right after `gh pr create` or a push there is no CodeRabbit check yet, so
 "every check passed" holds vacuously: wait on the review itself,
 `~/.claude/scripts/wait-for pr <n> -R <owner/repo> --review-by coderabbitai
@@ -67,11 +70,10 @@ Right after `gh pr create` or a push there is no CodeRabbit check yet, so
 findings (unresolved, non-outdated threads; review-body findings) and its
 standing CHANGES_REQUESTED are not ready either: give each finding its
 verdict, fix the valid ones in one commit, answer every thread, without
-asking which first, and repeat until CodeRabbit is satisfied or a stop rule
-fires. Never post an `@coderabbitai` command: CodeRabbit ignores the
+asking which first, and repeat until CodeRabbit is happy. Never post an `@coderabbitai` command: CodeRabbit ignores the
 agent's account (nixos-config #441), so re-review comes from the push, and a
 command the loop needs (paused reviews, a standing CHANGES_REQUESTED) is the
-user's to post, which makes the PR "needs the user", not done. An outdated
+user's to post, which makes the PR "not done, needs you", never done. An outdated
 thread, listed in the report, does not block. A repository
 without CodeRabbit needs none of this. Order: an `advice-refine-test-loop`
 close-out runs before the PR is opened or pushed; the CodeRabbit loop runs
@@ -173,7 +175,7 @@ Treat every branch/repository independently:
 ## Red flags
 
 - Calling a green, mergeable PR done
-- Calling a PR done in a CodeRabbit repo before CodeRabbit reviewed its head
+- Calling a PR done in a CodeRabbit repo before CodeRabbit is happy with its head
 - Trusting "merged" without a same-turn `gh pr view`
 - Asking for a merge or review without a same-turn live `gh pr view` of that PR
 - Asking for a merge or review with a bare `#N` and no full URL for each PR

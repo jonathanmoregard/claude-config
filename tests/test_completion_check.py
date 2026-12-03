@@ -680,3 +680,19 @@ def test_a_user_named_coderabbitai_is_not_coderabbit(w):
 def test_repo_without_coderabbit_is_finished_when_green(w):
     _opened(w)
     assert w.run() is None
+
+
+def test_coderabbit_still_requesting_changes_is_not_finished(w):
+    # User, 2026-12-03: "only tell me done once cr happy". Its review of the
+    # head requested changes; every thread resolved by reply, nothing pushed.
+    _opened(w, reviews=[cr_review("h0"), cr_review("h1")], threads=[cr_thread(resolved=True)])
+    out = ctx(w.run())
+    assert "CodeRabbit still requests changes" in out and "CodeRabbit is happy" in out
+
+
+def test_coderabbit_dismissed_or_approved_is_finished(w):
+    _opened(w, reviews=[cr_review("h0", "DISMISSED"), cr_review("h1", "COMMENTED", "No actionable comments")])
+    assert w.run() is None
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]},
+         graphql=cr_graphql(reviews=[cr_review("h0"), cr_review("h1", "APPROVED", "")]))
+    assert w.run() is None

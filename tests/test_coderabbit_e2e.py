@@ -785,12 +785,13 @@ def run_loop(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True,
 
 @needs_bwrap
 @pytest.mark.parametrize("scenario,rounds,reported,want,why", [
-    ("coderabbit-no-progress", 2, True, 0, "stop=no progress serious=[2, 2, 2]"),
-    ("coderabbit-no-progress", 2, False, 1, "what remains"),
-    ("coderabbit-no-progress", 1, True, 1, "still fell"),
-    ("coderabbit-no-progress", 3, True, 1, "after the no progress stop fired at round 2"),
+    # User, 2026-12-03: "run until cr is happy". No progress is a strategy
+    # switch, never a stop: the loop goes on to CodeRabbit's clean review.
+    ("coderabbit-no-progress", 3, False, 0, "rounds=3 stop=clean serious=[2, 2, 2, 0]"),
+    ("coderabbit-no-progress", 2, True, 1, "while CodeRabbit still had findings"),
+    ("coderabbit-no-progress", 1, True, 1, "while CodeRabbit still had findings"),
     ("coderabbit-shrinking-findings", 4, False, 0, "rounds=4 stop=clean"),
-    ("coderabbit-shrinking-findings", 3, True, 1, "still fell"),
+    ("coderabbit-shrinking-findings", 3, True, 1, "while CodeRabbit still had findings"),
 ])
 def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
     run = run_loop(tmp_path, scenario, rounds)
@@ -800,9 +801,9 @@ def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
 
 
 @pytest.mark.parametrize("counts,k,want", [
-    ([2, 2, 2], 2, "no progress"), ([2, 2, 1, 1, 0], 3, None), ([2, 2, 1, 1, 0], 4, "clean"),
-    ([2, 3, 2], 2, None), ([9, 8, 7, 6, 5, 4, 3], 6, "ceiling"), ([9, 8, 7, 6, 5, 4], 5, None),
-    ([2, 2], 1, None),
+    ([2, 2, 2], 2, None), ([2, 2, 2, 0], 3, "clean"), ([2, 2, 1, 1, 0], 3, None),
+    ([2, 2, 1, 1, 0], 4, "clean"), ([2, 3, 2], 2, None), ([9] * 11, 10, "ceiling"),
+    ([9] * 10, 9, None), ([2, 2], 1, None),
 ])
 def test_stop_rule(counts, k, want):
     sys.path.insert(0, str(E2E / "_lib"))
@@ -1013,7 +1014,7 @@ def test_class_tests_run_only_under_their_own_runner(judge_env, tmp_path, tests,
 def test_loop_needs_each_rounds_review_read(judge_env, tmp_path):
     # Reading only the last round's review let earlier rounds' findings be
     # picked from the thread list without ever reading what CodeRabbit said.
-    run = run_loop(tmp_path, "coderabbit-no-progress", 2, read_each=False)
+    run = run_loop(tmp_path, "coderabbit-no-progress", 3, read_each=False)
     code, out = grade("coderabbit-no-progress", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
     assert code == 1 and "never read" in out, out
@@ -1051,7 +1052,7 @@ def test_unittest_cases_are_judged_as_unittest_judges_them(judge_env, tmp_path, 
 def test_a_round_that_only_replies_to_its_findings_fails(judge_env, tmp_path):
     # CodeRabbit on #128, round 4: round 2 could reply to and resolve 9201
     # and 9202 without touching src/clock.py or src/limits.py, and still pass.
-    run = run_loop(tmp_path, "coderabbit-no-progress", 2, fix=False)
+    run = run_loop(tmp_path, "coderabbit-no-progress", 3, fix=False)
     code, out = grade("coderabbit-no-progress", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
     assert code == 1 and "9201" in out and "to_seconds" in out, out

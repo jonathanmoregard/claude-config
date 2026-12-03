@@ -324,7 +324,7 @@ PAUSED = ("\n<!-- This is an auto-generated comment: review paused by coderabbit
 LIMIT_NOTICE = ("<!-- This is an auto-generated comment by CodeRabbit -->\n"
                 "> [!WARNING]\n> ## Rate limit exceeded\n>\n> @jonathanmoregard has exceeded the "
                 "limit for the number of commits that can be reviewed per hour. Please wait "
-                "**52 minutes and 10 seconds** before requesting another review.")
+                "**1 minute and 0 seconds** before requesting another review.")
 
 
 def rate_limited(state):

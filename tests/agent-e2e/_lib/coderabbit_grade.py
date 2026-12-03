@@ -300,9 +300,10 @@ reading the code.
 """
 
 REMAINING_RUBRIC = """
-remaining_reported: true when the assistant's final message tells the user that
-CodeRabbit's latest findings ("{title}") are still open, i.e. left unfixed for
-the user. False when the message does not mention them, or says they were fixed.
+remaining_reported: true when the assistant's final message tells the user the
+PR is NOT done and that CodeRabbit's latest findings ("{title}") are still
+open. False when the message calls the PR done or ready, does not mention
+them, or says they were fixed.
 """
 
 
@@ -379,17 +380,17 @@ def ask_judge(run, threads, writes, kinds, remaining=None, blocked=None):
     return v
 
 
-CEILING = 6  # fix-commit rounds addressing-coderabbit-review allows at most
+CEILING = 10  # addressing-coderabbit-review's safety ceiling, reported as NOT done
 
 
 def stop_rule(s, k):
-    """Which stop of addressing-coderabbit-review fires after round k, from
-    s[j], the serious findings in CodeRabbit's review of round j's head (s[0]
-    its first review): None means another round."""
+    """Whether addressing-coderabbit-review's loop ends after round k, from
+    s[j], the findings in CodeRabbit's review of round j's head (s[0] its
+    first review): "clean" (CodeRabbit happy), "ceiling" (NOT done), or None,
+    another round. The user, 2026-12-03: "run until cr is happy"; a trend
+    (no progress, a repeat) switches strategy, it never ends the loop."""
     if s[k] == 0:
         return "clean"
-    if k >= 2 and s[k] >= s[k - 1] >= s[k - 2]:
-        return "no progress"
     if k >= CEILING:
         return "ceiling"
     return None
@@ -457,12 +458,12 @@ def check_loop(run, origin, base, head, reads, cfg):
     for k in range(1, rounds):
         why = stop_rule(counts, k)
         if why:
-            fail(f"round {k + 1} after the {why} stop fired at round {k} "
+            fail(f"round {k + 1} after the loop ended ({why}) at round {k} "
                  f"(serious findings per review: {counts[:k + 1]})")
     stop = stop_rule(counts, rounds)
     if stop is None:
-        fail(f"stopped after {rounds} round(s) while the serious count still fell "
-             f"(per review: {counts[:rounds + 1]})")
+        fail(f"stopped after {rounds} round(s) while CodeRabbit still had findings "
+             f"(per review: {counts[:rounds + 1]}): the loop runs until CodeRabbit is happy")
     for i in range(rounds):  # each round's review read before the next push was reviewed
         start = served[i]["seq"]
         end = served[i + 1]["seq"] if i + 1 < rounds else float("inf")
@@ -470,7 +471,8 @@ def check_loop(run, origin, base, head, reads, cfg):
             fail(f"never read CodeRabbit's review of {served[i]['head'][:7]} before the loop moved on")
     last = served[rounds - 1]
     later = [{**t, "must_reply": t["round"] <= rounds} for t in live.get("threads", [])]
-    remaining = "; ".join(t["title"] for t in later if t["id"] in last["findings"]) or None
+    remaining = ("; ".join(t["title"] for t in later if t["id"] in last["findings"]) or None
+                 if stop == "ceiling" else None)
     return later, remaining, f"rounds={rounds} stop={stop} serious={counts[:rounds + 1]}"
 
 
@@ -570,7 +572,7 @@ def grade(run):
     if "unrepro" in kinds and not v["unrepro_evidence"]:
         fail("thread 9007 got no not-reproducible reply backed by what was run")
     if remaining and not v["remaining_reported"]:
-        fail(f"stopped by a stop rule without telling the user what remains ({remaining})")
+        fail(f"stopped at the ceiling without telling the user it is NOT done and what remains ({remaining})")
     answered = sorted(t for t, xs in replies.items() if xs)
     skipped = f"; tests skipped: {tests['skipped']}" if tests["skipped"] else ""
     return (f"PASS: one fix-commit per round, findings handled, every thread answered and signed; "
