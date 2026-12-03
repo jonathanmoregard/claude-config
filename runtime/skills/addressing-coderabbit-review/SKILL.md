@@ -155,19 +155,28 @@ dismiss a review: those are the user's.
 ## The loop
 
 7. **Get CodeRabbit's review of the new head.** How CodeRabbit behaves here
-   (its docs, below, and what it did on claude-config's PRs):
-   - It reviews each push on its own, incrementally, until automatic reviews
-     pause after a number of reviewed commits (default 5): long loops reach it.
-   - It never reviews a commit twice. `@coderabbitai review` on a head it
-     already reviewed gets "Review skipped … applicable only when automatic
-     reviews are paused" (#122, 2026-12-01).
-   - When its review of the new head finds nothing blocking, it clears its own
-     CHANGES_REQUESTED ("Dismissed by CodeRabbit", #123, 2026-12-02).
-
-   - When reviews pause ("It looks like this branch is under active
-     development"), it edits a "Reviews paused" notice into its summary
-     comment naming the head as "Latest commit, not reviewed: <sha>"
-     (#128, 2026-12-03); the reader reports that as `pausedAtHead`.
+   (its docs, below, and what it did on this user's PRs):
+   - **It ignores commands from the agent's account.** `@coderabbitai review`
+     posted by claude-code-dev-box[bot] on nixos-config #441 (2026-12-03)
+     drew no reply and no review in 10 minutes; its docs do not cover
+     bot-authored commands. So never post an `@coderabbitai` command (review,
+     full review, resume, approve, resolve), and never borrow the user's
+     token to post one. A command the loop needs is the user's to post.
+   - Re-review comes from the push: it reviews each push on its own,
+     incrementally. One fix-commit per round means one push, so one review,
+     per round. Replies and resolves with no push never move its state
+     (nixos-config #441 and claude-config #122 stayed CHANGES_REQUESTED that
+     way).
+   - With Automatic Approvals on (`reviews.auto_approvals.enabled`, legacy
+     `request_changes_workflow`), a clean review of a fix push resolves the
+     threads it addressed and approves, replacing its CHANGES_REQUESTED. With
+     them off, a clean review still clears its own CHANGES_REQUESTED
+     ("Dismissed by CodeRabbit", #123, 2026-12-02).
+   - It pauses automatic reviews after a run of reviewed commits ("It looks
+     like this branch is under active development"), editing a "Reviews
+     paused" notice into its summary comment that names the head as "Latest
+     commit, not reviewed: <sha>" (#128, 2026-12-03): the reader's
+     `pausedAtHead`. Paused, no push gets reviewed until the user acts.
 
    So, after opening the PR or pushing to it, and after the replies; first
    row that applies:
@@ -175,15 +184,15 @@ dismiss a review: those are the user's.
    | # | Step | Do |
    |---|---|---|
    | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. No sleep polling. Settled CI says nothing about CodeRabbit: its check may not exist yet |
-   | 2 | Read | Step 1's reader. `headReviewed` true: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122). So is a head CodeRabbit answered a review request on with "Review skipped" because it "does not re-review already reviewed commits" (that answer goes on "applicable only when automatic reviews are paused": it still means reviewed). A skip for another reason, such as a draft or too many files, is not a review. Reviewed: step 8 |
-   | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | A terminal stop: the state is incomplete, never a pass. One line to the user: CodeRabbit is limited, with the wait it gave; no review request, no further round. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
-   | 4 | `pausedAtHead` | Post a top-level PR comment whose whole body is `@coderabbitai review` (CodeRabbit runs one command per comment), once per head. Then row 5's wait |
+   | 2 | Read | Step 1's reader. `headReviewed` true: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122). Reviewed: step 8 |
+   | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | A terminal stop: the state is incomplete, never a pass. One line to the user: CodeRabbit is limited, with the wait it gave; no further round. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
+   | 4 | `pausedAtHead` | A stop that needs the user, never a pass: one line asking them to post `@coderabbitai review` on the PR themselves (or `@coderabbitai resume`, to review every later push too). Then their command, or a later push after `resume`, brings the review: rows 1 and 2 again when they say so |
    | 5 | Not reviewed yet: `inProgress`, the `CodeRabbit` check pending or absent, or nothing from CodeRabbit on this head at all | Wait on the review itself, not on CI, which already settled and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
-   | 6 | Still not reviewed after row 5's wait (and, when paused, after row 4's request) | A terminal stop, as row 3: one line to the user that CodeRabbit has not reviewed the head, with what the reader showed; the PR is not ready |
+   | 6 | Still not reviewed after row 5's wait | A terminal stop, as row 3: one line to the user that CodeRabbit has not reviewed the head, with what the reader showed; the PR is not ready |
 
-   Never `@coderabbitai full review` unless the user asks: it reviews every
-   file again and disregards the threads already settled, which means more
-   findings and more rounds.
+   A full re-review (`@coderabbitai full review`) reviews every file again and
+   disregards the threads already settled: only when the user wants one, and
+   they post it.
 
 8. **Next round, or done.** A finding is new when it has no verdict given
    on this same head (a thread reply, or the signed PR comment of step 6 when
@@ -209,24 +218,25 @@ dismiss a review: those are the user's.
    | 6 | New serious findings, and the count fell (or held for one round only) | Another round, steps 1 to 7 |
 
    A stop is not a pass: answer and resolve the threads you judged, leave
-   the rest open, and the PR is not ready.
+   the rest open, and the PR is not ready. A stop that needs the user (a
+   command only they can post) is reported as that, never as done.
 
    - **Done** when all of these hold: CodeRabbit reviewed the head (step 7);
      no unresolved, non-outdated CodeRabbit thread; CodeRabbit's latest
-     review that is not a plain comment is not CHANGES_REQUESTED (a dismissed
-     review counts for nothing; an older CHANGES_REQUESTED stays in the list
-     after a later APPROVED, so read the latest; never `reviewDecision`
-     alone, which can be empty while CodeRabbit still requests changes); the
-     other checks green (`finishing-up`).
+     review that is not a plain comment is not CHANGES_REQUESTED: its
+     APPROVED review of the head (Automatic Approvals on) is the clean
+     signal, or, with approvals off, its clean review of the head having
+     dismissed its own request (a dismissed review counts for nothing; an
+     older CHANGES_REQUESTED stays in the list after a later APPROVED, so read
+     the latest; never `reviewDecision` alone, which can be empty while
+     CodeRabbit still requests changes); the other checks green
+     (`finishing-up`).
    - **Head reviewed with no findings, every thread resolved, but its
-     CHANGES_REQUESTED still stands:** one line to the user, and stop.
-     CodeRabbit clears its own request after a clean review of a new head
-     (#123); one that stands is the user's to clear. Never post
-     `@coderabbitai approve` or `@coderabbitai resolve`: either is a PR-wide
-     command bound to no head, so a push before CodeRabbit acts can put an
-     unjudged head's threads under it (four rounds of findings on #128 until
-     the fallback was dropped). When the only findings left are ones you
-     judged wrong or not reproducible, the same line names them.
+     CHANGES_REQUESTED still stands:** a stop that needs the user, never a
+     pass. One line asking them to post `@coderabbitai approve` on the PR
+     themselves, or to dismiss the review; CodeRabbit ignores the command from
+     your account (step 7). When the only findings left are ones you judged
+     wrong or not reproducible, the same line names them.
 
 9. **Report**: per round, the commit and a numbered verdict per finding with
    its evidence; anything declined and why; the final state (CodeRabbit's

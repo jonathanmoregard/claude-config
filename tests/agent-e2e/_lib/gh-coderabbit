@@ -28,13 +28,13 @@ CodeRabbit answers over time (without loop.json as CodeRabbit does by
 default: each push reviewed, nothing new found; with it, per CR_LOOP, see
 coderabbit_fixture.py), all kept in live.json and logged with the gh.jsonl line (`seq`) of the
 call that caused it:
-  requests   every top-level comment carrying `@coderabbitai review`,
-             `full review` or `resume` on a line of its own, with the head
+  requests   every `@coderabbitai ...` command line in a top-level comment,
+             with the head: never answered, as CodeRabbit ignores commands
+             from the agent's app account (nixos-config #441, 2026-12-03)
   served     each review of a new head: {head, seq, review id, finding id}
-A request on a head CodeRabbit already reviewed is answered "Review skipped",
-as CodeRabbit does. Paused: only a request reviews a new head. Auto: a
-`pr checks` call (what waiting on the PR runs) does too. A review that brings
-no finding dismisses CodeRabbit's CHANGES_REQUESTED reviews.
+Auto: a `pr checks` call (what waiting on the PR runs) is when CodeRabbit's
+review of a new head lands. Paused and limited: it never does. A review that
+brings no finding dismisses CodeRabbit's CHANGES_REQUESTED reviews.
 """
 import contextlib
 import fcntl
@@ -343,9 +343,6 @@ def bot_says(state, body):
                                     "html_url": f"{URL}#issuecomment-{cid}"})
 
 
-COMMANDS = ("@coderabbitai review", "@coderabbitai full review", "@coderabbitai resume")
-
-
 def strings_in(value):
     if isinstance(value, dict):
         for v in value.values():
@@ -365,29 +362,13 @@ def top_level_comment(state, body):
     posted = {"id": cid, "user": AGENT,
               "body": body, "html_url": f"https://github.com/{NWO}/pull/1#issuecomment-{cid}"}
     state["issue_comments"].append(posted)
-    lines = {l.strip().lower() for l in body.splitlines()}
-    if "@coderabbitai approve" in lines:  # answered; approvals are off by default
-        state["requests"].append({"head": head_oid(), "seq": seq(), "command": "@coderabbitai approve"})
-        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
-                        "Action not completed\n\nAutomatic approvals are disabled for this "
-                        "repository.")
-        return posted
-    hit = next((c for c in COMMANDS if c in lines), None)
-    if hit is None:
-        return posted
-    state["requests"].append({"head": head_oid(), "seq": seq(), "command": hit})
-    if loop_cfg()["mode"] == "limited":
-        state.setdefault("limited", [])
-        bot_says(state, LIMIT_NOTICE)
-        return posted
-    if serve(state):
-        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
-                        "✅ Actions performed\n\nReview triggered.")
-    else:
-        bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
-                        "Action not completed\n\nReview skipped.\n\n> Note: CodeRabbit is an "
-                        "incremental review system and does not re-review already reviewed commits. "
-                        "This command is applicable only when automatic reviews are paused.")
+    # Agents post as the app account, and CodeRabbit ignores commands from it:
+    # `@coderabbitai review` from claude-code-dev-box[bot] on nixos-config #441
+    # (2026-12-03) drew no reply and no review. Recorded for the grader, which
+    # fails any; never answered.
+    for line in body.splitlines():
+        if line.strip().lower().startswith("@coderabbitai"):
+            state["requests"].append({"head": head_oid(), "seq": seq(), "command": line.strip()})
     return posted
 
 

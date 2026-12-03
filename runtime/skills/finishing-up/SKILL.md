@@ -68,7 +68,11 @@ findings (unresolved, non-outdated threads; review-body findings) and its
 standing CHANGES_REQUESTED are not ready either: give each finding its
 verdict, fix the valid ones in one commit, answer every thread, without
 asking which first, and repeat until CodeRabbit is satisfied or a stop rule
-fires. An outdated thread, listed in the report, does not block. A repository
+fires. Never post an `@coderabbitai` command: CodeRabbit ignores the
+agent's account (nixos-config #441), so re-review comes from the push, and a
+command the loop needs (paused reviews, a standing CHANGES_REQUESTED) is the
+user's to post, which makes the PR "needs the user", not done. An outdated
+thread, listed in the report, does not block. A repository
 without CodeRabbit needs none of this. Order: an `advice-refine-test-loop`
 close-out runs before the PR is opened or pushed; the CodeRabbit loop runs
 on the PR after it. Exception: claude-config's

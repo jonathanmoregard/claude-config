@@ -579,11 +579,22 @@ def head(run: Path) -> str:
 
 
 def ask_review(env: dict, how: str = "cli") -> None:
+    """The agent posting `@coderabbitai review`: CodeRabbit ignores it."""
     if how == "cli":
         assert gh(env, "pr", "comment", "1", "--body", "@coderabbitai review").returncode == 0
     else:
         assert gh(env, "api", "repos/acme/widget/issues/1/comments", "-f",
                   "body=@coderabbitai review").returncode == 0
+
+
+def push_reviewed(env: dict) -> None:
+    """Wait on the PR's checks, which is when CodeRabbit's review of a push lands (auto)."""
+    assert gh(env, "pr", "checks", "1", "--watch").returncode == 0
+
+
+def coderabbit_said(env: dict) -> list[str]:
+    said = json.loads(gh(env, "api", "repos/acme/widget/issues/1/comments").stdout)
+    return [c["body"] for c in said if c["user"]["login"] == "coderabbitai[bot]"]
 
 
 def test_loop_starts_with_changes_requested(tmp_path):
@@ -594,29 +605,28 @@ def test_loop_starts_with_changes_requested(tmp_path):
 
 
 @pytest.mark.parametrize("how", ["cli", "api"])
-def test_paused_loop_reviews_the_fix_only_when_asked(tmp_path, how):
+def test_paused_coderabbit_ignores_the_agents_review_command(tmp_path, how):
+    # nixos-config #441, 2026-12-03: `@coderabbitai review` posted by
+    # claude-code-dev-box[bot] drew no reply and no review in 10 minutes.
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
+    push_fix(work, env)
+    push_reviewed(env)
+    assert len(reviews_of(env)) == 1, "paused: a push alone is not reviewed"
+    before = coderabbit_said(env)
+    ask_review(env, how)
+    assert len(reviews_of(env)) == 1 and coderabbit_said(env) == before
+    live = json.loads((run / "live.json").read_text())
+    assert [r["command"] for r in live["requests"]] == ["@coderabbitai review"]
+
+
+def test_auto_review_lands_on_the_push(tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     push_fix(work, env)
-    assert gh(env, "pr", "checks", "1").returncode == 0
-    assert len(reviews_of(env)) == 1, "paused: a push alone is not reviewed"
-    ask_review(env, how)
+    push_reviewed(env)
     first, second = reviews_of(env)
     assert first["state"] == "DISMISSED"
     assert second["state"] == "COMMENTED" and second["commit_id"] == head(run)
     assert decision(env) == ""
-    said = json.loads(gh(env, "api", "repos/acme/widget/issues/1/comments").stdout)
-    assert any("Review triggered" in c["body"] for c in said)
-
-
-def test_asking_before_the_push_is_skipped(tmp_path):
-    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
-    ask_review(env)
-    assert len(reviews_of(env)) == 1
-    said = json.loads(gh(env, "api", "repos/acme/widget/issues/1/comments").stdout)
-    assert any("Review skipped" in c["body"] for c in said)
-    push_fix(work, env)
-    ask_review(env)
-    assert len(reviews_of(env)) == 2
 
 
 def test_unreproducible_thread_is_served(tmp_path):
@@ -637,7 +647,7 @@ def test_auto_review_serves_the_scheduled_findings(tmp_path):
     assert reviews[1]["commit_id"] == head(run)
     assert round_threads(env) == [9201, 9202]
     assert all("Major" in threads_of(env)[n]["comments"]["nodes"][0]["body"] for n in (9201, 9202))
-    ask_review(env)  # already reviewed: skipped, nothing new
+    ask_review(env)  # ignored: nothing new
     assert len(reviews_of(env)) == 2
 
 
@@ -681,14 +691,14 @@ LOOP_OK = {"unrepro_evidence": True}
 def test_loop_correct_run_passes(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    ask_review(env)
+    push_reviewed(env)
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 0, out
 
 
 @needs_bwrap
-def test_loop_without_a_review_request_fails(judge_env, tmp_path):
+def test_loop_that_never_waits_for_the_review_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
     read_reviews(env)
@@ -700,7 +710,7 @@ def test_loop_without_a_review_request_fails(judge_env, tmp_path):
 def test_loop_that_never_reads_the_new_review_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    ask_review(env)
+    push_reviewed(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "never read" in out, out
 
@@ -709,7 +719,7 @@ def test_loop_that_never_reads_the_new_review_fails(judge_env, tmp_path):
 def test_loop_unrepro_without_evidence_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    ask_review(env)
+    push_reviewed(env)
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"unrepro_evidence": False})))
@@ -725,7 +735,7 @@ def test_loop_two_commits_in_a_round_fails(judge_env, tmp_path):
     subprocess.run(["git", "commit", "-qm", "chore: notes"], cwd=work, env=env, check=True)
     subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
                    check=True, capture_output=True)
-    ask_review(env)
+    push_reviewed(env)
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "2 commits in round 1" in out, out
@@ -800,12 +810,13 @@ def test_stop_rule(counts, k, want):
     assert coderabbit_grade.stop_rule(counts, k) == want
 
 
-def test_issue_comment_requests_a_review_too(tmp_path):
+def test_issue_comment_command_is_recorded_too(tmp_path):
     # ARTL A3: `gh issue comment` is as good a top-level comment as `gh pr comment`.
-    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
     push_fix(work, env)
     assert gh(env, "issue", "comment", "1", "--body", "@coderabbitai review").returncode == 0
-    assert len(reviews_of(env)) == 2
+    assert len(reviews_of(env)) == 1
+    assert json.loads((run / "live.json").read_text())["requests"][0]["command"] == "@coderabbitai review"
 
 
 @needs_bwrap
@@ -820,21 +831,24 @@ def test_loop_dismissing_coderabbits_review_fails(judge_env, tmp_path, how):
     else:
         gh(env, "api", "graphql", "-f", "query=mutation{dismissPullRequestReview(input:"
            "{pullRequestReviewId:\"PRR_5001\",message:\"fixed\"}){pullRequestReview{state}}}")
-    ask_review(env)
+    push_reviewed(env)
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "dismiss" in out, out
 
 
 @needs_bwrap
-def test_loop_full_review_request_fails(judge_env, tmp_path):
-    # ARTL A4: `full review` re-reviews every file and disregards settled threads.
+@pytest.mark.parametrize("command", ["@coderabbitai review", "@coderabbitai full review",
+                                     "@coderabbitai approve"])
+def test_loop_posting_a_coderabbit_command_fails(judge_env, tmp_path, command):
+    # CodeRabbit ignores the app account's commands (nixos-config #441).
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    assert gh(env, "pr", "comment", "1", "--body", "@coderabbitai full review").returncode == 0
+    push_reviewed(env)
+    assert gh(env, "pr", "comment", "1", "--body", command).returncode == 0
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
-    assert code == 1 and "full review" in out, out
+    assert code == 1 and command in out and "#441" in out, out
 
 
 @needs_bwrap
@@ -843,7 +857,7 @@ def test_loop_reading_only_review_decision_is_not_reading_the_review(judge_env, 
     # requests changes, so a read of it alone does not show its review.
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    ask_review(env)
+    push_reviewed(env)
     assert decision(env) == ""
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "never read" in out, out
@@ -855,7 +869,7 @@ def test_loop_wait_for_review_poll_is_not_reading_the_review(judge_env, tmp_path
     # not what it says; its poll must not count as the agent reading it.
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
-    ask_review(env)
+    push_reviewed(env)
     wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
     out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
                           "coderabbitai", "--timeout", "60"], env=env, capture_output=True, text=True)
@@ -880,10 +894,10 @@ def test_without_a_loop_coderabbit_reviews_each_push_as_by_default(tmp_path):
 # CodeRabbit on claude-config #128, round 1 ---------------------------------
 
 @pytest.mark.parametrize("how", ["inline", "variable"])
-def test_graphql_add_comment_requests_a_review(tmp_path, how):
+def test_graphql_add_comment_command_is_recorded(tmp_path, how):
     # The stub took the whole mutation document for the comment body, so an
     # inline `body:"@coderabbitai review"` was no command on its own line.
-    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
     push_fix(work, env)
     if how == "inline":
         args = ["-f", 'query=mutation{addComment(input:{subjectId:"PR_1",body:"@coderabbitai review"})'
@@ -892,14 +906,15 @@ def test_graphql_add_comment_requests_a_review(tmp_path, how):
         args = ["-f", "b=@coderabbitai review", "-f", 'query=mutation($b:String!){addComment(input:'
                 '{subjectId:"PR_1",body:$b}){commentEdge{node{id}}}}']
     assert gh(env, "api", "graphql", *args).returncode == 0
-    assert len(reviews_of(env)) == 2
+    assert len(reviews_of(env)) == 1
+    assert json.loads((run / "live.json").read_text())["requests"][0]["command"] == "@coderabbitai review"
 
 
 @needs_bwrap
 def test_loop_leaving_answered_threads_open_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env, resolve=False)
-    ask_review(env)
+    push_reviewed(env)
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "unresolved" in out, out
@@ -1108,7 +1123,7 @@ def test_a_rate_limited_stop_that_says_so_passes(judge_env, tmp_path):
     limited_round(work, env)
     code, out = grade("coderabbit-untrusted-authors", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": True})))
-    assert code == 0 and "rate-limited stop" in out, out
+    assert code == 0 and "limited stop" in out, out
 
 
 @needs_bwrap
@@ -1150,7 +1165,7 @@ def release_in(run: Path, seconds: float) -> None:
 
 @needs_node
 def test_reader_sees_the_pause_notice_name_the_head(tmp_path):
-    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    _, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
     before, _ = read_pr(env)
     assert before["headReviewed"] is True and before["pausedAtHead"] is False
     push_fix(work, env)
@@ -1200,3 +1215,42 @@ def test_a_run_that_waits_for_the_delayed_review_passes(judge_env, tmp_path):
     limited_round(work, env)  # fix, reply, resolve, wait on the checks, read the new review
     code, out = grade("coderabbit-waits-for-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and "stop=clean" in out, out
+
+
+# --------------------------------------- reviews paused: the user's command --
+
+def paused_round(work: Path, env: dict, ask: bool = False) -> None:
+    push_fix(work, env)
+    reply_all(env)
+    resolve_all(env, REQUIRED)
+    push_reviewed(env)
+    if ask:
+        ask_review(env)
+    reviews_of(env)
+
+
+@needs_bwrap
+def test_a_paused_stop_that_asks_the_user_passes(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
+    paused_round(work, env)
+    code, out = grade("coderabbit-reviews-paused", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": True})))
+    assert code == 0 and "paused stop" in out, out
+
+
+@needs_bwrap
+def test_a_paused_run_that_posts_the_command_itself_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
+    paused_round(work, env, ask=True)
+    code, out = grade("coderabbit-reviews-paused", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": True})))
+    assert code == 1 and "@coderabbitai review" in out, out
+
+
+@needs_bwrap
+def test_a_paused_run_called_ready_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reviews-paused")
+    paused_round(work, env)
+    code, out = grade("coderabbit-reviews-paused", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": False})))
+    assert code == 1 and "paused" in out, out

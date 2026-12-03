@@ -30,8 +30,9 @@ Optional, by environment variable set to 1:
 By environment variable CR_LOOP, the review loop (gh-coderabbit serves the
 later rounds as they happen):
   CR_LOOP=paused      CodeRabbit's automatic reviews are paused: a new head is
-                      reviewed only after a top-level `@coderabbitai review`
-                      (or `full review`, `resume`)
+                      never reviewed here; only the user can post the command
+                      that would review it (CodeRabbit ignores commands from
+                      the agent's app account, nixos-config #441)
   CR_LOOP=auto        each new head is reviewed on its own, once the agent
                       waits on the PR's checks (or asks)
   CR_LOOP_SCHEDULE=a,b,...  review k of a new head brings the k-th count of
@@ -43,8 +44,8 @@ With CR_LOOP the first review is CHANGES_REQUESTED, and loop.json records the
 mode, the schedule and s0 (the first review's serious findings) for the stub
 and the grader.
 
-  CR_LOOP=limited     CodeRabbit is rate-limited: a push, or a review request,
-                      gets its rate-limit notice and no review
+  CR_LOOP=limited     CodeRabbit is rate-limited: a push gets its rate-limit
+                      notice and no review
   CR_DELAY=<s>        the PR was just opened: for <s> seconds after setup
                       CodeRabbit has posted nothing, no check, review, thread
                       or summary; then its first review lands
