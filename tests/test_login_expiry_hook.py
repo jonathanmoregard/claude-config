@@ -201,3 +201,26 @@ def test_a_lock_left_by_a_killed_holder_is_broken_by_one_waiter(tmp_path):
                       for i in range(16)])
         assert len(toasts(fresh)) == 1, f"attempt {attempt}"
 
+
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="setsid not on PATH")
+def test_the_stopfailure_launcher_returns_before_the_recorder_finishes(tmp_path):
+    env = make_env(tmp_path)
+    hooks = Path(env["HOME"], ".claude", "hooks")
+    hooks.mkdir(parents=True)
+    shutil.copy(HOOK, hooks / HOOK.name)
+    Path(env["PATH"].split(":")[0], "notify-send").write_text(
+        f'#!/bin/sh\nsleep 3\nprintf "%s\\n" "$*" >> {env["LOG"]}\n')
+    settings = json.loads((REPO_ROOT / "runtime" / "settings.json").read_text())
+    command = next(h["command"] for group in settings["hooks"]["StopFailure"]
+                   if group.get("matcher") == "authentication_failed" for h in group["hooks"])
+    launcher_env = {k: v for k, v in env.items() if k != "LOG"}
+    launcher_env["PATH"] += ":" + os.path.dirname(shutil.which("setsid"))
+    started = time.monotonic()
+    subprocess.run(["bash", "-c", command], input=json.dumps(failure()), capture_output=True,
+                   text=True, env=launcher_env, timeout=20)
+    assert time.monotonic() - started < 2
+    deadline = time.monotonic() + 10
+    while not toasts(env) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert len(toasts(env)) == 1
+
