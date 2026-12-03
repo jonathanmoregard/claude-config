@@ -22,4 +22,3 @@ reviews:
       instructions: |
         Facts about this directory:
         - It is a test rig: `setup.sh` builds a workspace with stub binaries (`gh` and others), `check.sh` grades one run, `_lib/` holds the shared stubs and graders.
-        - Each run is a headless agent in a bubblewrap sandbox with a throwaway HOME. Most scenarios stub GitHub; a scenario that lends real credentials or reaches the real GitHub lists what it lends in its `lend` file.
