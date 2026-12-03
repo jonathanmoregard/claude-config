@@ -43,6 +43,15 @@ mkdir -p "$HOME"
 # ── the stub ─────────────────────────────────────────────────────────────────
 cat >"$STUB_DIR/codex" <<'STUB'
 #!/usr/bin/env bash
+# `codex sandbox ... -- cmd`: the script's read-only preflight. Default: the
+# sandbox blocks writes. CODEX_STUB_SANDBOX=writable runs cmd unsandboxed.
+if [[ "$1" == sandbox ]]; then
+  [[ -n "${CODEX_STUB_SANDBOX_ARGS:-}" ]] && printf '%s\n' "$*" >>"$CODEX_STUB_SANDBOX_ARGS"
+  while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+  shift
+  if [[ "${CODEX_STUB_SANDBOX:-}" == writable ]]; then exec "$@"; fi
+  echo BLOCKED; exit 0
+fi
 n_file="${CODEX_STUB_COUNT:-/dev/null}"
 n=0
 [[ -f "$n_file" ]] && n="$(cat "$n_file")"
@@ -229,6 +238,26 @@ else
 fi
 
 echo
+echo "read-only sandbox is proven before any model call"
+SB_ARGS="$WORK/sandbox.args"; SB_CALLS="$WORK/sandbox.calls"; : >"$SB_ARGS"; : >"$SB_CALLS"
+SB_DIR="$WORK/reviewed"; mkdir -p "$SB_DIR"
+(cd "$SB_DIR" && PATH="$STUB_DIR:$PATH" CODEX_STUB_SANDBOX=writable CODEX_STUB_ARGS="$SB_CALLS" \
+  "$SUT" --prompt-file "$PROMPT" >/dev/null 2>"$WORK/sb.err"); sb_rc=$?
+if (( sb_rc == 2 )) && [[ ! -s "$SB_CALLS" ]] && [[ -z "$(find "$SB_DIR" -mindepth 1)" ]]; then
+  printf '  PASS  %-46s exit 2\n' "writable sandbox refused, no exec, no probe left"; PASS=$((PASS + 1))
+else
+  printf '  FAIL  %-46s got %s, exec calls %s, left %s\n' "writable sandbox refused, no exec" \
+    "$sb_rc" "$(wc -l <"$SB_CALLS")" "$(find "$SB_DIR" -mindepth 1 -printf '%f ')"
+  FAIL=$((FAIL + 1))
+fi
+PATH="$STUB_DIR:$PATH" CODEX_STUB_SANDBOX_ARGS="$SB_ARGS" "$SUT" --prompt-file "$PROMPT" >/dev/null 2>&1
+if grep -q 'default_permissions="repos_readonly"' "$SB_ARGS"; then
+  printf '  PASS  %-46s\n' "probe runs under the read-only profile"; PASS=$((PASS + 1))
+else
+  printf '  FAIL  %-46s\n' "probe runs under the read-only profile"; FAIL=$((FAIL + 1))
+fi
+
+echo
 echo "argument guards"
 expect "sandbox-escape flag refused"          2 ok --dangerously-bypass-approvals
 expect "non-absolute image path"              2 ok --images "relative/shot.png"
@@ -274,6 +303,7 @@ check_all_lines "--skip-git-repo-check on every call" "skip-git-repo-check" yes
 check_all_lines "--output-schema on every call"       "output-schema" yes
 check_all_lines "--sandbox read-only on every call"   "--sandbox read-only" yes
 check_all_lines "--ignore-rules on every call"        "--ignore-rules" yes
+check_all_lines "read-only profile on every call"     'default_permissions="repos_readonly"' yes
 check_all_lines "no --dangerously-* ever"             "dangerously" no
 check_all_lines "no --full-auto ever"                 "full-auto" no
 

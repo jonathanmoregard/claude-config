@@ -131,6 +131,26 @@ if [[ -n "$IMAGES" ]]; then
   fi
 fi
 
+# Read-only is enforced by a permission PROFILE, not by --sandbox. With managed
+# profiles (/etc/codex/config.toml, nixos-config) Codex ignores --sandbox and
+# runs default_permissions (repos_dev: writable ~/Repos, ~/worktrees); an
+# unknown profile name also fails open. Measured 2026-12-03, codex-cli 0.161.0:
+# the reviewer overwrote a file under `--sandbox read-only`.
+READONLY_PROFILE="repos_readonly"
+SANDBOX_CFG=(-c "default_permissions=\"$READONLY_PROFILE\"")
+
+# Fail closed: prove the sandbox blocks a write in the reviewed checkout before
+# any model call. The probe needs no model and costs no quota.
+PROBE="$(mktemp -u "$PWD/.codex-advise-probe.XXXXXX")"
+# shellcheck disable=SC2016  # $1 is expanded by the sandboxed sh, not here
+probe_out="$(codex sandbox "${SANDBOX_CFG[@]}" -- sh -c \
+  'if : >"$1" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi' sh "$PROBE" 2>/dev/null)"
+if [[ -e "$PROBE" || "$probe_out" != *BLOCKED* ]]; then
+  rm -f "$PROBE"
+  echo "codex-advise: the Codex sandbox is not read-only here (profile $READONLY_PROFILE; probe said: ${probe_out:-nothing}); refusing to run the reviewer" >&2
+  exit 2
+fi
+
 ERRFILE="$(mktemp)"
 LASTMSG="$(mktemp)"
 trap 'rm -f "$ERRFILE" "$LASTMSG"' EXIT
@@ -159,7 +179,8 @@ attempt() {
   # the user's default (workspace-write) applied and the reviewer could write.
   # --ignore-rules: a saved execpolicy `allow` rule must not let a reviewer
   # command run outside that sandbox; a review needs no rules.
-  local -a cmd=(codex exec --json --sandbox read-only --ignore-rules
+  # SANDBOX_CFG is what actually makes it read-only on a profile-managed host.
+  local -a cmd=(codex exec --json --sandbox read-only "${SANDBOX_CFG[@]}" --ignore-rules
     --skip-git-repo-check --output-schema "$SCHEMA" --output-last-message "$LASTMSG")
   [[ -n "$model" ]] && cmd+=(-m "$model")
   # Variadic, one argv slot per file — NOT a comma-joined string.
