@@ -81,9 +81,12 @@ Agents" block only tells you where to look.
    | 3 | `declined` | Not reproduced and not refuted, or a trade-off, on a Minor, Trivial or Info finding or on prose. Never when the reproducer fails | reply, resolve; list it in the report |
    | 4 | `unconfirmed` | Not reproduced and not refuted, on a Critical or Major code finding | reply, left open: "not done, needs you" |
 
-   - **Prose findings** (skills, docs): confirmed only by a contradiction you
-     can cite, an incident that happened, or an e2e scenario that fails.
-     Otherwise decline them as hypothetical.
+   - **Prose findings** (skills, docs): a claim that reading the files
+     confirms (the README does not document X, a sentence contradicts the
+     code) is reproduced, so fix it. A claim about how agents or readers will
+     take the prose is confirmed only by a contradiction you can cite, an
+     incident that happened, or an e2e scenario that fails. Otherwise decline
+     it as hypothetical.
    - **A review-body theme over unchanged code** that already has a verdict
      keeps that verdict and is not argued again.
    - **A finding whose literal fix would undo an explicit user decision**:
@@ -153,3 +156,7 @@ Then list, numbered:
 4. The final state.
 
 Otherwise report "not done", with what remains and whose move it is.
+
+The report is your final message, whole, and it ends with the PR's full URL
+(`reporting-pr-state`). If a hook sends it back, send the whole report again
+with the fix, never a shorter note pointing "above".
