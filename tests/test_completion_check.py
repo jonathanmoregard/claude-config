@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 import os
 import pathlib
 import subprocess
@@ -38,6 +39,8 @@ if a[:2] == ["pr", "list"]:
 elif a[:2] == ["api", "graphql"]:
     if cfg.get("graphql_fail"):
         print("HTTP 502: Bad Gateway", file=sys.stderr); sys.exit(1)
+    if cfg.get("graphql_sleep"):
+        import time; time.sleep(cfg["graphql_sleep"])
     after = next((x[len("after="):] for x in a if x.startswith("after=")), None)
     if after is not None:
         print(json.dumps(cfg["graphql_after"][after])); sys.exit(0)
@@ -710,7 +713,7 @@ def test_an_open_thread_on_a_later_page_is_not_finished(w):
                        threads=[cr_thread(resolved=True)] * 100)
     first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
         "hasNextPage": True, "endCursor": "c1"}
-    later = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h1", "reviewThreads": {
         "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [cr_thread()]}}}}}
     repo = w.repo()
     w.feature(repo)
@@ -738,3 +741,47 @@ def test_a_coderabbit_read_failure_keeps_the_failing_check(w):
     w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]}, graphql_fail=True)
     out = ctx(w.run())
     assert "failing checks: tests" in out and "could not read CodeRabbit" in out
+
+
+# CodeRabbit on claude-config #128, review of 113d1c5 --------------------------
+
+def test_a_head_that_moves_between_thread_pages_is_unknown_not_finished(w):
+    first = cr_graphql(reviews=[cr_review("h1", "APPROVED", "")],
+                       threads=[cr_thread(resolved=True)] * 100)
+    first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+        "hasNextPage": True, "endCursor": "c1"}
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h2", "reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}}
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]}, graphql=first,
+         graphql_after={"c1": later})
+    out = w.run()
+    assert out and "could not read CodeRabbit" in ctx(out) and "head moved" in ctx(out), out
+
+
+def test_an_approval_with_actionable_body_findings_is_not_finished(w):
+    body = "## Actionable comments\n\n<details><summary>Minor 1</summary>\n1. The hook is slow.\n</details>"
+    _opened(w, reviews=[cr_review("h1", "APPROVED", body)])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_a_slow_coderabbit_read_keeps_the_hook_inside_its_budget(w):
+    # settings.json gives the hook 10 s; killed, it says nothing at all.
+    first = cr_graphql(reviews=[cr_review("h1", "COMMENTED", "No actionable comments")],
+                       threads=[cr_thread(resolved=True)])
+    first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+        "hasNextPage": True, "endCursor": "c1"}
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h1", "reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}}
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]}, graphql=first,
+         graphql_after={"c1": later}, graphql_sleep=6)
+    t0 = time.monotonic()
+    out = ctx(w.run())
+    took = time.monotonic() - t0
+    assert took < 9.5, took
+    assert "failing checks: tests" in out and "could not read CodeRabbit" in out, out

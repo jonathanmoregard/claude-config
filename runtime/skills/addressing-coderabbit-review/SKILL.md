@@ -91,9 +91,16 @@ dismiss a review: those are the user's.
    Keep each thread `id` (to resolve) and the first comment's `databaseId`
    (to reply). Outdated threads get no edit but are listed in the report.
 
-   A thread whose last comment is `agent`, giving the outcome you would give
-   now, needs no second reply: resolve it if it is still open (an earlier run
-   stopped between reply and resolve).
+   An interrupted round is recovered from the threads and the branch, never
+   from memory. A thread `coderabbit` started with no `agent` reply after its
+   last `coderabbit` comment is owed one, resolved or not: CodeRabbit resolves
+   threads a push addressed, so a run stopped between push and reply leaves
+   them resolved but unanswered. Reply with the verdict the round's commit
+   body gives it (step 4). A thread whose last comment is `agent` needs no
+   second reply only while that reply holds on this head: a fix it claims is
+   in a commit on the branch (`git merge-base --is-ancestor <sha> HEAD`) and
+   the finding no longer reproduces. Then resolve it if it is still open (an
+   earlier run stopped between reply and resolve); otherwise judge it again.
 
 2. **Test each finding, then record its verdict, before editing.** Severity
    alone is no reason to edit, and neither is the bot's confidence. A finding
@@ -229,7 +236,7 @@ dismiss a review: those are the user's.
    | # | Situation | Do |
    |---|---|---|
    | 1 | CodeRabbit is happy (the definition at the top) | Done: report it with `finishing-up`. When its review of the head says "no actionable comments" but an older CHANGES_REQUESTED of its still stands, the report adds one line: it may block the merge until the user posts `@coderabbitai approve` or dismisses it (CodeRabbit ignores the command from your account, step 7) |
-   | 2 | Only findings you judged wrong, not reproducible, not actionable or already addressed remain, each replied to and resolved, and no commit follows | Replies with no push never move CodeRabbit's state: "not done, needs you: CodeRabbit still requests changes for <findings>, which I judged <verdicts>; please post `@coderabbitai approve` or dismiss the review if you agree" |
+   | 2 | Only findings you judged wrong, not reproducible, not actionable or already addressed remain, each replied to, and resolved unless the user started it (step 6), and no commit follows | Replies with no push never move CodeRabbit's state: "not done, needs you: CodeRabbit still requests changes for <findings>, which I judged <verdicts>; please post `@coderabbitai approve` or dismiss the review if you agree" |
    | 3 | Round k is round 10 | A safety ceiling, not a target: "NOT done: <what CodeRabbit still wants>", with the S history. Never reported as done |
    | 4 | Anything else | Another round, steps 1 to 7, with step 3's strategy switches when the trend says patching is not converging |
 

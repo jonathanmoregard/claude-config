@@ -327,7 +327,11 @@ wait_pr() {
     # for its review of the head itself. Only a review whose commit is the
     # current head counts, and not a bare COMMENTED one: that is a reply in a
     # thread (claude-config #122, review 6141107296), not a review that ran.
-    # Anything unreadable keeps waiting, to the timeout.
+    # Anything unreadable keeps waiting, to the timeout. The match is on the
+    # login alone (`gh pr view` gives no account type): for coderabbitai that
+    # is unambiguous, since github.com/coderabbitai is CodeRabbit's
+    # organization and an organization cannot review. This ends a wait; the
+    # skill's reader checks the account type before anything is acted on.
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
       line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews --jq \
         '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length) \($h)"' \
@@ -345,8 +349,16 @@ wait_pr() {
     done
     ms=$(pr_field mergeStateStatus)
     if [ "$checks" = present ]; then
-      failed=$(gh pr checks "$target" "${repo[@]}" --json bucket \
-        --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null || echo "?")
+      local pending=0
+      read -r failed pending _ <<<"$(gh pr checks "$target" "${repo[@]}" --json bucket \
+        --jq '"\([.[] | select(.bucket == "fail" or .bucket == "cancel")] | length) \([.[] | select(.bucket == "pending")] | length)"' \
+        2>/dev/null)"
+      [[ ${failed:-} =~ ^[0-9]+$ ]] || failed="?"
+      # A check re-run on the same head during the review wait is pending
+      # again: not settled, so settle it again (CodeRabbit on #128, round 8).
+      if [ -n "$review_by" ] && [ "$state" = OPEN ] && [[ ${pending:-0} =~ ^[1-9] ]]; then
+        nap 10; continue
+      fi
     fi
     # The verdict's reads bracketed by the head: still the settled one after
     # them, or a push landed in between and they may be another head's.

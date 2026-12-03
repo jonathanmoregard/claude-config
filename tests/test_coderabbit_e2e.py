@@ -1300,14 +1300,16 @@ def test_wait_for_review_by_does_not_return_before_the_release(tmp_path):
                              "coderabbitai", "--timeout", "120"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        deadline = time.time() + 60
-        while time.time() < deadline:  # its first review poll
-            if any(r.get("fields") and "reviews" in r["fields"] for r in jsonl(run / "reads.jsonl")):
+        deadline = time.time() + 90
+        while time.time() < deadline:  # a second review poll: the first answer was processed
+            if sum(1 for r in jsonl(run / "reads.jsonl")
+                   if r.get("fields") and "reviews" in r["fields"]) >= 2:
                 break
+            if proc.poll() is not None:
+                raise AssertionError("wait-for returned before CodeRabbit's review existed")
             time.sleep(0.5)
         else:
-            raise AssertionError("wait-for never polled the reviews")
-        time.sleep(1)
+            raise AssertionError("wait-for never polled the reviews twice")
         assert proc.poll() is None, "wait-for returned before CodeRabbit's review existed"
         release_in(run, 0)
         out, err = proc.communicate(timeout=90)
@@ -1337,3 +1339,47 @@ def test_reader_fails_when_the_head_moves_during_the_read(tmp_path):
                          env={**env, "PATH": f"{shimdir}{os.pathsep}{env['PATH']}"},
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 3 and "head moved" in out.stderr, out.stdout[-300:] + out.stderr
+
+
+def _bare_with_files(tmp_path, n):
+    work, bare = tmp_path / "w", tmp_path / "o.git"
+    genv = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    subprocess.run(["git", "init", "-q", str(work)], check=True, env=genv)
+    for i in range(n):
+        (work / f"f{i}.txt").write_text(str(i))
+    subprocess.run(["git", "-C", str(work), "add", "."], check=True, env=genv)
+    subprocess.run(["git", "-C", str(work), "commit", "-qm", "x"], check=True, env=genv)
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True, env=genv)
+    head = subprocess.run(["git", f"--git-dir={bare}", "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    return bare, head
+
+
+def test_extract_fails_a_tree_over_the_file_budget(tmp_path, monkeypatch):
+    # CodeRabbit on #128 (round 8 note): the blob-byte budget did not bound
+    # the number of files the grader writes before bubblewrap.
+    sys.path.insert(0, str(LIB))
+    import coderabbit_grade
+    bare, head = _bare_with_files(tmp_path, 3)
+    monkeypatch.setattr(coderabbit_grade, "TREE_FILES", 2, raising=False)
+    (tmp_path / "t").mkdir()
+    with pytest.raises(coderabbit_grade.Verdict) as got:
+        coderabbit_grade.extract(str(bare), head, str(tmp_path / "t"))
+    assert got.value.code == 1 and "files" in got.value.why
+    assert list((tmp_path / "t").iterdir()) == []  # failed before writing any
+
+
+def test_git_stderr_is_bounded_too(tmp_path, monkeypatch):
+    # The same note: git's stderr was captured in the grader, outside the
+    # output budget. A git that floods stderr must not be held whole.
+    sys.path.insert(0, str(LIB))
+    import coderabbit_grade
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' e >&2\nexit 1\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(subprocess.CalledProcessError) as got:
+        coderabbit_grade.git(str(tmp_path), "ls-tree", "HEAD")
+    assert len(got.value.stderr or b"") <= 4096, len(got.value.stderr)

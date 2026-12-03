@@ -82,11 +82,17 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 GIT_TIMEOUT_S = 5
 GH_TIMEOUT_S = 8
+# settings.json kills the hook at 10 s, and a killed hook says nothing: every
+# call shares this budget from the hook's start, so a slow read is reported as
+# unverified and the gaps already found still reach the agent.
+BUDGET_S = 8.5
+_START = time.monotonic()
 MAX_CHECKOUTS = 8
 PR_EVENTS = {"pull_request", "pull_request_target"}
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
@@ -316,9 +322,12 @@ def _loads(line: str) -> dict | None:
 
 # ---------------------------------------------------------------- live state
 
-def run(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
+def run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
+    left = BUDGET_S - (time.monotonic() - _START)
+    if left < 0.5:
+        raise Unverified(f"{argv[0]} {' '.join(argv[1:3])}: the hook's time budget is spent")
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=min(timeout, left))
     except (OSError, subprocess.SubprocessError) as exc:
         raise Unverified(f"{argv[0]} {' '.join(argv[1:3])}: {type(exc).__name__}")
 
@@ -423,7 +432,7 @@ commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isR
 isOutdated comments(first:1){nodes{author{login __typename}}}}}}
 pullRequests(last:10){nodes{reviews(first:20){nodes{author{login __typename}}}}}}}"""
 THREADS_AFTER_Q = """query($o:String!,$r:String!,$n:Int!,$after:String!){repository(owner:$o,name:$r){
-pullRequest(number:$n){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
+pullRequest(number:$n){headRefOid reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
 nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}}}}"""
 MAX_THREAD_PAGES = 20
 
@@ -434,9 +443,21 @@ def _is_coderabbit(author) -> bool:
             and str(author.get("login", "")).removesuffix("[bot]") == CODERABBIT)
 
 
-def _all_threads(gh: str, owner: str, name: str, number, conn: dict) -> list:
+def _body_findings(body: str) -> bool:
+    """Whether a CodeRabbit review body lists actionable findings: its
+    "Actionable comments" section, or the older "Actionable comments posted:
+    N" with N > 0. An approval can carry them too; then it is not happy."""
+    if "no actionable comments" in body.lower():
+        return False
+    return bool(re.search(r"^#+\s*actionable comments\b", body, re.I | re.M)  # regex-ok: CodeRabbit's review body, not ours
+                or re.search(r"actionable comments posted:\s*\**\s*[1-9]", body, re.I))  # regex-ok: same
+
+
+def _all_threads(gh: str, owner: str, name: str, number, conn: dict, head: str) -> list:
     """Every review thread, following reviewThreads' pages: an open thread past
-    the first 100 still counts. Raises Unverified when the pages do not end."""
+    the first 100 still counts. Raises Unverified when the pages do not end, or
+    when a page shows another head than HEAD (a push between the reads: the
+    reviews read with the first page may be the old head's)."""
     threads = list(conn["nodes"])
     info = conn.get("pageInfo") or {}
     for _ in range(MAX_THREAD_PAGES):
@@ -446,9 +467,12 @@ def _all_threads(gh: str, owner: str, name: str, number, conn: dict) -> list:
                        "-F", f"n={number}", "-f", f"after={info.get('endCursor')}",
                        "-f", f"query={THREADS_AFTER_Q}")
         try:
+            moved = page["data"]["repository"]["pullRequest"]["headRefOid"] != head
             conn = page["data"]["repository"]["pullRequest"]["reviewThreads"]
         except (KeyError, TypeError):
             raise Unverified("gh api graphql: unexpected review-thread page")
+        if moved:
+            raise Unverified("the PR's head moved during the read")
         threads += conn["nodes"]
         info = conn.get("pageInfo") or {}
     raise Unverified(f"over {MAX_THREAD_PAGES * 100} review threads")
@@ -482,13 +506,14 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
     if not (configured or "CodeRabbit" in checks
             or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
         return None
-    threads = _all_threads(gh, owner, name, pr["number"], conn)
+    threads = _all_threads(gh, owner, name, pr["number"], conn, head)
     on_head = [r for r in reviews if _is_coderabbit(r.get("author"))
                and (r.get("commit") or {}).get("oid") == head
                and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "")]
     latest = on_head[-1] if on_head else None
-    clean = latest is not None and (latest.get("state") == "APPROVED"
-                                    or "no actionable comments" in (latest.get("body") or "").lower())
+    body = (latest or {}).get("body") or ""
+    clean = (latest is not None and not _body_findings(body)
+             and (latest.get("state") == "APPROVED" or "no actionable comments" in body.lower()))
     open_threads = sum(
         1 for t in threads if not t.get("isResolved") and not t.get("isOutdated")
         and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))

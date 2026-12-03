@@ -1399,3 +1399,15 @@ def test_pr_review_by_resettles_when_the_head_moves_after_the_review_matched(tmp
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
     assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
 
+
+
+def test_pr_review_by_resettles_when_checks_go_pending_again_on_the_same_head(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 8 architecture note): during the
+    # review wait a check can be re-run on the same SHA. The final read counted
+    # only failed and cancelled checks, so a pending one passed as settled.
+    pending = {"stdout": [{"bucket": "pending"}]}
+    script = {"gh": {"pr view": [_pr([CR_NEW])],
+                     "pr checks": [GREEN, GREEN, pending, GREEN, GREEN, GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
