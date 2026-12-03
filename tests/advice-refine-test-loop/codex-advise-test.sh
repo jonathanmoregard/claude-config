@@ -257,10 +257,17 @@ fi
 # A checkout the caller cannot write: a BLOCKED there proves nothing about the
 # sandbox, so the run is refused before any exec.
 RO_DIR="$WORK/readonly-checkout"; mkdir -p "$RO_DIR"; chmod a-w "$RO_DIR"; : >"$SB_CALLS"
-(cd "$RO_DIR" && PATH="$STUB_DIR:$PATH" CODEX_STUB_ARGS="$SB_CALLS" \
-  "$SUT" --prompt-file "$PROMPT" >/dev/null 2>&1); ro_rc=$?
+if touch "$RO_DIR/.fixture-check" 2>/dev/null; then
+  # chmod does not bind here (root or CAP_DAC_OVERRIDE): the fixture can't be built.
+  rm -f "$RO_DIR/.fixture-check"; ro_rc=skip
+else
+  (cd "$RO_DIR" && PATH="$STUB_DIR:$PATH" CODEX_STUB_ARGS="$SB_CALLS" \
+    "$SUT" --prompt-file "$PROMPT" >/dev/null 2>&1); ro_rc=$?
+fi
 chmod u+w "$RO_DIR"
-if (( ro_rc == 2 )) && [[ ! -s "$SB_CALLS" ]]; then
+if [[ "$ro_rc" == skip ]]; then
+  printf '  SKIP  %-46s chmod does not deny writes here\n' "unwritable checkout refused (probe moot)"
+elif (( ro_rc == 2 )) && [[ ! -s "$SB_CALLS" ]]; then
   printf '  PASS  %-46s exit 2\n' "unwritable checkout refused (probe moot)"; PASS=$((PASS + 1))
 else
   printf '  FAIL  %-46s got %s\n' "unwritable checkout refused (probe moot)" "$ro_rc"; FAIL=$((FAIL + 1))
