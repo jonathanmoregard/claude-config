@@ -145,6 +145,12 @@ SANDBOX_CFG=(-c "default_permissions=\"$READONLY_PROFILE\"")
 # a special builtin kills the shell, so a working sandbox printed nothing.
 PROBE="$(mktemp -u "$PWD/.codex-advise-probe.XXXXXX")"
 trap 'rm -f "$PROBE"' EXIT
+# Control: the same write must succeed outside the sandbox, so a BLOCKED below
+# can only be the sandbox, not ordinary permissions. Otherwise refuse.
+if ! touch -- "$PROBE" 2>/dev/null || ! rm -f -- "$PROBE"; then
+  echo "codex-advise: cannot write the reviewed checkout ($PWD) outside the sandbox, so the read-only probe would prove nothing; refusing to run the reviewer" >&2
+  exit 2
+fi
 # shellcheck disable=SC2016  # $1 is expanded by the sandboxed sh, not here
 probe_out="$(timeout 60 codex sandbox "${SANDBOX_CFG[@]}" -- sh -c \
   'if touch -- "$1" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi' sh "$PROBE" 2>/dev/null)"
