@@ -1,0 +1,327 @@
+// One CodeRabbit round on a pull request, for addressing-coderabbit-review.
+//
+// usage, from the PR branch's checkout:
+//   node coderabbit-round.mts plan  <owner>/<repo> <number> --state <dir>
+//   node coderabbit-round.mts apply <owner>/<repo> <number> --state <dir>
+// (node = /etc/profiles/per-user/jonathan/bin/node)
+//
+// plan   Reads the PR through coderabbit-pr-read.mts (three allowlisted
+//        authors, HTML comments stripped) and writes <dir>/round-<N>.json:
+//        the round number N (the branch's `CodeRabbit-Round:` commits + 1),
+//        `cap` (N >= 3), and each unresolved thread CodeRabbit or the user
+//        started, with its parsed severity (unlabelled = major) and
+//        `onRoundCode`: git blame puts its lines in a commit an earlier round
+//        made. Prints the plan. Refuses when the checkout's HEAD is not the
+//        PR's head, or CodeRabbit has not finished reviewing that head.
+// apply  Reads <dir>/round-<N>.json (the highest N) and the agent's
+//        <dir>/round-<N>.verdicts.json:
+//          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
+//           "body": [{"finding": "<title>", "verdict": V, "reply": "<text>"}]}
+//        V is fixed | refuted | declined | unconfirmed. It checks the round's
+//        rules, pushes the round's one fix-commit, replies to every thread
+//        (signed), resolves the CodeRabbit threads it closed, and posts the
+//        review-body verdicts as one signed PR comment. Idempotent: run it
+//        again after an interruption; a reply or comment this round already
+//        posted is not posted twice, and a resolve comes only after its reply.
+//
+// Rules apply enforces (each refusal sends nothing):
+//   - every planned thread has a verdict and a non-blank reply;
+//   - `declined` only for a Minor, Trivial or Info finding, or prose (.md);
+//     an unproven Critical or Major code finding is `unconfirmed`: replied
+//     to, left open for the user;
+//   - a `fixed` verdict needs exactly one new commit on the planned head,
+//     carrying `CodeRabbit-Round: <N>`; no fixed verdict, no new commit;
+//   - a fixed thread on round code may not grow that file (non-test files):
+//     a finding on an earlier round's fix is fixed by simplifying, deleting
+//     or reverting, never by adding;
+//   - no `fixed` verdict in the cap round: the fixes are not converging.
+//   - a thread the user started is never resolved here: that is the user's.
+//
+// stdout: one JSON object (the plan; apply's summary; or a refusal
+// {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
+// reviewed the head (reason: not-reviewed | in-progress | paused |
+// rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
+// converging (a fix in the cap round); 6 HEAD is not the PR's head; 64 usage.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { Incomplete, MARKER, read, type Report, type Role } from "./coderabbit-pr-read.mts";
+
+export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
+export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed";
+const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed"];
+const CAP = 3; // advice-refine-test-loop's round cap: a round-3 finding is not fixed in the loop
+const TRAILER = "CodeRabbit-Round";
+
+export interface PlanThread {
+  id: string; replyTo: number; path: string | null; line: number | null; severity: Severity;
+  title: string; startedBy: Role; isOutdated: boolean; onRoundCode: boolean;
+}
+export interface RoundPlan {
+  repo: string; pr: number; round: number; cap: boolean; head: string; branch: string; base: string;
+  threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
+}
+export interface Verdicts {
+  threads: Record<string, { verdict: Verdict; reply: string }>;
+  body?: Array<{ finding: string; verdict: Verdict; reply: string }>;
+}
+export interface Gh {
+  read(): Report;
+  reply(databaseId: number, body: string): void;
+  resolve(threadId: string): void;
+  comment(body: string): void;
+}
+export interface ApplyResult {
+  round: number; head: string; pushed: boolean; replied: string[]; resolved: string[];
+  open: string[]; declined: string[];
+}
+export class RoundError extends Error {
+  exitCode: number;
+  reason: string;
+  constructor(exitCode: number, reason: string, detail: string) {
+    super(detail);
+    this.exitCode = exitCode;
+    this.reason = reason;
+  }
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
+}
+
+// CodeRabbit's severity label, as it writes it: "_🟠 Major_".
+const LABEL = /_(?:🔴|🟠|🟡|🔵|⚪)\s*(Critical|Major|Minor|Trivial|Info)_/u;
+
+export function severityOf(body: string): Severity {
+  const m = LABEL.exec(body.slice(0, 400));
+  return m?.[1] !== undefined ? m[1].toLowerCase() as Severity : "major";
+}
+
+function titleOf(body: string): string {
+  const bold = /\*\*(.+?)\*\*/.exec(body)?.[1];
+  return (bold ?? body.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 160);
+}
+
+/** The commits on this branch (since origin/<base>) that a CodeRabbit round made. */
+function roundCommits(cwd: string, base: string): Set<string> {
+  const out = git(cwd, "log", `--format=%H %(trailers:key=${TRAILER},valueonly,separator=%x2C)`,
+    `origin/${base}..HEAD`);
+  return new Set(out.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length > 1 && p[1] !== "")
+    .map((p) => p[0] ?? ""));
+}
+
+function blamedCommits(cwd: string, path: string, start: number, end: number): Set<string> {
+  let out: string;
+  try {
+    out = git(cwd, "blame", "--porcelain", "-L", `${start},${end}`, "HEAD", "--", path);
+  } catch {
+    return new Set(); // the lines are gone on this head: not round code
+  }
+  return new Set(out.split("\n").filter((l) => /^[0-9a-f]{40} \d+ \d+/.test(l)).map((l) => l.slice(0, 40)));
+}
+
+function notReviewed(r: Report): string | null {
+  if (r.headReviewed && !r.inProgress) return null;
+  if (r.inProgress) return "in-progress";
+  if (r.pausedAtHead) return "paused";
+  const lastReview = r.reviews.filter((x) => x.role === "coderabbit").map((x) => x.submittedAt).sort().at(-1) ?? "";
+  if (r.limitNotices.some((n) => n.updatedAt > lastReview)) return "rate-limited";
+  return "not-reviewed";
+}
+
+export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 0): RoundPlan {
+  const why = notReviewed(r);
+  if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
+  const head = git(cwd, "rev-parse", "HEAD");
+  if (head !== r.headRefOid) {
+    throw new RoundError(6, "head-mismatch",
+      `checkout HEAD ${head.slice(0, 7)} is not the PR head ${r.headRefOid.slice(0, 7)}: pull or push first`);
+  }
+  const ours = roundCommits(cwd, r.baseRefName);
+  const round = ours.size + 1;
+  const threads: PlanThread[] = [];
+  for (const t of r.threads) {
+    if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;
+    const first = t.comments[0];
+    if (first === undefined) continue;
+    let onRoundCode = false;
+    if (!t.isOutdated && t.path !== null && t.line !== null) {
+      const hit = blamedCommits(cwd, t.path, t.startLine ?? t.line, t.line);
+      onRoundCode = [...hit].some((sha) => ours.has(sha));
+    }
+    threads.push({
+      id: t.id, replyTo: first.databaseId, path: t.path, line: t.line, severity: severityOf(first.body),
+      title: titleOf(first.body), startedBy: t.startedBy, isOutdated: t.isOutdated, onRoundCode,
+    });
+  }
+  const reviews = r.reviews.filter((x) => x.role === "coderabbit" && x.commitId === head && x.body !== "")
+    .map((x) => ({ id: x.id, state: x.state, body: x.body }));
+  const plan: RoundPlan = {
+    repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName, threads, reviews,
+  };
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, `round-${round}.json`), JSON.stringify(plan, null, 1) + "\n");
+  return plan;
+}
+
+const isTest = (p: string): boolean =>
+  /(^|\/)(tests?|__tests__|spec)\//.test(p) || /(^|\/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/.test(p);
+
+const declinable = (t: PlanThread): boolean =>
+  t.severity === "minor" || t.severity === "trivial" || t.severity === "info" || (t.path ?? "").endsWith(".md");
+
+function refuse(reason: string, detail: string, code = 4): never {
+  throw new RoundError(code, reason, detail);
+}
+
+function checkVerdicts(p: RoundPlan, v: Verdicts): void {
+  const missing = p.threads.filter((t) => {
+    const x = v.threads[t.id];
+    return x === undefined || !VERDICTS.includes(x.verdict) || typeof x.reply !== "string" || x.reply.trim() === "";
+  }).map((t) => t.id);
+  const badBody = (v.body ?? []).filter((b) => !VERDICTS.includes(b.verdict) || typeof b.reply !== "string"
+    || b.reply.trim() === "" || typeof b.finding !== "string" || b.finding.trim() === "").map((b) => b.finding);
+  if (missing.length > 0 || badBody.length > 0) {
+    refuse("missing-verdict", `each thread and body finding needs a verdict (${VERDICTS.join("|")}) and a reply: ` +
+      [...missing, ...badBody].join(", "));
+  }
+  const strong = p.threads.filter((t) => v.threads[t.id]?.verdict === "declined" && !declinable(t));
+  if (strong.length > 0) {
+    refuse("decline-needs-minor", "a Critical or Major code finding is fixed, refuted, or left open as " +
+      `unconfirmed for the user, never declined: ${strong.map((t) => t.id).join(", ")}`);
+  }
+}
+
+export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): ApplyResult {
+  checkVerdicts(p, v);
+  const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
+  const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
+  if (anyFix && p.cap) {
+    refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Group the ` +
+      "reproduced findings by area, research that area's standard design, and stop with a redesign proposal", 5);
+  }
+  const head = git(cwd, "rev-parse", "HEAD");
+  if (anyFix) {
+    const parent = head === p.head ? "" : git(cwd, "rev-parse", "HEAD^");
+    const trailer = git(cwd, "log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`).trim();
+    if (parent !== p.head || trailer !== String(p.round)) {
+      refuse("no-fix-commit", `a fixed verdict needs exactly one commit on ${p.head.slice(0, 7)} with the trailer ` +
+        `"${TRAILER}: ${p.round}"`);
+    }
+    const grows = fixed.filter((t) => t.onRoundCode && t.path !== null && !isTest(t.path)).filter((t) => {
+      const [added = "0", removed = "0"] = git(cwd, "diff", "--numstat", p.head, head, "--", t.path ?? "").split("\t");
+      return Number(added) > Number(removed);
+    });
+    if (grows.length > 0) {
+      refuse("fix-adds-to-round-code", "these findings sit on code an earlier round's fix wrote, and the fix " +
+        "grows that file: simplify, delete or revert the earlier addition, or decline; never add: " +
+        grows.map((t) => `${t.id} (${t.path})`).join(", "));
+    }
+  } else if (head !== p.head) {
+    refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);
+  }
+
+  let pushed = false;
+  if (head !== p.head) {
+    git(cwd, "push", "origin", `HEAD:refs/heads/${p.branch}`);
+    pushed = true;
+  }
+  const now = gh.read();
+  const tag = `Round ${p.round}:`;
+  const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
+    : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
+    : "not reproduced, not refuted: left open for the user";
+  const out: ApplyResult = { round: p.round, head, pushed, replied: [], resolved: [], open: [], declined: [] };
+  for (const t of p.threads) {
+    const x = v.threads[t.id];
+    if (x === undefined) continue;
+    const live = now.threads.find((y) => y.id === t.id);
+    if (live?.comments.some((c) => c.signed && c.body.startsWith(tag)) !== true) {
+      gh.reply(t.replyTo, `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}\n\n${MARKER}`);
+      out.replied.push(t.id);
+    }
+    if (x.verdict === "declined") out.declined.push(t.id);
+    if (t.startedBy !== "coderabbit" || x.verdict === "unconfirmed") {
+      out.open.push(t.id);
+    } else {
+      if (live?.isResolved !== true) gh.resolve(t.id);
+      out.resolved.push(t.id);
+    }
+  }
+  const body = v.body ?? [];
+  if (body.length > 0) {
+    const head0 = `${tag} review-body findings`;
+    if (!now.comments.some((c) => c.signed && c.body.startsWith(head0))) {
+      gh.comment(`${head0}\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ${label(b.verdict)}. ` +
+        b.reply.trim()).join("\n") + `\n\n${MARKER}`);
+    }
+    out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ CLI
+
+function ghRun(args: string[]): string {
+  return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+function realGh(owner: string, repo: string, n: string): Gh {
+  return {
+    read: () => read(owner, repo, n),
+    reply: (id, body) => { ghRun(["api", "-X", "POST", `repos/${owner}/${repo}/pulls/${n}/comments/${id}/replies`, "-f", `body=${body}`]); },
+    resolve: (id) => {
+      ghRun(["api", "graphql", "-f", `id=${id}`, "-f",
+        "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"]);
+    },
+    comment: (body) => { ghRun(["api", "-X", "POST", `repos/${owner}/${repo}/issues/${n}/comments`, "-f", `body=${body}`]); },
+  };
+}
+
+function latestPlan(state: string): number {
+  const ns = existsSync(state) ? readdirSync(state).map((f) => /^round-(\d+)\.json$/.exec(f)?.[1])
+    .filter((x): x is string => x !== undefined).map(Number) : [];
+  if (ns.length === 0) throw new RoundError(64, "no-plan", `no round-<N>.json in ${state}: run plan first`);
+  return Math.max(...ns);
+}
+
+function main(argv: string[]): number {
+  const [cmd, nwo, n, flag, state] = argv;
+  const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(nwo ?? "");
+  if ((cmd !== "plan" && cmd !== "apply") || m?.[1] === undefined || m[2] === undefined
+      || !/^[0-9]+$/.test(n ?? "") || flag !== "--state" || state === undefined || argv.length !== 5) {
+    process.stderr.write("usage: coderabbit-round.mts plan|apply <owner>/<repo> <number> --state <dir>\n");
+    return 64;
+  }
+  const [owner, repo, num] = [m[1], m[2], n ?? ""];
+  const gh = realGh(owner, repo, num);
+  try {
+    if (cmd === "plan") {
+      process.stdout.write(JSON.stringify(makePlan(gh.read(), process.cwd(), state, `${owner}/${repo}`, Number(num)), null, 1) + "\n");
+      return 0;
+    }
+    const k = latestPlan(state);
+    const plan = JSON.parse(readFileSync(join(state, `round-${k}.json`), "utf8")) as RoundPlan;
+    const vfile = join(state, `round-${k}.verdicts.json`);
+    if (!existsSync(vfile)) throw new RoundError(4, "missing-verdict", `write ${vfile} first`);
+    const verdicts = JSON.parse(readFileSync(vfile, "utf8")) as Verdicts;
+    process.stdout.write(JSON.stringify(applyRound(plan, verdicts, process.cwd(), gh), null, 1) + "\n");
+    return 0;
+  } catch (err) {
+    if (err instanceof RoundError) {
+      process.stdout.write(JSON.stringify({ refused: err.reason, detail: err.message }) + "\n");
+      return err.exitCode;
+    }
+    if (err instanceof Incomplete) {
+      process.stderr.write(`coderabbit-round: incomplete read: ${err.message}\n`);
+      return 3;
+    }
+    throw err;
+  }
+}
+
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

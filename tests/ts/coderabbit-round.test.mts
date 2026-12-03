@@ -1,0 +1,320 @@
+// node --test tests/ts/coderabbit-round.test.mts
+//
+// coderabbit-round.mts against a real git fixture (a bare origin and a work
+// clone) and an in-memory GitHub: GitHub is the one dependency faked here.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+
+import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
+import { MARKER } from "../../runtime/scripts/coderabbit-pr-read.mts";
+import {
+  applyRound, makePlan, RoundError, severityOf,
+  type Gh, type RoundPlan, type Verdicts,
+} from "../../runtime/scripts/coderabbit-round.mts";
+
+// The fixture's git must not read the developer's config or run their hooks.
+process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
+process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+process.env["GIT_AUTHOR_NAME"] = process.env["GIT_COMMITTER_NAME"] = "Fixture";
+process.env["GIT_AUTHOR_EMAIL"] = process.env["GIT_COMMITTER_EMAIL"] = "fixture@example.invalid";
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+const ORIGINAL = "def f(x):\n    return x\n\n\ndef g(x):\n    return x * 2\n";
+
+/** origin.git with main and feat/x (one feature commit), and a work clone on feat/x. */
+function fixture(): { work: string; state: string } {
+  const root = mkdtempSync(join(tmpdir(), "cr-round-"));
+  dirs.push(root);
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  git(root, "init", "-q", "--bare", "-b", "main", origin);
+  git(root, "clone", "-q", origin, work);
+  git(work, "checkout", "-q", "-b", "main");
+  writeFileSync(join(work, "README.md"), "# fixture\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", "base");
+  git(work, "push", "-q", "origin", "main");
+  git(work, "checkout", "-q", "-b", "feat/x");
+  writeFileSync(join(work, "app.py"), ORIGINAL);
+  writeFileSync(join(work, "notes.md"), "Some prose.\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", "feat: f and g");
+  git(work, "push", "-q", "-u", "origin", "feat/x");
+  return { work, state: join(root, "state") };
+}
+
+/** Commit FILES as CodeRabbit round N's fix-commit (trailer included), and push it. */
+function roundCommit(work: string, n: number, files: Record<string, string>, push = true): string {
+  for (const [rel, body] of Object.entries(files)) writeFileSync(join(work, rel), body);
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", `fix: CodeRabbit round ${n}\n\nCodeRabbit-Round: ${n}`);
+  if (push) git(work, "push", "-q");
+  return git(work, "rev-parse", "HEAD");
+}
+
+const MAJOR = "_⚠️ Potential issue_ | _🟠 Major_\n\n**g doubles twice.**\n\nIt does not.";
+const MINOR = "_🧹 Nitpick_ | _🟡 Minor_\n\n**Name f better.**\n\nf says nothing.";
+
+function thread(id: string, over: Partial<Thread> = {}, body = MAJOR, dbid = 100): Thread {
+  return {
+    id, isResolved: false, isOutdated: false, path: "app.py", line: 6, startLine: null,
+    startedBy: "coderabbit",
+    comments: [{ role: over.startedBy ?? "coderabbit", signed: false, body, databaseId: dbid, url: "" }],
+    ...over,
+  };
+}
+
+function report(work: string, threads: Thread[], over: Partial<Report> = {}): Report {
+  const head = git(work, "rev-parse", "HEAD");
+  return {
+    headRefOid: head, headRefName: "feat/x", baseRefName: "main", reviewDecision: "CHANGES_REQUESTED",
+    headReviewed: true, pausedAtHead: false, inProgress: false, threads,
+    reviews: [{ role: "coderabbit", signed: false, body: "**Actionable comments posted: 1**", id: 1,
+      state: "CHANGES_REQUESTED", commitId: head, submittedAt: "2026-12-03T10:00:00Z" }],
+    comments: [], limitNotices: [], dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
+    ...over,
+  };
+}
+
+/** GitHub in memory: writes show up in later reads, as on GitHub; every call is logged. */
+class FakeGh implements Gh {
+  calls: string[] = [];
+  failReplyTo = new Set<number>();
+  state: Report;
+  private work: string;
+  constructor(state: Report, work: string) { this.state = state; this.work = work; }
+  read(): Report {
+    this.calls.push("read");
+    return { ...structuredClone(this.state), headRefOid: git(this.work, "rev-parse", "origin/feat/x") };
+  }
+  reply(databaseId: number, body: string): void {
+    this.calls.push(`reply ${databaseId}`);
+    if (this.failReplyTo.has(databaseId)) throw new Error("HTTP 502");
+    const t = this.state.threads.find((x) => x.comments.some((c) => c.databaseId === databaseId));
+    assert.ok(t, `no thread holds comment ${databaseId}`);
+    t.comments.push({ role: "agent", signed: body.includes(MARKER),
+      body: body.replace(/<!--[\s\S]*?-->/g, "").trim(), databaseId: 9000 + this.calls.length, url: "" });
+  }
+  resolve(threadId: string): void {
+    this.calls.push(`resolve ${threadId}`);
+    const t = this.state.threads.find((x) => x.id === threadId);
+    assert.ok(t);
+    t.isResolved = true;
+  }
+  comment(body: string): void {
+    this.calls.push("comment");
+    this.state.comments.push({ role: "agent", signed: body.includes(MARKER),
+      body: body.replace(/<!--[\s\S]*?-->/g, "").trim(), id: 7000 + this.calls.length,
+      createdAt: "", updatedAt: "", url: "" });
+  }
+}
+
+function refusal(fn: () => unknown): RoundError {
+  try { fn(); } catch (err) { if (err instanceof RoundError) return err; throw err; }
+  assert.fail("expected a RoundError");
+}
+
+// ------------------------------------------------------------------ plan
+
+test("severity: CodeRabbit's labels; anything unlabelled counts as Major", () => {
+  assert.equal(severityOf("_⚠️ Potential issue_ | _🔴 Critical_\n\n**x**"), "critical");
+  assert.equal(severityOf(MAJOR), "major");
+  assert.equal(severityOf(MINOR), "minor");
+  assert.equal(severityOf("_🧹 Nitpick_ | _🔵 Trivial_\n\n**x**"), "trivial");
+  assert.equal(severityOf("_💡 Verification agent_ | _⚪ Info_"), "info");
+  assert.equal(severityOf("**Something is off.**\n\nNo label at all."), "major");
+});
+
+test("plan: round 1 on a branch with no round commit, and the plan is written", () => {
+  const { work, state } = fixture();
+  const p = makePlan(report(work, [thread("T1")]), work, state);
+  assert.equal(p.round, 1);
+  assert.equal(p.cap, false);
+  assert.ok(existsSync(join(state, "round-1.json")));
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "round-1.json"), "utf8")), p);
+});
+
+test("plan: the round counts the branch's CodeRabbit-Round commits; round 3 is the cap", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "Prose 1.\n" });
+  assert.equal(makePlan(report(work, [thread("T1")]), work, state).round, 2);
+  roundCommit(work, 2, { "notes.md": "Prose 2.\n" });
+  const p = makePlan(report(work, [thread("T1")]), work, state);
+  assert.equal(p.round, 3);
+  assert.equal(p.cap, true);
+});
+
+test("plan: a thread on a line a round commit wrote is on round code; an original line is not", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("    return x * 2\n", "    if x is None:\n        raise ValueError\n    return x * 2\n") });
+  const p = makePlan(report(work, [
+    thread("ROUND", { line: 7, startLine: 6 }),     // the guard round 1 added
+    thread("ORIG", { line: 2 }),                    // f's body, from the feature commit
+    thread("OUT", { line: 7, isOutdated: true }),   // outdated: no line on this head
+  ]), work, state);
+  const on = Object.fromEntries(p.threads.map((t) => [t.id, t.onRoundCode]));
+  assert.deepEqual(on, { ROUND: true, ORIG: false, OUT: false });
+});
+
+test("plan: only unresolved threads CodeRabbit or the user started", () => {
+  const { work, state } = fixture();
+  const p = makePlan(report(work, [
+    thread("CR"), thread("DONE", { isResolved: true }),
+    thread("USER", { startedBy: "user" }, "Please rename f.", 200),
+    thread("AGENT", { startedBy: "agent" }, "A note.", 300),
+  ]), work, state);
+  assert.deepEqual(p.threads.map((t) => [t.id, t.startedBy, t.replyTo]), [["CR", "coderabbit", 100], ["USER", "user", 200]]);
+});
+
+test("plan: refuses when the checkout is not at the PR's head", () => {
+  const { work, state } = fixture();
+  const r = report(work, [thread("T1")]);
+  roundCommit(work, 1, { "notes.md": "unpushed\n" }, false);
+  const err = refusal(() => makePlan(r, work, state));
+  assert.equal(err.exitCode, 6);
+  assert.equal(err.reason, "head-mismatch");
+});
+
+test("plan: no plan while CodeRabbit has not reviewed the head, with why", () => {
+  const { work, state } = fixture();
+  const cases: Array<[Partial<Report>, string]> = [
+    [{ headReviewed: false }, "not-reviewed"],
+    [{ headReviewed: false, pausedAtHead: true }, "paused"],
+    [{ headReviewed: true, inProgress: true }, "in-progress"],
+    [{ headReviewed: false, limitNotices: [{ id: 1, createdAt: "2026-12-03T11:00:00Z", updatedAt: "2026-12-03T11:00:00Z" }] }, "rate-limited"],
+  ];
+  for (const [over, reason] of cases) {
+    const err = refusal(() => makePlan(report(work, [thread("T1")], over), work, state));
+    assert.equal(err.exitCode, 2, reason);
+    assert.equal(err.reason, reason);
+  }
+  assert.equal(existsSync(join(state, "round-1.json")), false);
+});
+
+// ------------------------------------------------------------------ apply
+
+function planned(work: string, state: string, threads: Thread[]): { p: RoundPlan; gh: FakeGh } {
+  const r = report(work, threads);
+  return { p: makePlan(r, work, state), gh: new FakeGh(r, work) };
+}
+
+const GUARDED = ORIGINAL.replace("    return x * 2\n", "    if x is None:\n        raise ValueError\n    return x * 2\n");
+
+test("apply: a fix that adds lines to code an earlier round wrote is refused (exit 4), nothing sent", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
+  assert.equal(p.threads[0]?.onRoundCode, true);
+  roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Added a check." } } }, work, gh));
+  assert.equal(err.exitCode, 4);
+  assert.equal(err.reason, "fix-adds-to-round-code");
+  assert.deepEqual(gh.calls, []);
+  assert.notEqual(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "origin/feat/x"));
+});
+
+test("apply: a fix that removes round code passes: push, reply, then resolve", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
+  const fix = roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard round 1 added." } } }, work, gh);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), ["reply 100", "resolve T1"]);
+  const sent = gh.state.threads[0]?.comments.at(-1);
+  assert.ok(sent?.signed);
+  assert.match(sent?.body ?? "", new RegExp(`^Round 2: fixed in ${fix.slice(0, 7)}`));
+  assert.deepEqual(out.resolved, ["T1"]);
+});
+
+test("apply: run again after it finished, it sends nothing twice", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const v: Verdicts = { threads: { T1: { verdict: "fixed", reply: "Done." } },
+    body: [{ finding: "README nit", verdict: "declined", reply: "Out of scope." }] };
+  applyRound(p, v, work, gh);
+  const first = gh.calls.filter((c) => c !== "read");
+  applyRound(p, v, work, gh);
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), first);
+  assert.equal(gh.state.threads[0]?.comments.length, 2);
+  assert.equal(gh.state.comments.length, 1);
+});
+
+test("apply: an interrupted run (pushed, not replied) finishes on a rerun", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const v: Verdicts = { threads: { T1: { verdict: "fixed", reply: "Done." }, T2: { verdict: "refuted", reply: "g(2) == 4, ran it." } } };
+  gh.failReplyTo.add(101);
+  assert.throws(() => applyRound(p, v, work, gh));
+  assert.equal(gh.state.threads[1]?.isResolved, false, "no resolve without its reply");
+  gh.failReplyTo.clear();
+  applyRound(p, v, work, gh);
+  assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[true, 2], [true, 2]]);
+});
+
+test("apply: the user's thread gets a reply and stays open", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("U", { startedBy: "user", line: 2 }, "Please make f an int.", 200)]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const out = applyRound(p, { threads: { U: { verdict: "fixed", reply: "Done." } } }, work, gh);
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), ["reply 200"]);
+  assert.deepEqual(out.open, ["U"]);
+});
+
+test("apply: a decline needs a Minor, Trivial or Info finding, or prose", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [
+    thread("MAJ"), thread("MIN", {}, MINOR, 101), thread("DOC", { path: "notes.md", line: 1 }, MAJOR, 102)]);
+  const decl = { verdict: "declined" as const, reply: "Not worth it here." };
+  const err = refusal(() => applyRound(p, { threads: { MAJ: decl, MIN: decl, DOC: decl } }, work, gh));
+  assert.equal(err.exitCode, 4);
+  assert.equal(err.reason, "decline-needs-minor");
+  assert.deepEqual(gh.calls, []);
+  const out = applyRound(p, { threads: { MAJ: { verdict: "unconfirmed", reply: "Tried g(3): 6." }, MIN: decl, DOC: decl } }, work, gh);
+  assert.deepEqual(out.resolved.sort(), ["DOC", "MIN"]);
+  assert.deepEqual(out.open, ["MAJ"]);
+});
+
+test("apply: in the cap round a fix is refused (exit 5): not converging", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 3, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "x" } } }, work, gh));
+  assert.equal(err.exitCode, 5);
+  assert.equal(err.reason, "not-converging");
+  assert.deepEqual(gh.calls, []);
+});
+
+test("apply: a fixed verdict needs the round's one fix-commit on top of the planned head", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "x" } } }, work, gh));
+  assert.equal(err.reason, "no-fix-commit");
+  writeFileSync(join(work, "app.py"), "x = 1\n");
+  git(work, "commit", "-qam", "fix without the trailer");
+  assert.equal(refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "x" } } }, work, gh)).reason, "no-fix-commit");
+});
+
+test("apply: every planned thread needs a verdict and a reply", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1"), thread("T2", {}, MAJOR, 101)]);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "refuted", reply: "ran g(2): 4" } } }, work, gh));
+  assert.equal(err.exitCode, 4);
+  assert.equal(err.reason, "missing-verdict");
+  const blank = refusal(() => applyRound(p, { threads: { T1: { verdict: "refuted", reply: " " }, T2: { verdict: "refuted", reply: "x" } } }, work, gh));
+  assert.equal(blank.reason, "missing-verdict");
+});
