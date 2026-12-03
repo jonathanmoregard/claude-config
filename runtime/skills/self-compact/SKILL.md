@@ -22,8 +22,9 @@ detached helper, in this order:
    holding**, so nothing re-reads anything;
 3. the helper waits for that file to appear and be newer than the request;
 4. it then waits for the **turn** that wrote it to end; anything that turn
-   started (a waiter, a subagent) sends it back to step 1, under the same
-   3-hour ceiling, for a fresh handoff;
+   started in the background (a waiter, a subagent) sends it back to step 1,
+   under the same 3-hour ceiling and for at most three handoffs in all, for a
+   fresh handoff;
 5. `/clear`;
 6. the clear is **confirmed** before anything else happens;
 7. a pickup message naming only the handoff.
@@ -107,7 +108,8 @@ the two happened; do not imply a reset that did not occur.
      unset (no remote control), `no kitty window has pid N` or `matched N
      windows` (the window could not be uniquely identified, so it refuses rather
      than typing into someone else's session), subagents or `wait-for` calls
-     still running at the 3-hour drain ceiling, no fresh handoff appeared, the session never left the
+     still running at the 3-hour drain ceiling, each of three handoff turns started new
+     background work, no fresh handoff appeared, the session never left the
      turn that wrote it, the clear was not confirmed, or another reset is
      already running for this session.
 

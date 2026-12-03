@@ -369,6 +369,58 @@ def test_a_subagent_that_ends_inside_the_handoff_turn_gets_a_fresh_handoff(
     assert sum(t.startswith("Your context is about to be cleared") for t in sent) == 2
 
 
+def drive_with_a_launch_every_handoff(monkeypatch, registry, command, background):
+    """Every handoff turn logs one Bash call. Past 10 requests the send fails, so
+    a reset that never stops asking ends instead of hanging the suite."""
+    handoff = ir.handoff_path(SID)
+    project = Path.home() / ".claude" / "projects" / "-some-project"
+    project.mkdir(parents=True, exist_ok=True)
+    sent = []
+
+    def fake_send(socket, wid, spid, text, submit=False):
+        sent.append(text)
+        if text == "/clear":
+            registry("idle", sid="post-clear-new-sid")
+        elif text.startswith("Your context is about to be cleared"):
+            if len(sent) > 10:
+                return "test breaker: the reset kept asking for handoffs"
+            with (project / f"{SID}.jsonl").open("a") as t:
+                t.write(transcript_entry({
+                    "type": "tool_use", "id": f"toolu_{len(sent)}", "name": "Bash",
+                    "input": {"command": command, "run_in_background": background}}))
+            handoff.parent.mkdir(parents=True, exist_ok=True)
+            handoff.write_text(f"# mission {len(sent)}\n")
+        return None
+
+    monkeypatch.setattr(ir, "kitty_socket", lambda spid: "fake-sock")
+    monkeypatch.setattr(ir, "resolve_window", lambda socket, spid: (7, None))
+    monkeypatch.setattr(ir, "send_text", fake_send)
+    monkeypatch.setattr(ir.time, "sleep", lambda _s: None)
+    registry("idle")
+    rc = ir.main(["--sid", SID, "--session-pid", str(os.getpid())])
+    return rc, [t for t in sent if t.startswith("Your context is about to be cleared")], sent
+
+
+def test_a_handoff_written_through_a_heredoc_naming_a_waiter_clears(
+        sessions, registry, monkeypatch):
+    heredoc = ("cat > ~/.claude/sessions/handoff.md <<'EOF'\n# Mission\n"
+               "Next: ~/.claude/scripts/wait-for pr 124 --merged\nEOF")
+    rc, requests, _ = drive_with_a_launch_every_handoff(
+        monkeypatch, registry, heredoc, background=False)
+    assert (rc, len(requests)) == (0, 1)
+
+
+def test_work_launched_in_every_handoff_turn_ends_in_a_refusal(
+        sessions, registry, monkeypatch):
+    rc, requests, sent = drive_with_a_launch_every_handoff(
+        monkeypatch, registry, "~/.claude/scripts/wait-for pr 406 --merged", background=True)
+    assert rc == 1
+    assert len(requests) == ir.HANDOFF_ROUNDS_CAP
+    assert "/clear" not in sent
+    assert read_outcome(sessions) | {"at": 0} == {
+        "status": "aborted", "reason": "handoff_rounds_cap", "at": 0}
+
+
 def test_a_late_waiter_outlasting_the_ceiling_refuses_the_clear(
         sessions, registry, monkeypatch, waiter):
     monkeypatch.setattr(ir, "SUBAGENT_WAIT_CAP_SECONDS", 0.5)

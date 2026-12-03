@@ -137,6 +137,10 @@ SUBAGENT_WAIT_CAP_SECONDS = 3 * 60 * 60
 # gap: a single tool call can run 10-15 minutes without appending anything.
 SUBAGENT_STALE_SECONDS = 30 * 60
 SUBAGENT_POLL_SECONDS = 5
+# Handoff requests per reset. A session that launches work in every handoff turn
+# would otherwise be asked again forever, because the drain deadline only binds
+# while something is still running.
+HANDOFF_ROUNDS_CAP = 3
 # THE HANDOFF LANDING IS NOT THE TURN ENDING, and the wait above stops at the
 # landing. The file appears at the session's Write TOOL CALL; the turn runs on
 # afterwards while the model finishes its closing message.
@@ -411,11 +415,13 @@ def _invokes_drained_waiter(command: str) -> bool:
 
 
 def launched_work(sid: str) -> set[str]:
-    """Every subagent and drained `wait-for` call this session has launched.
+    """Every subagent and background drained `wait-for` call this session has launched.
 
     Read from the session's transcripts, not the process tree: a waiter armed in
     the handoff turn that ended before the turn did is gone from the tree, yet
-    its result came after the handoff was written.
+    its result came after the handoff was written. Only `run_in_background`
+    calls count: a foreground call's result lands inside its own turn, and a
+    handoff written through a heredoc that names a waiter is not a launch.
     """
     launched = {p.stem for p in subagent_transcripts(sid)}
     try:
@@ -439,7 +445,9 @@ def launched_work(sid: str) -> set[str]:
                 if not (isinstance(block, dict) and block.get("type") == "tool_use"):
                     continue
                 tool_input = block.get("input")
-                command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                if not (isinstance(tool_input, dict) and tool_input.get("run_in_background") is True):
+                    continue
+                command = tool_input.get("command")
                 if isinstance(command, str) and _invokes_drained_waiter(command):
                     launched.add(str(block.get("id")))
     return launched
@@ -774,7 +782,7 @@ def main(argv: list[str]) -> int:
     # that includes it.
     drain_deadline = time.time() + SUBAGENT_WAIT_CAP_SECONDS
     target = handoff_path(sid)
-    while True:
+    for _ in range(HANDOFF_ROUNDS_CAP):
         reason = drain(sid, spid, drain_deadline)
         if not reason:
             launched = launched_work(sid)
@@ -808,6 +816,12 @@ def main(argv: list[str]) -> int:
             break
         log(f"sid={sid} work started while the handoff was written; draining it, then "
             "asking for a fresh handoff")
+    else:
+        log(f"sid={sid} NOT CLEARING: the session launched new work in each of "
+            f"{HANDOFF_ROUNDS_CAP} handoff turns, so no handoff is known to be current. "
+            f"Nothing was destroyed; the last handoff is at {target}.")
+        write_outcome(sid, "aborted", "handoff_rounds_cap")
+        return 1
     time.sleep(TURN_SETTLE_SECONDS)
 
     # Evidence that the clear ACTUALLY landed, not merely that bytes arrived.
