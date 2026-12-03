@@ -287,7 +287,8 @@ def top_level_comment(state, body):
     else:
         bot_says(state, "<!-- This is an auto-generated reply by CodeRabbit -->\n"
                         "Action not completed\n\nReview skipped.\n\n> Note: CodeRabbit is an "
-                        "incremental review system and does not re-review already reviewed commits.")
+                        "incremental review system and does not re-review already reviewed commits. "
+                        "This command is applicable only when automatic reviews are paused.")
     return posted
 
 

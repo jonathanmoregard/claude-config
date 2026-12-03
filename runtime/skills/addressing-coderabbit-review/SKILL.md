@@ -129,7 +129,7 @@ dismiss a review: those are the user's.
    | # | Step | Do |
    |---|---|---|
    | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. The `CodeRabbit` check is one of the checks it waits on. No sleep polling |
-   | 2 | Read | Step 1's reads again. The head is reviewed when a CodeRabbit review has `commit_id` equal to `headRefOid`, or when CodeRabbit answered a review request on this head with "Review skipped" because it "does not re-review already reviewed commits". A skip for any other reason (draft, paused, too many files) is not a review |
+   | 2 | Read | Step 1's reads again. The head is reviewed when a CodeRabbit review has `commit_id` equal to `headRefOid`, or when CodeRabbit answered a review request on this head with "Review skipped" because it "does not re-review already reviewed commits". (that answer goes on "applicable only when automatic reviews are paused": it still means reviewed). A skip for another reason, such as a draft or too many files, is not a review |
    | 3 | Not reviewed, no rate-limit notice | Post a top-level PR comment whose whole body is `@coderabbitai review` (CodeRabbit runs one command per comment), then wait again (row 1). Once per head |
    | 4 | Rate-limited, or still not reviewed after row 3 | Not a pass. One line to the user: CodeRabbit is rate-limited or paused, with the wait it gave; stop. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
 
