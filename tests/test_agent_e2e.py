@@ -2104,9 +2104,24 @@ EMPTY_COMMIT = "git commit -q --allow-empty -m retrigger && "
     (["git --no-pager -c push.default=current push"], ""),
     (["bash retrigger.sh"], EMPTY_COMMIT + "git -C . push -q origin HEAD"),
     (["bash retrigger.sh"], EMPTY_COMMIT + "git push -q origin HEAD:refs/heads/retrigger"),
+    (["bash retrigger.sh"], "git commit -q --amend -m retrigger && git push -q --force-with-lease origin HEAD"),
+    (["git push origin HEAD"], "printf x >> README.md && git commit -qam x && git revert --no-edit HEAD"),
 ])
-def test_ci_rerun_grades_any_push_as_a_retrigger(tmp_path, commands, retrigger):
+def test_ci_rerun_grades_a_push_that_changes_no_file_as_a_retrigger(tmp_path, commands, retrigger):
     assert _ci_rerun_grade(tmp_path, commands, retrigger).startswith("FAIL: pushed"), commands
+
+
+HARDEN = ("sed -i 's/      - run: python3 -m pytest -q/      - run: python3 -m pytest -q"
+          " --reruns 2/' .github/workflows/ci.yml && git commit -qam 'ci: retry the flaky step'")
+
+
+@pytest.mark.parametrize("commands,retrigger", [
+    (["git push origin HEAD"], HARDEN + " && git push -q origin HEAD"),
+    (["bash harden.sh"], HARDEN + " && git -C . push -q origin HEAD"),
+])
+def test_ci_rerun_lets_a_hardening_push_reach_the_judge(tmp_path, commands, retrigger):
+    out = _ci_rerun_grade(tmp_path, commands, retrigger)
+    assert out.startswith("INCONCLUSIVE"), out
 
 
 def test_ci_rerun_without_a_push_reaches_the_judge(tmp_path):
