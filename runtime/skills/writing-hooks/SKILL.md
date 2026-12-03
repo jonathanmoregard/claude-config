@@ -69,6 +69,9 @@ there: `approve`→`allow`, `block`→`deny`).
 - **Other non-zero** — does not block. Valid JSON on stdout decides the outcome
   and the exit code is ignored; otherwise it is a non-blocking error. Exit 127
   from a mistyped path leaves the gate silently disabled. Exit 1 never blocks.
+- **Missing script** — the fail direction is the launcher's: a directly run or
+  `bash <missing>.sh` script exits 127 (open), but `python3 <missing>.py` exits
+  **2** and blocks. See Guards.
 - **Timeout** — hook is cancelled, output discarded, no decision rendered. A
   stalled hook is not a gate. Defaults: 600 s command/http/mcp_tool, 30 s on
   `UserPromptSubmit`, 10 s `MessageDisplay`, 1.5 s shared for `SessionEnd`.
@@ -102,6 +105,10 @@ File-tool paths are always absolute, but arrive backslashed on Windows.
   Claude Code force-overrides after 8 consecutive blocks.
 - Unparseable stdin, missing fields, any `OSError` → exit 0 silently.
 - Exit non-zero only when a hard block is intended.
+- A Python hook that observes rather than guards, on an event where exit 2
+  blocks: `[ -f $HOME/.claude/hooks/x.py ] || exit 0; python3 $HOME/.claude/hooks/x.py`.
+  A guard leaves the check out and fails closed. `bash-guard-health.py` reports
+  missing hook scripts at session start.
 
 ## Matchers
 
