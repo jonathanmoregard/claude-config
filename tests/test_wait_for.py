@@ -269,6 +269,19 @@ def test_pr_no_checks_and_no_runs_is_not_reported_as_a_pass(tmp_path: Path) -> N
     assert rc == 3, out
 
 
+@pytest.mark.parametrize("state", ["", "DRAFT", '{"state": "OPEN"}'])
+def test_pr_state_it_cannot_read_is_unknown_not_a_crash(tmp_path: Path, state: str) -> None:
+    # 2026-12-03: a `gh` answering `pr view --jq .state` with anything but
+    # OPEN, MERGED or CLOSED (an empty answer, a stub that ignores --jq)
+    # skipped the OPEN branch, so `m` was never set, and `set -u` killed the
+    # script at `[ "$m" = CONFLICTING ]` with "m: unbound variable".
+    script = {"gh": {"pr view": [{"stdout": state}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "404", "-R", "o/r")
+    assert "unbound variable" not in out, out
+    assert "cannot read" in out, out
+    assert rc == 3, out
+
+
 def test_pr_unreadable_failure_count_is_not_reported_as_a_pass(tmp_path: Path) -> None:
     # Checks exist, but the bucket query that produces the verdict fails, so
     # `failed=?`. The watch exit code is not consulted for the verdict, so a
@@ -1270,3 +1283,144 @@ def test_unit_timeout_that_bash_cannot_add_is_not_an_instant_timeout(
     assert not re.search(r"line \d+:", out), out
     if expected == 64:
         assert calls == []
+
+
+# --review-by: CI already green on the head does not mean the reviewer the
+# caller asked for has reviewed it. 2026-12-03 (ARTL on the CodeRabbit loop):
+# `@coderabbitai review` on a paused PR with green checks, then `wait-for pr`,
+# returned at once, before CodeRabbit's review of the head landed.
+def _pr(reviews: list[dict]) -> dict:
+    return {"stdout": {"state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                       "headRefOid": "head2", "reviews": reviews}}
+
+
+CR_OLD = {"author": {"login": "coderabbitai"}, "state": "CHANGES_REQUESTED", "commit": {"oid": "head1"}}
+CR_NEW = {"author": {"login": "coderabbitai"}, "state": "COMMENTED", "commit": {"oid": "head2"},
+          "body": "No actionable comments were generated in the recent review."}
+GREEN = {"stdout": [{"bucket": "pass"}]}
+
+
+def test_pr_review_by_waits_for_that_reviewers_review_of_the_head(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_OLD])] * 7 + [_pr([CR_OLD, CR_NEW])],
+                     "pr checks": [GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0, out
+    assert "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr view" in c for c in calls) >= 8, calls
+
+
+def test_pr_review_by_an_older_heads_review_never_counts(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_OLD])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out
+
+
+def test_pr_review_by_ignores_other_reviewers(tmp_path: Path) -> None:
+    human = {**CR_NEW, "author": {"login": "someone"}}
+    script = {"gh": {"pr view": [_pr([human])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out
+
+
+def test_pr_review_by_matches_a_bot_login_with_its_suffix(tmp_path: Path) -> None:
+    bot = {**CR_NEW, "author": {"login": "coderabbitai[bot]"}}
+    script = {"gh": {"pr view": [_pr([bot])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_review_by_is_only_for_pr(tmp_path: Path) -> None:
+    rc, out, _ = run_wait_for(tmp_path, {}, "run", "5", "--review-by", "x")
+    assert rc == 64, out
+
+
+def test_review_by_without_gh_auth_is_unknown_not_ignored(tmp_path: Path) -> None:
+    # The sandbox host watch only knows CI: silently dropping --review-by
+    # there would report a PR settled before the review it was asked to wait on.
+    script = {"gh": {"auth token": [{"rc": 1}], "pr view": [_pr([CR_NEW])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 3 and "--review-by" in out, out
+
+
+def test_pr_review_by_a_reply_only_review_is_no_review(tmp_path: Path) -> None:
+    # claude-config #122, review 6141107296: CodeRabbit's reply inside a thread
+    # is a COMMENTED review with an empty body on the then head. It is not a
+    # review of that head and must not end the wait.
+    reply = {**CR_NEW, "body": ""}
+    script = {"gh": {"pr view": [_pr([CR_OLD, reply])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out
+
+
+def test_pr_review_by_an_approval_without_a_body_counts(tmp_path: Path) -> None:
+    approve = {**CR_NEW, "state": "APPROVED", "body": ""}
+    script = {"gh": {"pr view": [_pr([approve])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_accepts_the_login_with_its_bot_suffix(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_NEW])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai[bot]", timeout="3")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_resettles_when_the_head_moves_during_the_review_wait(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 1): a push during the review wait
+    # let a review of the new head end the wait while the checks that settled
+    # were the old head's, and the new head's still pending ones counted as no
+    # failure. The new head's checks must settle again before the verdict.
+    def at(head: str, reviews: list[dict]) -> dict:
+        return {"stdout": {**_pr(reviews)["stdout"], "headRefOid": head}}
+    pending = {"stdout": [{"bucket": "pending"}]}
+    script = {"gh": {"pr view": [at("head1", [])] * 3 + [at("head2", [CR_NEW])],
+                     "pr checks": [GREEN, GREEN, pending, GREEN, GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
+
+
+def test_pr_review_by_resettles_when_the_head_moves_after_the_review_matched(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 4 architecture note): once a
+    # review matched, the final mergeState and check reads did not check the
+    # SHA again, so a push in between joined one head's review with another
+    # head's still pending checks. The final reads are now bracketed by the head.
+    def at(head: str, reviews: list[dict]) -> dict:
+        return {"stdout": {**_pr(reviews)["stdout"], "headRefOid": head}}
+    old = {**CR_NEW, "commit": {"oid": "head1"}}
+    pending = {"stdout": [{"bucket": "pending"}]}
+    script = {"gh": {"pr view": [at("head1", [old])] * 6 + [at("head2", [old, CR_NEW])],
+                     "pr checks": [GREEN, GREEN, GREEN, pending, GREEN, GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
+
+
+
+def test_pr_review_by_resettles_when_checks_go_pending_again_on_the_same_head(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 8 architecture note): during the
+    # review wait a check can be re-run on the same SHA. The final read counted
+    # only failed and cancelled checks, so a pending one passed as settled.
+    pending = {"stdout": [{"bucket": "pending"}]}
+    script = {"gh": {"pr view": [_pr([CR_NEW])],
+                     "pr checks": [GREEN, GREEN, pending, GREEN, GREEN, GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr checks" in c and "--watch" in c for c in calls) == 2, calls
+
+
+def test_pr_review_by_reads_actions_runs_again_after_the_review_wait(tmp_path: Path) -> None:
+    # CodeRabbit on claude-config #128 (round 10 note): with checks unreadable,
+    # the Actions fallback was read before the review wait only, so a re-run
+    # that failed during the wait still exited 0.
+    unreadable = {"rc": 1, "stderr": "GraphQL: Resource not accessible by personal access token"}
+    green = {"stdout": [{"status": "completed", "conclusion": "success", "name": "CI"}]}
+    failed = {"stdout": [{"status": "completed", "conclusion": "failure", "name": "CI"}]}
+    script = {"gh": {"pr view": [_pr([CR_NEW])], "pr checks": [unreadable],
+                     "run list": [green, failed]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 1 and "failed=1" in out, out

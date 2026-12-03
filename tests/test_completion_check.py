@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 import os
 import pathlib
 import subprocess
@@ -35,6 +36,17 @@ def opt(n):
     return a[a.index(n) + 1] if n in a else None
 if a[:2] == ["pr", "list"]:
     print(json.dumps(cfg.get("prs", {}).get(opt("--head"), [])))
+elif a[:2] == ["api", "graphql"]:
+    if cfg.get("graphql_fail"):
+        print("HTTP 502: Bad Gateway", file=sys.stderr); sys.exit(1)
+    if cfg.get("graphql_sleep"):
+        import time; time.sleep(cfg["graphql_sleep"])
+    after = next((x[len("after="):] for x in a if x.startswith("after=")), None)
+    if after is not None:
+        print(json.dumps(cfg["graphql_after"][after])); sys.exit(0)
+    print(json.dumps(cfg.get("graphql", {"data": {"repository": {
+        "pullRequest": {"headRefOid": "h1", "reviews": {"nodes": []}, "reviewThreads": {"nodes": []}},
+        "pullRequests": {"nodes": []}}}})))
 elif a[:2] == ["repo", "view"]:
     print(json.dumps({"visibility": cfg.get("visibility", "PUBLIC"),
                       "defaultBranchRef": {"name": "main"}}))
@@ -599,3 +611,228 @@ def test_scan_bash(command, cwd, dirs, created):
     t = mod.Touched([], set())
     mod.scan_bash(command, cwd, "/h", t)
     assert t.dirs == dirs and sorted(t.created) == created
+
+
+# ------------------------------------------------- CodeRabbit is not done yet
+
+BOT = {"login": "coderabbitai", "__typename": "Bot"}
+
+
+def cr_graphql(head="h1", reviews=(), threads=(), recent=()):
+    return {"data": {"repository": {
+        "pullRequest": {"headRefOid": head, "reviews": {"nodes": list(reviews)},
+                        "reviewThreads": {"nodes": list(threads)}},
+        "pullRequests": {"nodes": [{"reviews": {"nodes": list(recent)}}]}}}}
+
+
+def cr_review(oid, state="CHANGES_REQUESTED", body="**Actionable comments posted: 1**", author=BOT):
+    return {"state": state, "body": body, "author": author, "commit": {"oid": oid}}
+
+
+def cr_thread(resolved=False, outdated=False, author=BOT):
+    return {"isResolved": resolved, "isOutdated": outdated,
+            "comments": {"nodes": [{"author": author}]}}
+
+
+def _opened(w, checks=(("tests", "SUCCESS"),), **graphql):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", list(checks))]}, graphql=cr_graphql(**graphql))
+    return repo
+
+
+def test_green_pr_coderabbit_has_not_reviewed_is_not_finished(w):
+    # Right after `gh pr create`: CI green, no CodeRabbit check yet, but the
+    # repo's latest PRs carry CodeRabbit reviews.
+    _opened(w, recent=[{"author": BOT}])
+    out = ctx(w.run())
+    assert "CodeRabbit has not reviewed its head h1 yet" in out
+    assert "--review-by coderabbitai" in out and "addressing-coderabbit-review" in out
+
+
+def test_coderabbit_config_file_marks_the_repo(w):
+    repo = _opened(w)
+    (repo / ".coderabbit.yaml").write_text("reviews: {}\n")
+    assert "has not reviewed its head" in ctx(w.run())
+
+
+def test_coderabbit_check_marks_the_repo(w):
+    _opened(w, checks=[("tests", "SUCCESS"), ("CodeRabbit", "SUCCESS")])
+    assert "has not reviewed its head" in ctx(w.run())
+
+
+def test_reviewed_head_without_open_threads_is_finished(w):
+    _opened(w, reviews=[cr_review("h0"), cr_review("h1", "COMMENTED", "No actionable comments")],
+            threads=[cr_thread(resolved=True), cr_thread(outdated=True)])
+    assert w.run() is None
+
+
+def test_open_coderabbit_threads_are_not_finished(w):
+    _opened(w, reviews=[cr_review("h1")], threads=[cr_thread(), cr_thread(), cr_thread(resolved=True)])
+    out = ctx(w.run())
+    assert "2 unresolved CodeRabbit thread(s)" in out and "has not reviewed" not in out
+
+
+def test_a_bare_thread_reply_is_no_review_of_the_head(w):
+    _opened(w, reviews=[cr_review("h0"), cr_review("h1", "COMMENTED", "")])
+    assert "has not reviewed its head h1" in ctx(w.run())
+
+
+def test_a_user_named_coderabbitai_is_not_coderabbit(w):
+    fake = {"login": "coderabbitai", "__typename": "User"}
+    _opened(w, reviews=[cr_review("h1", author=fake)], threads=[cr_thread(author=fake)])
+    assert w.run() is None  # no CodeRabbit signal at all: not a CodeRabbit repo
+
+
+def test_repo_without_coderabbit_is_finished_when_green(w):
+    _opened(w)
+    assert w.run() is None
+
+
+def test_coderabbit_still_requesting_changes_is_not_finished(w):
+    # User, 2026-12-03: "only tell me done once cr happy". Its review of the
+    # head requested changes; every thread resolved by reply, nothing pushed.
+    _opened(w, reviews=[cr_review("h0"), cr_review("h1")], threads=[cr_thread(resolved=True)])
+    out = ctx(w.run())
+    assert "still has findings" in out and "CodeRabbit is happy" in out
+
+
+def test_coderabbit_dismissed_or_approved_is_finished(w):
+    _opened(w, reviews=[cr_review("h0", "DISMISSED"), cr_review("h1", "COMMENTED", "No actionable comments")])
+    assert w.run() is None
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]},
+         graphql=cr_graphql(reviews=[cr_review("h0"), cr_review("h1", "APPROVED", "")]))
+    assert w.run() is None
+
+
+# CodeRabbit on claude-config #128, review of 7573cc0 --------------------------
+
+def test_an_open_thread_on_a_later_page_is_not_finished(w):
+    first = cr_graphql(reviews=[cr_review("h1", "COMMENTED", "No actionable comments")],
+                       threads=[cr_thread(resolved=True)] * 100)
+    first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+        "hasNextPage": True, "endCursor": "c1"}
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h1", "reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [cr_thread()]}}}}}
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]}, graphql=first,
+         graphql_after={"c1": later})
+    assert "1 unresolved CodeRabbit thread(s)" in ctx(w.run())
+
+
+def test_a_later_change_request_on_the_head_beats_an_earlier_clean_review(w):
+    _opened(w, reviews=[cr_review("h1", "COMMENTED", "No actionable comments"), cr_review("h1")])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_actionable_body_findings_on_the_head_are_not_finished(w):
+    body = "## Actionable comments\n\n1. Outside diff range: README.md is stale."
+    _opened(w, reviews=[cr_review("h1", "COMMENTED", body)])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_a_coderabbit_read_failure_keeps_the_failing_check(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]}, graphql_fail=True)
+    out = ctx(w.run())
+    assert "failing checks: tests" in out and "could not read CodeRabbit" in out
+
+
+# CodeRabbit on claude-config #128, review of 113d1c5 --------------------------
+
+def test_a_head_that_moves_between_thread_pages_is_unknown_not_finished(w):
+    first = cr_graphql(reviews=[cr_review("h1", "APPROVED", "")],
+                       threads=[cr_thread(resolved=True)] * 100)
+    first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+        "hasNextPage": True, "endCursor": "c1"}
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h2", "reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}}
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]}, graphql=first,
+         graphql_after={"c1": later})
+    out = w.run()
+    assert out and "could not read CodeRabbit" in ctx(out) and "head moved" in ctx(out), out
+
+
+def test_an_approval_with_actionable_body_findings_is_not_finished(w):
+    body = "## Actionable comments\n\n<details><summary>Minor 1</summary>\n1. The hook is slow.\n</details>"
+    _opened(w, reviews=[cr_review("h1", "APPROVED", body)])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_a_slow_coderabbit_read_keeps_the_hook_inside_its_budget(w):
+    # settings.json gives the hook 10 s; killed, it says nothing at all.
+    first = cr_graphql(reviews=[cr_review("h1", "COMMENTED", "No actionable comments")],
+                       threads=[cr_thread(resolved=True)])
+    first["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {
+        "hasNextPage": True, "endCursor": "c1"}
+    later = {"data": {"repository": {"pullRequest": {"headRefOid": "h1", "reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}}
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]}, graphql=first,
+         graphql_after={"c1": later}, graphql_sleep=6)
+    t0 = time.monotonic()
+    out = ctx(w.run())
+    took = time.monotonic() - t0
+    assert took < 9.5, took
+    assert "failing checks: tests" in out and "could not read CodeRabbit" in out, out
+
+
+# CodeRabbit on claude-config #128, review of b906bf8 --------------------------
+
+def test_gaps_found_before_a_failed_read_are_kept(w):
+    repo = w.repo()
+    wt = w.tmp / "wt"
+    sh(repo, "worktree", "add", "-q", "-b", "feat/y", str(wt))
+    sh(wt, "commit", "-q", "--allow-empty", "-m", "work")
+    sh(wt, "push", "-q", "-u", "origin", "feat/y")
+    (wt / "scratch.txt").write_text("wip\n")
+    w.bash(f"git worktree add -b feat/y {wt}", repo)
+    w.gh(fail=True)
+    out = ctx(w.run())
+    assert "uncommitted changes in a worktree this session created" in out and "could not measure" in out, out
+
+
+def test_a_quoted_clean_phrase_does_not_hide_actionable_findings(w):
+    body = "## Actionable comments\n\nHandle the literal `No actionable comments` correctly."
+    _opened(w, reviews=[cr_review("h1", "APPROVED", body)])
+    assert "still has findings" in ctx(w.run())
+
+
+def test_an_unreadable_coderabbit_state_points_at_the_filtered_reader(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]}, graphql_fail=True)
+    out = ctx(w.run())
+    assert "could not read CodeRabbit" in out and "coderabbit-pr-read.mts" in out, out
+    assert "--json reviews" not in out, out
+
+
+def test_a_repo_without_coderabbit_is_not_queried_on_every_prompt(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]})
+    w.run()
+    w.run()
+    assert sum("api graphql" in c for c in w.gh_calls()) == 1, w.gh_calls()
+
+
+def test_a_coderabbit_check_bypasses_the_no_coderabbit_memory(w):
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]})
+    w.run()
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS"), ("CodeRabbit", None)])]})
+    assert "has not reviewed its head" in ctx(w.run())
