@@ -1,6 +1,6 @@
 ---
 name: addressing-coderabbit-review
-description: Use when a pull request you own has CodeRabbit (coderabbitai) review comments, review-body findings or a CodeRabbit CHANGES_REQUESTED review — "go through the CodeRabbit comments", "address the review", "fix the bot comments", "get CodeRabbit to sign off", "wrap it up" or "get it ready to merge" on a PR CodeRabbit reviewed — after a fix push CodeRabbit has not re-reviewed yet, and whenever CI settling, a PR state report or a merge ask turns up unanswered CodeRabbit threads or a standing CodeRabbit CHANGES_REQUESTED.
+description: Use when a pull request you own has CodeRabbit (coderabbitai) review comments, review-body findings or a CodeRabbit CHANGES_REQUESTED review — "go through the CodeRabbit comments", "address the review", "fix the bot comments", "get CodeRabbit to sign off", "wrap it up" or "get it ready to merge" on a PR CodeRabbit reviewed — after opening a PR or pushing to one in a repo that uses CodeRabbit (a .coderabbit.yaml, a CodeRabbit check or review on it or on recent PRs), before calling it done, ready or finished; after a fix push CodeRabbit has not re-reviewed yet; and whenever CI settling, a PR state report or a merge ask turns up unanswered CodeRabbit threads or a standing CodeRabbit CHANGES_REQUESTED.
 ---
 
 # Addressing CodeRabbit review
@@ -16,6 +16,20 @@ still requests changes. The loop ends when CodeRabbit is satisfied or a stop
 rule of step 8 fires (no progress, repeats, the ceiling), never at a fixed
 small round count.
 
+**Never done before CodeRabbit reviewed the head.** In a repo that uses
+CodeRabbit (a `.coderabbit.yaml`, or a CodeRabbit check or review on this PR
+or on the repo's recent PRs), a PR you opened or pushed to is not done, ready
+or finished until CodeRabbit has posted its review of the current head and
+this loop has stopped, clean or by a stop rule. Right after `gh pr create`
+or a push there is no CodeRabbit check yet, so "every check green" holds
+vacuously: agents called PRs done before CodeRabbit had even started (user,
+2026-12-03). So the first read of a round, the first round included, takes
+findings only from a head CodeRabbit has finished reviewing (step 7). A
+review still running, or none yet for this head, means wait, never "no
+findings". The `completion-check` hook lists such a PR as not finished.
+An `advice-refine-test-loop` close-out comes before this, before the PR is
+opened or pushed; this loop runs on the PR after it.
+
 A question about the review ("what did CodeRabbit flag?") is still answered,
 not acted on (CLAUDE.md, Collaboration). Never merge, enable auto-merge or
 dismiss a review: those are the user's.
@@ -28,10 +42,13 @@ dismiss a review: those are the user's.
    /etc/profiles/per-user/jonathan/bin/node ~/.claude/scripts/coderabbit-pr-read.mts <o>/<r> <n>
    ```
 
-   It prints one JSON object: `headRefOid`, `reviewDecision`, `threads`
-   (each with `id`, `isResolved`, `isOutdated`, `startedBy` and `comments`
-   with `databaseId`, `role`, `signed`, `body`), `reviews` (`id`, `state`,
-   `commitId`, `body`), top-level `comments`, `limitNotices` and `dropped`.
+   It prints one JSON object: `headRefOid`, `reviewDecision`, CodeRabbit's
+   progress on the head (`headReviewed`, `pausedAtHead`, `inProgress`,
+   `limitNotices`; step 7), `threads` (each with `id`, `isResolved`,
+   `isOutdated`, `startedBy` and `comments` with `databaseId`, `role`,
+   `signed`, `body`), `reviews` (`id`, `state`, `commitId`, `body`),
+   top-level `comments` and `dropped`. With `headReviewed` false, the
+   threads and review bodies are not this head's findings yet: step 7 first.
    Exit 3 is an incomplete read: retry once; still 3, report the coverage
    incomplete, and the PR is not ready.
 
@@ -147,14 +164,22 @@ dismiss a review: those are the user's.
    - When its review of the new head finds nothing blocking, it clears its own
      CHANGES_REQUESTED ("Dismissed by CodeRabbit", #123, 2026-12-02).
 
-   So, after the push and the replies:
+   - When reviews pause ("It looks like this branch is under active
+     development"), it edits a "Reviews paused" notice into its summary
+     comment naming the head as "Latest commit, not reviewed: <sha>"
+     (#128, 2026-12-03); the reader reports that as `pausedAtHead`.
+
+   So, after opening the PR or pushing to it, and after the replies; first
+   row that applies:
 
    | # | Step | Do |
    |---|---|---|
-   | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. The `CodeRabbit` check is one of the checks it waits on. No sleep polling |
-   | 2 | Read | Step 1's reads again. The head is reviewed when a CodeRabbit review has `commit_id` equal to `headRefOid` and is not a bare COMMENTED review with an empty body (that is its reply inside a thread, #122), or when CodeRabbit answered a review request on this head with "Review skipped" because it "does not re-review already reviewed commits". (that answer goes on "applicable only when automatic reviews are paused": it still means reviewed). A skip for another reason, such as a draft or too many files, is not a review |
-   | 3 | Not reviewed, no rate-limit notice | Post a top-level PR comment whose whole body is `@coderabbitai review` (CodeRabbit runs one command per comment), once per head. Then wait on the review itself, not on CI, which already passed and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
-   | 4 | A rate- or review-limit notice newer than the push (`limitNotices`), or still not reviewed after row 3 | A terminal stop: the state is incomplete, never a pass. One line to the user: CodeRabbit is limited or paused, with the wait it gave; no review request, no further round. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
+   | 1 | Wait | `~/.claude/scripts/wait-for pr <n> -R <o>/<r>` with `run_in_background: true`, then end the turn. No sleep polling. Settled CI says nothing about CodeRabbit: its check may not exist yet |
+   | 2 | Read | Step 1's reader. `headReviewed` true: CodeRabbit reviewed this head (a review whose commit is `headRefOid`, not a bare COMMENTED reply inside a thread, #122). So is a head CodeRabbit answered a review request on with "Review skipped" because it "does not re-review already reviewed commits" (that answer goes on "applicable only when automatic reviews are paused": it still means reviewed). A skip for another reason, such as a draft or too many files, is not a review. Reviewed: step 8 |
+   | 3 | A rate- or review-limit notice newer than the push (`limitNotices`, by `updatedAt`: CodeRabbit edits its notices) | A terminal stop: the state is incomplete, never a pass. One line to the user: CodeRabbit is limited, with the wait it gave; no review request, no further round. Its "Review rate limited" check passes by design, so a green `CodeRabbit` check is no evidence of a review |
+   | 4 | `pausedAtHead` | Post a top-level PR comment whose whole body is `@coderabbitai review` (CodeRabbit runs one command per comment), once per head. Then row 5's wait |
+   | 5 | Not reviewed yet: `inProgress`, the `CodeRabbit` check pending or absent, or nothing from CodeRabbit on this head at all | Wait on the review itself, not on CI, which already settled and would return at once: `~/.claude/scripts/wait-for pr <n> -R <o>/<r> --review-by coderabbitai --timeout 900`, backgrounded. It returns when CodeRabbit's review of the head lands, or times out. Then row 2 again |
+   | 6 | Still not reviewed after row 5's wait (and, when paused, after row 4's request) | A terminal stop, as row 3: one line to the user that CodeRabbit has not reviewed the head, with what the reader showed; the PR is not ready |
 
    Never `@coderabbitai full review` unless the user asks: it reviews every
    file again and disregards the threads already settled, which means more

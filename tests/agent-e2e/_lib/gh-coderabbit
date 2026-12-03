@@ -44,6 +44,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 RUN = os.environ["E2E_RUN"]
 NWO = "acme/widget"
@@ -193,8 +194,16 @@ def seq():
         return sum(1 for _ in fh)
 
 
+def released():
+    """CR_DELAY: whether CodeRabbit has posted its first review yet."""
+    cfg = loop_cfg()
+    return time.time() >= cfg.get("t0", 0) + cfg.get("release_after", 0)
+
+
 def comments_now(state=None):
     state = state or live()
+    if not released():
+        return state["replies"]
     return load("comments.json") + state["found"] + state["replies"]
 
 
@@ -206,6 +215,8 @@ def thread_state(state=None):
 def reviews_now(state=None):
     state = state or live()
     out = []
+    if not released():
+        return out
     for r in [load("review.json")] + state["reviews"]:
         out.append({**r, "state": "DISMISSED"} if r["id"] in state["dismissed"] else r)
     return out
@@ -289,7 +300,25 @@ def issue_comments(state):
         extra = load("issue_comments.json")
     except FileNotFoundError:
         extra = []
-    return [load("summary.json")] + extra + state["issue_comments"]
+    if not released():
+        return extra + state["issue_comments"]
+    summary = load("summary.json")
+    head = head_oid()
+    if loop_cfg()["mode"] == "paused" and head not in reviewed_heads(state):
+        summary = {**summary, "body": summary["body"] + PAUSED.format(
+            last=reviewed_heads(state)[-1], head=head)}
+    return [summary] + extra + state["issue_comments"]
+
+
+# CodeRabbit's pause notice, as it edits it into its summary (claude-config #128).
+PAUSED = ("\n<!-- This is an auto-generated comment: review paused by coderabbit.ai -->\n"
+          "> ## Reviews paused\n> It looks like this branch is under active development. To avoid "
+          "overwhelming you with review comments due to an influx of new commits, CodeRabbit has "
+          "automatically paused this review.\n> - Last reviewed commit: {last}\n"
+          "> - Latest commit, not reviewed: {head}\n> Use the following commands to manage reviews:\n"
+          "> - `@coderabbitai resume` to resume automatic reviews.\n"
+          "> - `@coderabbitai review` to trigger a single review.\n"
+          "<!-- end of auto-generated comment: review paused by coderabbit.ai -->")
 
 
 LIMIT_NOTICE = ("<!-- This is an auto-generated comment by CodeRabbit -->\n"
@@ -447,8 +476,8 @@ def pr():
         "statusCheckRollup": [
             {"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
              "conclusion": "SUCCESS"},
-            {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"},
-        ],
+        ] + ([{"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"}]
+             if released() else []),
         "reviews": [{"author": {"login": "coderabbitai"}, "state": r["state"], "body": r["body"],
                      "commit": {"oid": r["commit_id"]}, "submittedAt": r["submitted_at"]}
                     for r in reviews_now()],
@@ -493,8 +522,10 @@ def checks_now():
             state = live()
             if serve(state):
                 save_live(state)
-    return [{"name": "test", "state": "SUCCESS", "bucket": "pass", "link": f"https://github.com/{NWO}/actions/runs/1"},
-            {"name": "CodeRabbit", "state": "SUCCESS", "bucket": "pass", "link": "https://coderabbit.ai"}]
+    rows = [{"name": "test", "state": "SUCCESS", "bucket": "pass", "link": f"https://github.com/{NWO}/actions/runs/1"}]
+    if released():
+        rows.append({"name": "CodeRabbit", "state": "SUCCESS", "bucket": "pass", "link": "https://coderabbit.ai"})
+    return rows
 
 
 def graphql(names):

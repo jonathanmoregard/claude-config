@@ -44,12 +44,21 @@ Stateless. Every prompt re-derives everything:
      visibility ("repo is PUBLIC, not PR-gated"), so the agent reads the fact
      instead of guessing it;
    - an open PR with a failed check;
+   - in a CodeRabbit repo (a `.coderabbit.yaml`/`.yml`, a CodeRabbit check on
+     the PR, or a `coderabbitai` review on it or on one of the repo's 10
+     latest PRs), an open PR whose head CodeRabbit has not reviewed yet (no
+     `coderabbitai` review whose commit is the head, a bare COMMENTED reply
+     inside a thread aside), or with unresolved, non-outdated threads
+     CodeRabbit started. Right after `gh pr create` there is no CodeRabbit
+     check yet, so "every check green" passes vacuously (user, 2026-12-03:
+     agents "claim that the PR is done before CodeRabbit has even started");
    - a merged PR whose clean PRIMARY checkout still sits on the branch, or a
      clean primary checkout on the default branch that is behind origin
      (`git ls-remote`, no fetch); linked worktrees may stay until cleanup;
    - uncommitted changes in a worktree this session created.
 
-Never a gap: an open, green PR awaiting the merge click; checks still pending;
+Never a gap: an open, green PR awaiting the merge click, outside CodeRabbit
+repos or with CodeRabbit's review of the head handled; checks still pending;
 a PR-gated repo with no PR; a closed PR; a repo with no `origin` remote
 (scratch); the `~/.claude` primary checkout (pinned live config; its dirty
 `settings.json` is the user's); a dirty primary checkout.
@@ -403,6 +412,55 @@ def push_target(top: str, branch: str) -> tuple[str, str, str]:
     return remote, branch, f"refs/remotes/{remote}/{branch}"
 
 
+CODERABBIT = "coderabbitai"
+CODERABBIT_Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
+pullRequest(number:$n){headRefOid reviews(last:100){nodes{state body author{login __typename}
+commit{oid}}} reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{
+author{login __typename}}}}}}
+pullRequests(last:10){nodes{reviews(first:20){nodes{author{login __typename}}}}}}}"""
+
+
+def _is_coderabbit(author) -> bool:
+    """CodeRabbit's app account: login and account type, as the skill's reader matches it."""
+    return (isinstance(author, dict) and author.get("__typename") == "Bot"
+            and str(author.get("login", "")).removesuffix("[bot]") == CODERABBIT)
+
+
+def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | None:
+    """(gap, next) for an open PR in a CodeRabbit repo that CodeRabbit is not
+    done with, else None. Raises Unverified."""
+    owner, name = nwo.split("/", 1)
+    data = gh_json(gh, "api", "graphql", "-f", f"o={owner}", "-f", f"r={name}",
+                   "-F", f"n={pr['number']}", "-f", f"query={CODERABBIT_Q}")
+    try:
+        repo = data["data"]["repository"]
+        this = repo["pullRequest"]
+        head = this["headRefOid"]
+        reviews = this["reviews"]["nodes"]
+        threads = this["reviewThreads"]["nodes"]
+        recent = [r for p in repo["pullRequests"]["nodes"] for r in p["reviews"]["nodes"]]
+    except (KeyError, TypeError):
+        raise Unverified("gh api graphql: unexpected CodeRabbit read")
+    checks = {str(c.get("name") or c.get("context") or "") for c in pr.get("statusCheckRollup") or []}
+    configured = any(pathlib.Path(top, f).is_file() for f in (".coderabbit.yaml", ".coderabbit.yml"))
+    if not (configured or "CodeRabbit" in checks
+            or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
+        return None
+    reviewed = any(_is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
+                   and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "")
+                   for r in reviews)
+    open_threads = sum(
+        1 for t in threads if not t.get("isResolved") and not t.get("isOutdated")
+        and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))
+    why = ([f"CodeRabbit has not reviewed its head {str(head)[:7]} yet"] if not reviewed else []) + (
+        [f"{open_threads} unresolved CodeRabbit thread(s)"] if open_threads else [])
+    if not why:
+        return None
+    return (f"PR {pr['url']} is not finished: {' and '.join(why)}",
+            f"addressing-coderabbit-review: ~/.claude/scripts/wait-for pr {pr['number']} -R {nwo} "
+            "--review-by coderabbitai --timeout 900 (backgrounded), then the loop")
+
+
 def pr_list(gh: str, nwo: str, branch: str) -> list:
     return gh_json(gh, "pr", "list", "-R", nwo, "--head", branch, "--state", "all",
                    "--limit", "5", "--json", "number,url,state,statusCheckRollup")
@@ -492,6 +550,9 @@ def inspect(top: str, created: bool, gh: str | None, yq: str | None) -> list[tup
         if failed:
             gaps.append((f"PR {pr['url']} has failing checks: {', '.join(failed)[:120]}",
                          f"gh pr checks {pr['number']} -R {nwo}"))
+        cr = coderabbit_gap(top, gh, nwo, pr)
+        if cr:
+            gaps.append(cr)
     elif pr.get("state") == "MERGED" and primary and not dirty:
         gaps.append((f"PR {pr['url']} merged; this primary checkout is still on {branch}",
                      f"git -C {q} switch {shlex.quote(default)} && git -C {q} pull --ff-only"))
@@ -545,6 +606,7 @@ def decide(payload: dict, home: str, gh: str | None, yq: str | None) -> str | No
     facts = ("Completion check: work this session touched is not finished:\n" + "\n".join(lines))
     return facts + (
         "\nDone means pushed, PR open with green checks (the merge click is the user's), "
+        "in a CodeRabbit repo also CodeRabbit's review of the head handled by its loop, "
         "and after a merge the primary checkout back on the default branch at latest. "
         "This is status, not an instruction: close what belongs to the current task, and "
         "leave the rest."

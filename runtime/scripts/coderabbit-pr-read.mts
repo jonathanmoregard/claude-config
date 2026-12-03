@@ -12,6 +12,14 @@
 // reach an agent's context; only how many items were dropped is reported.
 // Every printed body has its HTML comments removed (hidden instructions live
 // there), after `signed` recorded whether it carried the agent-reply marker.
+//
+// Whether CodeRabbit is done with the head is derived here, once, so every
+// caller judges it the same way: `headReviewed` (a CodeRabbit review whose
+// commit is the head, not a bare COMMENTED reply inside a thread),
+// `pausedAtHead` (its "Reviews paused" notice names the head as "Latest commit,
+// not reviewed"), `inProgress` (its "review in progress" notice), and
+// `limitNotices` (rate or review limit). CodeRabbit edits these notices into
+// its summary comment, so each carries `updatedAt`, not only `createdAt`.
 import { execFileSync } from "node:child_process";
 
 type Role = "coderabbit" | "user" | "agent";
@@ -24,6 +32,8 @@ const ALLOWED: ReadonlyArray<{ login: string; type: "Bot" | "User"; role: Role }
 const MARKER = "<!-- claude-agent-reply -->";
 // CodeRabbit's notices that it will not review now: a stop, never a pass.
 const LIMIT = /rate limit exceeded|review limit|limit for the number of (commits|files|reviews)/i;
+// Its markers sit in HTML comments, so these are matched before stripping.
+const IN_PROGRESS = /review in progress by coderabbit\.ai|currently processing new changes/i;
 
 interface Text { role: Role; signed: boolean; body: string }
 interface ThreadComment extends Text { databaseId: number; url: string }
@@ -32,11 +42,12 @@ interface Thread {
   startedBy: Role; comments: ThreadComment[];
 }
 interface Review extends Text { id: number; state: string; commitId: string; submittedAt: string }
-interface IssueComment extends Text { id: number; createdAt: string; url: string }
+interface IssueComment extends Text { id: number; createdAt: string; updatedAt: string; url: string }
 interface Report {
   headRefOid: string; reviewDecision: string | null;
+  headReviewed: boolean; pausedAtHead: boolean; inProgress: boolean;
   threads: Thread[]; reviews: Review[]; comments: IssueComment[];
-  limitNotices: Array<{ id: number; createdAt: string }>;
+  limitNotices: Array<{ id: number; createdAt: string; updatedAt: string }>;
   dropped: { threads: number; threadComments: number; reviews: number; comments: number };
 }
 
@@ -78,7 +89,8 @@ pageInfo{hasNextPage} nodes{databaseId url body author{login __typename}}}}}}}}`
 
 function read(owner: string, repo: string, n: string): Report {
   const report: Report = {
-    headRefOid: "", reviewDecision: null, threads: [], reviews: [], comments: [], limitNotices: [],
+    headRefOid: "", reviewDecision: null, headReviewed: false, pausedAtHead: false, inProgress: false,
+    threads: [], reviews: [], comments: [], limitNotices: [],
     dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
   };
   let cursor: string | null = null;
@@ -135,12 +147,21 @@ function read(owner: string, repo: string, n: string): Report {
     const u = obj(c["user"] ?? {}, "comment user");
     const who = role(u["login"], u["type"]);
     if (who === null) { report.dropped.comments++; continue; }
-    const t = text(who, c["body"]);
+    const raw = typeof c["body"] === "string" ? c["body"] : "";
+    const t = text(who, raw);
     const id = Number(c["id"]);
     const createdAt = String(c["created_at"] ?? "");
-    report.comments.push({ ...t, id, createdAt, url: String(c["html_url"] ?? "") });
-    if (who === "coderabbit" && LIMIT.test(t.body)) report.limitNotices.push({ id, createdAt });
+    const updatedAt = String(c["updated_at"] ?? createdAt);
+    report.comments.push({ ...t, id, createdAt, updatedAt, url: String(c["html_url"] ?? "") });
+    if (who !== "coderabbit") continue;
+    if (LIMIT.test(t.body)) report.limitNotices.push({ id, createdAt, updatedAt });
+    if (report.headRefOid !== "" && raw.includes(`Latest commit, not reviewed: ${report.headRefOid}`)) {
+      report.pausedAtHead = true;
+    }
+    if (IN_PROGRESS.test(raw)) report.inProgress = true;
   }
+  report.headReviewed = report.reviews.some((r) => r.role === "coderabbit" &&
+    r.commitId === report.headRefOid && (r.state !== "COMMENTED" || r.body !== ""));
   return report;
 }
 

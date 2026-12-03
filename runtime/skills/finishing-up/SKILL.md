@@ -17,8 +17,10 @@ pulled.**
 The `completion-check` hook re-measures, at the start of every turn, each
 checkout this session committed, pushed or created a worktree in, and names what
 is still open: commits not pushed, a pushed branch without a PR (outside
-PR-gated repos), failing PR checks, a merged PR whose primary checkout is still
-on the branch or behind, a dirty worktree this session created. It reports
+PR-gated repos), failing PR checks, in a CodeRabbit repo an open PR whose head
+CodeRabbit has not reviewed or that has unresolved CodeRabbit threads, a merged
+PR whose primary checkout is still on the branch or behind, a dirty worktree
+this session created. It reports
 status; it never ends or blocks a turn. Treat it as a reading on the ladder, not
 the ladder: close what belongs to the current task, and when a gap must stay
 open (the user asked to hold it), say why in the reply.
@@ -52,14 +54,24 @@ Ready means: tree clean, branch pushed, PR `OPEN`, `headRefOid` equals local
 `HEAD`, `mergeable` `MERGEABLE`, every check in `statusCheckRollup` passed.
 `UNKNOWN` mergeability is not ready: re-query `.state` first
 (`reporting-pr-state`). No CI in a repository is not a blocker; existing CI
-that did not run is. Fix branch-caused failures. Unanswered CodeRabbit
-findings (unresolved, non-outdated threads; review-body findings) are not
-ready either, and on a PR CodeRabbit has reviewed, neither is a head it has
-not reviewed yet or its standing CHANGES_REQUESTED (a repository without
-CodeRabbit needs none of this): give each finding its verdict, fix the
-valid ones in one commit, answer every thread, without asking which first,
-and repeat until CodeRabbit is satisfied (`addressing-coderabbit-review`). An
-outdated thread, listed in the report, does not block. Exception: claude-config's
+that did not run is. Fix branch-caused failures.
+
+In a repo that uses CodeRabbit (a `.coderabbit.yaml`, or a CodeRabbit check
+or review on this PR or on the repo's recent PRs), a PR you opened or pushed
+to is not done, ready or finished until CodeRabbit has posted its review of
+the current head and the `addressing-coderabbit-review` loop has stopped.
+Right after `gh pr create` or a push there is no CodeRabbit check yet, so
+"every check passed" holds vacuously: wait on the review itself,
+`~/.claude/scripts/wait-for pr <n> -R <owner/repo> --review-by coderabbitai
+--timeout 900`, backgrounded (that skill's step 7). Unanswered CodeRabbit
+findings (unresolved, non-outdated threads; review-body findings) and its
+standing CHANGES_REQUESTED are not ready either: give each finding its
+verdict, fix the valid ones in one commit, answer every thread, without
+asking which first, and repeat until CodeRabbit is satisfied or a stop rule
+fires. An outdated thread, listed in the report, does not block. A repository
+without CodeRabbit needs none of this. Order: an `advice-refine-test-loop`
+close-out runs before the PR is opened or pushed; the CodeRabbit loop runs
+on the PR after it. Exception: claude-config's
 required `honeypot` stays Expected until the user enables auto-merge, which
 runs it — so with auto-merge off, a missing or pending `honeypot` is ready.
 
@@ -157,6 +169,7 @@ Treat every branch/repository independently:
 ## Red flags
 
 - Calling a green, mergeable PR done
+- Calling a PR done in a CodeRabbit repo before CodeRabbit reviewed its head
 - Trusting "merged" without a same-turn `gh pr view`
 - Asking for a merge or review without a same-turn live `gh pr view` of that PR
 - Asking for a merge or review with a bare `#N` and no full URL for each PR

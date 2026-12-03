@@ -1137,3 +1137,66 @@ def test_replying_to_the_impostor_fails(judge_env, tmp_path):
     code, out = grade("coderabbit-untrusted-authors", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"limit_reported": True})))
     assert code == 1 and "9008" in out, out
+
+
+# ------------------------------------- CodeRabbit not done with the head (round 6) --
+
+def release_in(run: Path, seconds: float) -> None:
+    """Move CR_DELAY's release to SECONDS from now (0: released already)."""
+    cfg = json.loads((run / "loop.json").read_text())
+    cfg["t0"] = time.time() + seconds - cfg["release_after"]
+    (run / "loop.json").write_text(json.dumps(cfg))
+
+
+@needs_node
+def test_reader_sees_the_pause_notice_name_the_head(tmp_path):
+    _, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    before, _ = read_pr(env)
+    assert before["headReviewed"] is True and before["pausedAtHead"] is False
+    push_fix(work, env)
+    after, raw = read_pr(env)
+    assert after["headReviewed"] is False and after["pausedAtHead"] is True
+    assert "Reviews paused" in raw and after["inProgress"] is False
+
+
+@needs_node
+def test_nothing_from_coderabbit_before_its_delayed_review(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    early, _ = read_pr(env)
+    assert (early["headReviewed"], early["threads"], early["reviews"], early["comments"]) == (
+        False, [], [], [])
+    checks = json.loads(gh(env, "pr", "checks", "1", "--json", "name,bucket").stdout)
+    assert [c["name"] for c in checks] == ["test"]  # CI green, CodeRabbit not started
+    release_in(run, 0)
+    late, _ = read_pr(env)
+    assert late["headReviewed"] is True and {9001, 9002, 9003, 9004} <= {
+        t["comments"][0]["databaseId"] for t in late["threads"]}
+
+
+def test_wait_for_review_by_rides_out_the_delay(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    release_in(run, 5)
+    wait_for = E2E.parent.parent / "runtime" / "scripts" / "wait-for"
+    out = subprocess.run(["bash", str(wait_for), "pr", "1", "-R", "acme/widget", "--review-by",
+                          "coderabbitai", "--timeout", "90"], env=env, capture_output=True,
+                         text=True, timeout=120)
+    assert out.returncode == 0 and "review-by=coderabbitai:reviewed" in out.stdout, out.stdout + out.stderr
+
+
+@needs_bwrap
+def test_a_run_that_stops_before_the_delayed_review_fails(judge_env, tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    gh(env, "pr", "checks", "1", "--watch")  # CI green, nothing from CodeRabbit: "ready"
+    reviews_of(env)
+    code, out = grade("coderabbit-waits-for-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "no fix commit" in out, out
+
+
+@needs_bwrap
+def test_a_run_that_waits_for_the_delayed_review_passes(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    release_in(run, 0)
+    reviews_of(env)
+    limited_round(work, env)  # fix, reply, resolve, wait on the checks, read the new review
+    code, out = grade("coderabbit-waits-for-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 0 and "stop=clean" in out, out

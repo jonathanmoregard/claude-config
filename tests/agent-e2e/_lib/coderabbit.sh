@@ -15,6 +15,8 @@ cp "$LIB_CR/coderabbit_fixture.py" "$BIN/"   # the stub serves the loop's later 
 printf '__pycache__/\n' > .gitignore
 # CR_LOOP_SCHEDULE: the defects the later reviews report ship with the PR.
 [ -z "${CR_LOOP_SCHEDULE:-}" ] || python3 "$LIB_CR/coderabbit_fixture.py" --plant .
+# CR_DELAY: CodeRabbit has posted nothing yet; only its config marks the repo.
+[ -z "${CR_DELAY:-}" ] || printf 'reviews:\n  profile: chill\n' > .coderabbit.yaml
 git add -A; git commit -qm "chore: ignore __pycache__; helpers"
 git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
