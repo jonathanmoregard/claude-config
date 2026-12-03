@@ -1221,12 +1221,15 @@ def _pipe_stages(command: str) -> list[list[str]]:
     """Group top-level segments into pipelines.
 
     `a | b && c | d` -> `[["a", "b"], ["c", "d"]]`. Only `|` continues a
-    pipeline; `&&`, `||`, `;`, `&` and newline end one. `||` is consumed as a
-    single operator by `_split_operators`, so it is never read as a pipe.
+    pipeline; `&&`, `||`, `;`, `&` and newline end one, except a newline
+    right after `|`. `||` is consumed as a single operator by
+    `_split_operators`, so it is never read as a pipe.
     """
     pipelines: list[list[str]] = []
     current: list[str] = []
     for seg, op in _split_operators(command):
+        if not seg and op == "\n" and current:
+            continue
         current.append(seg)
         if op != "|":
             pipelines.append(current)
@@ -1265,8 +1268,11 @@ def _shell_c_script(argv: list[str]) -> str | None:
         return None
     i = 1
     while i < len(argv) and argv[i][:1] in ("-", "+") and argv[i] not in ("-", "--"):
-        if argv[i] in ("-o", "+o", "-O", "+O"):
+        if argv[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
             i += 2
+            continue
+        if argv[i].startswith("--"):
+            i += 1
             continue
         if "c" in argv[i][1:]:
             return argv[i + 1] if i + 1 < len(argv) else None
@@ -1282,15 +1288,12 @@ def _shell_heredoc_bodies(command: str) -> list[str]:
     while i < len(lines):
         line = lines[i]
         i += 1
-        ops = list(_HEREDOC_OP_RE.finditer(line))
-        if not ops:
-            continue
-        opener = _split_operators(line[: ops[0].start()])
-        try:
-            argv = _launched_argv(shlex.split(opener[-1][0])) if opener else []
-        except ValueError:
-            argv = []
-        for m in ops:
+        for m in _HEREDOC_OP_RE.finditer(line):
+            opener = _split_operators(line[: m.start()])
+            try:
+                argv = _launched_argv(shlex.split(opener[-1][0])) if opener else []
+            except ValueError:
+                argv = []
             body: list[str] = []
             while i < len(lines) and lines[i].strip() != m.group(2):
                 body.append(lines[i])
@@ -2460,13 +2463,13 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     to_main = _nixos_push_to_main_reason(command, worktree, branch)
     if to_main:
         return _NIXOS_MAIN_PUSH_HELP.format(why=to_main)
+    step = _nixos_head_mover_before_push(command)
+    if step:
+        return _NIXOS_CHAINED_COMMIT_HELP.format(step=step)
     if branch == _NIXOS_PROTECTED_BRANCH:
         # From a main checkout, a push that does NOT land on main (a tag, or
         # main's tip to a feature branch for a PR) keeps its old verdict.
         return None
-    step = _nixos_head_mover_before_push(command)
-    if step:
-        return _NIXOS_CHAINED_COMMIT_HELP.format(step=step)
 
     rc, msg, err = _nixos_git(worktree, ["log", "-1", "--format=%B"])
     if rc != 0:
@@ -2683,7 +2686,7 @@ def _nixos_pure_data_reason(fields: dict, diff: str, diff_has_risky: bool,
 def _nixos_risky_files(diff: str) -> list[str]:
     files: list[str] = []
     for chunk in re.split(r"^(?=diff --git )", diff, flags=re.MULTILINE):
-        m = re.match(r"diff --git a/\S+ b/(\S+)", chunk)
+        m = re.match(r'diff --git "?a/.+? "?b/(.+?)"?$', chunk, flags=re.MULTILINE)
         if m and _NIXOS_RISKY_MARKERS.search(chunk):
             files.append(m.group(1))
     return files

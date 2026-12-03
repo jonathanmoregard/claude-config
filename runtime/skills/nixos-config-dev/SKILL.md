@@ -189,7 +189,7 @@ Pre-push checklist:
 | Field | Verified by gate | Notes |
 |---|---|---|
 | `Type` | yes (literal `pure-data` or `risky`) | Mismatch with diff = reject |
-| `Justification` | filled, for `pure-data` | One line on why the diff is data only |
+| `Justification` | filled, for `pure-data` (Bash push gate; the git-broker push gate does not check it) | One line on why the diff is data only |
 | `Rebased on origin/main` | yes (`merge-base HEAD origin/main == origin/main`) | `yes` claim while behind main = reject |
 | `Local gate` | no — typed claim | Audited post-hoc via `git log`. Name the real lane(s) — see "Check lanes" below. |
 | `Interactive smoke (nixos-agent-testing)` | no — typed claim | Required for branching / multistep / GUI / daemon-poke. `N/A` only when the VM can't model the change (hardware-only). |

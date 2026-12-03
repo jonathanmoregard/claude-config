@@ -801,7 +801,7 @@ def _missing_hook_scripts(hooks: dict, claude_root: str) -> list[tuple[str, str]
                 for hook in group.get("hooks") or []]
     missing: list[tuple[str, str]] = []
     for event, command in commands:
-        for token in re.split(r"[\s;|&()\[\]=]+", command):
+        for token in re.split(r"[\s;|&()\[\]=\"']+", command):
             if not prefix.match(token):
                 continue
             path = prefix.sub(claude_root + "/", token, count=1)
