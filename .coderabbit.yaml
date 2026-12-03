@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: chill
+  # Request changes on findings; approve once the head is reviewed and every
+  # required thread is resolved. (`request_changes_workflow` is the schema's
+  # deprecated alias for this key.)
+  auto_approvals:
+    enabled: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    # auto_pause_after_reviewed_commits stays unset: the organization setting (9) applies.
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Facts about this repository:
+        - It is one user's configuration for Claude Code and Codex agents on a single-user NixOS machine.
+        - `runtime/` is projected read-only to `~/.claude` and read live by the agent harness.
+        - Markdown under `runtime/` (CLAUDE.md, skills/*/SKILL.md, agents/, commands/) is instructions that language-model agents read, not documentation for people. Each behaviour change to it is tested by running real headless agents through scenarios in `tests/agent-e2e/`; the PR body carries the results.
+        - Scripts and hooks run as the user, started by the user's own agents. Text that comes from GitHub (PR comments, reviews, PR bodies) is untrusted input.
+    - path: "tests/agent-e2e/**"
+      instructions: |
+        Facts about this directory:
+        - It is a test rig: `setup.sh` builds a workspace with stub binaries (`gh` and others), `check.sh` grades one run, `_lib/` holds the shared stubs and graders.
+        - Each run is a headless agent in a bubblewrap sandbox with a throwaway HOME; the stubs stand in for GitHub and never reach the network.
