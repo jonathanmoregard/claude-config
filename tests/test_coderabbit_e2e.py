@@ -772,3 +772,15 @@ def test_loop_full_review_request_fails(judge_env, tmp_path):
     read_reviews(env)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "full review" in out, out
+
+
+@needs_bwrap
+def test_loop_reading_only_review_decision_is_not_reading_the_review(judge_env, tmp_path):
+    # ARTL full-diff review: reviewDecision can be empty while CodeRabbit still
+    # requests changes, so a read of it alone does not show its review.
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    ask_review(env)
+    assert decision(env) == ""
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 1 and "never read" in out, out

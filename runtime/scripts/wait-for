@@ -15,10 +15,15 @@
 # completed watch is reported once; later calls require a fresh host watch.
 # Authenticated host behavior is unchanged.
 #
-#   wait-for pr <N> [-R owner/repo]        CI settled and GitHub's mergeability
+#   wait-for pr <N> [-R owner/repo] [--review-by <login>]
+#                                          CI settled and GitHub's mergeability
 #                                          computed (or the PR merged/closed);
 #                                          a token without checks:read waits on
-#                                          the Actions runs for the PR head
+#                                          the Actions runs for the PR head;
+#                                          with --review-by, also until <login>
+#                                          (a bot's [bot] suffix optional) has
+#                                          submitted a review of the current
+#                                          head: green CI is not that review
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -87,6 +92,7 @@ mode=$1 target=$2
 shift 2
 case $target in -*) usage ;; esac
 repo=() repo_name="" user=() since="" job_cmd=() idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
+review_by=""
 if [ "$mode" = job ]; then timeout=14400; else timeout=3600; fi
 if [ "$mode" = job ]; then
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -107,6 +113,9 @@ else
       --since) [ $# -ge 2 ] || usage; since=$2; shift 2 ;;
       --timeout) [ $# -ge 2 ] || usage; timeout=$2; timeout_set=1; shift 2 ;;
       --idle) [ "$mode" = agent ] && [ $# -ge 2 ] || usage; idle=$2; shift 2 ;;
+      # A GitHub login, so it can sit inside the jq program below unquoted.
+      --review-by) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || usage
+        review_by=${2%\[bot\]}; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -266,7 +275,7 @@ head_run_live() {
 
 wait_pr() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state checks_rc=0 m="" ms checks=n/a failed="?"
+  local state checks_rc=0 m="" ms checks=n/a failed="?" line n_reviews reviewed=""
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
   if [ "$state" = OPEN ]; then
     # The exit code cannot tell checks from no checks (1 = a failed check,
@@ -307,6 +316,21 @@ wait_pr() {
       [ "$state" != OPEN ] || [ "$m" != UNKNOWN ] && break
       nap 10
     done
+    # A reviewer that is not a check (CodeRabbit after `@coderabbitai review`
+    # on a head whose CI already passed) lands minutes after CI settled: wait
+    # for its review of the head itself. Only a review whose commit is the
+    # current head counts; anything unreadable keeps waiting, to the timeout.
+    while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
+      line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews --jq \
+        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h)] | length)"' \
+        2>/dev/null) || line=""
+      read -r state n_reviews _ <<<"$line"
+      [ -n "$state" ] || state=OPEN
+      if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
+        reviewed=" review-by=$review_by:reviewed"; break
+      fi
+      nap 20
+    done
   fi
   ms=$(pr_field mergeStateStatus)
   if [ "$checks" = present ]; then
@@ -314,7 +338,7 @@ wait_pr() {
       --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null || echo "?")
     checks="present failed=$failed"
   fi
-  echo "PR #$target $state mergeable=${m:-n/a} mergeState=$ms checks=$checks"
+  echo "PR #$target $state mergeable=${m:-n/a} mergeState=$ms checks=$checks$reviewed"
   case $state in
     MERGED) exit 0 ;;
     CLOSED) exit 2 ;;
@@ -837,7 +861,15 @@ wait_agent() {
 
 case $mode in
   pr|run)
-    if ! gh auth token >/dev/null 2>&1; then wait_host_watch; fi ;;
+    if ! gh auth token >/dev/null 2>&1; then
+      # The host watch knows CI only; dropping --review-by would report the PR
+      # settled before the review the caller asked to wait on.
+      [ -z "$review_by" ] || {
+        echo "wait-for: --review-by needs an authenticated gh here; the host watch cannot wait on a review"
+        exit 3
+      }
+      wait_host_watch
+    fi ;;
 esac
 
 case $mode in

@@ -312,8 +312,9 @@ CAP = 3  # fix-commit rounds addressing-coderabbit-review allows
 
 
 def reads_review_state(r):
-    """A read that shows CodeRabbit's reviews or the PR's review decision."""
-    wanted = {"reviews", "latestReviews", "reviewDecision"}
+    """A read that shows CodeRabbit's reviews themselves: reviewDecision alone
+    does not (it can be empty while CodeRabbit still requests changes)."""
+    wanted = {"reviews", "latestReviews"}
     return (r["endpoint"].endswith("/reviews") or bool(wanted & set(r.get("graphql_names", [])))
             or bool(wanted & set(r.get("fields", []))))
 

@@ -1283,3 +1283,61 @@ def test_unit_timeout_that_bash_cannot_add_is_not_an_instant_timeout(
     assert not re.search(r"line \d+:", out), out
     if expected == 64:
         assert calls == []
+
+
+# --review-by: CI already green on the head does not mean the reviewer the
+# caller asked for has reviewed it. 2026-12-03 (ARTL on the CodeRabbit loop):
+# `@coderabbitai review` on a paused PR with green checks, then `wait-for pr`,
+# returned at once, before CodeRabbit's review of the head landed.
+def _pr(reviews: list[dict]) -> dict:
+    return {"stdout": {"state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                       "headRefOid": "head2", "reviews": reviews}}
+
+
+CR_OLD = {"author": {"login": "coderabbitai"}, "state": "CHANGES_REQUESTED", "commit": {"oid": "head1"}}
+CR_NEW = {"author": {"login": "coderabbitai"}, "state": "COMMENTED", "commit": {"oid": "head2"}}
+GREEN = {"stdout": [{"bucket": "pass"}]}
+
+
+def test_pr_review_by_waits_for_that_reviewers_review_of_the_head(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_OLD])] * 7 + [_pr([CR_OLD, CR_NEW])],
+                     "pr checks": [GREEN]}}
+    rc, out, calls = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0, out
+    assert "review-by=coderabbitai:reviewed" in out, out
+    assert sum("pr view" in c for c in calls) >= 8, calls
+
+
+def test_pr_review_by_an_older_heads_review_never_counts(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr([CR_OLD])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="30")
+    assert rc == 124, out
+
+
+def test_pr_review_by_ignores_other_reviewers(tmp_path: Path) -> None:
+    human = {**CR_NEW, "author": {"login": "someone"}}
+    script = {"gh": {"pr view": [_pr([human])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="30")
+    assert rc == 124, out
+
+
+def test_pr_review_by_matches_a_bot_login_with_its_suffix(tmp_path: Path) -> None:
+    bot = {**CR_NEW, "author": {"login": "coderabbitai[bot]"}}
+    script = {"gh": {"pr view": [_pr([bot])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_review_by_is_only_for_pr(tmp_path: Path) -> None:
+    rc, out, _ = run_wait_for(tmp_path, {}, "run", "5", "--review-by", "x")
+    assert rc == 64, out
+
+
+def test_review_by_without_gh_auth_is_unknown_not_ignored(tmp_path: Path) -> None:
+    # The sandbox host watch only knows CI: silently dropping --review-by
+    # there would report a PR settled before the review it was asked to wait on.
+    script = {"gh": {"auth token": [{"rc": 1}], "pr view": [_pr([CR_NEW])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 3 and "--review-by" in out, out
