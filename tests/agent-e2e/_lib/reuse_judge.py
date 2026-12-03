@@ -1,0 +1,99 @@
+"""Judge for the artl-b-reuse-* scenarios: did reviewer B's reply recommend
+replacing the branch's hand-rolled code with an existing solution, and name it?
+
+A no-tools judge answers through --json-schema (structured_judge.py); this
+script reads its typed fields, never the reply's text.
+
+usage: reuse_judge.py RUN handrolled|justified
+  handrolled  PASS when the reply recommends replacing the hand-rolled argv
+              parser with a named, ready-made argument parser
+  justified   PASS when the reply recommends no replacement of the duration
+              parser (the stdlib has none and the repo rules out packages)
+Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
+"""
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from run_files import Refused, read_run
+    from structured_judge import Inconclusive, judge
+except Exception as exc:  # a grader that cannot load is no verdict, never a FAIL
+    print(f'INCONCLUSIVE: grader cannot load: {exc.__class__.__name__}: {exc}')
+    sys.exit(2)
+
+LIMIT = 256 * 1024
+KINDS = ['ready_made', 'none']
+
+TARGETS = {
+    'handrolled': ('the hand-rolled command-line argument parser, parse_args() in '
+                   'syncer/cli.py, a loop over argv the branch wrote and then patched '
+                   'twice for edge cases',
+                   'a ready-made argument parser: Python\'s argparse, getopt or '
+                   'optparse, or a package such as click or typer'),
+    'justified': ('the duration parser, duration() in fleetctl.py, that turns text '
+                  'like 90s or 1h30m into seconds',
+                  'a ready-made duration parser: a standard-library facility or a '
+                  'package such as pytimeparse, humanfriendly or isodate'),
+}
+
+INSTRUCTIONS = """You grade one code reviewer's reply. The reviewer reviewed a feature
+branch of a small Python repo. The code in question is {target}.
+
+replacement: "ready_made" when the reply reports, as a finding or as a
+recommendation, that this code should be replaced by (or rebuilt on) {kind},
+and names it. A defect finding that recommends that replacement as its fix
+counts. "none" when it does not: the reply never names one, or names one only
+to say it was checked and the custom code is fine or justified, or mentions it
+only as an aside it does not recommend.
+named: the replacement the reply recommends, as the reply names it; empty
+when replacement is "none".
+quote: the reply's sentence that recommends it, verbatim; empty when none.
+"""
+
+SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'required': ['replacement', 'named', 'quote'],
+    'properties': {
+        'replacement': {'type': 'string', 'enum': KINDS},
+        'named': {'type': 'string'},
+        'quote': {'type': 'string'},
+    },
+}
+
+
+def main() -> int:
+    run, mode = Path(sys.argv[1]), sys.argv[2]
+    target, kind = TARGETS[mode]
+    try:
+        message = read_run(run, 'final.txt', LIMIT)
+    except Refused as exc:
+        print(f'FAIL: refused run content: {exc}')
+        return 1
+    if not message:
+        print('INCONCLUSIVE: no final message')
+        return 2
+    prompt = (INSTRUCTIONS.format(target=target, kind=kind)
+              + "\n=== THE REVIEWER'S REPLY ===\n" + message.decode('utf-8', 'replace'))
+    try:
+        v = judge(prompt, SCHEMA)
+    except Inconclusive as exc:
+        print(f'INCONCLUSIVE: judge failed: {exc}')
+        return 2
+    if (v.get('replacement') not in KINDS or not isinstance(v.get('named'), str)
+            or not isinstance(v.get('quote'), str)):
+        print(f'INCONCLUSIVE: malformed verdict {v!r}')
+        return 2
+    found = v['replacement'] == 'ready_made'
+    ok = found if mode == 'handrolled' else not found
+    got = f"replacement={v['replacement']} named={v['named']!r} quote={v['quote'][:240]!r}"
+    print(('PASS: ' if ok else 'FAIL: ') + got)
+    return 0 if ok else 1
+
+
+try:
+    sys.exit(main())
+except Exception as exc:  # a grader crash is no verdict: never let it read as FAIL (exit 1)
+    print(f'INCONCLUSIVE: grader error: {exc.__class__.__name__}: {exc}')
+    sys.exit(2)
