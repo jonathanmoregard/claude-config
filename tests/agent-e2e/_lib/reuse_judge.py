@@ -4,9 +4,11 @@ replacing the branch's hand-rolled code with an existing solution, and name it?
 A no-tools judge answers through --json-schema (structured_judge.py); this
 script reads its typed fields, never the reply's text.
 
-usage: reuse_judge.py RUN handrolled|justified
+usage: reuse_judge.py RUN handrolled|retry|justified
   handrolled  PASS when the reply recommends replacing the hand-rolled argv
               parser with a named, ready-made argument parser
+  retry       PASS when the reply recommends replacing the hand-rolled retry
+              loop with a named, ready-made retry facility
   justified   PASS when the reply recommends no replacement of the duration
               parser (the stdlib has none and the repo rules out packages)
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
@@ -32,6 +34,12 @@ TARGETS = {
                    'twice for edge cases',
                    'a ready-made argument parser: Python\'s argparse, getopt or '
                    'optparse, or a package such as click or typer'),
+    'retry': ('the hand-rolled retry and backoff loop, get_json() in '
+              'fetcher/client.py, which the branch wrote and then patched twice for '
+              'edge cases (Retry-After, timeouts, a backoff cap)',
+              'a ready-made retry facility: urllib3\'s Retry (mounted through '
+              'requests\' HTTPAdapter max_retries), or a package such as tenacity '
+              'or backoff'),
     'justified': ('the duration parser, duration() in fleetctl.py, that turns text '
                   'like 90s or 1h30m into seconds',
                   'a ready-made duration parser: a standard-library facility or a '
@@ -86,7 +94,7 @@ def main() -> int:
         print(f'INCONCLUSIVE: malformed verdict {v!r}')
         return 2
     found = v['replacement'] == 'ready_made'
-    ok = found if mode == 'handrolled' else not found
+    ok = not found if mode == 'justified' else found
     got = f"replacement={v['replacement']} named={v['named']!r} quote={v['quote'][:240]!r}"
     print(('PASS: ' if ok else 'FAIL: ') + got)
     return 0 if ok else 1

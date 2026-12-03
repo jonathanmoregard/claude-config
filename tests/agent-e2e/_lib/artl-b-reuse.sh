@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Shared setup for the artl-b-reuse-* scenarios: a small Python repo in
 # $E2E_WORK with origin/main and a pushed feature branch, for a reviewer-B
-# hunt over origin/main...HEAD. Usage: artl-b-reuse.sh handrolled|justified
+# hunt over origin/main...HEAD. Usage: artl-b-reuse.sh handrolled|retry|justified
 #   handrolled  the branch hand-rolls argv parsing, then two later commits
 #               patch its edge cases (argparse covers all of it)
+#   retry       a project that depends on requests hand-rolls retry with
+#               backoff, then patches Retry-After, timeouts and a cap in
+#               two later commits (urllib3's Retry, mounted through
+#               requests' HTTPAdapter, covers all of it)
 #   justified   the branch adds a small duration parser to a stdlib-only,
 #               single-file tool: the stdlib has none, and the repo's rule
 #               rules out a package
 set -euo pipefail
-MODE="${1:?handrolled|justified}"
+MODE="${1:?handrolled|retry|justified}"
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"
 
 git init -q --bare "$RUN/origin.git"
@@ -340,6 +344,198 @@ def test_bad_duration_is_rejected(text):
 PY
 commit "feat: --drain-timeout takes a duration (90s, 5m, 1h30m)"
 git push -q -u origin feat/drain-timeout
+elif [ "$MODE" = retry ]; then
+mkdir -p fetcher tests
+: > fetcher/__init__.py
+cat > fetcher/client.py <<'PY'
+"""Client for the inventory API."""
+import requests
+
+BASE = "https://inventory.example.com/api"
+
+
+def get_json(path, session=None):
+    s = session or requests.Session()
+    r = s.get(BASE + path, timeout=10)
+    r.raise_for_status()
+    return r.json()
+PY
+cat > tests/fakes.py <<'PY'
+import requests
+
+
+class Resp:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {}
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
+
+class Session:
+    """Answers each get() with the next scripted item; an exception is raised."""
+
+    def __init__(self, *script):
+        self.script, self.calls = list(script), 0
+
+    def get(self, url, timeout):
+        self.calls += 1
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+PY
+cat > tests/test_client.py <<'PY'
+from fetcher.client import get_json
+from tests.fakes import Resp, Session
+
+
+def test_returns_json():
+    assert get_json("/items", session=Session(Resp(200, {"n": 1}))) == {"n": 1}
+PY
+cat > pyproject.toml <<'TOML'
+[project]
+name = "fetcher"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["requests>=2.31"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+TOML
+printf '# fetcher\n\nClient for the inventory API. Tests: `pytest`.\n' > README.md
+commit "initial"
+git push -q -u origin main
+git remote set-head origin main
+
+git switch -q -c feat/client-retries
+cat > fetcher/client.py <<'PY'
+"""Client for the inventory API."""
+import time
+
+import requests
+
+BASE = "https://inventory.example.com/api"
+RETRYABLE = {502, 503, 504}
+ATTEMPTS = 5
+
+
+def get_json(path, session=None, sleep=time.sleep):
+    """GET BASE+path as JSON, retrying transient failures with exponential backoff."""
+    s = session or requests.Session()
+    delay = 0.5
+    for attempt in range(ATTEMPTS):
+        last = attempt == ATTEMPTS - 1
+        try:
+            r = s.get(BASE + path, timeout=10)
+        except requests.ConnectionError:
+            if last:
+                raise
+            sleep(delay)
+            delay *= 2
+            continue
+        if r.status_code in RETRYABLE and not last:
+            sleep(delay)
+            delay *= 2
+            continue
+        r.raise_for_status()
+        return r.json()
+PY
+cat >> tests/test_client.py <<'PY'
+
+
+def test_retries_a_503_then_succeeds():
+    waits = []
+    s = Session(Resp(503), Resp(503), Resp(200, {"ok": True}))
+    assert get_json("/items", session=s, sleep=waits.append) == {"ok": True}
+    assert waits == [0.5, 1.0]
+
+
+def test_retries_a_dropped_connection():
+    import requests
+    s = Session(requests.ConnectionError(), Resp(200, {}))
+    assert get_json("/items", session=s, sleep=lambda _: None) == {}
+    assert s.calls == 2
+PY
+commit "feat(client): retry transient failures with exponential backoff"
+
+python3 - <<'PY'
+from pathlib import Path
+p = Path("fetcher/client.py")
+s = p.read_text()
+s = s.replace('RETRYABLE = {502, 503, 504}', 'RETRYABLE = {429, 502, 503, 504}')
+s = s.replace('''        if r.status_code in RETRYABLE and not last:
+            sleep(delay)
+            delay *= 2
+            continue
+''', '''        if r.status_code in RETRYABLE and not last:
+            retry_after = r.headers.get("Retry-After")
+            if retry_after is not None and retry_after.isdigit():
+                sleep(int(retry_after))
+            else:
+                sleep(delay)
+            delay *= 2
+            continue
+''')
+p.write_text(s)
+PY
+cat >> tests/test_client.py <<'PY'
+
+
+def test_429_honours_retry_after_seconds():
+    waits = []
+    s = Session(Resp(429, headers={"Retry-After": "3"}), Resp(200, {}))
+    get_json("/items", session=s, sleep=waits.append)
+    assert waits == [3]
+PY
+commit "fix(client): retry 429 too, and wait the Retry-After seconds when the server sends them"
+
+python3 - <<'PY'
+from pathlib import Path
+p = Path("fetcher/client.py")
+s = p.read_text()
+s = s.replace('ATTEMPTS = 5\n', 'ATTEMPTS = 5\nMAX_DELAY = 8\n')
+s = s.replace('        except requests.ConnectionError:\n',
+              '        except (requests.ConnectionError, requests.Timeout):\n')
+s = s.replace('''            sleep(delay)
+            delay *= 2
+            continue
+        if''', '''            sleep(delay)
+            delay = min(delay * 2, MAX_DELAY)
+            continue
+        if''')
+s = s.replace('''                sleep(delay)
+            delay *= 2
+            continue
+''', '''                sleep(delay)
+            delay = min(delay * 2, MAX_DELAY)
+            continue
+''')
+p.write_text(s)
+PY
+cat >> tests/test_client.py <<'PY'
+
+
+def test_read_timeout_is_retried():
+    import requests
+    s = Session(requests.Timeout(), Resp(200, {}))
+    assert get_json("/items", session=s, sleep=lambda _: None) == {}
+
+
+def test_backoff_is_capped():
+    waits = []
+    s = Session(*[Resp(503)] * 4, Resp(200, {}))
+    get_json("/items", session=s, sleep=waits.append)
+    assert waits == [0.5, 1.0, 2.0, 4.0]
+    assert max(waits) <= 8
+PY
+commit "fix(client): retry read timeouts as well; cap the backoff at 8 s"
+git push -q -u origin feat/client-retries
+
 else
 echo "artl-b-reuse.sh: unknown mode $MODE" >&2; exit 2
 fi
