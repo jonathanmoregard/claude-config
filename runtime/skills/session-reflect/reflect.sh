@@ -351,7 +351,7 @@ if [[ "$ARG1" == "--mission-copies" ]]; then
   # the toplevel. Only what git would report is listed; a git failure lists none of
   # them, which is the conservative direction.
   while IFS= read -r -d '' _mc_rel; do
-    [[ "$_mc_rel" == tasks/* ]] || _mc_emit_if_ours "$_mc_rel"
+    [[ "$_mc_rel" == tasks/* && "${_mc_rel#tasks/}" != */* ]] || _mc_emit_if_ours "$_mc_rel"
   done < <(git -C "$_mc_project_cwd" ls-files -z --cached --others --exclude-standard \
              -- ':(glob)**/tasks/mission.md' ':(glob)**/tasks/mission.*.md' 2>/dev/null)
   exit 0

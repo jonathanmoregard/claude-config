@@ -348,6 +348,19 @@ def test_an_unstamped_mission_file_in_a_subdir_still_blocks_the_fork(rig):
     assert f"[?? pkg/tasks/mission.{SID}.md]" in rig.handoff_log()
 
 
+def test_a_stamped_copy_in_a_tasks_dir_below_the_root_tasks_dir_is_listed(tmp_path):
+    proj = tmp_path / "proj"
+    nested = proj / "tasks" / "component" / "tasks"
+    nested.mkdir(parents=True)
+    _git(proj, "init", "-q")
+    (nested / f"mission.{SID}.md").write_text(
+        f"<!-- written-against: sha=none ts=1 sid={SID} -->\n# Mission\n")
+    out = subprocess.run(["bash", str(SKILL / "reflect.sh"), "--mission-copies", str(proj)],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert f"tasks/component/tasks/mission.{SID}.md" in out.stdout.splitlines()
+
+
 def test_a_handoff_recorded_under_a_subdir_before_the_lift_still_resolves(rig):
     proj = rig.project()
     t = rig.transcript([proj / "pkg"])
