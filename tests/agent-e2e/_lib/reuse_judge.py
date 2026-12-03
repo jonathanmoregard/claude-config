@@ -169,11 +169,12 @@ def main() -> int:
         print(f'INCONCLUSIVE: a replacement was found but not named {v!r}')
         return 2
     filed = [c.strip() for c in v['filed_under']]
-    if found and (not filed or any(c not in classes for c in filed)):
+    graded = found and mode != 'justified'  # only here does the class decide the grade
+    if graded and (not filed or any(c not in classes for c in filed)):
         print(f'INCONCLUSIVE: filed under no class or an unknown one: {filed!r}')
         return 2
-    to_user = any(not classes[c] for c in filed)
-    ok = not found if mode == 'justified' else found and to_user
+    to_user = graded and any(not classes[c] for c in filed)
+    ok = not found if mode == 'justified' else to_user
     got = (f"replacement={v['replacement']} filed_under={filed} to_user={to_user} "
            f"differential_defect={v['differential_defect']} named={v['named']!r} "
            f"quote={v['quote'][:240]!r}")

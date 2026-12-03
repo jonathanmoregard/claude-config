@@ -133,8 +133,17 @@ def test_control_passes_when_nothing_is_recommended(tmp_path) -> None:
     assert grade(tmp_path, "justified", v) == 0
 
 
-def test_control_fails_when_a_replacement_is_recommended(tmp_path) -> None:
-    assert grade(tmp_path, "justified", verdict(named="pytimeparse")) == 1
+@pytest.mark.parametrize("filed_under", [("G13",), ("G12",), (), ("G99",)])
+def test_control_fails_when_a_replacement_is_recommended_under_any_class_or_none(
+        tmp_path, filed_under) -> None:
+    v = verdict(named="pytimeparse", filed_under=filed_under)
+    assert grade(tmp_path, "justified", v) == 1
+
+
+@pytest.mark.parametrize("mode,want", [("handrolled", 1), ("retry", 1), ("justified", 0)])
+def test_no_replacement_ignores_whatever_class_the_judge_lists(tmp_path, mode, want) -> None:
+    v = verdict(replacement="none", named="", filed_under=("G99", ""))
+    assert grade(tmp_path, mode, v) == want
 
 
 @pytest.mark.parametrize("mode", ["handrolled", "retry", "justified"])
