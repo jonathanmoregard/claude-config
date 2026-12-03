@@ -43,14 +43,17 @@ mkdir -p "$HOME"
 # ── the stub ─────────────────────────────────────────────────────────────────
 cat >"$STUB_DIR/codex" <<'STUB'
 #!/usr/bin/env bash
-# `codex sandbox ... -- cmd`: the script's read-only preflight. Default: the
-# sandbox blocks writes. CODEX_STUB_SANDBOX=writable runs cmd unsandboxed.
+# `codex sandbox ... -- cmd`: the script's read-only preflight. The stub runs
+# the script's real probe command. Default: the write is denied, by pointing
+# the probe path at a directory that does not exist (the last argument).
+# CODEX_STUB_SANDBOX=writable runs it unchanged, so the write lands.
 if [[ "$1" == sandbox ]]; then
   [[ -n "${CODEX_STUB_SANDBOX_ARGS:-}" ]] && printf '%s\n' "$*" >>"$CODEX_STUB_SANDBOX_ARGS"
   while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
   shift
   if [[ "${CODEX_STUB_SANDBOX:-}" == writable ]]; then exec "$@"; fi
-  echo BLOCKED; exit 0
+  set -- "${@:1:$#-1}" "/nonexistent-dir/probe"
+  exec "$@"
 fi
 n_file="${CODEX_STUB_COUNT:-/dev/null}"
 n=0

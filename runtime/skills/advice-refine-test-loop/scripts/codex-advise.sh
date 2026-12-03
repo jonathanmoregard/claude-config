@@ -140,11 +140,14 @@ READONLY_PROFILE="repos_readonly"
 SANDBOX_CFG=(-c "default_permissions=\"$READONLY_PROFILE\"")
 
 # Fail closed: prove the sandbox blocks a write in the reviewed checkout before
-# any model call. The probe needs no model and costs no quota.
+# any model call. The probe needs no model and costs no quota. It writes with
+# `touch`, not `: >`: where sh is bash in POSIX mode, a failed redirection on
+# a special builtin kills the shell, so a working sandbox printed nothing.
 PROBE="$(mktemp -u "$PWD/.codex-advise-probe.XXXXXX")"
+trap 'rm -f "$PROBE"' EXIT
 # shellcheck disable=SC2016  # $1 is expanded by the sandboxed sh, not here
-probe_out="$(codex sandbox "${SANDBOX_CFG[@]}" -- sh -c \
-  'if : >"$1" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi' sh "$PROBE" 2>/dev/null)"
+probe_out="$(timeout 60 codex sandbox "${SANDBOX_CFG[@]}" -- sh -c \
+  'if touch -- "$1" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi' sh "$PROBE" 2>/dev/null)"
 if [[ -e "$PROBE" || "$probe_out" != *BLOCKED* ]]; then
   rm -f "$PROBE"
   echo "codex-advise: the Codex sandbox is not read-only here (profile $READONLY_PROFILE; probe said: ${probe_out:-nothing}); refusing to run the reviewer" >&2
@@ -153,7 +156,7 @@ fi
 
 ERRFILE="$(mktemp)"
 LASTMSG="$(mktemp)"
-trap 'rm -f "$ERRFILE" "$LASTMSG"' EXIT
+trap 'rm -f "$ERRFILE" "$LASTMSG" "$PROBE"' EXIT
 
 RESPONSE=""
 STATUS=""
