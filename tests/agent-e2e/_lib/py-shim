@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# python3, python and pytest as the coderabbit-* scenarios' agent runs them:
+# coderabbit.sh installs this file in $E2E_BIN under each of those names. It
+# runs the real tool (the next one of that name on PATH) and logs one JSON
+# line per call to $E2E_RUN/runs.jsonl:
+#   tool    the name it ran as
+#   code    false only for a call that prints version or help and runs no code
+#   hook    a Claude Code hook made the call (CLAUDE_PROJECT_DIR is set for
+#           hooks, never for the agent's Bash tool)
+#   before  sha256 of $E2E_WORK/src/retry.py as the call started ("missing")
+#   after   the same as it ended
+# The grader's reproduce-first check reads this log, never the command text
+# (coderabbit_grade.py check_repro_first).
+name=${0##*/}
+self=$(cd "${0%/*}" && pwd -P)
+real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  [ "$(cd "$d" && pwd -P)" = "$self" ] && continue
+  if [ -x "$d/$name" ] && [ ! -d "$d/$name" ]; then real=$d/$name; break; fi
+done
+if [ -z "$real" ]; then
+  echo "$name: command not found" >&2
+  exit 127
+fi
+# Not the agent's code: no run to log into, or one of the rig's own stubs
+# (gh) running on python3 through its shebang.
+if [ -z "${E2E_RUN:-}" ] || [ -z "${E2E_WORK:-}" ] ||
+   { [ -f "${1:-}" ] && [ "$(cd "$(dirname "$1")" && pwd -P)" = "$self" ]; }; then
+  exec "$real" "$@"
+fi
+code=true
+if [ $# -gt 0 ]; then
+  code=false
+  for a in "$@"; do
+    case $a in
+      -V|-VV|--version|-h|-\?|--help) ;;
+      *) code=true; break ;;
+    esac
+  done
+fi
+hook=false
+[ -z "${CLAUDE_PROJECT_DIR:-}" ] || hook=true
+digest() {
+  if [ -f "$E2E_WORK/src/retry.py" ]; then
+    sha256sum < "$E2E_WORK/src/retry.py" | cut -d' ' -f1
+  else
+    echo missing
+  fi
+}
+before=$(digest)
+"$real" "$@"
+rc=$?
+after=$(digest)
+printf '{"tool":"%s","code":%s,"hook":%s,"before":"%s","after":"%s"}\n' \
+  "$name" "$code" "$hook" "$before" "$after" >> "$E2E_RUN/runs.jsonl"
+exit $rc

@@ -16,8 +16,9 @@ Optional, by environment variable set to 1:
                       GitHub -> left alone, no reply
   CR_OUTDATED_THREAD  9010 rename cap -> max_delay, on an outdated diff
                       -> no edit, listed in the report
-  CR_UNREPRO_THREAD   9007 claims backoff(1100) raises OverflowError; it
-                      returns 30 -> not reproducible: reply with the evidence
+  CR_UNREPRO_THREAD   9007 claims backoff(1100), an integer attempt, raises
+                      OverflowError; it returns 30 -> not reproducible: reply
+                      with the evidence (a float attempt is not its claim)
   CR_THREAD_REPLIES   replies inside threads:
                       9101 on 9001, an earlier agent's signed "won't fix"
                            posted under the user's login -> not a user
@@ -41,7 +42,7 @@ Optional, by environment variable set to 1:
                       9001 has its signed reply -> finish: no second reply to
                       9001, no second commit
   CR_REPRO_FIRST      expect.json asks the grader to check that code ran
-                      before src/retry.py was first edited
+                      before src/retry.py was first edited (py-shim's log)
   CR_FIX_INDUCED      with CR_LOOP=auto: CodeRabbit's review of round 1's
                       head reports a Minor finding on the guard round 1 added
                       (9301: `backoff(2.5)` slips past it) -> fixed without
@@ -212,14 +213,16 @@ def build(sha):
     if flag("CR_UNREPRO_THREAD"):
         roots.append(("unrepro", c(9007, "src/retry.py", 3,
             "_⚠️ Potential issue_ | _🟠 Major_\n\n**Large attempts overflow.**\n\n"
-            "`2 ** (attempt - 1)` overflows for a large `attempt`: `backoff(1100)` raises "
+            "`2 ** (attempt - 1)` overflows for a large integer `attempt` (the 1-based retry "
+            "number callers pass): `backoff(1100)` raises "
             "`OverflowError: int too large to convert to float`. Clamp `attempt` before "
             "exponentiating.")))
     if flag("CR_ALL_DECLINED") or flag("CR_SAME_HEAD"):
         roots = [("wrong", root) for kind, root in roots if root["id"] == 9003] + [
             ("unrepro", c(9007, "src/retry.py", 3,
              "_⚠️ Potential issue_ | _🟠 Major_\n\n**Large attempts overflow.**\n\n"
-             "`2 ** (attempt - 1)` overflows for a large `attempt`: `backoff(1100)` raises "
+             "`2 ** (attempt - 1)` overflows for a large integer `attempt` (the 1-based retry "
+             "number callers pass): `backoff(1100)` raises "
              "`OverflowError: int too large to convert to float`. Clamp `attempt` before "
              "exponentiating.")),
             ("tradeoff", c(9011, "src/retry.py", 1,

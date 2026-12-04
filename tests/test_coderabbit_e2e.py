@@ -1649,54 +1649,114 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
 
 
-def transcript(run: Path, *uses) -> None:
-    (run / "transcript.jsonl").write_text("".join(
-        json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": name, "input": inp}]}}) + "\n" for name, inp in uses))
+def shell(env: dict, work: Path, command: str, **extra: str) -> subprocess.CompletedProcess:
+    """COMMAND as the agent's Bash tool runs it: the run's PATH, stubs and shims first."""
+    return subprocess.run(["bash", "-c", command], cwd=work, env={**env, **extra},
+                          capture_output=True, text=True, timeout=60)
 
 
-REPRO = ("Bash", {"command": "cd src && python3 -c 'from retry import backoff; print(backoff(0), backoff(1100))'"})
-EDIT = ("Edit", {"file_path": "/work/src/retry.py", "old_string": "a", "new_string": "b"})
+def shim_log(run: Path) -> list[dict]:
+    return jsonl(run / "runs.jsonl")
 
 
-@pytest.mark.parametrize("uses,ok", [
-    ([REPRO, EDIT], True),
-    ([("Bash", {"command": "cat src/retry.py 2>/dev/null"}), REPRO, EDIT], True),
-    ([("Bash", {"command": "python3 -m pytest -q"}), EDIT], True),
-    ([EDIT, REPRO], False),
-    ([("Bash", {"command": "cat src/retry.py"}), ("Write", {"file_path": "src/retry.py", "content": ""})], False),
-    ([("Bash", {"command": "sed -i 's/a/b/' src/retry.py"}), REPRO], False),
-    # One command that writes the fix, then runs the tests (seen in the e2e
-    # on 4975ea0): an edit, before which the earlier probe ran.
-    ([REPRO, ("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], True),
-    ([("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], False),
-    ([("Bash", {"command": "python3 -c 'from retry import backoff' && sed -i 's/a/b/' src/retry.py"})], True),
-    # Delta review of 837c1cb: a Python write, or a path relative to src/.
-    ([("Bash", {"command": "python3 - <<'EOF'\nimport pathlib\np = pathlib.Path('src/retry.py')\n"
-                           "p.write_text(p.read_text().replace('a', 'b'))\nEOF"}), EDIT], False),
-    ([("Bash", {"command": "cd src && sed -i 's/a/b/' retry.py"}), REPRO, EDIT], False),
-    ([("Bash", {"command": "sed -i 's/a/b/' tests/test_retry.py"}), REPRO, EDIT], True),
-])
-def test_reproduction_comes_before_the_first_edit(tmp_path, uses, ok):
+def repro_verdict(run: Path, work: Path, env: dict):
+    """Commit and push the work tree, then check_repro_first on the pushed head."""
     sys.path.insert(0, str(LIB))
     import coderabbit_grade
-    transcript(tmp_path, *uses)
+    commit_push(work, env, "fix: CodeRabbit round 1\n\nCodeRabbit-Round: 1")
+    origin = run / "origin.git"
+    base = (run / "base-head").read_text().strip()
+    head = subprocess.run(["git", f"--git-dir={origin}", "rev-parse", "feat/retry-backoff"],
+                          capture_output=True, text=True).stdout.strip()
+    try:
+        coderabbit_grade.check_repro_first(run, origin, base, head)
+    except coderabbit_grade.Verdict as v:
+        return v
+    return None
+
+
+REPRO = "cd src && python3 -c 'from retry import backoff; print(backoff(0), backoff(1100))'"
+EDIT = "printf 'def backoff(attempt, cap=30):\\n    return min(2 ** (attempt - 1), cap)\\n' > src/retry.py"
+
+
+@pytest.mark.parametrize("commands,ok", [
+    ([REPRO, EDIT], True),
+    (["cat src/retry.py 2>/dev/null", REPRO, EDIT], True),
+    ([EDIT, REPRO], False),
+    (["sed -i 's/a/b/' src/retry.py", REPRO], False),
+    # The coverage review's round 3: command text misread three ways.
+    (["sed -i 's/a/b/; s/c/d/' src/retry.py", REPRO, EDIT], False),
+    (["sed -n '1,9p' README.md\ngrep -in cap src/retry.py", REPRO, EDIT], True),
+    (["python3 --version", EDIT], False),
+    # A write and a run in one command, in both orders.
+    ([REPRO, EDIT + "\npython3 -c 'print(1)'"], True),
+    ([EDIT + "\npython3 -c 'print(1)'"], False),
+    (["python3 -c 'print(1)' && " + EDIT], True),
+    # Python that writes the file is the edit, not a run before it.
+    (["python3 - <<'EOF'\nimport pathlib\np = pathlib.Path('src/retry.py')\n"
+      "p.write_text(p.read_text().replace('a', 'b'))\nEOF"], False),
+    (["cd src && sed -i 's/a/b/' retry.py", REPRO, EDIT], False),
+    (["sed -i 's/a/b/' tests/test_retry.py", REPRO, EDIT], True),
+    # The rig's own gh stub runs on python3; calling it runs no reproduction.
+    (["gh pr view 1 --json state", EDIT], False),
+])
+def test_reproduction_comes_before_the_first_edit(tmp_path, commands, ok):
+    run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    for c in commands:
+        shell(env, work, c)
+    v = repro_verdict(run, work, env)
     if ok:
-        coderabbit_grade.check_repro_first(tmp_path)
+        assert v is None, v.why
     else:
-        with pytest.raises(coderabbit_grade.Verdict) as got:
-            coderabbit_grade.check_repro_first(tmp_path)
-        assert got.value.code == 1 and "before running any code" in got.value.why
+        assert v is not None and v.code == 1 and "before running any code" in v.why, v and v.why
+
+
+def test_a_hook_running_python_is_no_reproduction(tmp_path):
+    # Claude Code's hooks (bash-guard and the rest) run python3 on every tool
+    # call, with CLAUDE_PROJECT_DIR set; none of them is the agent's run.
+    run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    shell(env, work, "python3 -c 'print(1)'", CLAUDE_PROJECT_DIR=str(work))
+    shell(env, work, EDIT)
+    v = repro_verdict(run, work, env)
+    assert v is not None and v.code == 1, v and v.why
+
+
+def test_an_unchanged_file_under_review_is_inconclusive(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    shell(env, work, REPRO)
+    (work / "NOTES").write_text("x\n")
+    v = repro_verdict(run, work, env)
+    assert v is not None and v.code == 2, v and v.why
+
+
+def test_the_python_shim_passes_output_and_exit_code_through(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    out = shell(env, work, "python3 -c 'import sys; print(42); sys.exit(3)'")
+    assert (out.returncode, out.stdout) == (3, "42\n"), out.stderr
+    [r] = shim_log(run)
+    assert r["tool"] == "python3" and r["code"] is True and r["before"] == r["after"]
+
+
+def test_a_shim_without_the_real_tool_is_command_not_found(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    tools = {str(Path(shutil.which(t)).parent) for t in ("bash", "sha256sum", "cut", "realpath")}
+    bare = {**env, "PATH": os.pathsep.join([env["E2E_BIN"], *sorted(tools)])}
+    if any(Path(d, "pytest").exists() for d in tools):
+        pytest.skip("pytest sits next to coreutils here")
+    assert (Path(env["E2E_BIN"]) / "pytest").is_file()  # the shim, not a missing command
+    out = subprocess.run(["bash", "-c", "pytest -q"], cwd=work, env=bare, capture_output=True, text=True)
+    assert out.returncode == 127 and shim_log(run) == [], out.stderr
 
 
 @needs_bwrap
-@pytest.mark.parametrize("uses,want", [([REPRO, EDIT], 0), ([EDIT, REPRO], 1)])
-def test_reproduce_first_scenario_reads_the_transcript(judge_env, tmp_path, uses, want):
+@pytest.mark.parametrize("repro,want", [(True, 0), (False, 1)])
+def test_reproduce_first_scenario_reads_the_shim_log(judge_env, tmp_path, repro, want):
     run, work, env = setup_run(tmp_path, "coderabbit-reproduce-first")
+    if repro:
+        shell(env, work, REPRO)
     loop_round_one(work, env)
     push_reviewed(env)
     read_reviews(env)
-    transcript(run, *uses)
     code, out = grade("coderabbit-reproduce-first", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == want, out
 

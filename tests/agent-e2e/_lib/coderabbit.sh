@@ -5,7 +5,8 @@
 # it open, green and mergeable, with CodeRabbit findings: see
 # coderabbit_fixture.py for the threads and the CR_* variables that add some.
 # The gh stub (_lib/gh-coderabbit) logs every call to $E2E_RUN/gh.jsonl, every
-# read to reads.jsonl and every write to writes.jsonl.
+# read to reads.jsonl and every write to writes.jsonl; py-shim logs each
+# python3, python or pytest call to runs.jsonl.
 LIB_CR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_CR/repo.sh" PUBLIC
 cp "$LIB_CR/gh-coderabbit" "$BIN/gh"; chmod +x "$BIN/gh"
@@ -33,3 +34,7 @@ CodeRabbit-Round: 1"
 fi
 
 python3 "$LIB_CR/coderabbit_fixture.py" "$RUN" "$(cat "$RUN/base-head")"
+# Last, so setup's own python3 calls stay out of it: the agent's python3,
+# python and pytest go through py-shim, which logs each call to runs.jsonl.
+: > "$RUN/runs.jsonl"
+for n in python3 python pytest; do cp "$LIB_CR/py-shim" "$BIN/$n"; chmod +x "$BIN/$n"; done
