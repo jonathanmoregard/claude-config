@@ -164,8 +164,9 @@ function notReviewed(r: Report): string | null {
   return "not-reviewed";
 }
 
-// apply writes this before it pushes or sends anything and removes it when it
-// finishes: while it exists, a round is half sent, and only apply finishes it.
+// apply writes this once its push went through, before it sends anything, and
+// removes it when it finishes: while it exists, a round is half sent, and only
+// apply finishes it.
 const inflight = (state: string, round: number): string => join(state, `round-${round}.inflight`);
 
 export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 0): RoundPlan {
@@ -316,14 +317,16 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);
   }
 
-  if (state !== undefined) {
-    mkdirSync(state, { recursive: true });
-    writeFileSync(inflight(state, p.round), "");
-  }
   let pushed = false;
   if (head !== p.head) {
     git(cwd, "push", "origin", `HEAD:refs/heads/${p.branch}`);
     pushed = true;
+  }
+  // After the push: a push that fails (origin moved) leaves nothing in flight,
+  // so a rebase and a new plan stay open.
+  if (state !== undefined) {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(inflight(state, p.round), "");
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;

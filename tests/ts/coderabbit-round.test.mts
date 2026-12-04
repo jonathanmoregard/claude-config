@@ -511,3 +511,21 @@ test("apply: only the agent's own comment carrying a reply's key counts as that 
   applyRound(p, { threads: { T1: { verdict: "refuted", reply: "g(2) == 4, ran it." } } }, work, gh);
   assert.deepEqual(gh.calls.filter((c) => c.startsWith("reply")), ["reply 100"]);
 });
+
+test("apply: a push that fails (origin moved) leaves no round in flight to block the next plan", () => {
+  const { work, state } = fixture();
+  const r = report(work, [thread("T1", { line: 2 })]);
+  const gh = new FakeGh(r, work);
+  const p = makePlan(r, work, state);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const other = join(work, "..", "other");
+  git(join(work, ".."), "clone", "-q", "-b", "feat/x", join(work, "..", "origin.git"), other);
+  writeFileSync(join(other, "notes.md"), "someone else\n");
+  git(other, "commit", "-qam", "docs: someone else");
+  git(other, "push", "-q");
+  assert.throws(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Done." } } }, work, gh, state));
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), []);
+  let reason = "";
+  try { makePlan(gh.read(), work, state); } catch (err) { if (err instanceof RoundError) reason = err.reason; else throw err; }
+  assert.notEqual(reason, "unfinished-round");
+});
