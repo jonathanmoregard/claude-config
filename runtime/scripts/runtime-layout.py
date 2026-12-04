@@ -78,7 +78,7 @@ DEV_ONLY = (
     # runtime/scripts/sandbox-backcheck.py. Inputs to a decision, never loaded by the
     # harness — a policy the agent could read is a policy it could edit.
     "policy",
-    ".github", ".githooks", ".gitleaks.toml", ".secrets.baseline", *TOOLCHAIN,
+    ".github", ".githooks", ".gitleaks.toml", ".secrets.baseline", ".coderabbit.yaml", *TOOLCHAIN,
 )
 
 # Stays at the repository root and is not part of `runtime/`.
