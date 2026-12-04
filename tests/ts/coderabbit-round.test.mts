@@ -385,3 +385,17 @@ test("apply: a Critical or Major review-body finding is never declined", () => {
   assert.equal(missing.reason, "missing-verdict");
   assert.equal(gh.calls.filter((c) => c === "comment").length, 0);
 });
+
+// ------------------------------------------------- ARTL close-out, round 2
+
+test("apply: a reply quoting an unclosed HTML comment opener is not sent again on a rerun", () => {
+  // The reader strips from that opener through the signature's closer, so the
+  // posted body must be compared after the same strip, signature included.
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, [thread("T1")]), work);
+  const p = makePlan(gh.read(), work, state);
+  const v: Verdicts = { threads: { T1: { verdict: "refuted", reply: "The `<!--` opener is escaped on line 3." } } };
+  applyRound(p, v, work, gh);
+  applyRound(p, v, work, gh);
+  assert.equal(gh.calls.filter((c) => c.startsWith("reply")).length, 1);
+});

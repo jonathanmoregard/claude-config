@@ -21,7 +21,8 @@
 // apply  Reads <dir>/round-<N>.json (the highest N) and the agent's verdicts
 //        file, given as the last argument (anywhere: the agent's file tools
 //        may not write under .git), which it copies to
-//        <dir>/round-<N>.verdicts.json; without the argument, that copy:
+//        <dir>/round-<N>.verdicts.json; without the argument, that copy (a new
+//        plan drops it: a new plan needs new verdicts):
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
 //                     "verdict": V, "reply": "<text>"}]}
@@ -180,10 +181,13 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   };
   mkdirSync(state, { recursive: true });
   // A later round's files belong to commits the branch no longer has (squashed
-  // or dropped): apply must not take them for this round's.
+  // or dropped), and a verdicts copy judged the plan this one replaces: apply
+  // must take neither for this plan's.
   for (const f of readdirSync(state)) {
-    const m = /^round-(\d+)(?:\.verdicts)?\.json$/.exec(f);
-    if (m?.[1] !== undefined && Number(m[1]) > round) rmSync(join(state, f));
+    const m = /^round-(\d+)(\.verdicts)?\.json$/.exec(f);
+    if (m?.[1] !== undefined && (Number(m[1]) > round || (m[2] !== undefined && Number(m[1]) === round))) {
+      rmSync(join(state, f));
+    }
   }
   writeFileSync(join(state, `round-${round}.json`), JSON.stringify(plan, null, 1) + "\n");
   return plan;
@@ -257,11 +261,13 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;
-  // Already sent = the same text, signed, is there. A round number repeats
-  // when a round lands no commit and is planned again, so it is no key.
+  // Already sent = a signed comment reads as this body reads after the
+  // reader's HTML-comment strip, signature included (a reply may quote an
+  // unclosed "<!--"). A round number repeats when a round lands no commit and
+  // is planned again, so it is no key.
   const norm = (s: string): string => s.replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n/g, "\n").trim();
-  const sent = (cs: ReadonlyArray<{ signed: boolean; body: string }> | undefined, text: string): boolean =>
-    cs?.some((c) => c.signed && norm(c.body) === norm(text)) === true;
+  const sent = (cs: ReadonlyArray<{ signed: boolean; body: string }> | undefined, posted: string): boolean =>
+    cs?.some((c) => c.signed && norm(c.body) === norm(posted)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
     : "not reproduced, not refuted: left open for the user";
@@ -270,9 +276,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     const x = v.threads[t.id];
     if (x === undefined) continue;
     const live = now.threads.find((y) => y.id === t.id);
-    const text = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}`;
-    if (!sent(live?.comments, text)) {
-      gh.reply(t.replyTo, `${text}\n\n${MARKER}`);
+    const posted = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}\n\n${MARKER}`;
+    if (!sent(live?.comments, posted)) {
+      gh.reply(t.replyTo, posted);
       out.replied.push(t.id);
     }
     if (x.verdict === "declined") out.declined.push(t.id);
@@ -285,9 +291,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const body = v.body ?? [];
   if (body.length > 0) {
-    const text = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
-      `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
-    if (!sent(now.comments, text)) gh.comment(`${text}\n\n${MARKER}`);
+    const posted = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
+      `${label(b.verdict)}. ${b.reply.trim()}`).join("\n") + `\n\n${MARKER}`;
+    if (!sent(now.comments, posted)) gh.comment(posted);
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
   }
   return out;

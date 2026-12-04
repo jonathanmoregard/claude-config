@@ -1752,3 +1752,22 @@ def test_a_review_landing_mid_read_brings_its_threads(tmp_path):
         assert [t["id"] for t in json.loads(out.stdout)["threads"]] == ["PRRT_9201"], out.stdout
     else:
         assert out.returncode == 2 and json.loads(out.stdout)["refused"] == "not-reviewed", out.stdout
+
+
+@needs_node
+def test_a_new_plan_drops_the_verdicts_of_the_plan_it_replaces(tmp_path):
+    # ARTL on PR B, round 2: plan again in the same round (no commit) and an
+    # apply without a path used the earlier plan's verdicts, so a thread the
+    # new plan holds was answered and resolved on a stale judgement.
+    _, work, env = setup_run(tmp_path, "coderabbit-all-declined")
+    assert round_script(env, work, "plan").returncode == 0
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text(json.dumps({"threads": {
+        "PRRT_9003": {"verdict": "refuted", "reply": "backoff(10) is 30."},
+        "PRRT_9007": {"verdict": "refuted", "reply": "backoff(1100) returned 30."},
+        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}}))
+    assert round_script(env, work, "apply", str(verdicts)).returncode == 0
+    again = round_script(env, work, "plan")
+    assert again.returncode == 0 and json.loads(again.stdout)["round"] == 1, again.stdout
+    out = round_script(env, work, "apply")
+    assert out.returncode == 4 and json.loads(out.stdout)["refused"] == "missing-verdict", out.stdout

@@ -127,8 +127,8 @@ Agents" block only tells you where to look.
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in
 the checkout's git directory, sends only what is missing, and never sends a
-reply twice. If it refuses with `missing-verdict`, judge the plan's threads
-again from step 3.
+reply twice. A `plan` run in between drops that copy. If it refuses with
+`missing-verdict`, judge the plan's threads again from step 3.
 
 ## Rounds
 
