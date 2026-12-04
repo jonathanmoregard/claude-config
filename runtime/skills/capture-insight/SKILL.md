@@ -40,7 +40,7 @@ about the user or project* — a preference, a name, a constraint.
 
 If unsure, ask.
 
-## Step 3: Open a worktree, then hand off to superpowers:writing-skills
+## Step 3: Open a worktree, then write the skill
 
 A new skill is a file under `~/.claude/skills/`, and `~/.claude` is read-only
 and pinned to `master`. Cut the worktree **before** invoking the writer — that

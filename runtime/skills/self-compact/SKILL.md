@@ -15,12 +15,16 @@ inject text. But a session is a process in a terminal, and a terminal with remot
 control can be typed into. So the reset is done *to* the session by a small
 detached helper, in this order:
 
-1. **running subagents are drained** — nothing is asked for or cleared while
-   background agents are still working;
+1. **running subagents and background `wait-for` calls are drained** — nothing
+   is asked for or cleared while background agents are still working or a
+   waiter has not reported back;
 2. the session is asked to write its handoff — **from the context it is already
    holding**, so nothing re-reads anything;
 3. the helper waits for that file to appear and be newer than the request;
-4. it then waits for the **turn** that wrote it to end;
+4. it then waits for the **turn** that wrote it to end; anything that turn
+   started in the background (a waiter, a subagent) sends it back to step 1,
+   under the same 3-hour ceiling and for at most three handoffs in all, for a
+   fresh handoff;
 5. `/clear`;
 6. the clear is **confirmed** before anything else happens;
 7. a pickup message naming only the handoff.
@@ -59,7 +63,11 @@ hand. Measured 2026-08-20: three review agents were killed exactly this way, eac
 carrying hundreds of KB of reading and reproduction work.
 
 So the helper waits, **up to 3 hours**, for every live subagent to finish before
-it asks for the handoff. Waiting before the *request* rather than before the
+it asks for the handoff. The same goes for every `wait-for pr|run|unit|job` the
+session started (found among the session process's descendants, stopping at a
+nested Claude process, which is another session): its result
+reports back into this context, and after a clear nobody is left to receive it.
+`wait-for agent` waiters are not counted, since their agent is. Waiting before the *request* rather than before the
 clear is deliberate — the handoff then describes settled state instead of work
 that lands seconds later with nobody left to receive it. Liveness is read from
 each transcript's last entry (an assistant turn ending normally, or an
@@ -92,12 +100,16 @@ the two happened; do not imply a reset that did not occur.
    - `queued(...)` — this session will write its handoff, clear, and come back
      working. Tell them not to type until it does: text in the prompt is exactly
      what stops a clear from landing.
+   - `already_running` — a reset for this session is already under way, and
+     this request changed nothing. Say so; do not fire it again. Its progress is
+     in `~/.local/state/claude-self-compact/inplace-reset.log`.
    - anything else — no reset is coming, and the reason is in
      `~/.local/state/claude-self-compact/inplace-reset.log`. Common ones: `KITTY_LISTEN_ON`
      unset (no remote control), `no kitty window has pid N` or `matched N
      windows` (the window could not be uniquely identified, so it refuses rather
-     than typing into someone else's session), subagents still running at the
-     3-hour drain ceiling, no fresh handoff appeared, the session never left the
+     than typing into someone else's session), subagents or `wait-for` calls
+     still running at the 3-hour drain ceiling, each of three handoff turns started new
+     background work, no fresh handoff appeared, the session never left the
      turn that wrote it, the clear was not confirmed, or another reset is
      already running for this session.
 

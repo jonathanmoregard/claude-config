@@ -71,7 +71,9 @@ branch the user has reviewed, after their explicit yes. Never `gh pr create` to
 clear it on your own.
 
 Waiting on CI: `~/.claude/scripts/wait-for pr <n> -R <owner/repo>` with
-`run_in_background: true`, then end the turn.
+`run_in_background: true`, then end the turn. Waiting on the merge itself
+(auto-merge queued, or the user's click before a deploy check): add `--merged`;
+it settles only on `MERGED` (exit 0) or `CLOSED` (exit 2).
 
 ### Live check before any merge or review ask
 

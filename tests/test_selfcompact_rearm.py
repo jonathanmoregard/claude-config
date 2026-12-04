@@ -443,3 +443,43 @@ def test_garbage_env_bounds_fall_back_to_defaults(harness, monkeypatch):
     assert "rearm_capped" not in harness.state()
     assert harness.state()["fires"] == 2
     assert harness.state()["rearm_retries"] == 1
+
+
+# --- /self-compact while a reset is already running ---------------------------
+
+@pytest.fixture
+def manual_session(harness, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude" / "projects" / "p").mkdir(parents=True)
+    (home / ".claude" / "projects" / "p" / f"{SID}.jsonl").write_text("{}\n")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(sct.context_usage, "occupancy", lambda tp, cap=None: None)
+    harness.write_manual_request("first")
+    return harness
+
+
+def test_a_repeat_request_during_a_reset_reports_it_and_changes_nothing(
+        manual_session, capsys):
+    import fcntl
+    import os
+    marker = manual_session.sessions / SID / "request.json"
+    before = marker.read_bytes()
+    fd = os.open(str(manual_session.sessions / SID / "reset.lock"), os.O_CREAT | os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        assert sct.manual("second") == 0
+    finally:
+        os.close(fd)
+    out = capsys.readouterr().out
+    assert "in-place: already_running" in out
+    assert "clear itself shortly" not in out
+    assert marker.read_bytes() == before
+    assert manual_session.spawned == []
+
+
+def test_a_request_with_no_reset_running_still_fires(manual_session, capsys):
+    (manual_session.sessions / SID / "reset.lock").touch()
+    assert sct.manual("second") == 0
+    assert manual_session.request()["instructions"] == "second"
+    assert manual_session.spawned == [(SID, "second")]

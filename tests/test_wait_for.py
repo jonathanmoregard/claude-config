@@ -300,6 +300,92 @@ def test_pr_unreadable_failure_count_is_not_reported_as_a_pass(tmp_path: Path) -
     assert rc == 3, out
 
 
+def _pr_states(*states: str) -> dict:
+    return {"gh": {"pr view": [{"stdout": {"state": s}} for s in states],
+                   "pr checks": [{"stdout": [{"bucket": "pass"}]}]}}
+
+
+def test_pr_merged_waits_past_green_checks_until_the_merge(tmp_path: Path) -> None:
+    # 2026-10-27: auto-merge was queued and the waiter settled on green checks
+    # while the PR was still open; the follow-up needed the merge itself.
+    rc, out, calls = run_wait_for(tmp_path, _pr_states("OPEN", "OPEN", "OPEN", "MERGED"),
+                                  "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 0, out
+    assert "MERGED" in out, out
+    assert sum(c.startswith("gh pr view") for c in calls) >= 4, calls
+
+
+def test_pr_merged_reports_a_close_without_merge_as_2(tmp_path: Path) -> None:
+    rc, out, _ = run_wait_for(tmp_path, _pr_states("OPEN", "CLOSED"),
+                              "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 2, out
+    assert "CLOSED" in out, out
+
+
+def test_pr_merged_never_settles_on_an_open_pr(tmp_path: Path) -> None:
+    rc, out, _ = run_wait_for(tmp_path, _pr_states("OPEN"),
+                              "pr", "385", "-R", "o/r", "--merged", timeout="2")
+    assert rc == 124, out
+
+
+def test_pr_merged_survives_a_transient_read_failure(tmp_path: Path) -> None:
+    script = _pr_states("OPEN")
+    script["gh"]["pr view"] = [{"stdout": {"state": "OPEN"}},
+                               {"rc": 1, "stderr": "HTTP 502"},
+                               {"stdout": {"state": "MERGED"}}]
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 0, out
+
+
+def test_pr_merged_survives_a_failed_first_read(tmp_path: Path) -> None:
+    script = _pr_states("OPEN")
+    script["gh"]["pr view"] = [{"rc": 1, "stderr": "HTTP 502"},
+                               {"stdout": {"state": "MERGED"}}]
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 0, out
+
+
+def test_pr_merged_that_stays_unreadable_is_an_error_not_a_timeout(tmp_path: Path) -> None:
+    # Auth lost or repo gone mid-wait: every later read fails. That is not a PR
+    # still open, so it must not run out the clock and report "timed out".
+    script = _pr_states("OPEN")
+    script["gh"]["pr view"] = [{"stdout": {"state": "OPEN"}},
+                               {"rc": 1, "stderr": "HTTP 404: Not Found"}]
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged",
+                              timeout="20")
+    assert rc == 1, out
+    assert "cannot read PR 385" in out, out
+
+
+def test_run_that_stays_unreadable_is_an_error_not_a_timeout(tmp_path: Path) -> None:
+    script = {"gh": {"run watch": [{"rc": 1, "stderr": "HTTP 404: Not Found"}],
+                     "run view": [{"rc": 1, "stderr": "HTTP 404: Not Found"}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "run", "1", "-R", "o/r", timeout="20")
+    assert rc == 1, out
+    assert "cannot read run 1" in out, out
+
+
+def test_run_survives_a_transient_read_failure(tmp_path: Path) -> None:
+    script = {"gh": {"run watch": [{"rc": 1}],
+                     "run view": [{"rc": 1, "stderr": "HTTP 502"}, {"stdout": RUN_DONE}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "run", "1", "-R", "o/r")
+    assert rc == 0, out
+
+
+def test_merged_is_pr_only(tmp_path: Path) -> None:
+    rc, _, _ = run_wait_for(tmp_path, {}, "run", "123", "--merged")
+    assert rc == 64
+
+
+def test_pr_merged_is_not_answered_by_a_checks_host_watch(tmp_path: Path) -> None:
+    # The host watch reports checks settling; reading it for --merged would
+    # bring back the wrong terminal.
+    script = {"gh": {"auth token": [{"rc": 1}]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "385", "-R", "o/r", "--merged")
+    assert rc == 1, out
+    assert "--merged" in out, out
+
+
 def test_transient_unit_is_not_done_while_its_job_runs(tmp_path: Path) -> None:
     # 2026-10-03: a `systemd-run --user` gate (Type=simple, Transient=yes)
     # counted as "up" the moment it was active.

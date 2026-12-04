@@ -12,9 +12,9 @@ not design another hook or sync framework.
 ## Required workflow
 
 1. Read `references/policy-contract.md` completely.
-2. Invoke `using-git-worktrees` and `test-driven-development`. For NixOS
-   scheduler changes, also invoke `nixos-config-dev` and
-   `nixos-automated-testing`.
+2. Invoke `using-git-worktrees`, then invoke `test-driven-development`.
+   For NixOS scheduler changes, also invoke `nixos-config-dev` and
+   invoke `nixos-automated-testing`.
 3. Inspect repository instructions, exact `origin` owner/repo, upstream default
    branch, primary checkout path, existing worktrees, dirt, hooks, and update
    automation. Never infer default branch from a generic `main`/`master` habit.
@@ -54,7 +54,8 @@ not design another hook or sync framework.
    resolution, or a second pull script.
 10. Test red first, then green. Run policy behavior tests, project checks,
     `.claude` pull tests, relevant Nix VM lane, `git diff --check`, and
-    `verification-before-completion`. Use `advice-refine-test-loop` before push.
+    invoke `verification-before-completion`. Before push,
+    invoke `advice-refine-test-loop`.
 11. Commit and open dependent PRs. Do not activate tracked hooks from an
     unmerged branch: after repository PR lands, installer/session observer
     anchors `core.hooksPath` to primary checkout. State safe merge order.

@@ -111,14 +111,37 @@ def test_absent_meta_and_old_transcript_is_a_stall(tmp_path: Path) -> None:
     assert notified(env) == ""
 
 
-def test_finished_meta_is_not_a_finish_signal(tmp_path: Path) -> None:
+def test_a_finished_agent_ends_the_wait_without_an_alarm(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     write_agent(tmp_path, "fff6", meta={"finished": True})
     rc, out = run(env, "fff6", "--idle", "60")
-    assert rc == 5, out
+    assert rc == 0, out
+    assert "stalled" not in out
     write_agent(tmp_path, "fff7", age=0, meta={"finished": True})
     rc, out = run(env, "fff7", "--idle", "7200", "--timeout", "2")
-    assert rc == 124, out
+    assert rc == 0, out
+
+
+def test_only_a_literal_true_finished_counts(tmp_path: Path) -> None:
+    # A revived agent's meta loses `finished`; anything but `true` must keep
+    # the quiet-transcript alarm armed.
+    env = make_env(tmp_path)
+    for agent, meta in (("ggg1", {"finished": False}), ("ggg2", {"finished": "true"}),
+                        ("ggg3", {"finished": 1})):
+        write_agent(tmp_path, agent, meta=meta)
+        rc, out = run(env, agent, "--idle", "60")
+        assert rc == 5, (meta, out)
+
+
+def test_an_unparseable_meta_is_not_a_finish(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    write_agent(tmp_path, "ggg4", meta={"finished": True})
+    meta = tmp_path / "home/.claude/projects/p/sess/subagents/agent-ggg4.meta.json"
+    meta.write_text('{"finished": tr')
+    old = time.time() - 600
+    os.utime(meta, (old, old))
+    rc, out = run(env, "ggg4", "--idle", "60")
+    assert rc == 5, out
 
 
 def test_unknown_agent_is_exit_3_after_the_missing_limit(tmp_path: Path) -> None:
@@ -272,9 +295,11 @@ def test_hook_names_the_wait_for_background_dispatch() -> None:
     assert spec["hookEventName"] == "PostToolUse"
     text = spec["additionalContext"]
     assert "`~/.claude/scripts/wait-for agent a0eb7360ac337731d`" in text
-    assert "2 hours" in text and "TaskStop" in text
+    assert "2 hours" in text
     assert "exits 5" in text and "124" in text
-    assert "exits 0" not in text
+    # The waiter ends itself when the agent finishes; the parent is not asked
+    # to remember a TaskStop.
+    assert "exits 0" in text and "TaskStop" not in text
 
 
 def test_hook_silent_otherwise() -> None:

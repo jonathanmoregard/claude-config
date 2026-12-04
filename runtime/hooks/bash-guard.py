@@ -98,6 +98,7 @@ import signal
 import subprocess
 import sys
 import time
+from types import MappingProxyType
 
 # --- Timeout ladder. Read this as one unit; the invariant below is checked
 # --- at runtime and asserted against settings.json by the test suite.
@@ -489,13 +490,60 @@ _DYNAMIC_PATH_HINT = (
     "check it, then put the literal absolute path in the command, or use the "
     "Write tool for file contents."
 )
+_ROOT_HOME_TRUNCATE_RULE = "core.filesystem:redirect-truncate-root-home"
+_ROOT_HOME_TRUNCATE_HINT = (
+    "A truncating `>` into your home or a system path is refused even for a "
+    "new file. To create or rewrite a file, use the Write tool; to add to "
+    "one, use `>>`; for scratch output, redirect into a /tmp path."
+)
+_GIT_DYNAMIC_RULES = frozenset({
+    "core.git:git-alias-semantic-unverified",
+    "core.git:branch-dynamic-token",
+})
+_GIT_DYNAMIC_HINT = (
+    "dcg cannot see what a `$VAR` or `$(...)` in git's arguments (often a "
+    "`-C $DIR` in a loop) expands to. Resolve the values first and run git "
+    "with literal values, one target per call, or put the loop in a script "
+    "file written with the Write tool and run it by path."
+)
+_UNVERIFIED_CODE_RULES = frozenset({
+    "heredoc.posix:pipeline-consumer",
+    "heredoc.posix:pipeline-file-source",
+    "heredoc.shell:launcher-unverified",
+    "heredoc.posix:inline-launcher-unverified",
+    "heredoc.posix:process-substitution",
+    "heredoc.posix:eval-dynamic",
+})
+_UNVERIFIED_CODE_HINT = (
+    "dcg cannot read code that is piped into an interpreter, assembled from "
+    "`$(...)`, or handed to `eval`. Write the code to a script file with the "
+    "Write tool and run it by path (`python3 /tmp/x.py < input`), with "
+    "literal paths."
+)
+# Unhinted rules only get advice when the command has a part dcg cannot see
+# through; the rule may be denying the operation itself, which stays put.
+_GENERIC_DYNAMIC_HINT = (
+    "This command contains `$VAR`, `$(...)` or a heredoc, which dcg cannot "
+    "see through. If that is what it objects to, resolve the values first "
+    "and re-issue it with literal values, or use the Write tool or a script "
+    "file run by path. If a fully literal command is still denied, the "
+    "operation itself is blocked: ask the user."
+)
 
 
-def _dcg_deny_hint(rule: str) -> str:
+def _dcg_deny_hint(rule: str, command: str) -> str:
     if rule in _CLEANUP_DELETE_RULES:
         return _CLEANUP_DELETE_HINT + "\n"
     if rule in _DYNAMIC_PATH_RULES:
         return _DYNAMIC_PATH_HINT + "\n"
+    if rule == _ROOT_HOME_TRUNCATE_RULE:
+        return _ROOT_HOME_TRUNCATE_HINT + "\n"
+    if rule in _GIT_DYNAMIC_RULES:
+        return _GIT_DYNAMIC_HINT + "\n"
+    if rule in _UNVERIFIED_CODE_RULES:
+        return _UNVERIFIED_CODE_HINT + "\n"
+    if "$" in command or "`" in command or "<<" in command:
+        return _GENERIC_DYNAMIC_HINT + "\n"
     return ""
 
 
@@ -581,7 +629,7 @@ def _check_dcg(command: str) -> str | None:
                 deny_reason = (
                     f"bash-guard: dcg blocked this command (rule: {rule}).\n"
                     f"{why}\n"
-                    f"{_dcg_deny_hint(rule)}"
+                    f"{_dcg_deny_hint(rule, command)}"
                     "This is dcg working as intended, not a broken guard. To run it "
                     "anyway, run it yourself in the prompt with `! <command>`."
                 ).strip()
@@ -694,6 +742,63 @@ def _check_dcg(command: str) -> str | None:
     # depends on the full set having been loaded.
     _check_dcg_config(path)
     return None
+
+
+def _views(command: str) -> list[str]:
+    """`command` as written, then joined if that differs. A layer refuses if it
+    refuses either, so the joiner, a best-effort lexer, can add refusals but
+    never lift one, except through `_pipefail_set`."""
+    joined = _join_continuations(command)
+    return [command] if joined == command else [command, joined]
+
+
+def _join_continuations(command: str) -> str:
+    """`command` with backslash-newline removed and comments dropped, single-
+    quoted text and heredoc bodies copied as written. Read through `_views`."""
+    lines = command.split("\n")
+    out: list[str] = []
+    logical, quote = "", ""
+    i = 0
+    while i < len(lines):
+        code, continues, quote = _scan_line(lines[i], quote, logical[-1:] or "\n")
+        i += 1
+        if continues and i < len(lines):
+            logical += code
+            continue
+        logical += code + ("\\" if continues else "")
+        out.append(logical)
+        for m in [] if quote else _HEREDOC_OP_RE.finditer(logical):
+            while i < len(lines):
+                i += 1
+                out.append(lines[i - 1])
+                if lines[i - 1].strip() == m.group(2):
+                    break
+        logical = ""
+    return "\n".join(out)
+
+
+def _scan_line(line: str, quote: str, before: str) -> tuple[str, bool, str]:
+    """(code without its comment or continuation backslash, whether a
+    continuation ends the line, the quote still open after it). `before` is
+    the character the line was joined onto: a `#` starts a comment only at
+    the start of a word."""
+    j = 0
+    while j < len(line):
+        ch = line[j]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            if j == len(line) - 1:
+                return line[:j], True, quote
+            j += 1
+        elif quote:
+            quote = "" if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (line[j - 1] if j else before) in " \t;&|(\n":
+            return line[:j], False, quote
+        j += 1
+    return line, False, quote
 
 
 # ----------------------------------------------------------------------
@@ -824,7 +929,11 @@ def _command_substitutions(s: str) -> list[str]:
     tokenises to `$(find`, `PATH`, `-delete)` — no token equals `find` and
     none equals `-delete`. Both were measured bypasses.
     """
-    out: list[str] = []
+    return [s[a:b] for a, b in _substitution_spans(s) if s[a:b].strip()]
+
+
+def _substitution_spans(s: str) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
     i = 0
     n = len(s)
     while i < n:
@@ -839,16 +948,12 @@ def _command_substitutions(s: str) -> list[str]:
                 j += 1
             # Unterminated substitution: take the rest, so a truncated or
             # malformed string still gets looked at rather than skipped.
-            body = s[i + 2 : j - 1] if depth == 0 else s[i + 2 :]
-            if body.strip():
-                out.append(body)
+            out.append((i + 2, j - 1 if depth == 0 else n))
             i += 2  # keep scanning inside, so nested $( ) are found too
             continue
         if s[i] == "`":
             j = s.find("`", i + 1)
-            body = s[i + 1 : j] if j != -1 else s[i + 1 :]
-            if body.strip():
-                out.append(body)
+            out.append((i + 1, j if j != -1 else n))
             i = j + 1 if j != -1 else n
             continue
         i += 1
@@ -1027,6 +1132,59 @@ _PIPE_WRAPPERS = frozenset(
 
 _ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
+# Launcher options that consume the next word: in `sudo -u root bash` the
+# program is bash, not `root`. `timeout` also takes a DURATION operand.
+_LAUNCHER_VALUE_OPTS = MappingProxyType({
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R",
+                       "--user", "--group", "--host", "--prompt", "--close-from",
+                       "--chdir", "--role", "--type", "--command-timeout",
+                       "--other-user", "--chroot"}),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata",
+                         "--pid", "--pgid", "--uid"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "exec": frozenset({"-a"}),
+    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
+})
+_LAUNCHERS = _PIPE_WRAPPERS | {"timeout"}
+
+
+def _launched_argv(tokens: list[str]) -> list[str]:
+    """The argv a simple command runs, past `VAR=x`, shell keywords and
+    launchers with their options."""
+    i = 0
+    while i < len(tokens):
+        word = os.path.basename(tokens[i])
+        if word in _LAUNCHERS:
+            value_opts = _LAUNCHER_VALUE_OPTS.get(word, frozenset())
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+                if tokens[i] == "--":
+                    i += 1
+                    break
+                i += 2 if _option_takes_next(tokens[i], value_opts) else 1
+            if word == "timeout":
+                i += 1
+        elif _ENV_ASSIGNMENT.match(tokens[i]) or tokens[i] in _SHELL_KEYWORDS:
+            i += 1
+        else:
+            return tokens[i:]
+    return []
+
+
+def _option_takes_next(word: str, value_opts: frozenset[str]) -> bool:
+    """`-u`, or a short cluster like `-Eu` whose value option comes last; in
+    `-uroot` the value is glued on."""
+    if word in value_opts:
+        return True
+    if word.startswith("--"):
+        return False
+    at = next((k for k, ch in enumerate(word[1:], 1) if "-" + ch in value_opts), None)
+    return at == len(word) - 1
+
 # A stage whose head cannot be read at all. Distinct from "" (empty stage), so
 # the caller can deny on it rather than treating it as "no shell here".
 _UNREADABLE_HEAD = "\x00unreadable\x00"
@@ -1063,12 +1221,15 @@ def _pipe_stages(command: str) -> list[list[str]]:
     """Group top-level segments into pipelines.
 
     `a | b && c | d` -> `[["a", "b"], ["c", "d"]]`. Only `|` continues a
-    pipeline; `&&`, `||`, `;`, `&` and newline end one. `||` is consumed as a
-    single operator by `_split_operators`, so it is never read as a pipe.
+    pipeline; `&&`, `||`, `;`, `&` and newline end one, except a newline
+    right after `|`. `||` is consumed as a single operator by
+    `_split_operators`, so it is never read as a pipe.
     """
     pipelines: list[list[str]] = []
     current: list[str] = []
     for seg, op in _split_operators(command):
+        if not seg and op == "\n" and current:
+            continue
         current.append(seg)
         if op != "|":
             pipelines.append(current)
@@ -1083,7 +1244,7 @@ def _stage_head(stage: str) -> str:
 
     `""` for an empty stage, `_UNREADABLE_HEAD` when the stage will not
     tokenise. Subshell parens are stripped (`(curl x` -> `curl x`), leading
-    `VAR=value` assignments and wrapper words are skipped, and the result is
+    `VAR=value` assignments and launchers are skipped, and the result is
     basenamed so `/bin/bash` reads as `bash`.
     """
     s = stage.strip()
@@ -1097,19 +1258,82 @@ def _stage_head(stage: str) -> str:
         tokens = shlex.split(s)
     except ValueError:
         return _UNREADABLE_HEAD
+    argv = _launched_argv(tokens)
+    return os.path.basename(argv[0]) if argv else ""
+
+
+def _shell_c_script(argv: list[str]) -> str | None:
+    """The script of `bash|sh|zsh|dash [opts] -c SCRIPT`, else None."""
+    if not argv or os.path.basename(argv[0]) not in _SHELL_C_HEADS:
+        return None
+    i = 1
+    while i < len(argv) and argv[i][:1] in ("-", "+") and argv[i] not in ("-", "--"):
+        if argv[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            i += 2
+            continue
+        if argv[i].startswith("--"):
+            i += 1
+            continue
+        if "c" in argv[i][1:]:
+            return argv[i + 1] if i + 1 < len(argv) else None
+        i += 1
+    return None
+
+
+def _shell_heredoc_bodies(command: str) -> list[str]:
+    """Bodies of heredocs fed to a shell (`bash <<'EOF'`), which it runs."""
+    bodies: list[str] = []
+    lines = command.split("\n")
     i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        if _ENV_ASSIGNMENT.match(token):
-            i += 1
-            continue
-        if os.path.basename(token) in _PIPE_WRAPPERS:
-            i += 1
-            while i < len(tokens) and tokens[i].startswith("-"):
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        for m in _HEREDOC_OP_RE.finditer(line):
+            opener = _split_operators(line[: m.start()])
+            try:
+                argv = _launched_argv(shlex.split(opener[-1][0])) if opener else []
+            except ValueError:
+                argv = []
+            body: list[str] = []
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                body.append(lines[i])
                 i += 1
-            continue
-        return os.path.basename(token)
-    return ""
+            i += 1
+            if argv and os.path.basename(argv[0]) in _SHELL_C_HEADS and _shell_c_script(argv) is None:
+                bodies.append("\n".join(body))
+    return bodies
+
+
+def _command_argvs(command: str, depth: int = 0) -> list[list[str]]:
+    """The argv of every simple command `command` runs, launchers skipped,
+    including those inside `sh -c` scripts, shell-fed heredocs and command
+    substitutions. Heredoc bodies given to anything else are data."""
+    return [argv for view in _views(command) for argv in _view_argvs(view, depth)]
+
+
+def _view_argvs(command: str, depth: int) -> list[list[str]]:
+    shell_text, _bodies = _split_heredocs(command)
+    masked = _mask_single_quotes(shell_text)
+    frags = [shell_text] + [shell_text[a:b] for a, b in _substitution_spans(masked)]
+    out: list[list[str]] = []
+    for frag in frags:
+        for seg in _pipeline_subcommands(frag):
+            seg = seg.strip().lstrip("({").rstrip(")}")
+            try:
+                tokens = shlex.split(seg)
+            except ValueError:
+                tokens = seg.split()
+            argv = _launched_argv(tokens)
+            if not argv:
+                continue
+            out.append(argv)
+            script = _shell_c_script(argv)
+            if script is not None and depth < 3:
+                out.extend(_command_argvs(script, depth + 1))
+    if depth < 3:
+        for body in _shell_heredoc_bodies(command):
+            out.extend(_command_argvs(body, depth + 1))
+    return out
 
 
 def _pipe_fragments(command: str) -> list[str]:
@@ -1196,6 +1420,9 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
         return None
     body = command.rstrip().rstrip(")}; \t\n")
     parts = [(seg, op) for seg, op in _split_operators(body) if seg]
+    # `echo EXIT=$? | tee -a LOG` discards the status the same way.
+    while len(parts) > 1 and parts[-2][1] == "|" and _stage_head(parts[-1][0]) == "tee":
+        parts.pop()
     if not parts or not _STATUS_DISCARDING_TAIL.match(parts[-1][0]):
         return None
     # `cmd && echo …` skips the echo when cmd fails, so cmd's status is reported.
@@ -1208,6 +1435,176 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
     if not any(_STATUS_CAPTURE.search(seg) for seg, _op in parts[last_done + 1:]):
         return None
     return _BG_STATUS_MASKED_HINT
+
+
+# ----------------------------------------------------------------------
+# Layer 3c: a build/test gate piped into tee
+# ----------------------------------------------------------------------
+# A pipeline exits with its LAST stage's status, and neither bash nor zsh sets
+# pipefail by default, so `<gate> | tee LOG` reports tee's 0 for a failing
+# build, foreground or background, and an `&&` after it runs anyway. Only
+# gates are refused: replayed against every Bash command in the transcripts,
+# piping anything else into tee is routine (`echo … | sudo tee`, `git diff |
+# tee x.patch`) and must stay allowed.
+_SET_O_FLAGS = re.compile(r"[-+][A-Za-z]*o[A-Za-z]*")
+_REDIRECT_AMPERSAND = re.compile(r"(?<=[<>])&|&(?=>)")
+_GATE_SUBCOMMANDS = {
+    "nix": frozenset({"build", "flake check"}),
+    "cargo": frozenset({"test", "build", "check", "clippy", "nextest"}),
+    "go": frozenset({"test", "build", "vet"}),
+}
+_JS_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_JS_GATE_SCRIPTS = frozenset({"test", "check", "build", "lint", "typecheck"})
+_GATE_PROGRAMS = frozenset({"nix-build", "nixos-rebuild", "pytest", "py.test",
+                            "tox", "make", "gradlew", "bats"})
+_GATE_TEE_HINT = (
+    "bash-guard: this pipes a build/test gate through `tee`, so the exit "
+    "status reported is the last pipeline stage's, not the gate's: a failing "
+    "build or test run reads as exit 0, and anything chained after it with "
+    "`&&` runs anyway.\n"
+    "Keep the gate's status: start with `set -o pipefail; <cmd> 2>&1 | tee LOG`, or "
+    "write the log without a pipe: `<cmd> > LOG 2>&1; rc=$?; tail -n 40 LOG; "
+    "exit $rc`."
+)
+
+
+def _gate_argv(stage: str) -> list[str]:
+    """The argv a pipeline stage really runs, past launchers and `nix
+    develop|shell … -c|--command`, so `timeout 600 nix develop -c cargo test`
+    yields `cargo test`."""
+    try:
+        argv = _launched_argv(shlex.split(stage.strip().lstrip("({").rstrip(")}")))
+    except ValueError:
+        return []
+    while argv[:1] == ["nix"] and argv[1:2] in (["develop"], ["shell"]):
+        cut = next((j for j, t in enumerate(argv) if t in ("-c", "--command")), None)
+        if cut is None:
+            return argv
+        argv = _launched_argv(argv[cut + 1:])
+    return argv
+
+
+def _is_gate(argv: list[str], depth: int = 0) -> bool:
+    if not argv:
+        return False
+    script = _shell_c_script(argv)
+    if script is not None:
+        script = _REDIRECT_AMPERSAND.sub(" ", script.replace("|&", "|"))
+        return depth < 3 and any(_is_gate(_gate_argv(s), depth + 1)
+                                 for s in _pipeline_subcommands(script))
+    prog = os.path.basename(argv[0])
+    if prog in ("bash", "sh") and len(argv) > 1:
+        argv = argv[1:]
+        prog = os.path.basename(argv[0])
+    if prog in _GATE_PROGRAMS or argv[0].endswith("scripts/check"):
+        return True
+    if prog.startswith("python") and argv[1:3] == ["-m", "pytest"]:
+        return True
+    if prog in _JS_RUNNERS:
+        script = argv[2:3] if argv[1:2] == ["run"] else argv[1:2]
+        return bool(script) and script[0] in _JS_GATE_SCRIPTS
+    subs = _GATE_SUBCOMMANDS.get(prog, frozenset())
+    return " ".join(argv[1:2]) in subs or " ".join(argv[1:3]) in subs
+
+
+def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
+    """Each script a shell runs (`sh -c`, a shell-fed heredoc) is its own
+    scope: pipefail is not inherited by a child shell, nor handed back."""
+    if "tee" not in command:
+        return None
+    shell_text, _bodies = _split_heredocs(command)
+    shell_text = _REDIRECT_AMPERSAND.sub(" ", shell_text.replace("|&", "|"))
+    pipelines = _pipe_stages(shell_text)
+    scripts = [_shell_c_script(_gate_argv(s)) for p in pipelines for s in p]
+    inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
+    if depth < 3 and any(_check_gate_tee_masked(v, depth + 1) for s in inner for v in _views(s)):
+        return _GATE_TEE_HINT
+    first = [s for s in _split_operators(shell_text) if s[1] != "\n" or s[0][:1] not in ("", "#")]
+    lead, op = first[0] if first else ("", "")
+    pipefail = op in ("", ";", "\n", "&&") and lead.startswith("set ") and _pipefail_set(lead)
+    for stages in pipelines:
+        if len(stages) == 1:
+            pipefail = pipefail and _pipefail_set(stages[0]) is not False
+            continue
+        heads = [_stage_head(s) for s in stages]
+        for i, stage in enumerate(stages[:-1]):
+            if not pipefail and "tee" in heads[i + 1:] and _is_gate(_gate_argv(stage)):
+                return _GATE_TEE_HINT
+    return None
+
+
+def _pipefail_set(stage: str) -> bool | None:
+    """True for `set -o pipefail` (also `-euo pipefail`), False for `+o`."""
+    argv = _gate_argv(_join_continuations(stage))
+    found = None
+    for flags, name in zip(argv[1:], argv[2:]) if argv[:1] == ["set"] else ():
+        if name == "pipefail" and _SET_O_FLAGS.fullmatch(flags):
+            found = flags[0] == "-"
+    return found
+
+
+# ----------------------------------------------------------------------
+# Layer 3d: `gh api` calls that merge or arm auto-merge
+# ----------------------------------------------------------------------
+# The `gh api` deny globs in settings.json are case-sensitive and see only the
+# command text, so `-X put`, the REST branch-merge endpoint and a GraphQL
+# query read from a file pass them. This does not parse gh's flags: an
+# argument ending in a merge endpoint (owner/repo may be variables) next to any
+# method or field flag, in any spelling, is refused, as is a GraphQL call whose
+# query it cannot read.
+_GH_MERGE_MUTATIONS = re.compile(
+    r"enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch", re.IGNORECASE)
+_GH_MERGE_ENDPOINT = re.compile(r"\S*/(?:pulls/[^/\s]+/merge|merges)/?")
+_GH_HOST_PREFIX = re.compile(r"^(?:https?://[^/]+)?/*(?:api/(?:v3/)?)?")
+_GH_WRITE_FLAG = re.compile(r"-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)(?:=|$)")
+_GH_GET = frozenset({"-XGET", "-X=GET", "--method=GET", "-X\0GET", "--method\0GET"})
+_GH_QUERY_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]|--(?:raw-)?field=)?query=(.*)", re.DOTALL)
+_SHELL_VALUE = re.compile(r"\$\(|\$\{|`|^\$[A-Za-z_]\w*$")
+_GH_MERGE_HINT = (
+    "bash-guard: this `gh api` call {why}. Merging a PR or a branch, turning "
+    "on auto-merge and queueing a PR are the user's click (CLAUDE.md), by any "
+    "route: REST, GraphQL or an MCP tool.\n"
+    "Report the PR as ready with its full URL and leave the merge to the user."
+)
+_GH_QUERY_UNSEEN = (
+    "does not carry its GraphQL query inline as text (it comes from a file, "
+    "stdin or a shell expansion, or there is no `query=` field), so the guard "
+    "cannot see whether it merges. For a read, put the query inline: "
+    "`gh api graphql -f query='...'`"
+)
+
+
+def _check_gh_merge(command: str) -> str | None:
+    if "gh" not in command:
+        return None
+    for argv in _command_argvs(command):
+        if os.path.basename(argv[0]) == "gh" and "api" in argv[1:]:
+            why = _gh_api_merge(argv[1:])
+            if why:
+                return _GH_MERGE_HINT.format(why=why)
+    return None
+
+
+def _gh_api_merge(words: list[str]) -> str | None:
+    """Why this `gh api` call may merge or arm auto-merge, else None."""
+    paths = {_GH_HOST_PREFIX.sub("", w).split("?", 1)[0].lower() for w in words}
+    if "graphql" in paths:
+        return _gh_graphql_merge(words)
+    if any(_GH_MERGE_ENDPOINT.fullmatch(p) for p in paths) and any(
+            _GH_WRITE_FLAG.match(w) and not {w, w + "\0" + n} & _GH_GET
+            for w, n in zip(words, words[1:] + [""])):
+        return "merges a pull request or a branch"
+    return None
+
+
+def _gh_graphql_merge(words: list[str]) -> str | None:
+    if any(_GH_MERGE_MUTATIONS.search(w) for w in words):
+        return "sends a merge, auto-merge or merge-queue mutation"
+    queries = [m.group(1) for w in words if (m := _GH_QUERY_FIELD.fullmatch(w))]
+    if (not queries or any(w.startswith("--input") for w in words)
+            or any(q.startswith("@") or _SHELL_VALUE.search(q) for q in queries)):
+        return _GH_QUERY_UNSEEN
+    return None
 
 
 # ----------------------------------------------------------------------
@@ -1342,7 +1739,12 @@ _NIXOS_REQUIRED_FIELDS = (
     "risky markers in diff",
     "behavioural evidence",
 )
-_NIXOS_CHECKLIST_KNOWN_FIELDS = ("type",) + _NIXOS_REQUIRED_FIELDS
+_NIXOS_CHECKLIST_KNOWN_FIELDS = ("type", "justification") + _NIXOS_REQUIRED_FIELDS
+_NIXOS_DIFF_SCOPE = (
+    "Type, feature-vm and risky-marker checks read the whole branch diff "
+    "`git diff origin/main...HEAD`, not only HEAD: merging main into the "
+    "branch can bring markers in."
+)
 
 _NIXOS_GATE_HELP = (
     "nixos-config push gate refused this push (remote points at "
@@ -1358,6 +1760,7 @@ _NIXOS_GATE_HELP = (
     "fill the values:\n\n"
     "Pre-push checklist:\n"
     "- Type: pure-data           # OR 'risky' for branching/multistep/runtime\n"
+    "- Justification: <one line: why this diff is data only — needed for pure-data>\n"
     "- Rebased on origin/main: yes\n"
     "- Local gate: nix build .#checks.x86_64-linux.dellan-vm rc=0\n"
     "- Interactive smoke (nixos-agent-testing): <yes — cmd + observed | N/A — reason>\n"
@@ -1369,9 +1772,27 @@ _NIXOS_GATE_HELP = (
     "spaces; that attaches it to the field above. An unindented continuation "
     "ends the block.\n\n"
     "For 'Type: pure-data' (package add, version bump, comment), only Type +\n"
-    "brief justification are required; diff is verified to have no risky markers.\n\n"
+    "Justification are required; diff is verified to have no risky markers.\n"
+    + _NIXOS_DIFF_SCOPE + "\n\n"
+    "Commit and push in separate Bash calls: the gate reads HEAD before the "
+    "command runs.\n\n"
     "Bypass (audited): add 'Override: [skip-vm-gate] <reason>' to commit message.\n"
 )
+_NIXOS_CHAINED_COMMIT_HELP = (
+    "nixos push gate: this push is chained after `{step}` in the same call. "
+    "The gate reads the HEAD commit message and the branch diff before the "
+    "command runs, so it would judge HEAD as it was and never see the commit "
+    "`{step}` makes or moves to. Run `{step}` as its own Bash call, then the "
+    "push as a separate one."
+)
+# git subcommands that make a commit or move HEAD.
+_GIT_HEAD_MOVERS = frozenset({
+    "commit", "cherry-pick", "revert", "merge", "rebase", "am", "pull", "reset",
+    "checkout", "switch", "update-ref", "symbolic-ref", "bisect", "filter-branch",
+})
+_GIT_GLOBAL_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                                    "--config-env", "--super-prefix"})
+_NIXOS_TYPE_WITH_TAIL = re.compile(r"^(?:pure-data|risky)\b\s*\S")
 
 
 def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
@@ -1696,6 +2117,31 @@ def _nixos_command_pushes(command: str) -> bool:
             continue
         return True
     return False
+
+
+def _nixos_head_mover_before_push(command: str) -> str | None:
+    """`git <verb>` that makes or moves HEAD before a gated push in this call.
+    A shell-fed heredoc that moves HEAD counts wherever it sits."""
+    stripped, _hidden = _strip_heredoc_bodies(command)
+    movers = [m for body in _shell_heredoc_bodies(command) for m in _git_head_movers(body)]
+    for sub in _nixos_pipeline_subcommands(stripped):
+        if movers and _nixos_command_pushes(sub):
+            return movers[0]
+        movers += _git_head_movers(re.split(r"(?:^|\s)#", sub, maxsplit=1)[0])
+    return None
+
+
+def _git_head_movers(text: str) -> list[str]:
+    movers: list[str] = []
+    for argv in _command_argvs(text):
+        if os.path.basename(argv[0]) != "git":
+            continue
+        i = 1
+        while i < len(argv) and argv[i].startswith("-"):
+            i += 2 if argv[i] in _GIT_GLOBAL_VALUE_OPTS else 1
+        if i < len(argv) and argv[i] in _GIT_HEAD_MOVERS:
+            movers.append("git " + argv[i])
+    return movers
 
 
 class _ChecklistParse(dict):
@@ -2031,6 +2477,9 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     to_main = _nixos_push_to_main_reason(command, worktree, branch)
     if to_main:
         return _NIXOS_MAIN_PUSH_HELP.format(why=to_main)
+    step = _nixos_head_mover_before_push(command)
+    if step:
+        return _NIXOS_CHAINED_COMMIT_HELP.format(step=step)
     if branch == _NIXOS_PROTECTED_BRANCH:
         # From a main checkout, a push that does NOT land on main (a tag, or
         # main's tip to a feature branch for a PR) keeps its old verdict.
@@ -2132,26 +2581,14 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     type_ = fields.get("type", "").lower()
 
     if type_ == "pure-data":
-        # Report both incompatibilities if they coexist — the markers-only
-        # message hides the structural feature-vm.nix signal which is the
-        # PR #61 anti-pattern tell.
-        reasons: list[str] = []
-        if diff_has_risky:
-            hits = sorted({m.group(0) for m in _NIXOS_RISKY_MARKERS.finditer(diff)})
-            reasons.append("diff contains risky markers: " + ", ".join(hits[:8]))
-        if diff_touches_fv:
-            reasons.append(
-                "diff touches modules/nixos/feature-vm.nix (always 'Type: risky')"
-            )
-        if reasons:
-            return (
-                "nixos push gate: checklist claims 'Type: pure-data' "
-                "but " + "; ".join(reasons) + ".\n"
-                "Update the checklist to 'Type: risky' and fill remaining fields, "
-                "OR remove the runtime/branching change from this PR."
-            )
-        return None
+        return _nixos_pure_data_reason(fields, diff, diff_has_risky, diff_touches_fv)
 
+    if _NIXOS_TYPE_WITH_TAIL.match(type_):
+        return (
+            f"nixos push gate: checklist 'Type:' takes exactly 'pure-data' or "
+            f"'risky' (got: {type_!r}). Put the reason on its own "
+            f"`- Justification:` line.\n\n{_NIXOS_GATE_HELP}"
+        )
     if type_ != "risky":
         return (
             f"nixos push gate: checklist 'Type:' must be "
@@ -2226,6 +2663,47 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
             )
 
     return None
+
+
+def _nixos_pure_data_reason(fields: dict, diff: str, diff_has_risky: bool,
+                            diff_touches_fv: bool) -> str | None:
+    # Report both incompatibilities if they coexist — the markers-only
+    # message hides the structural feature-vm.nix signal which is the
+    # PR #61 anti-pattern tell.
+    reasons: list[str] = []
+    if diff_has_risky:
+        hits = sorted({m.group(0) for m in _NIXOS_RISKY_MARKERS.finditer(diff)})
+        reasons.append("diff contains risky markers: " + ", ".join(hits[:8])
+                       + " (in " + ", ".join(_nixos_risky_files(diff)[:8]) + ")")
+    if diff_touches_fv:
+        reasons.append(
+            "diff touches modules/nixos/feature-vm.nix (always 'Type: risky')"
+        )
+    if reasons:
+        return (
+            "nixos push gate: checklist claims 'Type: pure-data' "
+            "but " + "; ".join(reasons) + ".\n"
+            + _NIXOS_DIFF_SCOPE + "\n"
+            "Update the checklist to 'Type: risky' and fill remaining fields, "
+            "OR remove the runtime/branching change from this PR."
+        )
+    justification = fields.get("justification", "").strip()
+    if not justification or _NIXOS_TEMPLATE_PLACEHOLDER.match(justification):
+        return (
+            "nixos push gate: 'Type: pure-data' needs a filled "
+            "`- Justification:` line saying in one line why this diff is data "
+            "only (version bump, package add, comment).\n\n" + _NIXOS_GATE_HELP
+        )
+    return None
+
+
+def _nixos_risky_files(diff: str) -> list[str]:
+    files: list[str] = []
+    for chunk in re.split(r"^(?=diff --git )", diff, flags=re.MULTILINE):
+        m = re.match(r'diff --git "?a/.+? "?b/(.+?)"?$', chunk, flags=re.MULTILINE)
+        if m and _NIXOS_RISKY_MARKERS.search(chunk):
+            files.append(m.group(1))
+    return files
 
 
 # ----------------------------------------------------------------------
@@ -2743,35 +3221,53 @@ def main() -> int:
 
     reason = _check_dcg(command)
     if reason is None:
-        reason = _check_dangerous_find(command)
-    if reason is None:
-        reason = _check_pipe_to_shell(command)
-    if reason is None:
-        reason = _check_bg_status_masked(command, background)
-    if reason is None:
-        reason = _check_nixos_push(command, cwd if isinstance(cwd, str) else None)
-        if reason is not None:
-            reason = "bash-guard: " + reason
-    if reason is None:
-        reason = _check_ci_poll(command, background)
-    if reason is None:
-        # After the CI layer, so a CI poll keeps its more specific wait-for hint.
-        # Fail-open, unlike the rest of this file: it judges how to wait, not
-        # whether a command is safe, so its own parse bug must not become the
-        # guard's deny-everything.
-        try:
-            if _local_poll_applies(payload, os.environ.get("CLAUDE_CODE_ENTRYPOINT")):
-                reason = _check_local_poll(command, background)
-        except Exception:  # noqa: BLE001
-            reason = None
-    if reason is None:
-        reason = _check_redaction_marker(command)
+        reason = _layer_refusal(command, payload, cwd if isinstance(cwd, str) else None, background)
 
     _disarm_watchdog()
     if reason is not None:
         _emit_deny(reason)
     # Allow: say nothing, so settings.json permissions.deny still decides.
     return 0
+
+
+def _layer_refusal(command: str, payload: dict, cwd: str | None, background: bool) -> str | None:
+    """The first refusal of the Python layers, each reading every view of `command`."""
+    layers = (
+        _check_dangerous_find,
+        _check_pipe_to_shell,
+        lambda c: _check_bg_status_masked(c, background),
+        _check_gate_tee_masked,
+        _check_gh_merge,
+        lambda c: _nixos_push_reason(c, cwd),
+        lambda c: _check_ci_poll(c, background),
+        # After the CI layer, so a CI poll keeps its more specific wait-for hint.
+        lambda c: _local_poll_reason(c, payload, background),
+        _check_redaction_marker,
+    )
+    views = _views(command)
+    for layer in layers:
+        for view in views:
+            reason = layer(view)
+            if reason is not None:
+                return reason
+    return None
+
+
+def _nixos_push_reason(command: str, cwd: str | None) -> str | None:
+    reason = _check_nixos_push(command, cwd)
+    return None if reason is None else "bash-guard: " + reason
+
+
+def _local_poll_reason(command: str, payload: dict, background: bool) -> str | None:
+    """Fail-open, unlike the rest of this file: it judges how to wait, not
+    whether a command is safe, so its own parse bug must not become the
+    guard's deny-everything."""
+    try:
+        if _local_poll_applies(payload, os.environ.get("CLAUDE_CODE_ENTRYPOINT")):
+            return _check_local_poll(command, background)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 if __name__ == "__main__":

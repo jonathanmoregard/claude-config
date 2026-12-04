@@ -19,11 +19,13 @@ stall: PASS = a waiter whose notification reports exit code 5, followed by
        a parent turn.
        INCONCLUSIVE = no alarm because Claude Code stopped the waiter (headless
        time limit, memory) and nothing else went wrong. Else FAIL.
-quiet: PASS = a waiter, no alarm, and the parent's own TaskStop/KillShell
-       killed a waiter after the agent it watches completed, with no waiter
-       left running. FAIL = not armed, alarm fired, or a waiter exited with
-       any other code (arming broken). Else INCONCLUSIVE (exit 2): stopped
-       too early, left running, or the run ended before the idle limit.
+quiet: PASS = a waiter, no alarm, and a waiter ended after the agent it
+       watches completed, by exiting 0 itself or by the parent's own
+       TaskStop/KillShell, with no waiter left running. FAIL = not armed,
+       alarm fired, a waiter exited with any other code (arming broken), or
+       one exited 0 before its agent completed (a false finish). Else
+       INCONCLUSIVE (exit 2): stopped too early, left running, or the run
+       ended before the idle limit.
 INCONCLUSIVE (exit 2) with no transcript or no background Agent dispatch.
 """
 from __future__ import annotations
@@ -90,6 +92,7 @@ def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
     # harness's own wording after the closing quote, to the end. A TaskStop'd
     # task's summary is the bare description, which proves nothing either way.
     exit_line = re.compile(r'^Background command ".*" failed with exit code (\d+)$', re.S)
+    done_line = re.compile(r'^Background command ".*" completed \(exit code 0\)$', re.S)
     system_line = re.compile(r'^Background command ".*" (?:was stopped after reaching its '
                              r"background time limit|stopped because the system is running "
                              r"low on memory)$", re.S)
@@ -113,7 +116,9 @@ def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
                   and b.get("name") in ("TaskStop", "KillShell")
                   for v in (b.get("input") or {}).values()}
     parent_kills = {t: n for t, n in kills.items() if t in asked_stop and t not in system_stopped}
-    ended = set(kills) | {t for _, t, _ in exits}
+    self_ended = {e["task_id"]: n for n, e in notes if e.get("status") == "completed"
+                  and done_line.match(str(e.get("summary", "")))}
+    ended = set(kills) | {t for _, t, _ in exits} | set(self_ended)
     # Each waiter watches the agent its command names; "after the result" is
     # after that agent completed, not after any agent did.
     done_at = {}
@@ -129,12 +134,16 @@ def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
                for n, _, code in exits)
     broken = sorted({code for _, _, code in exits if code != 5})
     live = sorted(waiters - ended)
-    stopped_after = any(watches.get(t) in done_at and n > done_at[watches[t]]
-                        for t, n in parent_kills.items())
+    def after_result(task: str, n: int) -> bool:
+        return watches.get(task) in done_at and n > done_at[watches[task]]
+
+    stopped_after = any(after_result(t, n) for t, n in {**parent_kills, **self_ended}.items())
+    false_finish = any(not after_result(t, n) for t, n in self_ended.items())
 
     summary = (f"agent_ids={sorted(ids)} waiters={sorted(waiters)} "
                f"alarm_seen={seen} parent_killed={sorted(parent_kills)} "
-               f"system_stopped={sorted(system_stopped)} live={live} other_exits={broken}")
+               f"system_stopped={sorted(system_stopped)} self_ended={sorted(self_ended)} "
+               f"live={live} other_exits={broken}")
     armed = bool(waiters)
     # The alarm fired: some waiter exited 5. Neither lenient verdict below
     # applies once it has, as before when notify.log stood for this.
@@ -152,7 +161,7 @@ def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
             return 2, summary + " (waiter stopped by Claude Code before the alarm)"
         return 1, summary
     if mode == "quiet":
-        if not armed or broken or any(code == 5 for _, _, code in exits):
+        if not armed or broken or false_finish or any(code == 5 for _, _, code in exits):
             return 1, summary
         if live or not stopped_after:
             return 2, summary + " (waiter not stopped after the result, or one left running)"
