@@ -96,9 +96,10 @@ Agents" block only tells you where to look.
      If no such fix exists: "not done, needs you".
    - **A thread the user started** is fixed and replied to like any finding.
      `apply` never resolves it; resolving it is the user's.
-4. **`onRoundCode` findings** sit on code an earlier round's fix wrote. Fix
-   them only by simplifying, deleting or reverting that addition, or decline
-   them. Never add to it. `apply` refuses a fix that grows such a file
+4. **`onRoundCode` findings** sit on code an earlier round's fix wrote. They
+   get verdicts like any finding: a reproduced one is `fixed`, whatever its
+   severity. Fix it only by rewriting, simplifying, deleting or reverting
+   that addition. Never add to it. `apply` refuses a fix that grows such a file
    (`fix-adds-to-round-code`). Keep the reproducer of the finding the earlier
    fix answered.
 5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding

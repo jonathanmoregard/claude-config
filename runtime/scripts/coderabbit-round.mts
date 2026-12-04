@@ -286,7 +286,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     });
     if (grows.length > 0) {
       refuse("fix-adds-to-round-code", "these findings sit on code an earlier round's fix wrote, and the fix " +
-        "grows that file: simplify, delete or revert the earlier addition, or decline; never add: " +
+        "grows that file: rewrite, simplify, delete or revert the earlier addition; never add: " +
         grows.map((t) => `${t.id} (${t.path})`).join(", "));
     }
   } else if (head !== p.head) {
