@@ -759,3 +759,17 @@ def test_gaps_found_before_a_failed_read_are_kept(w):
     w.gh(fail=True)
     out = ctx(w.run())
     assert "uncommitted changes in a worktree this session created" in out and "could not measure" in out, out
+
+
+# Fresh close-out 26010bd-0515: the reader is the authority on "reviewed".
+def test_a_comment_only_review_body_is_no_review_of_the_head(w):
+    # The reader strips HTML comments before it tests a COMMENTED body.
+    _opened(w, reviews=[cr_review("h0"), cr_review("h1", "COMMENTED", "<!-- internal state -->\n")])
+    assert "has not reviewed its head h1" in ctx(w.run())
+
+
+def test_a_review_in_progress_is_no_review_of_the_head(w):
+    # A re-review of a reviewed head: until it lands, plan refuses (in-progress).
+    busy = {"author": BOT, "body": "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->"}
+    _opened(w, reviews=[cr_review("h1")], comments=[busy])
+    assert "has not reviewed its head h1" in ctx(w.run())

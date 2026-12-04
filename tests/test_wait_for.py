@@ -1452,3 +1452,19 @@ def test_pr_review_by_a_summary_of_an_older_head_or_with_findings_never_counts(t
         rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
                                   "--review-by", "coderabbitai", timeout="3")
         assert rc == 124, (note, out)
+
+
+# Fresh close-out 26010bd-0515: the reader is the authority on "reviewed".
+def test_pr_review_by_a_comment_only_review_body_is_no_review(tmp_path: Path) -> None:
+    hidden = {**CR_NEW, "body": "<!-- internal state -->\n"}
+    script = {"gh": {"pr view": [_pr([CR_OLD, hidden])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out
+
+
+def test_pr_review_by_waits_while_a_review_is_in_progress(tmp_path: Path) -> None:
+    busy = {"author": {"login": "coderabbitai"},
+            "body": "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->"}
+    script = {"gh": {"pr view": [_pr_with([CR_NEW], [busy])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out

@@ -327,6 +327,9 @@ wait_pr() {
     # for its review of the head itself. Only a review whose commit is the
     # current head counts, and not a bare COMMENTED one: that is a reply in a
     # thread (claude-config #122, review 6141107296), not a review that ran.
+    # As the skill's reader judges it: a COMMENTED review counts only when its
+    # body says something once HTML comments are stripped, and a "review in
+    # progress" notice from the reviewer means it is not done with the head.
     # A review with no findings posts no review object at all (claude-config
     # #131): then the reviewer's summary comment counts when it names the head
     # as the commit it reviewed (`final_review_risk_coverage`) and says it
@@ -339,12 +342,16 @@ wait_pr() {
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
       line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews,comments --jq \
         '.headRefOid as $h | def by: (.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'";
-         ([.reviews[] | select(by and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length)
+         def said: (.body // "") | gsub("<!--[\\s\\S]*?-->"; "") | test("\\S");
+         ([.reviews[] | select(by and .commit.oid == $h and (.state != "COMMENTED" or said))] | length)
          + ([(.comments // [])[] | select(by) | .body
              | select(test("No actionable comments were generated in the recent review"))
              | capture("<!-- final_review_risk_coverage:(?<j>\\{[^<>]*\\}) -->") | .j | fromjson?
              | select(.kind == "reviewed" and .coveredCommitId == $h)] | length) as $n
-         | "\(.state) \($n) \($h)"' \
+         | ([(.comments // [])[] | select(by) | .body // ""
+             | select(test("review in progress by coderabbit\\.ai|currently processing new changes"; "i"))]
+            | length) as $busy
+         | "\(.state) \(if $busy > 0 then 0 else $n end) \($h)"' \
         2>/dev/null) || line=""
       read -r state n_reviews head _ <<<"$line"
       [ -n "$state" ] || state=OPEN

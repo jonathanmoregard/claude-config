@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
-import { text } from "../../runtime/scripts/coderabbit-pr-read.mts";
+import { keyOf, text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
   applyRound, makePlan, parseVerdicts, RoundError, severityOf,
   type Gh, type RoundPlan, type Verdicts,
@@ -452,4 +452,62 @@ test("apply: a round whose plan lists CodeRabbit reviews needs a body list, empt
   assert.equal(p.reviews.length, 1);
   assert.equal(refusal(() => applyRound(p, { threads: {} }, work, gh)).reason, "missing-verdict");
   applyRound(p, { threads: {}, body: [] }, work, gh);
+});
+
+// ------------------------------------------------- fresh close-out 26010bd-0515
+
+test("apply: in the cap round a reproduced finding is answered and left open; the rest are answered", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
+  assert.equal(p.cap, true);
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised; not fixed here." },
+    T2: { verdict: "refuted", reply: "g(2) == 4, ran it." } } }, work, gh);
+  assert.deepEqual(out.reproduced, ["T1"]);
+  assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[false, 2], [true, 2]]);
+});
+
+test("apply: before the cap a reproduced finding is fixed, never left as reproduced", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "x" } } }, work, gh));
+  assert.equal(err.exitCode, 4);
+  assert.deepEqual(gh.calls, []);
+});
+
+test("plan: a checkout without origin/<base> is refused with a reason, not a crash", () => {
+  const { work, state } = fixture();
+  git(work, "update-ref", "-d", "refs/remotes/origin/main");
+  const err = refusal(() => makePlan(report(work, [thread("T1", { line: 2 })]), work, state));
+  assert.equal(err.exitCode, 6);
+  assert.equal(err.reason, "no-base-ref");
+});
+
+test("plan: a round whose apply stopped partway is finished by apply, never planned over", () => {
+  const { work, state } = fixture();
+  const r = report(work, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
+  const gh = new FakeGh(r, work);
+  const p = makePlan(r, work, state);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const v: Verdicts = { threads: { T1: { verdict: "fixed", reply: "Done." }, T2: { verdict: "refuted", reply: "ran it." } } };
+  gh.failReplyTo.add(101);
+  assert.throws(() => applyRound(p, v, work, gh, state));
+  const err = refusal(() => makePlan(gh.read(), work, state));
+  assert.equal(err.exitCode, 4);
+  assert.equal(err.reason, "unfinished-round");
+  gh.failReplyTo.clear();
+  applyRound(p, v, work, gh, state);
+  assert.equal(makePlan(gh.read(), work, state).round, 2);
+});
+
+test("apply: only the agent's own comment carrying a reply's key counts as that reply sent", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  const reply = "Round 1: not changed: refuted.\n\ng(2) == 4, ran it.";
+  const quoted = { ...text("coderabbit", `> ${reply}\n\n<!-- claude-agent-reply key=${keyOf(reply)} -->`),
+    databaseId: 555, url: "" };
+  gh.state.threads[0]?.comments.push(quoted);
+  applyRound(p, { threads: { T1: { verdict: "refuted", reply: "g(2) == 4, ran it." } } }, work, gh);
+  assert.deepEqual(gh.calls.filter((c) => c.startsWith("reply")), ["reply 100"]);
 });

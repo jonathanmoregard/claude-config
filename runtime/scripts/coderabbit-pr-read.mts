@@ -102,6 +102,15 @@ function gh(args: string[]): string {
   }
 }
 
+/** gh's answer as JSON; anything else is an incomplete read, never a crash. */
+function json(text: string, what: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Incomplete(`${what} is not JSON: ${text.slice(0, 120)}`);
+  }
+}
+
 function obj(v: unknown, what: string): Record<string, unknown> {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Incomplete(`unexpected ${what}`);
   return v as Record<string, unknown>;
@@ -109,7 +118,7 @@ function obj(v: unknown, what: string): Record<string, unknown> {
 
 function rows(path: string): Array<Record<string, unknown>> {
   const out = gh(["api", path, "--paginate", "--jq", ".[] | tojson"]);
-  return out.split("\n").filter((l) => l.trim() !== "").map((l) => obj(JSON.parse(l), path));
+  return out.split("\n").filter((l) => l.trim() !== "").map((l) => obj(json(l, path), path));
 }
 
 const THREADS = `query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
@@ -121,8 +130,8 @@ const HEAD = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
 pullRequest(number:$n){headRefOid}}}`;
 
 function headNow(owner: string, repo: string, n: string): string {
-  const page = obj(JSON.parse(gh(["api", "graphql", "-f", `o=${owner}`, "-f", `r=${repo}`, "-F", `n=${n}`,
-    "-f", `query=${HEAD}`])), "graphql answer");
+  const page = obj(json(gh(["api", "graphql", "-f", `o=${owner}`, "-f", `r=${repo}`, "-F", `n=${n}`,
+    "-f", `query=${HEAD}`]), "graphql answer"), "graphql answer");
   if (page["errors"] !== undefined) throw new Incomplete("graphql errors in the head read");
   const pr = obj(obj(obj(page["data"], "data")["repository"], "repository")["pullRequest"], "pullRequest");
   return String(pr["headRefOid"] ?? "");
@@ -151,7 +160,7 @@ export function read(owner: string, repo: string, n: string): Report {
     const args = ["api", "graphql", "-f", `o=${owner}`, "-f", `r=${repo}`, "-F", `n=${n}`,
       "-f", `query=${THREADS}`];
     if (cursor !== null) args.push("-f", `endCursor=${cursor}`);
-    const page = obj(JSON.parse(gh(args)), "graphql answer");
+    const page = obj(json(gh(args), "graphql answer"), "graphql answer");
     if (page["errors"] !== undefined) throw new Incomplete("graphql errors in the thread read");
     const pr = obj(obj(obj(page["data"], "data")["repository"], "repository")["pullRequest"], "pullRequest");
     const head = String(pr["headRefOid"] ?? "");

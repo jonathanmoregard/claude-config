@@ -1447,6 +1447,19 @@ def live_state(run: Path) -> dict:
 
 
 @needs_node
+def test_round_script_a_non_json_github_answer_is_an_incomplete_read(tmp_path):
+    # Fresh close-out 26010bd-0515: a non-JSON line from gh crashed plan with
+    # exit 1 and a stack; the exit table says 3 for an incomplete read.
+    _, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    bad = tmp_path / "badgh"
+    bad.mkdir()
+    (bad / "gh").write_text("#!/usr/bin/env bash\necho 'HTTP 502: <html>Bad gateway</html>'\n")
+    (bad / "gh").chmod(0o755)
+    out = round_script({**env, "PATH": f"{bad}{os.pathsep}{env['PATH']}"}, work, "plan")
+    assert out.returncode == 3, out.stdout + out.stderr
+
+
+@needs_node
 def test_round_script_plans_the_stub_review(tmp_path):
     _, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     out = round_script(env, work, "plan")

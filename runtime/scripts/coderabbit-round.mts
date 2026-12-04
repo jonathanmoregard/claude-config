@@ -65,8 +65,10 @@ import { fileURLToPath } from "node:url";
 import { Incomplete, keyOf, read, signed, type Report, type Role } from "./coderabbit-pr-read.mts";
 
 export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
-export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed";
-const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed"];
+// `reproduced`: only in the cap round, a finding that reproduced and is not
+// fixed in the loop; it is answered and left open for the user.
+export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed" | "reproduced";
+const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed", "reproduced"];
 const SEVERITIES: readonly Severity[] = ["critical", "major", "minor", "trivial", "info"];
 const CAP = 3; // advice-refine-test-loop's round cap: a round-3 finding is not fixed in the loop
 const TRAILER = "CodeRabbit-Round";
@@ -94,7 +96,7 @@ export interface Gh {
 }
 export interface ApplyResult {
   round: number; head: string; pushed: boolean; replied: string[]; resolved: string[];
-  open: string[]; declined: string[];
+  open: string[]; declined: string[]; reproduced: string[];
 }
 export class RoundError extends Error {
   exitCode: number;
@@ -131,6 +133,12 @@ function titleOf(body: string): string {
 
 /** The commits on this branch (since origin/<base>) that a CodeRabbit round made. */
 function roundCommits(cwd: string, base: string): Set<string> {
+  try {
+    git(cwd, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`);
+  } catch {
+    throw new RoundError(6, "no-base-ref",
+      `the checkout has no origin/${base} to count round commits from: git fetch origin ${base}, then plan again`);
+  }
   const out = git(cwd, "log", `--format=%H %(trailers:key=${TRAILER},valueonly,separator=%x2C)`,
     `origin/${base}..HEAD`);
   return new Set(out.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length > 1 && p[1] !== "")
@@ -156,7 +164,16 @@ function notReviewed(r: Report): string | null {
   return "not-reviewed";
 }
 
+// apply writes this before it pushes or sends anything and removes it when it
+// finishes: while it exists, a round is half sent, and only apply finishes it.
+const inflight = (state: string, round: number): string => join(state, `round-${round}.inflight`);
+
 export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 0): RoundPlan {
+  const stuck = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.inflight$/.test(f)) : undefined;
+  if (stuck !== undefined) {
+    throw new RoundError(4, "unfinished-round", `${stuck.replace(".inflight", "")}'s apply stopped partway: run ` +
+      "apply again, without a verdicts path, to finish it before planning the next round");
+  }
   const why = notReviewed(r);
   if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
   const head = git(cwd, "rev-parse", "HEAD");
@@ -264,8 +281,14 @@ function checkVerdicts(p: RoundPlan, v: Verdicts): void {
   }
 }
 
-export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): ApplyResult {
+export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state?: string): ApplyResult {
   checkVerdicts(p, v);
+  const kept = [...p.threads.filter((t) => v.threads[t.id]?.verdict === "reproduced").map((t) => t.id),
+    ...(v.body ?? []).filter((b) => b.verdict === "reproduced").map((b) => `body: ${b.finding}`)];
+  if (kept.length > 0 && !p.cap) {
+    refuse("reproduced-before-cap", `round ${p.round} is not the cap: a reproduced finding is fixed in this ` +
+      `round's commit (verdict fixed): ${kept.join(", ")}`);
+  }
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   if (anyFix && p.cap) {
@@ -293,6 +316,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);
   }
 
+  if (state !== undefined) {
+    mkdirSync(state, { recursive: true });
+    writeFileSync(inflight(state, p.round), "");
+  }
   let pushed = false;
   if (head !== p.head) {
     git(cwd, "push", "origin", `HEAD:refs/heads/${p.branch}`);
@@ -303,12 +330,16 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   // Already sent = a comment carries this text's key in its signature. Not the
   // round tag (it repeats when a round lands no commit and is planned again),
   // and not the text as read (the reader's HTML-comment strip can cut it).
-  const sent = (cs: ReadonlyArray<{ key: string | null }> | undefined, text: string): boolean =>
-    cs?.some((c) => c.key === keyOf(text)) === true;
+  // Only the agent's own comment counts: CodeRabbit or the user quoting a reply,
+  // marker included, has not sent it.
+  const sent = (cs: ReadonlyArray<{ role: Role; key: string | null }> | undefined, text: string): boolean =>
+    cs?.some((c) => c.role === "agent" && c.key === keyOf(text)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
+    : x === "reproduced" ? `reproduced, not fixed: round ${p.round} is the cap; left open for the user`
     : "not reproduced, not refuted: left open for the user";
-  const out: ApplyResult = { round: p.round, head, pushed, replied: [], resolved: [], open: [], declined: [] };
+  const out: ApplyResult = { round: p.round, head, pushed, replied: [], resolved: [], open: [], declined: [],
+    reproduced: kept };
   for (const t of p.threads) {
     const x = v.threads[t.id];
     if (x === undefined) continue;
@@ -319,7 +350,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
       out.replied.push(t.id);
     }
     if (x.verdict === "declined") out.declined.push(t.id);
-    if (t.startedBy !== "coderabbit" || x.verdict === "unconfirmed") {
+    if (t.startedBy !== "coderabbit" || x.verdict === "unconfirmed" || x.verdict === "reproduced") {
       out.open.push(t.id);
     } else {
       if (live?.isResolved !== true) gh.resolve(t.id);
@@ -333,6 +364,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     if (!sent(now.comments, text)) gh.comment(signed(text));
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
   }
+  if (state !== undefined) rmSync(inflight(state, p.round), { force: true });
   return out;
 }
 
@@ -395,8 +427,9 @@ function main(argv: string[]): number {
         `round ${k} has no verdicts yet: run apply ${nwo} ${num} <verdicts.json>`);
     }
     const verdicts = parseVerdicts(readFileSync(vfile, "utf8"));
-    process.stdout.write(JSON.stringify(applyRound(plan, verdicts, process.cwd(), gh), null, 1) + "\n");
-    return 0;
+    const out = applyRound(plan, verdicts, process.cwd(), gh, state);
+    process.stdout.write(JSON.stringify(out, null, 1) + "\n");
+    return out.reproduced.length > 0 ? 5 : 0; // the cap round: not converging
   } catch (err) {
     if (err instanceof RoundError) {
       process.stdout.write(JSON.stringify({ refused: err.reason, detail: err.message }) + "\n");

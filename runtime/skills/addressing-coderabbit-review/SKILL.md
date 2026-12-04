@@ -54,9 +54,9 @@ Agents" block only tells you where to look.
 | 1 | 0 | Done: plan written, or apply finished | Next step |
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
-| 4 | apply refused by a rule | `refused`, `detail` | Fix what it names, run apply again |
-| 5 | apply: a fix in the cap round | Not converging | "Rounds" below |
-| 6 | plan: checkout is not at the PR head | | `git pull --ff-only`, or push what is yours, then plan again |
+| 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
+| 5 | apply: the cap round has a reproduced finding | Not converging | "Rounds" below |
+| 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
 
@@ -82,6 +82,7 @@ Agents" block only tells you where to look.
    | 2 | `refuted` | The claimed path ran and the failure did not occur. The reply quotes the command and its output, or names the line that makes the claim false | reply, resolve |
    | 3 | `declined` | Not reproduced and not refuted, or a trade-off, on a Minor, Trivial or Info finding or on prose. Never when the reproducer fails | reply, resolve; list it in the report |
    | 4 | `unconfirmed` | Not reproduced and not refuted, on a Critical or Major code finding | reply, left open: "not done, needs you" |
+   | 5 | `reproduced` | Only in round 3, the cap: reproduced, and not fixed in the loop | reply, left open; exit 5 ("Rounds") |
 
    - **Prose findings** (skills, docs): a claim that reading the files
      confirms (the README does not document X, a sentence contradicts the
@@ -139,9 +140,11 @@ Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
 its first review. The round rules are `advice-refine-test-loop`'s "Rounds":
 - a cap of three rounds;
 - a finding in round 3 is not fixed in the loop, because the fixes are not
-  converging. `apply` refuses it (exit 5).
+  converging. `apply` refuses a fix there (exit 5); give such a finding
+  `reproduced` instead, with no commit.
 
-Refuted and declined verdicts are still answered in round 3. For the
+`apply` still answers every round-3 thread: refuted and declined ones are
+resolved, `reproduced` ones stay open, and it exits 5. For the
 reproduced findings:
 1. Group them by area.
 2. Name the area that kept producing them.
