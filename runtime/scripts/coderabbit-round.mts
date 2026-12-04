@@ -224,12 +224,18 @@ export function parseVerdicts(text: string): Verdicts {
   };
   if (!isObj(raw)) bad("not an object");
   const o = raw as Record<string, unknown>;
-  if (!isObj(o["threads"])) bad("`threads` is not an object");
-  if (Object.values(o["threads"] as Record<string, unknown>).some((x) => !isObj(x))) bad("a thread verdict is not an object");
-  if (o["body"] !== undefined && (!Array.isArray(o["body"]) || o["body"].some((x) => !isObj(x)))) {
+  // Absent `threads` is no thread verdicts, and a null `body` no body list:
+  // both passed before this parse, and the rules below judge them.
+  const threads = o["threads"] ?? {};
+  if (!isObj(threads)) bad("`threads` is not an object");
+  if (Object.values(threads as Record<string, unknown>).some((x) => !isObj(x))) bad("a thread verdict is not an object");
+  const body = o["body"] ?? undefined;
+  if (body !== undefined && (!Array.isArray(body) || body.some((x) => !isObj(x)))) {
     bad("`body` is not a list of objects");
   }
-  return o as unknown as Verdicts;
+  const v = { ...o, threads } as Record<string, unknown>;
+  if (body === undefined) delete v["body"];
+  return v as unknown as Verdicts;
 }
 
 function checkVerdicts(p: RoundPlan, v: Verdicts): void {

@@ -430,11 +430,15 @@ test("plan: reads the severity and title of CodeRabbit's current thread header",
 });
 
 test("apply: verdicts that are not the documented shape are refused, not a crash", () => {
-  for (const text of ['{"body": []}', '{"threads": {"T1": null}}', '{"threads": {}, "body": [null]}',
+  for (const text of ['{"threads": []}', '{"threads": {"T1": null}}', '{"threads": {}, "body": [null]}',
     '{"threads": {}, "body": {}}', "[]"]) {
     assert.equal(refusal(() => parseVerdicts(text)).reason, "bad-verdicts", text);
   }
   assert.deepEqual(parseVerdicts('{"threads": {}}'), { threads: {} });
+  // Shapes that passed before the parse keep passing (ARTL cf5c251-0255 r2):
+  // no `threads` is no thread verdicts; a null `body` is no body list.
+  assert.deepEqual(parseVerdicts('{"body": []}'), { threads: {}, body: [] });
+  assert.deepEqual(parseVerdicts('{"threads": {}, "body": null}'), { threads: {} });
 });
 
 test("apply: a round whose plan lists CodeRabbit reviews needs a body list, empty or not", () => {
