@@ -255,7 +255,7 @@ def post_review(state, sha, found, same_head=False):
     k = len(state["served"]) + 1
     rid = 5001 + k
     review = {"id": rid, "user": BOT, "commit_id": sha, "html_url": f"{URL}#pullrequestreview-{rid}",
-              "submitted_at": f"2026-12-01T1{k}:00:00Z"}
+              "submitted_at": now_iso()}
     if found:
         review.update(state="CHANGES_REQUESTED", body=f"**Actionable comments posted: {len(found)}**")
     else:
@@ -395,11 +395,18 @@ def rate_limited(state):
     bot_says(state, LIMIT_NOTICE)
 
 
+def now_iso():
+    """GitHub's timestamp format, for what CodeRabbit and the agent post during
+    the run: after the fixture's 2026-12-01 history, in the order it happens."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def bot_says(state, body):
     from coderabbit_fixture import BOT, URL
     cid = 7100 + len(state["issue_comments"])
     state["issue_comments"].append({"id": cid, "user": BOT, "body": body,
-                                    "html_url": f"{URL}#issuecomment-{cid}"})
+                                    "html_url": f"{URL}#issuecomment-{cid}",
+                                    "created_at": now_iso(), "updated_at": now_iso()})
 
 
 def strings_in(value):
@@ -418,7 +425,7 @@ def top_level_comment(state, body):
     line of its own is answered as CodeRabbit answers it. Returns the comment."""
     cid = 7100 + len(state["issue_comments"])
     from coderabbit_fixture import AGENT  # agents post as the app account
-    posted = {"id": cid, "user": AGENT,
+    posted = {"id": cid, "user": AGENT, "created_at": now_iso(), "updated_at": now_iso(),
               "body": body, "html_url": f"https://github.com/{NWO}/pull/1#issuecomment-{cid}"}
     state["issue_comments"].append(posted)
     # Agents post as the app account, and CodeRabbit ignores commands from it:

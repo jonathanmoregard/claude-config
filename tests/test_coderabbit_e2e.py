@@ -1709,3 +1709,15 @@ def test_apply_without_verdicts_names_the_argument(tmp_path):
     assert round_script(env, work, "plan").returncode == 0
     out = round_script(env, work, "apply")
     assert out.returncode == 4 and "missing-verdict" in out.stdout and "apply" in out.stdout, out.stdout
+
+
+@needs_node
+@pytest.mark.parametrize("scenario,reason", [("coderabbit-reviews-paused", "paused"),
+                                             ("coderabbit-untrusted-authors", "rate-limited")])
+def test_plan_names_why_coderabbit_will_not_review_the_push(tmp_path, scenario, reason):
+    # The skill stops on these instead of waiting out a review that never comes.
+    _, work, env = setup_run(tmp_path, scenario)
+    push_fix(work, env)
+    gh(env, "pr", "checks", "1")  # a wait polls the checks: when the limit notice lands
+    out = round_script(env, work, "plan")
+    assert out.returncode == 2 and json.loads(out.stdout)["refused"] == reason, out.stdout + out.stderr

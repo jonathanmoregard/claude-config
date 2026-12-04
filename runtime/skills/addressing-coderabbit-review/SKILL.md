@@ -52,7 +52,7 @@ Agents" block only tells you where to look.
 | # | Exit | Means | Do |
 |---|---|---|---|
 | 1 | 0 | Done: plan written, or apply finished | Next step |
-| 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1. `paused`: "not done, needs you: please post `@coderabbitai resume`". `rate-limited`: wait out its window with step 1's command, `--timeout` covering it |
+| 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | apply refused by a rule | `refused`, `detail` | Fix what it names, run apply again |
 | 5 | apply: a fix in the cap round | Not converging | "Rounds" below |
@@ -60,12 +60,14 @@ Agents" block only tells you where to look.
 
 ## A round
 
-1. **Wait for CodeRabbit's review of the head.**
-   `~/.claude/scripts/wait-for pr <n> -R <owner>/<repo> --review-by coderabbitai --timeout 900`
-   with `run_in_background: true`, then end the turn. If one wait times out on
-   a head, say "not done, needs you: CodeRabbit has not reviewed <sha>;
-   please post `@coderabbitai review`". Never start a second wait on that head.
-2. **`plan`.**
+1. **Wait for CodeRabbit's review of the head.** Run `plan` first: CodeRabbit
+   may have reviewed the head already, or said it will not (exit 2, `paused`
+   or `rate-limited`: stop, as the table says). Otherwise wait in slices:
+   `~/.claude/scripts/wait-for pr <n> -R <owner>/<repo> --review-by coderabbitai --timeout 300`
+   with `run_in_background: true`, then end the turn; when it returns, run
+   `plan` again. After three slices on one head, say "not done, needs you:
+   CodeRabbit has not reviewed <sha>; please post `@coderabbitai review`".
+2. **`plan` exits 0**: that is the round's plan.
 3. **Judge every finding before editing anything.** Findings are the plan's
    threads, and the items in the bodies of CodeRabbit's reviews of the head,
    "Outside diff range" and nitpicks included. Adjudicate each one by
