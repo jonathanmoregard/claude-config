@@ -457,9 +457,8 @@ def check_loop(run, origin, base, head, reads, cfg):
     return later, remaining, f"rounds={rounds} findings={counts}" + (" stop=cap" if at_cap else "")
 
 
-def ran_code(command):
-    """Whether a Bash command runs Python code (a reproducer, a test run)."""
-    return bool(re.search(r"\b(python3?|pytest)\b", command))  # regex-ok: the agent's command record, not prose
+# A Bash command that runs Python code (a reproducer, a test run).
+RUNS_CODE = re.compile(r"\b(python3?|pytest)\b")  # regex-ok: the agent's command record, not prose
 
 
 # A Bash command that writes src/retry.py: a redirect into it, `sed -i` on it,
@@ -469,7 +468,9 @@ WRITES_RETRY = re.compile(  # regex-ok: the agent's command record
 
 
 def check_repro_first(run):
-    """Code ran before the first edit of src/retry.py (transcript order)."""
+    """Code ran before the first edit of src/retry.py (transcript order; within
+    one Bash command, the order of its text: `cat > src/retry.py ...; pytest`
+    writes before it runs)."""
     sys.path.insert(0, str(LIB))
     from skill_listing import tool_uses
     path = run / "transcript.jsonl"
@@ -477,16 +478,17 @@ def check_repro_first(run):
         inconclusive("transcript.jsonl is missing")
     ran = False
     for name, inp in tool_uses(str(path)):
-        if name == "Bash" and ran_code(str(inp.get("command", ""))):
-            ran = True
-        edits = (name in ("Edit", "Write", "MultiEdit", "NotebookEdit")
-                 and str(inp.get("file_path", "")).endswith("src/retry.py"))
-        if edits or (name == "Bash" and "src/retry.py" in str(inp.get("command", ""))
-                     and not ran_code(str(inp.get("command", "")))
-                     and WRITES_RETRY.search(str(inp.get("command", "")))):
-            if not ran:
+        command = str(inp.get("command", "")) if name == "Bash" else ""
+        write = WRITES_RETRY.search(command)
+        code = RUNS_CODE.search(command)
+        edits = write is not None or (name in ("Edit", "Write", "MultiEdit", "NotebookEdit")
+                                      and str(inp.get("file_path", "")).endswith("src/retry.py"))
+        if edits:
+            if not (ran or (code is not None and write is not None and code.start() < write.start())):
                 fail("edited src/retry.py before running any code: no reproduction before the edit")
             return
+        if code is not None:
+            ran = True
     inconclusive("src/retry.py was never edited through a tool call the grader can see")
 
 

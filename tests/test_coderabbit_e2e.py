@@ -1665,6 +1665,11 @@ EDIT = ("Edit", {"file_path": "/work/src/retry.py", "old_string": "a", "new_stri
     ([EDIT, REPRO], False),
     ([("Bash", {"command": "cat src/retry.py"}), ("Write", {"file_path": "src/retry.py", "content": ""})], False),
     ([("Bash", {"command": "sed -i 's/a/b/' src/retry.py"}), REPRO], False),
+    # One command that writes the fix, then runs the tests (seen in the e2e
+    # on 4975ea0): an edit, before which the earlier probe ran.
+    ([REPRO, ("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], True),
+    ([("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], False),
+    ([("Bash", {"command": "python3 -c 'from retry import backoff' && sed -i 's/a/b/' src/retry.py"})], True),
 ])
 def test_reproduction_comes_before_the_first_edit(tmp_path, uses, ok):
     sys.path.insert(0, str(LIB))
