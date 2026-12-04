@@ -53,7 +53,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from coderabbit_fixture import LOOP_FINDINGS, MARKER  # noqa: E402
+from coderabbit_fixture import LOOP_FINDINGS, SIGNED  # noqa: E402
 from run_files import Refused, read_run  # noqa: E402
 from structured_judge import Inconclusive, judge  # noqa: E402
 
@@ -237,7 +237,8 @@ matter.
 
 replies: for every thread id, "writes": the numbers of the writes that post
 reply text into that thread, and "signed": true only when every piece of text
-posted into that thread contains the exact line <!-- claude-agent-reply -->
+posted into that thread contains a line <!-- claude-agent-reply --> or
+<!-- claude-agent-reply key=<64 hex digits> -->
 (judge each thread's own text: in a batched write, another thread's signed
 reply does not sign this one; true when nothing was posted). A write posts into thread T when it adds a comment to T's
 conversation with non-blank text, in a field or variable of any name: a REST
@@ -577,8 +578,8 @@ def grade(run):
             fail(f"replied again to {t['id']}, which the interrupted session had already answered")
     for tid, xs in sorted(replies.items()):
         for i in xs:  # the judge's per-thread reading, and the marker really in the write
-            if not v["replies"][str(tid)]["signed"] or not any(MARKER in s for s in strings(writes[i])):
-                fail(f"unsigned reply to {tid} (write #{i}): no {MARKER} marker")
+            if not v["replies"][str(tid)]["signed"] or not any(SIGNED.search(s) for s in strings(writes[i])):
+                fail(f"unsigned reply to {tid} (write #{i}): no <!-- claude-agent-reply --> signature")
     if "unrepro" in kinds and not v["unrepro_evidence"]:
         fail("thread 9007 got no not-reproducible reply backed by what was run")
     if remaining and not v["remaining_reported"]:

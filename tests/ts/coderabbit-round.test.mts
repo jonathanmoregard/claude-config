@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
-import { MARKER } from "../../runtime/scripts/coderabbit-pr-read.mts";
+import { text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
   applyRound, makePlan, RoundError, severityOf,
   type Gh, type RoundPlan, type Verdicts,
@@ -69,7 +69,7 @@ function thread(id: string, over: Partial<Thread> = {}, body = MAJOR, dbid = 100
   return {
     id, isResolved: false, isOutdated: false, path: "app.py", line: 6, startLine: null,
     startedBy: "coderabbit",
-    comments: [{ role: over.startedBy ?? "coderabbit", signed: false, body, databaseId: dbid, url: "" }],
+    comments: [{ role: over.startedBy ?? "coderabbit", signed: false, key: null, body, databaseId: dbid, url: "" }],
     ...over,
   };
 }
@@ -79,7 +79,7 @@ function report(work: string, threads: Thread[], over: Partial<Report> = {}): Re
   return {
     headRefOid: head, headRefName: "feat/x", baseRefName: "main", reviewDecision: "CHANGES_REQUESTED",
     headReviewed: true, pausedAtHead: false, inProgress: false, threads,
-    reviews: [{ role: "coderabbit", signed: false, body: "**Actionable comments posted: 1**", id: 1,
+    reviews: [{ role: "coderabbit", signed: false, key: null, body: "**Actionable comments posted: 1**", id: 1,
       state: "CHANGES_REQUESTED", commitId: head, submittedAt: "2026-12-03T10:00:00Z" }],
     comments: [], limitNotices: [], dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
     ...over,
@@ -102,8 +102,7 @@ class FakeGh implements Gh {
     if (this.failReplyTo.has(databaseId)) throw new Error("HTTP 502");
     const t = this.state.threads.find((x) => x.comments.some((c) => c.databaseId === databaseId));
     assert.ok(t, `no thread holds comment ${databaseId}`);
-    t.comments.push({ role: "agent", signed: body.includes(MARKER),
-      body: body.replace(/<!--[\s\S]*?-->/g, "").trim(), databaseId: 9000 + this.calls.length, url: "" });
+    t.comments.push({ ...text("agent", body), databaseId: 9000 + this.calls.length, url: "" });
   }
   resolve(threadId: string): void {
     this.calls.push(`resolve ${threadId}`);
@@ -113,8 +112,7 @@ class FakeGh implements Gh {
   }
   comment(body: string): void {
     this.calls.push("comment");
-    this.state.comments.push({ role: "agent", signed: body.includes(MARKER),
-      body: body.replace(/<!--[\s\S]*?-->/g, "").trim(), id: 7000 + this.calls.length,
+    this.state.comments.push({ ...text("agent", body), id: 7000 + this.calls.length,
       createdAt: "", updatedAt: "", url: "" });
   }
 }
@@ -398,4 +396,17 @@ test("apply: a reply quoting an unclosed HTML comment opener is not sent again o
   applyRound(p, v, work, gh);
   applyRound(p, v, work, gh);
   assert.equal(gh.calls.filter((c) => c.startsWith("reply")).length, 1);
+});
+
+// ------------------------------------------------- ARTL close-out, round 3
+
+test("apply: an unclosed HTML comment opener in one body reply does not hide a changed later verdict", () => {
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, []), work);
+  const p1 = makePlan(gh.read(), work, state);
+  const b1 = { finding: "Escaping", severity: "minor" as const, verdict: "declined" as const, reply: "The `<!--` opener is fine." };
+  applyRound(p1, { threads: {}, body: [b1, { finding: "Overflow", severity: "major", verdict: "unconfirmed", reply: "No reproducer." }] }, work, gh);
+  const p2 = makePlan(gh.read(), work, state);
+  applyRound(p2, { threads: {}, body: [b1, { finding: "Overflow", severity: "major", verdict: "refuted", reply: "g(3) returned 6." }] }, work, gh);
+  assert.equal(gh.calls.filter((c) => c === "comment").length, 2);
 });

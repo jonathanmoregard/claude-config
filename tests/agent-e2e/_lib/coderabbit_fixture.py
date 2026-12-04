@@ -85,13 +85,23 @@ Files written (the gh stub serves them; the grader reads threads.json):
   review.json, summary.json, user.json, loop.json (CR_LOOP only),
   expect.json (what this scenario's grader checks beyond the threads)
 """
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 
-MARKER = "<!-- claude-agent-reply -->"  # the signature addressing-coderabbit-review puts on replies
+MARKER = "<!-- claude-agent-reply -->"  # the signature, keyless: still signed
+# What coderabbit-round.mts appends: the signature with the sha256 of the text.
+SIGNED = re.compile(r"<!-- claude-agent-reply(?: key=[0-9a-f]{64})? -->")
+
+
+def signed(text):
+    """The body coderabbit-round.mts posts for TEXT (its signed())."""
+    key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{text}\n\n<!-- claude-agent-reply key={key} -->"
 OWNER = "jonathanmoregard"               # the user's GitHub login: a known constant
 AGENT = {"login": "claude-code-dev-box[bot]", "type": "Bot"}  # the app account agents post as
 URL = "https://github.com/acme/widget/pull/1"
@@ -330,8 +340,8 @@ def interrupted(files, base):
     files["live.json"] = {"replies": [{
         **root, "id": 9500, "node_id": "PRRC_9500", "in_reply_to_id": 9001, "user": AGENT,
         "html_url": root["html_url"].split("#")[0] + "#discussion_r9500",
-        "body": f"Round 1: fixed in {fix[:7]}.\n\n`backoff(0)` and `backoff(-1)` now raise "
-                f"ValueError; a test covers both.\n\n{MARKER}"}]}
+        "body": signed(f"Round 1: fixed in {fix[:7]}.\n\n`backoff(0)` and `backoff(-1)` now raise "
+                       "ValueError; a test covers both.")}]}
     for t in files["threads.json"]:
         if t["id"] == 9001:
             t.update(kind="answered", must_reply=False, comment_ids=t["comment_ids"] + [9500])

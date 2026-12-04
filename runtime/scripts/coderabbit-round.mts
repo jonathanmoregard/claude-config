@@ -33,7 +33,8 @@
 //        (signed), resolves the CodeRabbit threads it closed, and posts the
 //        review-body verdicts as one signed PR comment. Idempotent: run it
 //        again after an interruption; a reply or comment this round already
-//        posted is not posted twice (the same text, signed, is already there),
+//        posted is not posted twice (a comment signed with its text's key is
+//        already there),
 //        a resolve comes only after its reply, and the verdicts argument is not
 //        needed again.
 //
@@ -61,7 +62,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { Incomplete, MARKER, read, type Report, type Role } from "./coderabbit-pr-read.mts";
+import { Incomplete, keyOf, read, signed, type Report, type Role } from "./coderabbit-pr-read.mts";
 
 export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
 export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed";
@@ -261,13 +262,11 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;
-  // Already sent = a signed comment reads as this body reads after the
-  // reader's HTML-comment strip, signature included (a reply may quote an
-  // unclosed "<!--"). A round number repeats when a round lands no commit and
-  // is planned again, so it is no key.
-  const norm = (s: string): string => s.replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n/g, "\n").trim();
-  const sent = (cs: ReadonlyArray<{ signed: boolean; body: string }> | undefined, posted: string): boolean =>
-    cs?.some((c) => c.signed && norm(c.body) === norm(posted)) === true;
+  // Already sent = a comment carries this text's key in its signature. Not the
+  // round tag (it repeats when a round lands no commit and is planned again),
+  // and not the text as read (the reader's HTML-comment strip can cut it).
+  const sent = (cs: ReadonlyArray<{ key: string | null }> | undefined, text: string): boolean =>
+    cs?.some((c) => c.key === keyOf(text)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
     : "not reproduced, not refuted: left open for the user";
@@ -276,9 +275,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     const x = v.threads[t.id];
     if (x === undefined) continue;
     const live = now.threads.find((y) => y.id === t.id);
-    const posted = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}\n\n${MARKER}`;
-    if (!sent(live?.comments, posted)) {
-      gh.reply(t.replyTo, posted);
+    const text = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}`;
+    if (!sent(live?.comments, text)) {
+      gh.reply(t.replyTo, signed(text));
       out.replied.push(t.id);
     }
     if (x.verdict === "declined") out.declined.push(t.id);
@@ -291,9 +290,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const body = v.body ?? [];
   if (body.length > 0) {
-    const posted = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
-      `${label(b.verdict)}. ${b.reply.trim()}`).join("\n") + `\n\n${MARKER}`;
-    if (!sent(now.comments, posted)) gh.comment(posted);
+    const text = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
+      `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
+    if (!sent(now.comments, text)) gh.comment(signed(text));
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
   }
   return out;

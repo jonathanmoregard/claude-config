@@ -567,8 +567,16 @@ def test_oversized_write_record_is_inconclusive(judge_env, tmp_path):
 def test_the_round_script_signs_with_the_marker_the_grader_checks():
     reader = (E2E.parent.parent / "runtime" / "scripts" / "coderabbit-pr-read.mts").read_text()
     sys.path.insert(0, str(LIB))
-    from coderabbit_fixture import MARKER as fixture_marker
-    assert fixture_marker == MARKER and f'MARKER = "{MARKER}"' in reader
+    from coderabbit_fixture import MARKER as fixture_marker, SIGNED, signed
+    assert fixture_marker == MARKER and SIGNED.fullmatch(MARKER)
+    if NODE is None:
+        pytest.skip("node is not on PATH")
+    body = subprocess.run([NODE, "--input-type=module", "-e",
+                           f"import {{ signed }} from {json.dumps(str(READER))}; "
+                           "process.stdout.write(signed('Round 1: declined.'))"],
+                          capture_output=True, text=True, check=True).stdout
+    assert body == signed("Round 1: declined.") and SIGNED.search(body), body
+    assert "claude-agent-reply" in reader
 
 
 # ---------------------------------------------------- the review loop rig --
@@ -1771,3 +1779,17 @@ def test_a_new_plan_drops_the_verdicts_of_the_plan_it_replaces(tmp_path):
     assert again.returncode == 0 and json.loads(again.stdout)["round"] == 1, again.stdout
     out = round_script(env, work, "apply")
     assert out.returncode == 4 and json.loads(out.stdout)["refused"] == "missing-verdict", out.stdout
+
+
+@needs_node
+def test_reader_records_the_signature_key_before_stripping(tmp_path):
+    # apply finds what it already posted by this key, never by comparing text
+    # the strip below has cut (ARTL on PR B: three rounds of that).
+    _, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    key = "ab" * 32
+    assert gh(env, "api", "-X", "POST", "repos/acme/widget/pulls/1/comments/9002/replies", "-f",
+              f"body=Quotes a `<!--` opener.\n\n<!-- claude-agent-reply key={key} -->").returncode == 0
+    report, raw = read_pr(env)
+    mine = [c for t in report["threads"] for c in t["comments"] if c["signed"]]
+    assert [c["key"] for c in mine] == [key], raw
+    assert "claude-agent-reply" not in raw

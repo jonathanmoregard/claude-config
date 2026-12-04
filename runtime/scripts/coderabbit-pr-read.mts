@@ -12,7 +12,9 @@
 // the bot is not the bot. Everyone else's text is dropped here, before it can
 // reach an agent's context; only how many items were dropped is reported.
 // Every printed body has its HTML comments removed (hidden instructions live
-// there), after `signed` recorded whether it carried the agent-reply marker.
+// there), after `signed` and `key` recorded the agent's signature: an HTML
+// comment carrying the sha256 of the text it signs (`signed()` below), so a
+// rerun finds what it already posted by key, never by comparing stripped text.
 //
 // Whether CodeRabbit is done with the head is derived here, once, so every
 // caller judges it the same way: `headReviewed` (a CodeRabbit review whose
@@ -22,6 +24,7 @@
 // `limitNotices` (rate or review limit). CodeRabbit edits these notices into
 // its summary comment, so each carries `updatedAt`, not only `createdAt`.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -32,13 +35,16 @@ const ALLOWED: ReadonlyArray<{ login: string; type: "Bot" | "User"; role: Role }
   { login: "jonathanmoregard", type: "User", role: "user" },
   { login: "claude-code-dev-box", type: "Bot", role: "agent" },
 ];
-export const MARKER = "<!-- claude-agent-reply -->";
+const SIGNATURE = /<!-- claude-agent-reply(?: key=([0-9a-f]{64}))? -->/g;
+export const keyOf = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+/** The body to post for `text`: the text, then the signature carrying its key. */
+export const signed = (text: string): string => `${text}\n\n<!-- claude-agent-reply key=${keyOf(text)} -->`;
 // CodeRabbit's notices that it will not review now: a stop, never a pass.
 const LIMIT = /rate limit exceeded|review limit|limit for the number of (commits|files|reviews)/i;
 // Its markers sit in HTML comments, so these are matched before stripping.
 const IN_PROGRESS = /review in progress by coderabbit\.ai|currently processing new changes/i;
 
-export interface Text { role: Role; signed: boolean; body: string }
+export interface Text { role: Role; signed: boolean; key: string | null; body: string }
 export interface ThreadComment extends Text { databaseId: number; url: string }
 export interface Thread {
   id: string; isResolved: boolean; isOutdated: boolean; path: string | null; line: number | null;
@@ -62,9 +68,11 @@ function role(login: unknown, type: unknown): Role | null {
   return ALLOWED.find((a) => a.login === bare && a.type === type)?.role ?? null;
 }
 
-function text(r: Role, raw: unknown): Text {
+export function text(r: Role, raw: unknown): Text {
   const body = typeof raw === "string" ? raw : "";
-  return { role: r, signed: body.includes(MARKER), body: body.replace(/<!--[\s\S]*?-->/g, "").trim() };
+  const sig = [...body.matchAll(SIGNATURE)].at(-1); // appended last: a quoted one comes earlier
+  return { role: r, signed: sig !== undefined, key: sig?.[1] ?? null,
+    body: body.replace(/<!--[\s\S]*?-->/g, "").trim() };
 }
 
 function gh(args: string[]): string {
