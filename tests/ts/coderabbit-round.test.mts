@@ -12,7 +12,7 @@ import { afterEach, test } from "node:test";
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import { text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
-  applyRound, makePlan, RoundError, severityOf,
+  applyRound, makePlan, parseVerdicts, RoundError, severityOf,
   type Gh, type RoundPlan, type Verdicts,
 } from "../../runtime/scripts/coderabbit-round.mts";
 
@@ -79,7 +79,7 @@ function report(work: string, threads: Thread[], over: Partial<Report> = {}): Re
   return {
     headRefOid: head, headRefName: "feat/x", baseRefName: "main", reviewDecision: "CHANGES_REQUESTED",
     headReviewed: true, pausedAtHead: false, inProgress: false, threads,
-    reviews: [{ role: "coderabbit", signed: false, key: null, body: "**Actionable comments posted: 1**", id: 1,
+    reviews: [{ role: "coderabbit", signed: false, key: null, body: "", id: 1,
       state: "CHANGES_REQUESTED", commitId: head, submittedAt: "2026-12-03T10:00:00Z" }],
     comments: [], limitNotices: [], dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
     ...over,
@@ -409,4 +409,43 @@ test("apply: an unclosed HTML comment opener in one body reply does not hide a c
   const p2 = makePlan(gh.read(), work, state);
   applyRound(p2, { threads: {}, body: [b1, { finding: "Overflow", severity: "major", verdict: "refuted", reply: "g(3) returned 6." }] }, work, gh);
   assert.equal(gh.calls.filter((c) => c === "comment").length, 2);
+});
+
+// ------------------------------------- fresh ARTL close-out and dogfooding
+
+// CodeRabbit's thread header as it posted it on claude-config #128 (2026-12):
+// a severity badge, then category and effort, then the title on its own line.
+const badge = (sev: string): string =>
+  `**<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/` +
+  `${sev === "Minor" ? "amber" : sev.toLowerCase()}-16.svg" width="16" height="16" align="absmiddle" alt="">` +
+  `</picture> ${sev}** · **Functional Correctness** · **Heavy lift**\n\n**A head change can exit 0.**\n\nWith it...`;
+
+test("plan: reads the severity and title of CodeRabbit's current thread header", () => {
+  assert.equal(severityOf(badge("Minor")), "minor");
+  assert.equal(severityOf(badge("Major")), "major");
+  assert.equal(severityOf(badge("Critical")), "critical");
+  const { work, state } = fixture();
+  const p = makePlan(report(work, [thread("T1", {}, badge("Minor"))]), work, state);
+  assert.deepEqual([p.threads[0]?.severity, p.threads[0]?.title], ["minor", "A head change can exit 0."]);
+});
+
+test("apply: verdicts that are not the documented shape are refused, not a crash", () => {
+  for (const text of ['{"body": []}', '{"threads": {"T1": null}}', '{"threads": {}, "body": [null]}',
+    '{"threads": {}, "body": {}}', "[]"]) {
+    assert.equal(refusal(() => parseVerdicts(text)).reason, "bad-verdicts", text);
+  }
+  assert.deepEqual(parseVerdicts('{"threads": {}}'), { threads: {} });
+});
+
+test("apply: a round whose plan lists CodeRabbit reviews needs a body list, empty or not", () => {
+  // Review-body findings have no thread: leaving `body` out answered none of
+  // them and apply exited 0. An explicit [] says the bodies hold no finding.
+  const { work, state } = fixture();
+  const base = report(work, []);
+  const review = { ...base.reviews[0]!, body: "## Actionable comments\n\n**Outside diff range: g overflows**" };
+  const gh = new FakeGh({ ...base, reviews: [review] }, work);
+  const p = makePlan(gh.read(), work, state);
+  assert.equal(p.reviews.length, 1);
+  assert.equal(refusal(() => applyRound(p, { threads: {} }, work, gh)).reason, "missing-verdict");
+  applyRound(p, { threads: {}, body: [] }, work, gh);
 });

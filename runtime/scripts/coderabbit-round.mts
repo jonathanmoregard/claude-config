@@ -110,16 +110,22 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 
-// CodeRabbit's severity label, as it writes it: "_🟠 Major_".
+// CodeRabbit's severity label, as it writes it: "_🟠 Major_" (older), or a
+// badge closing its header line, "**<picture>...</picture> Major** · ..."
+// (claude-config #128, 2026-12).
 const LABEL = /_(?:🔴|🟠|🟡|🔵|⚪)\s*(Critical|Major|Minor|Trivial|Info)_/u;
+const BADGE = /<\/picture>\s*(Critical|Major|Minor|Trivial|Info)\*\*/;
 
 export function severityOf(body: string): Severity {
-  const m = LABEL.exec(body.slice(0, 400));
+  const head = body.slice(0, 800);
+  const m = LABEL.exec(head) ?? BADGE.exec(head);
   return m?.[1] !== undefined ? m[1].toLowerCase() as Severity : "major";
 }
 
+// The title is the first line that is bold and nothing else: the badge line
+// holds several bold runs, so it never matches.
 function titleOf(body: string): string {
-  const bold = /\*\*(.+?)\*\*/.exec(body)?.[1];
+  const bold = /^\*\*([^*\n]+?)\*\*\s*$/m.exec(body)?.[1];
   return (bold ?? body.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 160);
 }
 
@@ -204,7 +210,33 @@ function refuse(reason: string, detail: string, code = 4): never {
   throw new RoundError(code, reason, detail);
 }
 
+/** The verdicts file, parsed once into its documented shape; anything else is refused. */
+export function parseVerdicts(text: string): Verdicts {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new RoundError(4, "bad-verdicts", `not JSON: ${String(err).slice(0, 200)}`);
+  }
+  const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+  const bad = (why: string): never => {
+    throw new RoundError(4, "bad-verdicts", `${why}; the shape is {"threads": {<id>: {...}}, "body": [{...}]}`);
+  };
+  if (!isObj(raw)) bad("not an object");
+  const o = raw as Record<string, unknown>;
+  if (!isObj(o["threads"])) bad("`threads` is not an object");
+  if (Object.values(o["threads"] as Record<string, unknown>).some((x) => !isObj(x))) bad("a thread verdict is not an object");
+  if (o["body"] !== undefined && (!Array.isArray(o["body"]) || o["body"].some((x) => !isObj(x)))) {
+    bad("`body` is not a list of objects");
+  }
+  return o as unknown as Verdicts;
+}
+
 function checkVerdicts(p: RoundPlan, v: Verdicts): void {
+  if (p.reviews.length > 0 && v.body === undefined) {
+    refuse("missing-verdict", "the plan lists CodeRabbit reviews of the head: answer every finding in their " +
+      "bodies in `body`, or give `\"body\": []` when they hold none beyond the threads");
+  }
   const missing = p.threads.filter((t) => {
     const x = v.threads[t.id];
     return x === undefined || !VERDICTS.includes(x.verdict) || typeof x.reply !== "string" || x.reply.trim() === "";
@@ -349,18 +381,14 @@ function main(argv: string[]): number {
     const given = argv[3];
     if (given !== undefined) {
       const text = readFileSync(given, "utf8");
-      try {
-        JSON.parse(text);
-      } catch (err) {
-        throw new RoundError(4, "bad-verdicts", `${given} is not JSON: ${String(err).slice(0, 200)}`);
-      }
+      parseVerdicts(text);
       writeFileSync(vfile, text);
     }
     if (!existsSync(vfile)) {
       throw new RoundError(4, "missing-verdict",
         `round ${k} has no verdicts yet: run apply ${nwo} ${num} <verdicts.json>`);
     }
-    const verdicts = JSON.parse(readFileSync(vfile, "utf8")) as Verdicts;
+    const verdicts = parseVerdicts(readFileSync(vfile, "utf8"));
     process.stdout.write(JSON.stringify(applyRound(plan, verdicts, process.cwd(), gh), null, 1) + "\n");
     return 0;
   } catch (err) {

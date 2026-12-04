@@ -117,7 +117,9 @@ Agents" block only tells you where to look.
 
    A body finding's `severity` is CodeRabbit's label on it (`critical`,
    `major`, `minor`, `trivial`, `info`; nitpicks are `trivial`); unlabelled
-   is `major`. Add `"path"` when it names a file.
+   is `major`. Add `"path"` when it names a file. `body` is required whenever
+   the plan lists reviews: `[]` when their bodies hold no finding beyond the
+   threads.
 
 7. **After apply:** if it pushed, go back to step 1. If it did not push, no
    new review will come, so run `plan` again. CodeRabbit can still add

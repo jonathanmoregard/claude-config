@@ -1632,7 +1632,7 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     assert "verdicts" not in p["files"]
     verdicts = tmp_path / "verdicts.json"
     verdicts.write_text(json.dumps({"threads": {
-        "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}}))
+        "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}, "body": []}))
     out = round_script(env, work, "apply", str(verdicts))
     assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
 
@@ -1702,7 +1702,7 @@ def test_apply_keeps_a_copy_of_the_verdicts_for_a_rerun(tmp_path):
     verdicts.write_text(json.dumps({"threads": {
         "PRRT_9003": {"verdict": "refuted", "reply": "backoff(10) is 30."},
         "PRRT_9007": {"verdict": "refuted", "reply": "backoff(1100) returned 30."},
-        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}}))
+        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}, "body": []}))
     first = round_script(env, work, "apply", str(verdicts))
     assert first.returncode == 0, first.stdout + first.stderr
     verdicts.unlink()
@@ -1773,7 +1773,7 @@ def test_a_new_plan_drops_the_verdicts_of_the_plan_it_replaces(tmp_path):
     verdicts.write_text(json.dumps({"threads": {
         "PRRT_9003": {"verdict": "refuted", "reply": "backoff(10) is 30."},
         "PRRT_9007": {"verdict": "refuted", "reply": "backoff(1100) returned 30."},
-        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}}))
+        "PRRT_9011": {"verdict": "declined", "reply": "cap is the user's name."}}, "body": []}))
     assert round_script(env, work, "apply", str(verdicts)).returncode == 0
     again = round_script(env, work, "plan")
     assert again.returncode == 0 and json.loads(again.stdout)["round"] == 1, again.stdout
@@ -1824,3 +1824,16 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
     (run / "issue_comments.json").write_text(json.dumps([note]))
     report, raw = read_pr(env)
     assert report["headReviewed"] is want, raw[:400]
+
+
+@needs_node
+def test_a_summary_that_only_mentions_a_review_limit_is_no_limit_notice(tmp_path):
+    # Fresh ARTL on PR B: any CodeRabbit comment naming "review limit" counted
+    # as a limit notice, so plan on an unreviewed head stopped as rate-limited.
+    run, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    push_fix(work, env)
+    tip = {**coverage_note("0" * 40), "updated_at": "2099-01-01T00:00:00Z",
+           "body": "Tip: each plan has a review limit per hour; see the docs."}
+    (run / "issue_comments.json").write_text(json.dumps([tip]))
+    out = round_script(env, work, "plan")
+    assert out.returncode == 2 and json.loads(out.stdout)["refused"] == "not-reviewed", out.stdout

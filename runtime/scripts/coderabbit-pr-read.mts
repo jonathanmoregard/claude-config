@@ -42,7 +42,8 @@ export const keyOf = (text: string): string => createHash("sha256").update(text,
 /** The body to post for `text`: the text, then the signature carrying its key. */
 export const signed = (text: string): string => `${text}\n\n<!-- claude-agent-reply key=${keyOf(text)} -->`;
 // CodeRabbit's notices that it will not review now: a stop, never a pass.
-const LIMIT = /rate limit exceeded|review limit|limit for the number of (commits|files|reviews)/i;
+// Only the notice's own wording: a summary that merely mentions a limit is none.
+const LIMIT = /rate limit exceeded|exceeded the limit for the number of (commits|files|reviews)/i;
 // Its markers sit in HTML comments, so these are matched before stripping.
 const IN_PROGRESS = /review in progress by coderabbit\.ai|currently processing new changes/i;
 const COVERAGE = /<!-- final_review_risk_coverage:(\{[^<>]*\}) -->/;
