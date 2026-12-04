@@ -769,6 +769,17 @@ def manual(instructions: str) -> int:
               "cannot identify this session.", file=sys.stderr)
         return 2
 
+    # Before anything is written: a repeat must not rewrite the marker the
+    # running reset answers, nor spawn a helper that only bounces off its lock.
+    if inplace_reset.reset_in_progress(sid):
+        log(f"sid={sid} MANUAL request via /self-compact while a reset is running; "
+            "nothing changed")
+        print(f"self-compact: a reset is already running for session {sid}; "
+              "this request changed nothing.")
+        print("  in-place: already_running")
+        print(f"  progress: {state_dir() / 'inplace-reset.log'}")
+        return 0
+
     cwd = os.getcwd()
     if not os.path.isdir(cwd):
         print(f"self-compact: cwd {cwd!r} is not a directory.", file=sys.stderr)

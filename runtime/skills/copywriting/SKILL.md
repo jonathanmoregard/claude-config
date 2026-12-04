@@ -62,7 +62,7 @@ Fix ERRORs always; keep a WARN only consciously and disclose it.
    raises hallucination risk, so fidelity-screen every candidate (grep for key names/
    sections) before reading the best one; in-band scores say nothing about content.
    Don't describe the author's style in the prompt.
-   Generate (cold start can take minutes — run detached, see detached-long-commands skill):
+   Generate (cold start can take minutes — run detached):
    `VOICE_ENDPOINT={endpoint} python3 ~/.claude/skills/brand-copy/voice_generate.py --prompt-file P.txt --n 6 --temperature 0.9 --max-tokens M --timeout 1800 --outdir OUT/`
    where `M ≈ target_words × 1.7 + 200`; the endpoint context is 4096, so keep
    prompt tokens (≈ prompt_words × 1.3) + M under 4000 — trim the prompt if it doesn't fit.

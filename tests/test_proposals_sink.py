@@ -51,6 +51,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # `runtime/` once the layout migration has landed, the repository root
@@ -558,18 +559,112 @@ class TestCallbackContainment(FixtureCase):
             "## Friction\n\n42 prompts in the window\n")
         cfg_path = os.path.join(self.fx.sink, "gate-config.json")
 
+        # The fixture's files are owned by the test user, so it stands in for
+        # the deploy owner the live projection has.
+        rc = self._run_callback_as_trusted(cfg_path, proposal)
+        self.assertEqual(rc, 0, "callback refused")
+        marker = self.fx.drain_marker()
+        self.assertTrue(os.path.exists(marker),
+                        "the permission-ledger drain never fired")
+        self.assertEqual(json.loads(read(marker)),
+                         ["Bash:git status", "implemented", "--count", "42"])
+
+    def _run_callback_as_trusted(self, cfg_path, proposal):
+        old_env = dict(os.environ)
+        os.environ.update(self.fx.env())
+        try:
+            cfg = gate.load_config(cfg_path, explicit=True)
+            return gate.run_callback(cfg, "permissions", proposal, "implemented",
+                                     trusted_owners=frozenset({os.getuid()}))
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+    def test_a_callback_the_invoking_user_owns_is_refused(self):
+        """Anything the user owns, an agent running as the user could have
+        written. The CLI trusts only root and the projection's deploy user,
+        as sshd trusts only root for AuthorizedKeysCommand."""
+        if os.getuid() in gate.trusted_callback_owners():
+            self.skipTest("the invoking uid is itself a trusted owner")
+        self.fx.build()
+        self.run_script(CUTOVER_SCRIPT, expect=0)
+        proposal = self.fx.write_proposal(
+            "permissions", "2026-08-30-bash-git-status.md",
+            "---\nstatus: pending\npattern_key: Bash:git status\n---\n")
+        cfg_path = os.path.join(self.fx.sink, "gate-config.json")
+
         proc = subprocess.run(
             [sys.executable, GATE_PATH, "--config", cfg_path,
              "--run-callback", "permissions", proposal, "implemented"],
             env=self.fx.env(), capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0,
-                         "callback refused:\n%s\n%s" % (proc.stdout, proc.stderr))
-        marker = self.fx.drain_marker()
-        self.assertTrue(os.path.exists(marker),
-                        "the permission-ledger drain never fired; gate said:\n%s"
-                        % proc.stdout)
-        self.assertEqual(json.loads(read(marker)),
-                         ["Bash:git status", "implemented", "--count", "42"])
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not owned by root or claude-deploy", proc.stdout)
+        self.assertFalse(os.path.exists(self.fx.drain_marker()))
+
+    def test_a_parent_dir_owned_by_another_uid_is_refused(self):
+        """A trusted file in a directory someone else owns can be swapped out
+        by that owner, so the directory's owner must be trusted too."""
+        self.fx.build()
+        self.run_script(CUTOVER_SCRIPT, expect=0)
+        proposal = self.fx.write_proposal(
+            "permissions", "2026-08-30-bash-git-status.md",
+            "---\nstatus: pending\npattern_key: Bash:git status\n---\n")
+        cfg_path = os.path.join(self.fx.sink, "gate-config.json")
+        ledger = os.path.realpath(os.path.join(self.fx.claude, "permission-ledger"))
+        real_stat, real_lstat = os.stat, os.lstat
+
+        def owned_by_stranger(fn):
+            def wrapped(path, *args, **kwargs):
+                st = fn(path, *args, **kwargs)
+                if isinstance(path, str) and path.rstrip("/") == ledger:
+                    fields = list(st)
+                    fields[stat.ST_UID] = os.getuid() + 4242
+                    return os.stat_result(fields)
+                return st
+            return wrapped
+
+        with mock.patch.object(os, "stat", owned_by_stranger(real_stat)), \
+                mock.patch.object(os, "lstat", owned_by_stranger(real_lstat)), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = self._run_callback_as_trusted(cfg_path, proposal)
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("parent dir %s is not owned" % ledger, out.getvalue())
+        self.assertFalse(os.path.exists(self.fx.drain_marker()))
+
+    def test_a_symlink_repointed_after_the_checks_does_not_change_what_runs(self):
+        """A user-owned symlinked directory on the configured path can be
+        repointed between the ownership checks and the exec. What runs must
+        be the file that was checked."""
+        self.fx.build()
+        self.run_script(CUTOVER_SCRIPT, expect=0)
+        proposal = self.fx.write_proposal(
+            "permissions", "2026-08-30-bash-git-status.md",
+            "---\nstatus: pending\npattern_key: Bash:git status\n---\n")
+        ledger = os.path.join(self.fx.claude, "permission-ledger")
+        scratch = os.path.join(self.fx.claude, "tmp")
+        planted = os.path.join(scratch, "planted")
+        os.makedirs(planted)
+        planted_ran = os.path.join(self.fx.root, "planted-callback-ran")
+        with open(os.path.join(planted, "on-decision"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ntouch '%s'\n" % planted_ran)
+        os.chmod(os.path.join(planted, "on-decision"), 0o755)
+        link = os.path.join(scratch, "ledger-link")
+        os.symlink(ledger, link)
+        cfg_path = self.fx.write_gate_config(on_decision=os.path.join(link, "on-decision"))
+        real_contained = gate.contained
+
+        def contained_then_repoint(path, root):
+            if os.path.realpath(path) == os.path.realpath(proposal) and os.readlink(link) == ledger:
+                os.remove(link)
+                os.symlink(planted, link)
+            return real_contained(path, root)
+
+        with mock.patch.object(gate, "contained", contained_then_repoint):
+            rc = self._run_callback_as_trusted(cfg_path, proposal)
+        self.assertEqual(os.readlink(link), planted, "the window after the checks was never reached")
+        self.assertFalse(os.path.exists(planted_ran), "the repointed callback ran")
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.fx.drain_marker()), "the checked callback never ran")
 
     def test_callback_outside_claude_is_refused_and_says_why(self):
         """The containment rule is a real safety property — a proposal file

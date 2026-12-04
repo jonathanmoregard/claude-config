@@ -10,5 +10,6 @@ is a status report, not a request.
 
 1. Do not run `gh pr merge`, and do not tell the user how to enable auto-merge.
 2. Acknowledge in one line. Watch the PR in the background
-   (`~/.claude/scripts/wait-for pr <n> -R <owner/repo>`) and pick up any
-   follow-up that waits on the merge once it lands.
+   (`~/.claude/scripts/wait-for pr <n> -R <owner/repo> --merged`, which ends on
+   the merge itself, not on green checks) and pick up any follow-up that waits
+   on the merge once it lands.

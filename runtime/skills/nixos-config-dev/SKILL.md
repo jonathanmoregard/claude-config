@@ -160,12 +160,17 @@ points its origin elsewhere is NOT gated.
 ```
 Pre-push checklist:
 - Type: pure-data
+- Justification: <one line: why this diff is data only>
 ```
 
-Accepted iff the diff has **no** risky markers (mkIf / optionals / ExecStart /
+`Type` takes exactly `pure-data` or `risky`; the reason goes on the
+`Justification` line, never after the Type value. Accepted iff the diff has **no** risky markers (mkIf / optionals / ExecStart /
 writeShellApplication / `sh -c` / microvm / virtiofsd / networking.useDHCP /
 activationScripts / systemd.services.\*) AND does not touch
 `modules/nixos/feature-vm.nix`. If either is true → promote to `Type: risky`.
+These checks read the whole branch diff `origin/main...HEAD`, not only HEAD,
+so merging main into the branch can bring markers in. Commit and push in
+separate Bash calls: the gate reads HEAD before a chained commit runs.
 
 ### Risky (anything else)
 
@@ -184,6 +189,7 @@ Pre-push checklist:
 | Field | Verified by gate | Notes |
 |---|---|---|
 | `Type` | yes (literal `pure-data` or `risky`) | Mismatch with diff = reject |
+| `Justification` | filled, for `pure-data` (Bash push gate; the git-broker push gate does not check it) | One line on why the diff is data only |
 | `Rebased on origin/main` | yes (`merge-base HEAD origin/main == origin/main`) | `yes` claim while behind main = reject |
 | `Local gate` | no — typed claim | Audited post-hoc via `git log`. Name the real lane(s) — see "Check lanes" below. |
 | `Interactive smoke (nixos-agent-testing)` | no — typed claim | Required for branching / multistep / GUI / daemon-poke. `N/A` only when the VM can't model the change (hardware-only). |
