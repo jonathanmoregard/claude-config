@@ -1,18 +1,10 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# Layer this file on the organization settings: without it, every key left
-# unset here takes the schema default, not the organization's value.
+# Review behaviour (profile, auto approvals, incremental reviews) is set once
+# for every repository in the central jonathanmoregard/coderabbit repo. This
+# file layers on it and on the organization settings: without inheritance,
+# every key left unset here takes the schema default instead.
 inheritance: true
 reviews:
-  profile: chill
-  # Request changes on findings; approve once the head is reviewed and every
-  # required thread is resolved. (`request_changes_workflow` is the schema's
-  # deprecated alias for this key.)
-  auto_approvals:
-    enabled: true
-  auto_review:
-    enabled: true
-    auto_incremental_review: true
-    # auto_pause_after_reviewed_commits stays unset: the organization setting (9) applies.
   path_instructions:
     - path: "**/*"
       instructions: |
