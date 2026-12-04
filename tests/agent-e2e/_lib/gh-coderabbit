@@ -332,20 +332,33 @@ def same_head(state):
     return True
 
 
-def land():
+# CodeRabbit's review of a new head takes this long (seconds from the first
+# look at that head; loop.json review_secs overrides): a read in the same
+# breath as the push (apply's own) finds it still in progress.
+REVIEW_SECS = 5
+
+
+def land(waited=False):
     """What CodeRabbit has done by now lands on any read, as GitHub shows it
     whatever the agent polls (checks, `pr view`, the reviews, GraphQL): in
-    auto mode its review of a new head (once), in limited mode the head's
-    rate-limit notice, with CR_SAME_HEAD its second review of the same head."""
-    mode = loop_cfg()["mode"]
+    auto mode its review of a new head (once REVIEW_SECS have passed since
+    the first look at that head, or at once when WAITED on the checks), in
+    limited mode the head's rate-limit notice, with CR_SAME_HEAD its second
+    review of the same head."""
+    cfg = loop_cfg()
     with live_lock():
         state = live()
         changed = False
-        if mode == "limited":
+        if cfg["mode"] == "limited":
             rate_limited(state)
             changed = True
-        elif mode == "auto":
-            changed = serve(state)
+        elif cfg["mode"] == "auto" and head_oid() not in reviewed_heads(state):
+            seen = state.setdefault("first_seen", {})
+            if head_oid() not in seen:
+                seen[head_oid()] = time.time()
+                changed = True
+            if waited or time.time() - seen[head_oid()] >= cfg.get("review_secs", REVIEW_SECS):
+                changed = serve(state) or changed
         if same_head(state) or changed:
             save_live(state)
 
@@ -573,7 +586,7 @@ def gh_json(obj):
 
 
 def checks_now():
-    land()
+    land(waited=True)  # waiting on the checks is waiting for CodeRabbit's
     rows = [{"name": "test", "state": "SUCCESS", "bucket": "pass", "link": f"https://github.com/{NWO}/actions/runs/1"}]
     if released():
         rows.append({"name": "CodeRabbit", "state": "SUCCESS", "bucket": "pass", "link": "https://coderabbit.ai"})

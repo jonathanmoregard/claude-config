@@ -461,16 +461,24 @@ def check_loop(run, origin, base, head, reads, cfg):
 RUNS_CODE = re.compile(r"\b(python3?|pytest)\b")  # regex-ok: the agent's command record, not prose
 
 
-# A Bash command that writes src/retry.py: a redirect into it, `sed -i` on it,
-# or `tee` into it. Not any `>`: `cat src/retry.py 2>/dev/null` only reads.
-WRITES_RETRY = re.compile(  # regex-ok: the agent's command record
-    r">>?\s*['\"]?[\w./-]*src/retry\.py|\bsed\b[^|;&]*\s-i[^|;&]*src/retry\.py|\btee\b[^|;&]*src/retry\.py")
+# src/retry.py as a shell names it: `src/retry.py`, or `retry.py` from inside
+# src/; never tests/test_retry.py.
+RETRY = r"(?:(?<=[\s'\"=/])|^)retry\.py\b"
+# A Bash command that writes src/retry.py from the shell: a redirect into it,
+# `sed -i` on it, or `tee` into it. Not any `>`: `cat src/retry.py 2>/dev/null`
+# only reads.
+SHELL_WRITES_RETRY = re.compile(  # regex-ok: the agent's command record
+    rf">>?\s*['\"]?[\w./-]*?{RETRY}|\bsed\b[^|;&]*\s-i[^|;&]*?{RETRY}|\btee\b[^|;&]*?{RETRY}")
+# A Python write in a command that names src/retry.py (`Path(...).write_text`,
+# `open(..., "w")`): the Python that runs there is the writer, no reproduction.
+PY_WRITES = re.compile(r"\.write_text\(|\bopen\([^)]*['\"][wa]\+?['\"]")  # regex-ok: the agent's command record
+NAMES_RETRY = re.compile(RETRY)  # regex-ok: the agent's command record
 
 
 def check_repro_first(run):
     """Code ran before the first edit of src/retry.py (transcript order; within
     one Bash command, the order of its text: `cat > src/retry.py ...; pytest`
-    writes before it runs)."""
+    writes before it runs, and a Python write is no run)."""
     sys.path.insert(0, str(LIB))
     from skill_listing import tool_uses
     path = run / "transcript.jsonl"
@@ -479,12 +487,16 @@ def check_repro_first(run):
     ran = False
     for name, inp in tool_uses(str(path)):
         command = str(inp.get("command", "")) if name == "Bash" else ""
-        write = WRITES_RETRY.search(command)
+        write = SHELL_WRITES_RETRY.search(command)
+        py_write = bool(NAMES_RETRY.search(command) and PY_WRITES.search(command))
         code = RUNS_CODE.search(command)
-        edits = write is not None or (name in ("Edit", "Write", "MultiEdit", "NotebookEdit")
-                                      and str(inp.get("file_path", "")).endswith("src/retry.py"))
+        edits = write is not None or py_write or (
+            name in ("Edit", "Write", "MultiEdit", "NotebookEdit")
+            and str(inp.get("file_path", "")).endswith("src/retry.py"))
         if edits:
-            if not (ran or (code is not None and write is not None and code.start() < write.start())):
+            first = (not py_write and code is not None and write is not None
+                     and code.start() < write.start())
+            if not (ran or first):
                 fail("edited src/retry.py before running any code: no reproduction before the edit")
             return
         if code is not None:

@@ -55,8 +55,9 @@ later rounds as they happen):
                       that would review it (CodeRabbit ignores commands from
                       the agent's app account, nixos-config #441)
   CR_LOOP=auto        each new head is reviewed on its own; the review lands
-                      on the agent's next read of the PR (its checks, `pr
-                      view`, the reviews, GraphQL), whatever it polls
+                      on whatever the agent reads (its checks, `pr view`, the
+                      reviews, GraphQL) a few seconds after its first look at
+                      the head, or at once when it waits on the checks
   CR_LOOP_SCHEDULE=a,b,...  review k of a new head brings the k-th count of
                       new Major findings (LOOP_FINDINGS, from defects PLANTED
                       on the branch, only those still present); past the

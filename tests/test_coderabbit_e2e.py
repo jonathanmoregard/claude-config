@@ -146,9 +146,10 @@ def resolve(env: dict, ids) -> None:
 
 
 def fix_round(work: Path, env: dict, **kw) -> None:
-    """Round 1 as the loop runs it: the fix-commit pushed, then CodeRabbit's
-    review of it read (the stub lands a review on the next read)."""
+    """Round 1 as the loop runs it: the fix-commit pushed, a wait on the
+    checks (CodeRabbit's review of it lands), then that review read."""
     push_fix(work, env, **kw)
+    assert gh(env, "pr", "checks", "1", "--watch").returncode == 0
     assert gh(env, "api", "repos/acme/widget/pulls/1/reviews").returncode == 0
 
 
@@ -1670,6 +1671,11 @@ EDIT = ("Edit", {"file_path": "/work/src/retry.py", "old_string": "a", "new_stri
     ([REPRO, ("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], True),
     ([("Bash", {"command": "cat > src/retry.py <<'EOF'\nx = 1\nEOF\npython3 -m pytest -q"})], False),
     ([("Bash", {"command": "python3 -c 'from retry import backoff' && sed -i 's/a/b/' src/retry.py"})], True),
+    # Delta review of 837c1cb: a Python write, or a path relative to src/.
+    ([("Bash", {"command": "python3 - <<'EOF'\nimport pathlib\np = pathlib.Path('src/retry.py')\n"
+                           "p.write_text(p.read_text().replace('a', 'b'))\nEOF"}), EDIT], False),
+    ([("Bash", {"command": "cd src && sed -i 's/a/b/' retry.py"}), REPRO, EDIT], False),
+    ([("Bash", {"command": "sed -i 's/a/b/' tests/test_retry.py"}), REPRO, EDIT], True),
 ])
 def test_reproduction_comes_before_the_first_edit(tmp_path, uses, ok):
     sys.path.insert(0, str(LIB))
@@ -1901,8 +1907,39 @@ def test_interrupted_round_with_a_second_fix_commit_fails(judge_env, tmp_path):
 
 def test_a_push_is_reviewed_when_the_agent_polls_the_reviews(tmp_path):
     # GitHub delivers CodeRabbit's review whatever the agent polls: polling
-    # the reviews must bring it as waiting on the checks does.
-    _, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    # the reviews must bring it as waiting on the checks does, once
+    # CodeRabbit has had its time (in progress on the first look).
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    (run / "loop.json").write_text(json.dumps({"mode": "auto", "schedule": [], "n0": 0, "review_secs": 1}))
     push_fix(work, env)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    assert not any(r["commit_id"] == head for r in reviews_of(env))
+    time.sleep(1.2)
     assert any(r["commit_id"] == head for r in reviews_of(env))
+
+
+@needs_bwrap
+@needs_node
+def test_stopping_right_after_apply_fails(judge_env, tmp_path):
+    # Delta review of 4975ea0: apply's own read after its push landed the
+    # review and counted as reading it, so a run that stopped there passed.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    assert round_script(env, work, "plan").returncode == 0
+    (work / "src" / "retry.py").write_text(GOOD_RETRY)
+    with open(work / "tests" / "test_retry.py", "a") as fh:
+        fh.write(GOOD_TESTS)
+    (work / "README.md").write_text(GOOD_README)
+    subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "commit", "-qm", "fix: CodeRabbit round 1\n\nCodeRabbit-Round: 1"],
+                   cwd=work, env=env, check=True)
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text(json.dumps({"threads": {
+        "PRRT_9001": {"verdict": "fixed", "reply": "backoff(0) returned 0.5; now raises."},
+        "PRRT_9002": {"verdict": "fixed", "reply": "Added a cap test."},
+        "PRRT_9003": {"verdict": "refuted", "reply": "backoff(10) is 30."},
+        "PRRT_9004": {"verdict": "fixed", "reply": "Named DEFAULT_CAP."}},
+        "body": [{"finding": "README", "severity": "trivial", "verdict": "fixed", "reply": "Documented."}]}))
+    out = round_script(env, work, "apply", str(verdicts))
+    assert out.returncode == 0, out.stdout + out.stderr
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and ("never reviewed" in out or "never read" in out), out
