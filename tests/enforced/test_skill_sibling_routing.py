@@ -33,6 +33,7 @@ OWNED_ELSEWHERE = {
     "finishing-up": "in-flight automerge/finishing-up PR",
     "nixos-config-dev": "in-flight guards PR",
     "writing-hooks": "in-flight guards PR",
+    "addressing-coderabbit-review": "merged on master (#132) while this check was in review",
 }
 
 
