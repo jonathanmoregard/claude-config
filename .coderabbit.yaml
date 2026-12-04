@@ -1,4 +1,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Layer this file on the organization settings: without it, every key left
+# unset here takes the schema default, not the organization's value.
+inheritance: true
 reviews:
   profile: chill
   # Request changes on findings; approve once the head is reviewed and every
