@@ -3293,6 +3293,7 @@ TEE_MASKED = (
     # Only a plain `set` that runs first turns pipefail on: anything before it
     # can skip it or run it in another shell. PIPESTATUS is no exemption.
     ("pipefail set in a subshell", "(set -o pipefail); cargo test | tee log", False),
+    ("pipefail behind a comment that swallows it", "# a; set -o pipefail\ncargo test | tee log", False),
     ("pipefail set at the end of an earlier subshell", "(cd x; set -o pipefail); cargo test | tee log", False),
     ("pipefail set in a background job", "set -o pipefail & cargo test | tee log", False),
     ("pipefail set only after an &&", "false && set -o pipefail; cargo test | tee log", False),
@@ -3320,6 +3321,8 @@ check("control: the same log line followed by `exit $rc` -> allowed", _dec is No
       f"decision={_dec!r} {_why[:200]}")
 for _label, _cmd, _bg in (
     ("pipefail set first", "set -o pipefail; nix build .#x 2>&1 | tee /tmp/b.log", False),
+    ("pipefail set first, after a comment and a blank line",
+     "# build\n\nset -o pipefail; cargo test | tee log", False),
     ("pipefail set first, then &&", "set -o pipefail && cargo test | tee log", False),
     ("pipefail on a continued line", "set -o \\\npipefail; cargo test | tee log", False),
     ("set -euo continued before pipefail", "set -euo \\\n  pipefail\ncargo test 2>&1 | tee log", False),

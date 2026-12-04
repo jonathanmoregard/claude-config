@@ -1519,9 +1519,8 @@ def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
     inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
     if depth < 3 and any(_check_gate_tee_masked(v, depth + 1) for s in inner for v in _views(s)):
         return _GATE_TEE_HINT
-    # Only a plain `set` that runs first turns pipefail on: anything before it
-    # could skip it or run it in another shell.
-    lead, op = _split_operators(shell_text)[0]
+    first = [s for s in _split_operators(shell_text) if s[1] != "\n" or s[0][:1] not in ("", "#")]
+    lead, op = first[0] if first else ("", "")
     pipefail = op in ("", ";", "\n", "&&") and lead.startswith("set ") and _pipefail_set(lead)
     for stages in pipelines:
         if len(stages) == 1:
