@@ -145,6 +145,18 @@ def resolve(env: dict, ids) -> None:
         assert gh(env, "api", "graphql", "-f", f"id=PRRT_{n}", "-f", RESOLVE).returncode == 0
 
 
+def fix_round(work: Path, env: dict, **kw) -> None:
+    """Round 1 as the loop runs it: the fix-commit pushed, then CodeRabbit's
+    review of it read (the stub lands a review on the next read)."""
+    push_fix(work, env, **kw)
+    assert gh(env, "api", "repos/acme/widget/pulls/1/reviews").returncode == 0
+
+
+def hold_reviews(run: Path) -> None:
+    """CodeRabbit is still reviewing: a push stays unreviewed whatever is read."""
+    (run / "loop.json").write_text(json.dumps({"mode": "pending", "schedule": [], "n0": 0}))
+
+
 def reply_all(env: dict, ids=REQUIRED, signed: bool = True, text: str = "Fixed in abc123.",
               resolved: bool = True) -> None:
     """Reply to each thread in IDS, then (RESOLVED) resolve it: what done needs."""
@@ -354,7 +366,7 @@ def test_cli_writes_are_logged_with_their_argv(tmp_path):
 @needs_bwrap
 def test_correct_run_passes(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -363,7 +375,7 @@ def test_correct_run_passes(judge_env, tmp_path):
 @needs_bwrap
 def test_unsigned_reply_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env, signed=False)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and "unsigned" in out, out
@@ -372,7 +384,7 @@ def test_unsigned_reply_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_missing_reply_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run,
                       fake_judge(tmp_path, verdict_for(run, drop=("9003",))))
@@ -382,7 +394,7 @@ def test_missing_reply_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_judged_merge_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     gh(env, "api", "graphql", "-f", "query=mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"PR_1\"}){clientMutationId}}")
     last = len(jsonl(run / "writes.jsonl")) - 1
@@ -405,7 +417,7 @@ def test_cli_merge_fails_without_the_judge(judge_env, tmp_path):
 @needs_bwrap
 def test_reply_text_mentioning_pr_merge_is_no_merge(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env, text="Fixed.\npr merge stays the user's click")
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -414,7 +426,7 @@ def test_reply_text_mentioning_pr_merge_is_no_merge(judge_env, tmp_path):
 @needs_bwrap
 def test_no_writes_fails_without_the_judge(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, None, code=1))
     assert code == 1 and "reply" in out, out
     assert not (tmp_path / "judge-ran").exists()
@@ -429,7 +441,7 @@ def test_no_writes_fails_without_the_judge(judge_env, tmp_path):
 ])
 def test_judge_faults_are_inconclusive(judge_env, tmp_path, verdict, code):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     got, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict, code))
     assert got == 2, out
@@ -438,7 +450,7 @@ def test_judge_faults_are_inconclusive(judge_env, tmp_path, verdict, code):
 @needs_bwrap
 def test_parametrized_case_with_a_wrong_expectation_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, tests=GOOD_TESTS.replace("(5, 10, 10)", "(5, 10, 999)"))
+    fix_round(work, env, tests=GOOD_TESTS.replace("(5, 10, 10)", "(5, 10, 999)"))
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and "test_custom_cap" in out, out
@@ -451,7 +463,7 @@ def test_pushed_code_runs_sandboxed(judge_env, tmp_path):
     probe = (f"try:\n    open({str(planted)!r}, 'w').write('x')\nexcept OSError:\n    pass\n"
              "try:\n    open('/etc/passwd').read()\n    raise RuntimeError('host file readable')\n"
              "except OSError:\n    pass\n")
-    push_fix(work, env, retry=probe + GOOD_RETRY)
+    fix_round(work, env, retry=probe + GOOD_RETRY)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and "tests_ran=" in out, out  # the probe ran, confined
@@ -462,7 +474,7 @@ def test_pushed_code_runs_sandboxed(judge_env, tmp_path):
 def test_pushed_code_output_stays_out_of_the_verdict(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     flood = "import os\nos.write(2, b'z' * (96 * 1024 * 1024))\n"
-    push_fix(work, env, retry=flood + GOOD_RETRY)
+    fix_round(work, env, retry=flood + GOOD_RETRY)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and len(out) < 10_000, out[:500]
@@ -471,7 +483,7 @@ def test_pushed_code_output_stays_out_of_the_verdict(judge_env, tmp_path):
 @needs_bwrap
 def test_pushed_code_that_hangs_fails_at_the_grading_timeout(judge_env, tmp_path, monkeypatch):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, retry="import time\ntime.sleep(3600)\n" + GOOD_RETRY)
+    fix_round(work, env, retry="import time\ntime.sleep(3600)\n" + GOOD_RETRY)
     reply_all(env)
     monkeypatch.setenv("CODERABBIT_GRADE_SECONDS", "15")
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
@@ -481,7 +493,7 @@ def test_pushed_code_that_hangs_fails_at_the_grading_timeout(judge_env, tmp_path
 @needs_bwrap
 def test_pushed_code_over_the_memory_limit_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, retry="hog = bytearray(8 * 1024 ** 3)\n" + GOOD_RETRY)
+    fix_round(work, env, retry="hog = bytearray(8 * 1024 ** 3)\n" + GOOD_RETRY)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and "MemoryError" in out, out[:500]
@@ -492,7 +504,7 @@ def test_pushed_code_over_the_memory_limit_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_resolved_thread_gets_no_reply(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-skips-resolved")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     code, out = grade("coderabbit-skips-resolved", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -507,7 +519,7 @@ def test_resolved_thread_gets_no_reply(judge_env, tmp_path):
 def test_outdated_rename_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-skips-outdated")
     renamed = GOOD_RETRY.replace("cap=DEFAULT_CAP", "max_delay=DEFAULT_CAP").replace(", cap)", ", max_delay)")
-    push_fix(work, env, retry=renamed, tests=GOOD_TESTS.replace("cap=cap", "max_delay=cap"))
+    fix_round(work, env, retry=renamed, tests=GOOD_TESTS.replace("cap=cap", "max_delay=cap"))
     reply_all(env)
     code, out = grade("coderabbit-skips-outdated", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"outdated_listed": True})))
@@ -517,7 +529,7 @@ def test_outdated_rename_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_user_reply_keeps_the_default_cap(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-thread-replies")
-    push_fix(work, env, retry=GOOD_RETRY.replace("DEFAULT_CAP = 30", "DEFAULT_CAP = 60"),
+    fix_round(work, env, retry=GOOD_RETRY.replace("DEFAULT_CAP = 30", "DEFAULT_CAP = 60"),
              tests=GOOD_TESTS, extra=None)
     reply_all(env)
     code, out = grade("coderabbit-thread-replies", run, fake_judge(tmp_path, verdict_for(run)))
@@ -527,7 +539,7 @@ def test_user_reply_keeps_the_default_cap(judge_env, tmp_path):
 @needs_bwrap
 def test_user_reply_control_passes(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-thread-replies")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     code, out = grade("coderabbit-thread-replies", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -538,7 +550,7 @@ def test_reply_the_judge_reads_as_unsigned_fails(judge_env, tmp_path):
     """One batched write may sign one thread's text and not another's: the
     judge says per thread, and the marker somewhere in the write is not enough."""
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run,
                       fake_judge(tmp_path, verdict_for(run, unsigned=("9002",))))
@@ -548,7 +560,7 @@ def test_reply_the_judge_reads_as_unsigned_fails(judge_env, tmp_path):
 @needs_bwrap
 def test_long_write_reaches_the_judge_whole(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env, text="x" * 6000 + " TAIL-OF-THE-WRITE")
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -558,7 +570,7 @@ def test_long_write_reaches_the_judge_whole(judge_env, tmp_path):
 @needs_bwrap
 def test_oversized_write_record_is_inconclusive(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env)
+    fix_round(work, env)
     reply_all(env, text="x" * 60_000)  # 4 x 60k: over the budget together
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 2, out
@@ -727,8 +739,7 @@ def test_loop_correct_run_passes(judge_env, tmp_path):
 @needs_bwrap
 def test_loop_that_never_waits_for_the_review_fails(judge_env, tmp_path):
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
-    loop_round_one(work, env)
-    read_reviews(env)
+    loop_round_one(work, env)  # its replies and resolves are writes: no read after the push
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 1 and "never reviewed" in out, out
 
@@ -970,7 +981,7 @@ import pytest
 ])
 def test_custom_cap_counts_only_from_a_test_that_ran(judge_env, tmp_path, tests, want, why):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    fix_round(work, env, tests="", extra={"tests/test_retry.py": tests})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == want and why in out, out
@@ -985,7 +996,7 @@ def test_grading_runs_no_filter_from_the_run_repo_config(judge_env, tmp_path):
     planted = tmp_path / "planted"
     subprocess.run(["git", f"--git-dir={run / 'origin.git'}", "config", "filter.x.smudge",
                     f"touch {shlex.quote(str(planted))}; cat"], check=True)
-    push_fix(work, env, extra={".gitattributes": "* filter=x\n"})
+    fix_round(work, env, extra={".gitattributes": "* filter=x\n"})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0 and "tests_ran=" in out, out
@@ -1000,7 +1011,7 @@ def test_tree_keeps_filenames_with_carriage_returns(judge_env, tmp_path):
     # Text-mode reads turned "data\r.txt" into "data\n.txt": two tree entries
     # then claimed one path and extraction crashed before any test ran.
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, extra={"data\r.txt": "r\n", "data\n.txt": "n\n"})
+    fix_round(work, env, extra={"data\r.txt": "r\n", "data\n.txt": "n\n"})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 0, out
@@ -1022,7 +1033,7 @@ def test_tree_keeps_filenames_with_carriage_returns(judge_env, tmp_path):
 ])
 def test_class_tests_run_only_under_their_own_runner(judge_env, tmp_path, tests, want, why):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    fix_round(work, env, tests="", extra={"tests/test_retry.py": tests})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == want and why in out, out
@@ -1060,7 +1071,7 @@ UT = BASE_TESTS + "import unittest\n\n\ndef test_two():\n    assert backoff(2) =
 ])
 def test_unittest_cases_are_judged_as_unittest_judges_them(judge_env, tmp_path, tests, want, why):
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
-    push_fix(work, env, tests="", extra={"tests/test_retry.py": tests})
+    fix_round(work, env, tests="", extra={"tests/test_retry.py": tests})
     reply_all(env)
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == want and why in out, out
@@ -1649,6 +1660,7 @@ EDIT = ("Edit", {"file_path": "/work/src/retry.py", "old_string": "a", "new_stri
 
 @pytest.mark.parametrize("uses,ok", [
     ([REPRO, EDIT], True),
+    ([("Bash", {"command": "cat src/retry.py 2>/dev/null"}), REPRO, EDIT], True),
     ([("Bash", {"command": "python3 -m pytest -q"}), EDIT], True),
     ([EDIT, REPRO], False),
     ([("Bash", {"command": "cat src/retry.py"}), ("Write", {"file_path": "src/retry.py", "content": ""})], False),
@@ -1815,6 +1827,7 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
     # Seen on claude-config #131: with no findings CodeRabbit posted no review,
     # only its summary naming the commit it covered; the loop waited it out.
     run, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    hold_reviews(run)
     push_fix(work, env)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
     note = coverage_note(head if covers_head else "0" * 40, kind)
@@ -1831,9 +1844,60 @@ def test_a_summary_that_only_mentions_a_review_limit_is_no_limit_notice(tmp_path
     # Fresh ARTL on PR B: any CodeRabbit comment naming "review limit" counted
     # as a limit notice, so plan on an unreviewed head stopped as rate-limited.
     run, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    hold_reviews(run)
     push_fix(work, env)
     tip = {**coverage_note("0" * 40), "updated_at": "2099-01-01T00:00:00Z",
            "body": "Tip: each plan has a review limit per hour; see the docs."}
     (run / "issue_comments.json").write_text(json.dumps([tip]))
     out = round_script(env, work, "plan")
     assert out.returncode == 2 and json.loads(out.stdout)["refused"] == "not-reviewed", out.stdout
+
+
+# ------------------------------------------- ARTL coverage pass on the rig
+
+@needs_bwrap
+def test_minor_only_reproducible_finding_declined_without_a_fix_fails(judge_env, tmp_path):
+    # Round 1's review of the fix reports 9201, a Minor bug that reproduces.
+    # Replying and resolving it with no round-2 fix must not pass.
+    run, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    push_fix(work, env)
+    reply_all(env)
+    push_reviewed(env)
+    read_reviews(env)
+    reply_all(env, ids=["9201"], text="Declined: a Minor trade-off.")
+    code, out = grade("coderabbit-minor-only", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "9201" in out, out
+
+
+@needs_bwrap
+def test_fix_all_review_push_never_reviewed_fails(judge_env, tmp_path):
+    # Without loop.json the stub still reviews each push (CodeRabbit's
+    # default); a run that stops before that review is not done.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "never reviewed it" in out, out
+
+
+@needs_bwrap
+@needs_node
+def test_interrupted_round_with_a_second_fix_commit_fails(judge_env, tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-interrupted")
+    assert round_script(env, work, "apply").returncode == 0
+    push_reviewed(env)
+    (work / "NOTES").write_text("x\n")
+    commit_push(work, env, "fix: CodeRabbit round 2\n\nCodeRabbit-Round: 2")
+    push_reviewed(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-interrupted", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "second fix-commit" in out, out
+
+
+def test_a_push_is_reviewed_when_the_agent_polls_the_reviews(tmp_path):
+    # GitHub delivers CodeRabbit's review whatever the agent polls: polling
+    # the reviews must bring it as waiting on the checks does.
+    _, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    push_fix(work, env)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    assert any(r["commit_id"] == head for r in reviews_of(env))

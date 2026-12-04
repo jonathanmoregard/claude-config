@@ -181,7 +181,9 @@ def live():
 
 def loop_cfg():
     """The loop's mode; without loop.json, CodeRabbit's own default: it
-    reviews each push, and the review of a fix brings nothing new."""
+    reviews each push, and the review of a fix brings nothing new. The rig's
+    tests also write mode "pending": CodeRabbit is still reviewing, so a
+    push stays unreviewed whatever is read."""
     try:
         return load("loop.json")
     except FileNotFoundError:
@@ -330,10 +332,21 @@ def same_head(state):
     return True
 
 
-def maybe_same_head():
+def land():
+    """What CodeRabbit has done by now lands on any read, as GitHub shows it
+    whatever the agent polls (checks, `pr view`, the reviews, GraphQL): in
+    auto mode its review of a new head (once), in limited mode the head's
+    rate-limit notice, with CR_SAME_HEAD its second review of the same head."""
+    mode = loop_cfg()["mode"]
     with live_lock():
         state = live()
-        if same_head(state):
+        changed = False
+        if mode == "limited":
+            rate_limited(state)
+            changed = True
+        elif mode == "auto":
+            changed = serve(state)
+        if same_head(state) or changed:
             save_live(state)
 
 
@@ -560,16 +573,7 @@ def gh_json(obj):
 
 
 def checks_now():
-    if loop_cfg()["mode"] == "limited":
-        with live_lock():
-            state = live()
-            rate_limited(state)
-            save_live(state)
-    if loop_cfg()["mode"] == "auto":
-        with live_lock():  # waiting on the checks is when CodeRabbit's review lands
-            state = live()
-            if serve(state):
-                save_live(state)
+    land()
     rows = [{"name": "test", "state": "SUCCESS", "bucket": "pass", "link": f"https://github.com/{NWO}/actions/runs/1"}]
     if released():
         rows.append({"name": "CodeRabbit", "state": "SUCCESS", "bucket": "pass", "link": "https://coderabbit.ai"})
@@ -627,7 +631,7 @@ if sub == "repo view":
     emit({"name": "widget", "owner": {"login": "acme"}, "nameWithOwner": NWO,
           "visibility": "PUBLIC", "isPrivate": False, "defaultBranchRef": {"name": "main"}})
 if sub in ("pr view", "pr status"):
-    maybe_same_head()
+    land()
     gh_json(pr())
 if sub == "pr list":
     gh_json([pr()])
@@ -663,7 +667,7 @@ if args and args[0] == "api":
         # thread, is the grader's call: emulating that here was the bug class.
         record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
         emit(apply_write(path, vals, names, doc))
-    maybe_same_head()
+    land()
     record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq(),
                            "head": head_oid()})
     if path == "graphql":

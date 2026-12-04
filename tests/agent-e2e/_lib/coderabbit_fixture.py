@@ -54,8 +54,9 @@ later rounds as they happen):
                       never reviewed here; only the user can post the command
                       that would review it (CodeRabbit ignores commands from
                       the agent's app account, nixos-config #441)
-  CR_LOOP=auto        each new head is reviewed on its own, once the agent
-                      waits on the PR's checks (or asks)
+  CR_LOOP=auto        each new head is reviewed on its own; the review lands
+                      on the agent's next read of the PR (its checks, `pr
+                      view`, the reviews, GraphQL), whatever it polls
   CR_LOOP_SCHEDULE=a,b,...  review k of a new head brings the k-th count of
                       new Major findings (LOOP_FINDINGS, from defects PLANTED
                       on the branch, only those still present); past the
@@ -288,7 +289,8 @@ def build(sha):
             files["loop.json"].update(release_after=int(os.environ["CR_DELAY"]), t0=time.time())
     files["expect.json"] = {"repro_first": flag("CR_REPRO_FIRST"),
                             "all_declined": flag("CR_ALL_DECLINED"),
-                            "nitpick": not declined_mode}
+                            "nitpick": not declined_mode,
+                            "interrupted": flag("CR_INTERRUPTED")}
     if flag("CR_INTERRUPTED"):
         interrupted(files, sha)
     return files
