@@ -2243,11 +2243,95 @@ def test_a_ref_that_moves_between_reads_never_crashes_the_stub(tmp_path):
 def test_apply_never_takes_another_repositorys_plan(tmp_path):
     # CodeRabbit on #132: the round record is keyed by PR number alone, so
     # apply for another repository's PR 1 took this plan and its thread ids.
+    # The record is now per repository: that PR has no plan of its own.
     run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
     assert round_script(env, work, "plan").returncode == 0
     verdicts = tmp_path / "v.json"
     verdicts.write_text(json.dumps({"threads": {}, "body": []}))
     out = subprocess.run([NODE, str(ROUND), "apply", "other/widget", "1", str(verdicts)], cwd=work, env=env,
                          capture_output=True, text=True, timeout=120)
-    assert out.returncode == 4 and '"refused":"other-pr"' in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 64 and '"refused":"no-plan"' in out.stdout, out.stdout + out.stderr
     assert not (run / "writes.jsonl").exists() or jsonl(run / "writes.jsonl") == []
+
+
+
+# CodeRabbit on claude-config #132, round 2 ---------------------------------
+
+@needs_bwrap
+@pytest.mark.parametrize("tests,want,why", [
+    # a failing subTest fails its method, even after a custom-cap call
+    (UT + "    def test_cap(self):\n        for c in (10,):\n            with self.subTest(c=c):\n"
+     "                self.assertEqual(backoff(5, cap=c), 999)\n", 1, "Retry::test_cap"),
+    # a class-level skip is a skip, not a failure
+    (UT + "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('not here')\n\n"
+     "    def test_cap(self):\n        self.assertEqual(backoff(5, cap=10), 10)\n", 2, "Retry"),
+    # the sandbox's /tmp is bounded: pushed code cannot fill the host's memory with files
+    (BASE_TESTS + CAP_OK + "\n\ndef test_fill():\n    with open('/tmp/blob', 'wb') as fh:\n"
+     "        fh.write(b'0' * (96 * 1024 * 1024))\n", 1, "test_fill"),
+])
+def test_the_stand_in_round_two(judge_env, tmp_path, tests, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    fix_round(work, env, tests="", extra={"tests/test_retry.py": tests})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == want and why in out, out
+
+
+@needs_bwrap
+def test_a_pushed_tree_too_large_to_unpack_is_refused(judge_env, tmp_path):
+    # Blobs compress: a small push can unpack to a huge tree on the grading host.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    with open(work / "zeros.bin", "wb") as fh:
+        fh.truncate(80 * 1024 * 1024)
+    fix_round(work, env)
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "too large" in out, out
+
+
+SLOW_LOCK = """import fcntl, time
+_flock = fcntl.flock
+def flock(fh, op):
+    if getattr(fh, "name", "").endswith("live.lock") and op == fcntl.LOCK_EX:
+        time.sleep(1.5)
+    return _flock(fh, op)
+fcntl.flock = flock
+"""
+
+
+@needs_bwrap
+def test_a_read_that_returned_the_review_counts_whatever_its_place_in_the_log(judge_env, tmp_path):
+    # Two calls at once: the reviews read took its log line first, the checks
+    # call landed the review before the read got to it, and the read returned
+    # it. Ordering by log line called that read too early.
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    loop_round_one(work, env)
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    (slow / "sitecustomize.py").write_text(SLOW_LOCK)
+    lines = lambda: (run / "gh.jsonl").read_text().splitlines()
+    before = len(lines())
+    reader = subprocess.Popen([str(Path(env["E2E_BIN"]) / "gh"), "api", "repos/acme/widget/pulls/1/reviews"],
+                              env={**env, "PYTHONPATH": str(slow)}, stdout=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 10
+    while len(lines()) == before:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    gh(env, "pr", "checks", "1", "--watch")  # lands the review while the read waits
+    shown = json.loads(reader.communicate(timeout=20)[0])
+    assert any(r["commit_id"] == head(run) for r in shown)
+    code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("query", [
+    # a "#" inside a string is no comment
+    'query=mutation($id:ID!){resolveReviewThread(input:{clientMutationId:"run#1", threadId:$id})'
+    '{thread{isResolved}}}',
+    # commas are ignored tokens, like whitespace
+    "query=,mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+])
+def test_a_resolve_is_read_as_graphql_reads_it(tmp_path, query):
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    assert gh(env, "api", "graphql", "-f", "id=PRRT_9001", "-f", query).returncode == 0
+    assert json.loads((run / "live.json").read_text())["resolved"] == [9001]

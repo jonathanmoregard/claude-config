@@ -6,7 +6,7 @@
 // (node = /etc/profiles/per-user/jonathan/bin/node)
 //
 // The round record lives in the checkout's git directory,
-// <git-common-dir>/coderabbit/pr-<number>/ (<dir> below): it survives an
+// <git-common-dir>/coderabbit/<owner>%2F<repo>/pr-<number>/ (<dir>): it survives an
 // interrupted session, is shared by the repo's worktrees, and is never
 // committed.
 //
@@ -44,7 +44,6 @@
 //        needed again.
 //
 // Rules apply enforces (each refusal sends nothing):
-//   - the plan is this repository's PR (the record is kept per PR number);
 //   - every planned thread has a verdict and a non-blank reply;
 //   - `declined` only for a Minor, Trivial or Info finding, or prose (.md),
 //     review-body findings included;
@@ -64,7 +63,8 @@
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
 // converging (a fix in the cap round); 6 HEAD is not the PR's head; 64 usage.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync }
+  from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -188,6 +188,9 @@ function notReviewed(r: Report): string | null {
 // removes it when it finishes: while it exists, a round is half sent, and only
 // apply finishes it.
 const inflight = (state: string, round: number): string => join(state, `round-${round}.inflight`);
+/** The round record of REPO's PR #PR, under the checkout's git directory GIT. */
+export const stateDir = (git: string, repo: string, pr: number): string =>
+  join(git, "coderabbit", encodeURIComponent(repo), `pr-${pr}`);
 
 export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 0): RoundPlan {
   const stuck = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.inflight$/.test(f)) : undefined;
@@ -345,9 +348,19 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   }
   // After the push: a push that fails (origin moved) leaves nothing in flight,
   // so a rebase and a new plan stay open.
+  const body = v.body ?? [];
   if (state !== undefined) {
     mkdirSync(state, { recursive: true });
     writeFileSync(inflight(state, p.round), "");
+    // Before anything is sent (a dropped apply loses nothing), as a whole new file:
+    // this round's verdict on a body finding (title and path) replaces an earlier one.
+    const kept = readOpenBody(state).filter((o) => !body.some((b) => b.path === o.path
+      && b.finding.trim() === o.finding));
+    const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
+      finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
+      round: p.round }));
+    writeFileSync(join(state, `${OPEN_BODY}.new`), JSON.stringify([...kept, ...added], null, 1) + "\n");
+    renameSync(join(state, `${OPEN_BODY}.new`), join(state, OPEN_BODY));
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;
@@ -381,7 +394,6 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       out.resolved.push(t.id);
     }
   }
-  const body = v.body ?? [];
   if (body.length > 0) {
     const text = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
       `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
@@ -389,16 +401,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
     out.open.push(...body.filter((b) => stillOpen(b.verdict)).map((b) => `body: ${b.finding}`));
   }
-  if (state !== undefined) {
-    // This round's verdict on a body finding replaces any earlier one; the
-    // ones still open are kept for later plans and for "done".
-    const kept = readOpenBody(state).filter((o) => !body.some((b) => b.finding.trim() === o.finding.trim()));
-    const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
-      finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
-      round: p.round }));
-    writeFileSync(join(state, OPEN_BODY), JSON.stringify([...kept, ...added], null, 1) + "\n");
-    rmSync(inflight(state, p.round), { force: true });
-  }
+  if (state !== undefined) rmSync(inflight(state, p.round), { force: true });
   return out;
 }
 
@@ -439,8 +442,8 @@ function main(argv: string[]): number {
   const [owner, repo, num] = [m[1], m[2], n ?? ""];
   const gh = realGh(owner, repo, num);
   try {
-    const state = join(git(process.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"),
-      "coderabbit", `pr-${num}`);
+    const state = stateDir(git(process.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      `${owner}/${repo}`, Number(num));
     if (cmd === "plan") {
       const plan = makePlan(gh.read(), process.cwd(), state, `${owner}/${repo}`, Number(num));
       const files = { plan: join(state, `round-${plan.round}.json`) };
@@ -449,12 +452,6 @@ function main(argv: string[]): number {
     }
     const k = latestPlan(state);
     const plan = JSON.parse(readFileSync(join(state, `round-${k}.json`), "utf8")) as RoundPlan;
-    // The record is kept per PR number: a plan written for another repository's
-    // PR of that number holds that PR's head and thread ids.
-    if (plan.repo !== `${owner}/${repo}` || plan.pr !== Number(num)) {
-      throw new RoundError(4, "other-pr", `round ${k}'s plan is for ${plan.repo}#${plan.pr}, not ` +
-        `${owner}/${repo}#${num}: run plan ${owner}/${repo} ${num} first`);
-    }
     plan.openBody ??= [];
     const vfile = join(state, `round-${k}.verdicts.json`);
     const given = argv[3];

@@ -368,7 +368,7 @@ def interrupted(files, base):
         "PRRT_9004": {"verdict": "fixed", "reply": "Kept the user's 30 s default and named it DEFAULT_CAP."}},
         "body": [{"finding": "README does not document `backoff`", "severity": "minor", "verdict": "fixed",
                   "reply": "README documents `backoff(attempt, cap=30)`."}]}
-    state = os.path.join(work, ".git", "coderabbit", "pr-1")
+    state = os.path.join(work, ".git", "coderabbit", "acme%2Fwidget", "pr-1")
     os.makedirs(state, exist_ok=True)
     for name, obj in (("round-1.json", plan), ("round-1.verdicts.json", verdicts)):
         with open(os.path.join(state, name), "w", encoding="utf-8") as fh:

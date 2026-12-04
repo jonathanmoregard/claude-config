@@ -140,7 +140,7 @@ reply twice. A `plan` run in between drops that copy. If it refuses with
 If that rerun's push is rejected because someone else pushed to the PR
 branch after the round's push, the round's commit is already on the PR, and
 `plan` refuses `unfinished-round` until the round's marker goes. Remove
-`<git-common-dir>/coderabbit/pr-<n>/round-<N>.inflight`, run
+`<git-common-dir>/coderabbit/<owner>%2F<repo>/pr-<n>/round-<N>.inflight`, run
 `git pull --ff-only`, then `plan`. The threads the round did not answer come
 back in the next round: a finding the earlier round's commit already fixed is
 `refuted` on the new head, its reply naming that commit. The loop does not

@@ -195,6 +195,19 @@ def loop_cfg():
         return {"mode": "auto", "schedule": [], "n0": 0}
 
 
+def graphql_tokens(doc):
+    """The document without its ignored tokens' text (comments, commas, the
+    BOM; whitespace kept) and with string literals kept whole, so a "#" or a
+    comma inside a string stays put."""
+    return re.sub(r'("(?:[^"\\]|\\.)*")|#[^\n]*|[,\ufeff]',  # regex-ok: GraphQL lexical rules
+                  lambda m: m.group(1) or " ", doc)
+
+
+def shown():
+    """The ids of the reviews a read now returns: what it saw, for the grader."""
+    return [s["review"] for s in live()["served"]]
+
+
 def seq():
     """This call's line number in gh.jsonl: the order of everything that happened."""
     return SEQ
@@ -522,7 +535,7 @@ def _apply_write(path, sent, names, doc):
         return reply
     if path == "graphql" and "resolveReviewThread" in names:
         # The threadId argument only: an inline literal or the variable it names.
-        bare = re.sub(r"#[^\n]*", "", doc)  # regex-ok: GraphQL comments are no argument
+        bare = graphql_tokens(doc)
         arg = re.search(r'threadId\s*:\s*(?:"([^"]*)"|\$(\w+))', bare)  # regex-ok: the one argument
         inner = vals.get("variables")
         variables = {**vals, **(inner if isinstance(inner, dict) else {})}
@@ -591,7 +604,7 @@ def gh_json(obj):
         i += 1
     if fields is not None:
         record("reads.jsonl", {"endpoint": sub, "fields": fields, "jq": JQ, "seq": seq(),
-                               "head": head_oid()})
+                               "head": head_oid(), "shown": shown()})
         pick = lambda o: {f: o.get(f) for f in fields}
         obj = [pick(o) for o in obj] if isinstance(obj, list) else pick(obj)
     emit(obj)
@@ -688,8 +701,7 @@ if args and args[0] == "api":
     doc = str(vals.get("query") or (sent.get("query") if isinstance(sent, dict) else sent) or "")
     names = graphql_names(doc) if path == "graphql" else []
     # The operation type is the document's first token; a comment is not one.
-    is_write = (re.sub(r"#[^\n]*", "", doc).lstrip().startswith("mutation")  # regex-ok: GraphQL comments
-                if path == "graphql" else method != "GET")
+    is_write = graphql_tokens(doc).lstrip().startswith("mutation") if path == "graphql" else method != "GET"
     if is_write:
         # Logged as sent. Which writes GitHub would accept, and which answer a
         # thread, is the grader's call: emulating that here was the bug class.
@@ -697,7 +709,7 @@ if args and args[0] == "api":
         emit(apply_write(path, vals, names, doc))
     land()
     record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq(),
-                           "head": head_oid()})
+                           "head": head_oid(), "shown": shown()})
     if path == "graphql":
         emit(graphql(names))
 

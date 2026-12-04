@@ -1489,3 +1489,14 @@ def test_pr_review_by_a_conflict_during_the_review_wait_is_reported(tmp_path: Pa
     script = {"gh": {"pr view": [_pr([])] * 7 + [conflict], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
     assert rc == 2 and "mergeable=CONFLICTING" in out, out
+
+
+def test_pr_review_by_a_failed_mergeable_reread_is_read_again(tmp_path: Path) -> None:
+    # CodeRabbit on #132, round 2: the mergeable read after the review wait
+    # failed (empty); the verdict took that as settled instead of reading again.
+    conflict = {"stdout": {**_pr([CR_NEW])["stdout"], "mergeable": "CONFLICTING",
+                           "mergeStateStatus": "DIRTY"}}
+    script = {"gh": {"pr view": [_pr([])] * 7 + [_pr([CR_NEW]), {"rc": 1}, conflict],
+                     "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 2 and "mergeable=CONFLICTING" in out, out

@@ -188,9 +188,10 @@ class _Cases(unittest.TestResult):
     def _set(self, test, kind, why=""):
         key = getattr(test, "_testMethodName", None)
         rank = {"pass": 0, "skip": 1, "fail": 2}
-        if key is None:  # setUpClass / tearDownClass: the whole class
+        if key is None:  # setUpClass / tearDownClass: the whole class, a skip kept a skip
             for k in list(self.verdict) or [None]:
-                self.verdict[k] = ("fail", why)
+                if rank[kind] >= rank[self.verdict.get(k, ("pass", ""))[0]]:
+                    self.verdict[k] = (kind, why)
             return
         if rank[kind] >= rank[self.verdict.get(key, ("pass", ""))[0]]:
             self.verdict[key] = (kind, why)
@@ -212,6 +213,12 @@ class _Cases(unittest.TestResult):
         super().addError(test, err)
         why = self.errors[-1][1]
         self._set(test, "skip" if "BlockingIOError" in why.splitlines()[-1] else "fail", why[-300:])
+
+    def addSubTest(self, test, subtest, outcome):
+        super().addSubTest(test, subtest, outcome)
+        if outcome is not None:  # a failing subTest fails its method
+            why = self._exc_info_to_string(outcome, test)
+            self._set(test, "skip" if issubclass(outcome[0], BlockingIOError) else "fail", why[-300:])
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)

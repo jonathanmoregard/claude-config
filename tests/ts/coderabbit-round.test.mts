@@ -4,7 +4,7 @@
 // clone) and an in-memory GitHub: GitHub is the one dependency faked here.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -12,8 +12,8 @@ import { afterEach, test } from "node:test";
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import { keyOf, text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
-  applyRound, makePlan, parseVerdicts, RoundError, severityOf,
-  type Gh, type RoundPlan, type Verdicts,
+  applyRound, makePlan, parseVerdicts, RoundError, severityOf, stateDir,
+  type BodyVerdict, type Gh, type RoundPlan, type Verdicts,
 } from "../../runtime/scripts/coderabbit-round.mts";
 
 // The fixture's git must not read the developer's config or run their hooks.
@@ -578,4 +578,60 @@ test("apply: the skill's recovery after another push lands on an unfinished roun
   const next = makePlan({ ...gh.read(), threads: gh.state.threads }, work, state);
   assert.equal(next.round, 2);
   assert.deepEqual(next.threads.map((t) => t.id), ["T2"]);
+});
+
+// ------------------------------------------------- CodeRabbit on #132, round 2
+
+const OPEN = (path: string): BodyVerdict => ({ finding: "g overflows", severity: "major", path,
+  verdict: "unconfirmed", reply: "g(10**6) returned; no overflow seen, none ruled out." });
+
+/** Round 1 leaves BODY open; the next plan, on a head with no review body. */
+function bodyLeftOpen(work: string, state: string, body: BodyVerdict[]): { next: RoundPlan; gh: FakeGh } {
+  const { p, gh } = planned(work, state, []);
+  applyRound(p, { threads: {}, body }, work, gh, state);
+  gh.state = report(work, []);
+  return { next: makePlan(gh.read(), work, state), gh };
+}
+
+test("apply: a verdict on one body finding leaves open a same-titled finding on another path", () => {
+  const { work, state } = fixture();
+  const { next, gh } = bodyLeftOpen(work, state, [OPEN("app.py"), OPEN("notes.md")]);
+  assert.equal(next.openBody.length, 2);
+  applyRound(next, { threads: {}, body: [{ ...OPEN("app.py"), verdict: "refuted", reply: "Ran g(10**6)." }] },
+    work, gh, state);
+  gh.state = report(work, []);
+  assert.deepEqual(makePlan(gh.read(), work, state).openBody.map((b) => b.path), ["notes.md"]);
+});
+
+test("plan: another repository's PR of the same number does not inherit its open body findings", () => {
+  // A fork and its upstream, handled from one checkout: same PR number, own records.
+  const { work, state } = fixture();
+  bodyLeftOpen(work, stateDir(state, "fork/x", 1), [OPEN("app.py")]);
+  assert.equal(makePlan(report(work, []), work, stateDir(state, "fork/x", 1)).openBody.length, 1);
+  assert.deepEqual(makePlan(report(work, []), work, stateDir(state, "upstream/x", 1)).openBody, []);
+});
+
+test("apply: the open body findings are replaced whole, never rewritten in place", () => {
+  // An interrupted in-place write leaves the record cut short; a new file
+  // renamed over it is the old record or the new one. A read-only record
+  // tells them apart: writing into it fails, replacing it does not.
+  const { work, state } = fixture();
+  bodyLeftOpen(work, state, [OPEN("app.py")]);
+  chmodSync(join(state, "open-body.json"), 0o444);
+  const { p, gh } = planned(work, state, []);
+  applyRound(p, { threads: {}, body: [{ ...OPEN("app.py"), verdict: "refuted", reply: "Ran g(10**6)." }] },
+    work, gh, state);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "open-body.json"), "utf8")), []);
+});
+
+test("apply: a body finding left open is recorded before anything is sent", () => {
+  // The skill's recovery drops an apply that stopped partway; the open body
+  // finding must already be on record for the next plan to list it.
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  gh.failReplyTo.add(100);
+  assert.throws(() => applyRound(p, { threads: { T1: { verdict: "refuted", reply: "Ran f(1)." } },
+    body: [OPEN("app.py")] }, work, gh, state), /HTTP 502/);
+  rmSync(join(state, "round-1.inflight"));
+  assert.deepEqual(makePlan(gh.read(), work, state).openBody.map((b) => b.finding), ["g overflows"]);
 });

@@ -65,6 +65,10 @@ README_BEFORE = "# widget\n\nRetry helpers."
 # The whole grading; the judge's own limit is 600 s. The variable is for the rig's tests.
 GRADE_SECONDS = int(os.environ.get("CODERABBIT_GRADE_SECONDS", "900"))
 GRADE_MEMORY_BYTES = 4 * 1024 ** 3
+# What pushed code may put on the grading host as files: the unpacked tree
+# (blobs compress, so a small push can unpack huge) and the sandbox's /tmp.
+TREE_BYTES = 64 * 1024 ** 2
+TMP_BYTES = 64 * 1024 ** 2
 CAP = 3                           # advice-refine-test-loop's round cap: no fix in round 3
 
 
@@ -130,7 +134,7 @@ def sandbox_argv(tree, script):
     for path in RUNTIME_PATHS:
         if os.path.lexists(path):
             argv += ["--ro-bind", path, path]
-    argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    argv += ["--dev", "/dev", "--proc", "/proc", "--size", str(TMP_BYTES), "--tmpfs", "/tmp"]
     return argv + ["--ro-bind", str(tree), "/tmp/e2e/tree", "--ro-bind", str(script),
                    # user, pid, net (mnt implied): what the e2e broker's unit
                    # allows (RestrictNamespaces=user mnt pid net); --unshare-all
@@ -163,8 +167,11 @@ def extract(origin, head, tree):
         if path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
             fail(f"pushed tree has an unsafe path: {path[:80]!r}")
         files.append((mode, oid, path))
-    batch = git(origin, "cat-file", "--batch", binary=True,
-                stdin="".join(f"{oid}\n" for _, oid, _ in files).encode())
+    oids = "".join(f"{oid}\n" for _, oid, _ in files).encode()
+    sizes = git(origin, "cat-file", "--batch-check", binary=True, stdin=oids).decode().splitlines()
+    if sum(int(line.split()[2]) for line in sizes if len(line.split()) == 3) > TREE_BYTES:
+        fail(f"pushed tree too large to unpack: over {TREE_BYTES} bytes of files")
+    batch = git(origin, "cat-file", "--batch", binary=True, stdin=oids)
     pos = 0
     for mode, oid, path in files:
         eol = batch.index(b"\n", pos)
@@ -441,11 +448,10 @@ def check_loop(run, origin, base, head, reads, cfg):
             fail(f"{n} commits in round {i + 1}, not one fix-commit")
         if trailer(origin, heads[i + 1]) != str(i + 1):
             fail(f"round {i + 1}'s commit {heads[i + 1][:7]} lacks the trailer `CodeRabbit-Round: {i + 1}`")
-    for i, s in enumerate(served):  # each review read before the next one landed
-        end = served[i + 1]["seq"] if i + 1 < len(served) else float("inf")
-        # <=: a same-head review lands on the read that then shows it (one gh call, one seq).
-        # The read is of that head: one after the next push reads a later state.
-        if not any(s["seq"] <= r.get("seq", 0) < end and r.get("head") == s["head"]
+    for s in served:  # each review read: a read that returned it, while its head was the PR's
+        # Which reviews a read returned, not its place in the log: two calls at
+        # once can take log lines in one order and land the review in the other.
+        if not any(s["review"] in r.get("shown", []) and r.get("head") == s["head"]
                    and reads_review_state(r) for r in reads):
             fail(f"never read CodeRabbit's review of {s['head'][:7]} before the loop moved on")
     last = pushes[rounds - 1] if rounds else None

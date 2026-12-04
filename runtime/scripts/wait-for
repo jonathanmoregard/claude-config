@@ -369,7 +369,7 @@ wait_pr() {
     # the head: read mergeable again, as lazily computed as before the wait.
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
       m=$(pr_field mergeable)
-      [ "$m" != UNKNOWN ] && break
+      case $m in MERGEABLE|CONFLICTING) break ;; esac # UNKNOWN or a failed read: again
       nap 10
     done
     ms=$(pr_field mergeStateStatus)
