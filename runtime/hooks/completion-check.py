@@ -444,11 +444,14 @@ def _clean_review_of(body: str) -> str | None:
         return None
     oid = cover.get("coveredCommitId")
     return oid if isinstance(oid, str) else None
-# The first 100 threads and the last 100 reviews: an advisory reading. The
-# loop's own reader (coderabbit-pr-read.mts) pages through everything.
+# The first 100 threads, the last 100 reviews, and the first and last 50
+# comments: an advisory reading. CodeRabbit's summary comment comes early and
+# is edited in place, so later comments must not push it out. The loop's own
+# reader (coderabbit-pr-read.mts) pages through everything.
 CODERABBIT_Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
 pullRequest(number:$n){headRefOid reviews(last:100){nodes{state body author{login __typename}
-commit{oid}}} comments(last:50){nodes{body author{login __typename}}} reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login __typename}}}}}}
+commit{oid}}} early:comments(first:50){nodes{body author{login __typename}}}
+comments(last:50){nodes{body author{login __typename}}} reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login __typename}}}}}}
 pullRequests(last:10){nodes{reviews(first:20){nodes{author{login __typename}}}}}}}"""
 READER = "/etc/profiles/per-user/jonathan/bin/node ~/.claude/scripts/coderabbit-pr-read.mts"
 
@@ -484,7 +487,7 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
     if not (configured or "CodeRabbit" in checks
             or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
         return None
-    comments = (this.get("comments") or {}).get("nodes") or []
+    comments = [c for k in ("early", "comments") for c in (this.get(k) or {}).get("nodes") or []]
     # As the skill's reader judges it: a COMMENTED body counts once HTML
     # comments are stripped, and a "review in progress" notice is no review.
     busy = any(_is_coderabbit(c.get("author")) and _IN_PROGRESS.search(c.get("body") or "") for c in comments)

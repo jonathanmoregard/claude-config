@@ -35,15 +35,27 @@ if cfg.get("fail"):
 def opt(n):
     return a[a.index(n) + 1] if n in a else None
 if a[:2] == ["pr", "list"]:
+    if cfg.get("prlist_sleep"):
+        import time; time.sleep(cfg["prlist_sleep"])
     print(json.dumps(cfg.get("prs", {}).get(opt("--head"), [])))
 elif a[:2] == ["api", "graphql"]:
     if cfg.get("graphql_fail"):
         print("HTTP 502: Bad Gateway", file=sys.stderr); sys.exit(1)
     if cfg.get("graphql_sleep"):
         import time; time.sleep(cfg["graphql_sleep"])
-    print(json.dumps(cfg.get("graphql", {"data": {"repository": {
+    out = cfg.get("graphql", {"data": {"repository": {
         "pullRequest": {"headRefOid": "h1", "reviews": {"nodes": []}, "reviewThreads": {"nodes": []}},
-        "pullRequests": {"nodes": []}}}})))
+        "pullRequests": {"nodes": []}}}})
+    if "comment_log" in cfg:
+        # The PR's comments, oldest first, served through each windowed
+        # connection the query asks for, as GitHub does.
+        import re
+        query = next(v[6:] for v in a if v.startswith("query="))
+        this = out["data"]["repository"]["pullRequest"]
+        for alias, end, n in re.findall(r"(?:(\w+):)?comments\((first|last):(\d+)\)\{nodes\{body", query):
+            log = cfg["comment_log"]
+            this[alias or "comments"] = {"nodes": log[:int(n)] if end == "first" else log[-int(n):]}
+    print(json.dumps(out))
 elif a[:2] == ["repo", "view"]:
     print(json.dumps({"visibility": cfg.get("visibility", "PUBLIC"),
                       "defaultBranchRef": {"name": "main"}}))
@@ -700,6 +712,19 @@ def test_a_clean_review_without_a_review_object_is_the_head_reviewed(w):
     assert w.run() is None
 
 
+def test_a_clean_summary_followed_by_many_comments_is_still_the_head_reviewed(w):
+    # CodeRabbit posts its summary early and edits it in place; later
+    # comments must not push it out of the hook's read.
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    user = {"login": "jonathanmoregard", "__typename": "User"}
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS")])]},
+         graphql=cr_graphql(reviews=[cr_review("h0")]),
+         comment_log=[cr_summary("h1")] + [{"author": user, "body": f"note {i}"} for i in range(60)])
+    assert w.run() is None
+
+
 @pytest.mark.parametrize("note", [
     cr_summary("h0"), cr_summary("h1", "**Actionable comments posted: 1**"),
     cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"})])
@@ -735,11 +760,13 @@ def test_a_coderabbit_read_failure_keeps_the_failing_check(w):
 
 
 def test_a_slow_coderabbit_read_keeps_the_hook_inside_its_budget(w):
-    # settings.json gives the hook 10 s; killed, it says nothing at all.
+    # settings.json gives the hook 10 s; killed, it says nothing at all. Two
+    # slow calls in a row: each alone fits its own 8 s timeout, together only
+    # the shared budget keeps them under 10 s.
     repo = w.repo()
     w.feature(repo)
     w.bash("gh pr create --fill", repo)
-    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]},
+    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "FAILURE")])]}, prlist_sleep=4,
          graphql=cr_graphql(reviews=[cr_review("h1")]), graphql_sleep=12)
     t0 = time.monotonic()
     out = ctx(w.run())
