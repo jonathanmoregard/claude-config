@@ -85,7 +85,7 @@ Agents" block only tells you where to look.
    | 2 | `refuted` | The claimed path ran and the failure did not occur. The reply quotes the command and its output, or names the line that makes the claim false | reply, resolve |
    | 3 | `declined` | Not reproduced and not refuted, or a trade-off, on a Minor, Trivial or Info finding or on prose. Never when the reproducer fails | reply, resolve; list it in the report |
    | 4 | `unconfirmed` | Not reproduced and not refuted, on a Critical or Major code finding | reply, left open: "not done, needs you" |
-   | 5 | `reproduced` | Only in round 3, the cap: reproduced, and not fixed in the loop | reply, left open; exit 5 ("Rounds") |
+   | 5 | `reproduced` | Only in round 4, the cap: reproduced, and not fixed in the loop | reply, left open; exit 5 ("Rounds") |
 
    - **Prose findings** (skills, docs): a claim that reading the files
      confirms (the README does not document X, a sentence contradicts the
@@ -149,13 +149,14 @@ handle other writers on the branch beyond this.
 ## Rounds
 
 Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
-its first review. The round rules are `advice-refine-test-loop`'s "Rounds":
-- a cap of three rounds;
-- a finding in round 3 is not fixed in the loop, because the fixes are not
+its first review. The round rules are `advice-refine-test-loop`'s "Rounds",
+with one more round (the user's choice, 2026-12-04):
+- a cap of four rounds: a round-3 finding is fixed like any earlier one;
+- a finding in round 4 is not fixed in the loop, because the fixes are not
   converging. `apply` refuses a fix there (exit 5); give such a finding
   `reproduced` instead, with no commit.
 
-`apply` still answers every round-3 thread: refuted and declined ones are
+`apply` still answers every round-4 thread: refuted and declined ones are
 resolved, `reproduced` ones stay open, and it exits 5. For the
 reproduced findings:
 1. Group them by area.

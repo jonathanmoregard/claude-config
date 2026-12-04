@@ -354,6 +354,7 @@ def interrupted(files, base):
     sev = {9001: "major", 9002: "major", 9003: "critical", 9004: "major"}
     plan = {"repo": "acme/widget", "pr": 1, "round": 1, "cap": False, "head": base,
             "branch": "feat/retry-backoff", "base": "main",
+            "headRepoUrls": ["https://github.com/acme/widget", "git@github.com:acme/widget.git"],
             "threads": [{"id": f"PRRT_{c['id']}", "replyTo": c["id"], "path": c["path"],
                          "line": c["line"], "severity": sev[c["id"]],
                          "title": c["body"].split("**")[1], "startedBy": "coderabbit",

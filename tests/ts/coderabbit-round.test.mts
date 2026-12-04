@@ -12,7 +12,7 @@ import { afterEach, test } from "node:test";
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import { keyOf, text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
-  applyRound, makePlan, parseVerdicts, RoundError, severityOf, stateDir,
+  applyRound, makePlan, parseVerdicts, RoundError, sameRepo, severityOf, stateDir,
   type BodyVerdict, type Gh, type RoundPlan, type Verdicts,
 } from "../../runtime/scripts/coderabbit-round.mts";
 
@@ -78,6 +78,7 @@ function report(work: string, threads: Thread[], over: Partial<Report> = {}): Re
   const head = git(work, "rev-parse", "HEAD");
   return {
     headRefOid: head, headRefName: "feat/x", baseRefName: "main", reviewDecision: "CHANGES_REQUESTED",
+    headRepoUrls: [git(work, "remote", "get-url", "origin")],
     headReviewed: true, pausedAtHead: false, inProgress: false, threads,
     reviews: [{ role: "coderabbit", signed: false, key: null, body: "", id: 1,
       state: "CHANGES_REQUESTED", commitId: head, submittedAt: "2026-12-03T10:00:00Z" }],
@@ -142,14 +143,28 @@ test("plan: round 1 on a branch with no round commit, and the plan is written", 
   assert.deepEqual(JSON.parse(readFileSync(join(state, "round-1.json"), "utf8")), p);
 });
 
-test("plan: the round counts the branch's CodeRabbit-Round commits; round 3 is the cap", () => {
+test("plan: the round counts the branch's CodeRabbit-Round commits; round 4 is the cap", () => {
+  // The CodeRabbit loop's cap is 4 (user, 2026-12-04: "I want round 3 fixed"),
+  // one more than advice-refine-test-loop's own.
   const { work, state } = fixture();
   roundCommit(work, 1, { "notes.md": "Prose 1.\n" });
   assert.equal(makePlan(report(work, [thread("T1")]), work, state).round, 2);
   roundCommit(work, 2, { "notes.md": "Prose 2.\n" });
+  const three = makePlan(report(work, [thread("T1")]), work, state);
+  assert.deepEqual([three.round, three.cap], [3, false]);
+  roundCommit(work, 3, { "notes.md": "Prose 3.\n" });
   const p = makePlan(report(work, [thread("T1")]), work, state);
-  assert.equal(p.round, 3);
-  assert.equal(p.cap, true);
+  assert.deepEqual([p.round, p.cap], [4, true]);
+});
+
+test("apply: a round-3 finding is fixed in round 3's commit, the cap being round 4", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 3, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Fixed." } } }, work, gh, state);
+  assert.deepEqual([out.pushed, out.resolved], [true, ["T1"]]);
 });
 
 test("plan: a thread on a line a round commit wrote is on round code; an original line is not", () => {
@@ -289,8 +304,9 @@ test("apply: in the cap round a fix is refused (exit 5): not converging", () => 
   const { work, state } = fixture();
   roundCommit(work, 1, { "notes.md": "1\n" });
   roundCommit(work, 2, { "notes.md": "2\n" });
+  roundCommit(work, 3, { "notes.md": "3\n" });
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
-  roundCommit(work, 3, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  roundCommit(work, 4, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
   const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "x" } } }, work, gh));
   assert.equal(err.exitCode, 5);
   assert.equal(err.reason, "not-converging");
@@ -460,6 +476,7 @@ test("apply: in the cap round a reproduced finding is answered and left open; th
   const { work, state } = fixture();
   roundCommit(work, 1, { "notes.md": "1\n" });
   roundCommit(work, 2, { "notes.md": "2\n" });
+  roundCommit(work, 3, { "notes.md": "3\n" });
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
   assert.equal(p.cap, true);
   const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised; not fixed here." },
@@ -634,4 +651,31 @@ test("apply: a body finding left open is recorded before anything is sent", () =
     body: [OPEN("app.py")] }, work, gh, state), /HTTP 502/);
   rmSync(join(state, "round-1.inflight"));
   assert.deepEqual(makePlan(gh.read(), work, state).openBody.map((b) => b.finding), ["g overflows"]);
+});
+
+// ------------------------------------------------- CodeRabbit on #132, round 3
+
+test("apply: a checkout whose origin is not the PR's head repository is refused, nothing pushed or sent", () => {
+  // origin pointed at another writable repository with the same history: the
+  // fix went there while the PR got "fixed" replies.
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  const wrong = join(work, "..", "wrong.git");
+  git(join(work, ".."), "clone", "-q", "--bare", join(work, "..", "origin.git"), wrong);
+  git(work, "remote", "set-url", "origin", wrong);
+  const before = git(wrong, "rev-parse", "feat/x");
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Fixed." } } }, work, gh, state));
+  assert.deepEqual([err.exitCode, err.reason], [4, "other-origin"]);
+  assert.equal(git(wrong, "rev-parse", "feat/x"), before);
+  assert.deepEqual(gh.calls, []);
+});
+
+test("plan: the PR's head repository is the one GitHub reports, in any of git's URL forms", () => {
+  const forms = ["https://github.com/Acme/Widget", "https://github.com/acme/widget.git",
+    "git@github.com:acme/widget.git", "ssh://git@github.com/acme/widget", "https://x-access-token:t@github.com/acme/widget/"];
+  for (const f of forms) assert.ok(sameRepo(f, ["https://github.com/acme/widget", "git@github.com:acme/widget.git"]), f);
+  assert.ok(!sameRepo("https://github.com/fork/widget", ["https://github.com/acme/widget"]));
+  assert.ok(!sameRepo("https://github.com/acme/widget2", ["https://github.com/acme/widget"]));
+  assert.ok(!sameRepo("https://github.com/acme/widget", []));
 });

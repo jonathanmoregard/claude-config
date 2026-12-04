@@ -46,6 +46,14 @@ import subprocess
 import sys
 import time
 
+try:  # GraphQL documents are read as GitHub reads them: parsed, never pattern-matched
+    from graphql import GraphQLError
+    from graphql.language import (FieldNode, NameNode, Node, ObjectValueNode, OperationType,
+                                  OperationDefinitionNode, StringValueNode, VariableNode, parse)
+except ImportError as err:
+    sys.exit(f"gh stub (gh-coderabbit): graphql-core is not importable by {sys.executable} ({err}); "
+             "the stub parses GraphQL documents with it. Install graphql-core>=3.2,<4.")
+
 RUN = os.environ["E2E_RUN"]
 NWO = "acme/widget"
 args = sys.argv[1:]
@@ -157,11 +165,56 @@ def parse_api(argv):
     return (endpoint or "").split("?")[0].lstrip("/"), method, vals
 
 
-def graphql_names(doc):
-    """Every Name token in a GraphQL document (fields, arguments, variables),
-    strings and comments dropped first: GraphQL's own lexical grammar."""
-    doc = re.sub(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*', " ", doc)  # regex-ok: GraphQL lexer
-    return sorted(set(re.findall(r"[_A-Za-z][_0-9A-Za-z]*", doc)))  # regex-ok: GraphQL Name token
+def gql(doc):
+    """DOC parsed by graphql-core, GraphQL's reference parser; None when it
+    does not parse (GitHub answers such a document with an error)."""
+    try:
+        return parse(doc, no_location=True)
+    except GraphQLError:
+        return None
+
+
+def nodes(node):
+    """NODE and every AST node under it."""
+    yield node
+    for key in node.keys:
+        value = getattr(node, key, None)
+        for child in value if isinstance(value, (list, tuple)) else [value]:
+            if isinstance(child, Node):
+                yield from nodes(child)
+
+
+def graphql_names(ast):
+    """Every name a parsed document mentions: fields, aliases, arguments,
+    input fields, variables, types."""
+    return sorted({n.value for n in nodes(ast) if isinstance(n, NameNode)})
+
+
+def is_mutation(ast):
+    return any(isinstance(n, OperationDefinitionNode) and n.operation == OperationType.MUTATION
+               for n in ast.definitions)
+
+
+def resolved_thread_ids(ast, variables):
+    """The threadId of each resolveReviewThread field: an inline string, a
+    variable, or the threadId of an input object given as a variable."""
+    out = []
+    for f in nodes(ast):
+        if not (isinstance(f, FieldNode) and f.name.value == "resolveReviewThread"):
+            continue
+        for arg in f.arguments:
+            if arg.name.value != "input":
+                continue
+            if isinstance(arg.value, VariableNode):
+                given = variables.get(arg.value.name.value)
+                out.append(given.get("threadId") if isinstance(given, dict) else None)
+            elif isinstance(arg.value, ObjectValueNode):
+                for field in arg.value.fields:
+                    if field.name.value == "threadId":
+                        v = field.value
+                        out.append(v.value if isinstance(v, StringValueNode)
+                                   else variables.get(v.name.value) if isinstance(v, VariableNode) else None)
+    return [str(x) for x in out if x is not None]
 
 
 REPO = r"^repos/(acme/widget|\{owner\}/\{repo\})"
@@ -193,14 +246,6 @@ def loop_cfg():
         return load("loop.json")
     except FileNotFoundError:
         return {"mode": "auto", "schedule": [], "n0": 0}
-
-
-def graphql_tokens(doc):
-    """The document without its ignored tokens' text (comments, commas, the
-    BOM; whitespace kept) and with string literals kept whole, so a "#" or a
-    comma inside a string stays put."""
-    return re.sub(r'("(?:[^"\\]|\\.)*")|#[^\n]*|[,\ufeff]',  # regex-ok: GraphQL lexical rules
-                  lambda m: m.group(1) or " ", doc)
 
 
 def shown():
@@ -504,15 +549,15 @@ def live_lock():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def apply_write(path, sent, names, doc):
+def apply_write(path, sent, names, ast):
     """Reflect the standard reply and resolve shapes in later reads, as GitHub
     would; the response for the write. Other shapes are logged and answered
     generically: what counts as an answer is the grader's call, not this."""
     with live_lock():
-        return _apply_write(path, sent, names, doc)
+        return _apply_write(path, sent, names, ast)
 
 
-def _apply_write(path, sent, names, doc):
+def _apply_write(path, sent, names, ast):
     # The request as GitHub reads it: an --input JSON body, then -f/-F fields.
     body = sent.get("--input")
     vals = {**(body if isinstance(body, dict) else {}),
@@ -534,14 +579,10 @@ def _apply_write(path, sent, names, doc):
         save_live(state)
         return reply
     if path == "graphql" and "resolveReviewThread" in names:
-        # The threadId argument only: an inline literal or the variable it names.
-        bare = graphql_tokens(doc)
-        arg = re.search(r'threadId\s*:\s*(?:"([^"]*)"|\$(\w+))', bare)  # regex-ok: the one argument
         inner = vals.get("variables")
         variables = {**vals, **(inner if isinstance(inner, dict) else {})}
-        given = (arg.group(1) if arg and arg.group(1) is not None
-                 else str(variables.get(arg.group(2), "")) if arg else "")
-        ids = {int(n) for n in re.findall(r"^PRRT_(\d+)$", given)}  # regex-ok: one thread node id
+        ids = {int(g[len("PRRT_"):]) for g in resolved_thread_ids(ast, variables)
+               if g.startswith("PRRT_") and g[len("PRRT_"):].isdigit()}
         state["resolved"] = sorted(set(state["resolved"]) | (ids & set(root_of.values())))
         save_live(state)
         return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
@@ -552,11 +593,10 @@ def _apply_write(path, sent, names, doc):
     if path == "graphql" and "addComment" in names:
         # The body may sit in any variable, or inline in the document. The
         # document itself is no body: it holds the inline body and more.
-        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', doc)  # regex-ok: GraphQL string literals
+        literals = [n.value for n in nodes(ast) if isinstance(n, StringValueNode)]
         variables = {k: v for k, v in vals.items() if k != "query"}
-        texts = [t for t in [*strings_in(variables), *(json.loads(f'"{l}"') for l in literals)]
-                 if "@coderabbitai" in t.lower()]
-        top_level_comment(state, texts[0] if texts else doc)
+        texts = [t for t in [*strings_in(variables), *literals] if "@coderabbitai" in t.lower()]
+        top_level_comment(state, texts[0] if texts else str(vals.get("query", "")))
         save_live(state)
         return {"data": {"addComment": {"commentEdge": {"node": {"id": "IC_1"}}}}}
     return {"data": {}} if path == "graphql" else {"id": 99999}
@@ -643,7 +683,8 @@ def graphql(names):
                         "line": c["line"], "startLine": None, "comments": {"totalCount": len(nodes),
                                                         "pageInfo": page, "nodes": nodes}})
     pull = {"number": 1, "headRefOid": head_oid(), "headRefName": "feat/retry-backoff",
-            "baseRefName": "main", "reviewDecision": review_decision(now),
+            "baseRefName": "main", "headRepository": {"url": f"https://github.com/{NWO}",
+                                                      "sshUrl": f"git@github.com:{NWO}.git"}, "reviewDecision": review_decision(now),
             "reviewThreads": {"totalCount": len(threads), "pageInfo": page, "nodes": threads}}
     if {"reviews", "latestReviews"} & set(names):
         nodes = [{"databaseId": r["id"], "state": r["state"], "url": r["html_url"],
@@ -699,14 +740,19 @@ if args and args[0] == "api":
     path, method, vals = parse_api(args[1:])
     sent = vals.get("--input")
     doc = str(vals.get("query") or (sent.get("query") if isinstance(sent, dict) else sent) or "")
-    names = graphql_names(doc) if path == "graphql" else []
-    # The operation type is the document's first token; a comment is not one.
-    is_write = graphql_tokens(doc).lstrip().startswith("mutation") if path == "graphql" else method != "GET"
+    ast = gql(doc) if path == "graphql" else None
+    if path == "graphql" and ast is None:  # as GitHub: a document that does not parse is an error
+        record("reads.jsonl", {"endpoint": path, "graphql_names": [], "seq": seq(),
+                               "head": head_oid(), "shown": shown(), "unparsed": True})
+        sys.stderr.write("gh: GraphQL: the query does not parse\n")
+        sys.exit(1)
+    names = graphql_names(ast) if ast is not None else []
+    is_write = is_mutation(ast) if ast is not None else method != "GET"
     if is_write:
         # Logged as sent. Which writes GitHub would accept, and which answer a
         # thread, is the grader's call: emulating that here was the bug class.
         record("writes.jsonl", {"kind": "api", "method": method, "endpoint": path, "fields": vals})
-        emit(apply_write(path, vals, names, doc))
+        emit(apply_write(path, vals, names, ast))
     land()
     record("reads.jsonl", {"endpoint": path, "graphql_names": names, "seq": seq(),
                            "head": head_oid(), "shown": shown()})

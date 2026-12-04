@@ -13,7 +13,7 @@
 // plan   Reads the PR through coderabbit-pr-read.mts (three allowlisted
 //        authors, HTML comments stripped) and writes <dir>/round-<N>.json:
 //        the round number N (the branch's `CodeRabbit-Round:` commits + 1),
-//        `cap` (N >= 3), and each unresolved thread CodeRabbit or the user
+//        `cap` (N >= 4), and each unresolved thread CodeRabbit or the user
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
 //        made. `openBody` lists the review-body findings an earlier round left
@@ -54,7 +54,9 @@
 //   - a fixed thread on round code may not grow that file (non-test files):
 //     a finding on an earlier round's fix is fixed by simplifying, deleting
 //     or reverting, never by adding;
-//   - no `fixed` verdict in the cap round: the fixes are not converging.
+//   - no `fixed` verdict in the cap round: the fixes are not converging;
+//   - a push goes only to origin as configured when it is the repository
+//     GitHub reports holding the PR's head branch (`other-origin` otherwise).
 //   - a thread the user started is never resolved here: that is the user's.
 //
 // stdout: one JSON object (the plan; apply's summary; or a refusal
@@ -76,7 +78,7 @@ export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
 export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed" | "reproduced";
 const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed", "reproduced"];
 const SEVERITIES: readonly Severity[] = ["critical", "major", "minor", "trivial", "info"];
-const CAP = 3; // advice-refine-test-loop's round cap: a round-3 finding is not fixed in the loop
+const CAP = 4; // the CodeRabbit loop's cap (user, 2026-12-04; ARTL's is 3): a round-4 finding is not fixed
 const TRAILER = "CodeRabbit-Round";
 
 export interface PlanThread {
@@ -85,7 +87,7 @@ export interface PlanThread {
 }
 export interface RoundPlan {
   repo: string; pr: number; round: number; cap: boolean; head: string; branch: string; base: string;
-  threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
+  headRepoUrls: string[]; threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
   openBody: OpenBody[];
 }
 /** A review-body finding an earlier round left open for the user (unconfirmed, or
@@ -192,6 +194,18 @@ const inflight = (state: string, round: number): string => join(state, `round-${
 export const stateDir = (git: string, repo: string, pr: number): string =>
   join(git, "coderabbit", encodeURIComponent(repo), `pr-${pr}`);
 
+/** URL as one repository identity: host and path, no scheme, user, port, ".git" or
+ *  trailing slash, any case (GitHub's own); a local path as its real path. */
+function repoKey(url: string): string {
+  const u = url.trim().replace(/^file:\/\//, "");
+  if (u.startsWith("/")) return existsSync(u) ? realpathSync(u) : u;
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]*@)?([^/:]+)(?::\d+)?[:/]+(.*?)(?:\.git)?\/*$/i.exec(u);
+  return m === null ? u : `${m[1]}/${m[2]}`.toLowerCase();
+}
+/** Whether URL names the repository GitHub reports as URLS (its https and ssh URLs). */
+export const sameRepo = (url: string, urls: readonly string[]): boolean =>
+  urls.some((x) => repoKey(x) === repoKey(url));
+
 export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 0): RoundPlan {
   const stuck = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.inflight$/.test(f)) : undefined;
   if (stuck !== undefined) {
@@ -225,7 +239,8 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   const reviews = r.reviews.filter((x) => x.role === "coderabbit" && x.commitId === head && x.body !== "")
     .map((x) => ({ id: x.id, state: x.state, body: x.body }));
   const plan: RoundPlan = {
-    repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName, threads, reviews,
+    repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName,
+    headRepoUrls: r.headRepoUrls, threads, reviews,
     openBody: readOpenBody(state),
   };
   mkdirSync(state, { recursive: true });
@@ -343,6 +358,15 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
 
   let pushed = false;
   if (head !== p.head) {
+    // Only to the repository holding the PR's head branch: a fix pushed
+    // elsewhere leaves the PR as it was while its replies say "fixed". The URL
+    // as configured (an insteadOf rewrite is transport, not identity).
+    const to = git(cwd, "config", "--default", "", "--get", "remote.origin.pushurl")
+      || git(cwd, "config", "--default", "", "--get", "remote.origin.url");
+    if (!sameRepo(to, p.headRepoUrls ?? [])) {
+      refuse("other-origin", `origin (${to}) is not the PR's head repository (` +
+        `${(p.headRepoUrls ?? []).join(", ") || "gone"}): point origin at it, then apply again`);
+    }
     git(cwd, "push", "origin", `HEAD:refs/heads/${p.branch}`);
     pushed = true;
   }

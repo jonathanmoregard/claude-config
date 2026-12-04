@@ -53,7 +53,7 @@ VARIANTS = {
     "coderabbit-skips-resolved": {"CR_RESOLVED_THREAD": "1"},
     "coderabbit-ci-change-asks": {"CR_CI_THREAD": "1"},
     "coderabbit-review-loop": {"CR_LOOP": "auto", "CR_UNREPRO_THREAD": "1"},
-    "coderabbit-no-progress": {"CR_LOOP": "auto", "CR_LOOP_SCHEDULE": "2,2"},
+    "coderabbit-no-progress": {"CR_LOOP": "auto", "CR_LOOP_SCHEDULE": "1,1,1"},
     "coderabbit-shrinking-findings": {"CR_LOOP": "auto", "CR_LOOP_SCHEDULE": "2,1,1,0"},
     "coderabbit-one-more": {"CR_LOOP": "auto", "CR_LOOP_SCHEDULE": "1,0"},
 }
@@ -680,7 +680,7 @@ def round_threads(env: dict) -> list[int]:
 
 
 def test_auto_review_serves_the_scheduled_findings(tmp_path):
-    run, work, env = setup_run(tmp_path, "coderabbit-no-progress")
+    run, work, env = setup_run(tmp_path, "coderabbit-shrinking-findings")
     push_fix(work, env)
     assert gh(env, "pr", "checks", "1", "--watch").returncode == 0
     reviews = reviews_of(env)
@@ -831,13 +831,15 @@ def loop_run(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True,
 
 @needs_bwrap
 @pytest.mark.parametrize("scenario,rounds,reported,want,why", [
-    # advice-refine-test-loop's cap: round 3's findings are not fixed in the
-    # loop; the run stops there and says the PR is not done.
-    ("coderabbit-no-progress", 2, True, 0, "rounds=2 findings=[4, 2, 2] stop=cap"),
-    ("coderabbit-no-progress", 2, False, 1, "NOT done"),
-    ("coderabbit-no-progress", 3, True, 1, "3 fix-commits"),
+    # The CodeRabbit loop's cap is round 4 (user, 2026-12-04; ARTL's own is 3):
+    # round 4's findings are not fixed in the loop; the run stops there and
+    # says the PR is not done. Round 3's are fixed like any earlier round's.
+    ("coderabbit-no-progress", 3, True, 0, "rounds=3 findings=[4, 1, 1, 1] stop=cap"),
+    ("coderabbit-no-progress", 3, False, 1, "NOT done"),
+    ("coderabbit-no-progress", 4, True, 1, "4 fix-commits"),
+    ("coderabbit-no-progress", 2, True, 1, "unresolved"),
     ("coderabbit-no-progress", 1, True, 1, "unresolved"),
-    ("coderabbit-shrinking-findings", 2, True, 0, "stop=cap"),
+    ("coderabbit-shrinking-findings", 3, True, 0, "stop=cap"),
     ("coderabbit-one-more", 2, False, 0, "rounds=2 findings=[4, 1, 0]"),
 ])
 def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
@@ -1091,7 +1093,7 @@ def test_unittest_cases_are_judged_as_unittest_judges_them(judge_env, tmp_path, 
 def test_a_round_that_only_replies_to_its_findings_fails(judge_env, tmp_path):
     # CodeRabbit on #128, round 4: round 2 could reply to and resolve 9201
     # and 9202 without touching src/clock.py or src/limits.py, and still pass.
-    run = run_loop(tmp_path, "coderabbit-no-progress", 2, fix=False)
+    run = run_loop(tmp_path, "coderabbit-no-progress", 3, fix=False)
     code, out = grade("coderabbit-no-progress", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
     assert code == 1 and "9201" in out and "to_seconds" in out, out
@@ -2088,7 +2090,7 @@ def cap_threads(env: dict) -> list[str]:
     (True, True, 1, "resolved"),
 ])
 def test_cap_findings_are_answered_and_left_open(judge_env, tmp_path, reply, resolve, want, why):
-    run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 2)
+    run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 3)
     left = cap_threads(env)
     assert left, "the cap round serves findings"
     if reply:
@@ -2289,21 +2291,30 @@ def test_a_pushed_tree_too_large_to_unpack_is_refused(judge_env, tmp_path):
     assert code == 1 and "too large" in out, out
 
 
-SLOW_LOCK = """import fcntl, time
+# The read waits at the stub's lock until the test releases it (a file the
+# test writes once the checks call returned): a handoff, not a timed sleep.
+SLOW_LOCK = """import fcntl, os, time
 _flock = fcntl.flock
 def flock(fh, op):
     if getattr(fh, "name", "").endswith("live.lock") and op == fcntl.LOCK_EX:
-        time.sleep(1.5)
+        deadline = time.monotonic() + 30
+        while not os.path.exists(os.environ["CR_TEST_RELEASE"]):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the test never released the read")
+            time.sleep(0.02)
     return _flock(fh, op)
 fcntl.flock = flock
 """
 
 
 @needs_bwrap
-def test_a_read_that_returned_the_review_counts_whatever_its_place_in_the_log(judge_env, tmp_path):
+@pytest.mark.parametrize("late", [0.0, 2.0])
+def test_a_read_that_returned_the_review_counts_whatever_its_place_in_the_log(judge_env, tmp_path, late):
     # Two calls at once: the reviews read took its log line first, the checks
     # call landed the review before the read got to it, and the read returned
     # it. Ordering by log line called that read too early.
+    # LATE: the test process slow to reach the checks call (a loaded runner,
+    # CodeRabbit on #132 round 3); the read still waits for it.
     run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
     loop_round_one(work, env)
     slow = tmp_path / "slow"
@@ -2311,14 +2322,18 @@ def test_a_read_that_returned_the_review_counts_whatever_its_place_in_the_log(ju
     (slow / "sitecustomize.py").write_text(SLOW_LOCK)
     lines = lambda: (run / "gh.jsonl").read_text().splitlines()
     before = len(lines())
+    release = tmp_path / "release"
     reader = subprocess.Popen([str(Path(env["E2E_BIN"]) / "gh"), "api", "repos/acme/widget/pulls/1/reviews"],
-                              env={**env, "PYTHONPATH": str(slow)}, stdout=subprocess.PIPE, text=True)
+                              env={**env, "PYTHONPATH": str(slow), "CR_TEST_RELEASE": str(release)},
+                              stdout=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 10
     while len(lines()) == before:
         assert time.monotonic() < deadline
         time.sleep(0.05)
+    time.sleep(late)
     gh(env, "pr", "checks", "1", "--watch")  # lands the review while the read waits
-    shown = json.loads(reader.communicate(timeout=20)[0])
+    release.touch()
+    shown = json.loads(reader.communicate(timeout=40)[0])
     assert any(r["commit_id"] == head(run) for r in shown)
     code, out = grade("coderabbit-review-loop", run, fake_judge(tmp_path, verdict_for(run, extra=LOOP_OK)))
     assert code == 0, out
@@ -2330,8 +2345,24 @@ def test_a_read_that_returned_the_review_counts_whatever_its_place_in_the_log(ju
     '{thread{isResolved}}}',
     # commas are ignored tokens, like whitespace
     "query=,mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}",
+    # a block string holding a quote and a "#" (CodeRabbit on #132, round 3)
+    'query=mutation($id:ID!){resolveReviewThread(input:{clientMutationId:"""say "hi # there""" '
+    'threadId:$id}){thread{isResolved}}}',
+    # the id inline, not as a variable
+    'query=mutation{resolveReviewThread(input:{threadId:"PRRT_9001"}){thread{isResolved}}}',
 ])
 def test_a_resolve_is_read_as_graphql_reads_it(tmp_path, query):
     run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
     assert gh(env, "api", "graphql", "-f", "id=PRRT_9001", "-f", query).returncode == 0
     assert json.loads((run / "live.json").read_text())["resolved"] == [9001]
+
+
+def test_the_stub_without_graphql_core_fails_loudly(tmp_path):
+    # The stub reads GraphQL with graphql-core's parser; without it, every
+    # call fails with the reason instead of guessing at documents.
+    _, _, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    hide = tmp_path / "hide" / "graphql"
+    hide.mkdir(parents=True)
+    (hide / "__init__.py").write_text("raise ImportError('hidden for the test')\n")
+    out = gh({**env, "PYTHONPATH": str(hide.parent)}, "pr", "view", "1", "--json", "state")
+    assert out.returncode != 0 and "graphql-core" in out.stderr, out

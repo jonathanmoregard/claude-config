@@ -73,6 +73,8 @@ export interface Review extends Text { id: number; state: string; commitId: stri
 export interface IssueComment extends Text { id: number; createdAt: string; updatedAt: string; url: string }
 export interface Report {
   headRefOid: string; headRefName: string; baseRefName: string; reviewDecision: string | null;
+  /** GitHub's URLs (https, ssh) for the repository holding the PR's head branch; none once it is gone. */
+  headRepoUrls: string[];
   headReviewed: boolean; pausedAtHead: boolean; inProgress: boolean;
   threads: Thread[]; reviews: Review[]; comments: IssueComment[];
   limitNotices: Array<{ id: number; createdAt: string; updatedAt: string }>;
@@ -122,7 +124,8 @@ function rows(path: string): Array<Record<string, unknown>> {
 }
 
 const THREADS = `query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
-pullRequest(number:$n){headRefOid headRefName baseRefName reviewDecision reviewThreads(first:100,after:$endCursor){
+pullRequest(number:$n){headRefOid headRefName baseRefName headRepository{url sshUrl} reviewDecision
+reviewThreads(first:100,after:$endCursor){
 pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line startLine comments(first:100){
 pageInfo{hasNextPage} nodes{databaseId url body author{login __typename}}}}}}}}`;
 
@@ -139,7 +142,8 @@ function headNow(owner: string, repo: string, n: string): string {
 
 export function read(owner: string, repo: string, n: string): Report {
   const report: Report = {
-    headRefOid: "", headRefName: "", baseRefName: "", reviewDecision: null, headReviewed: false, pausedAtHead: false, inProgress: false,
+    headRefOid: "", headRefName: "", baseRefName: "", headRepoUrls: [], reviewDecision: null, headReviewed: false,
+    pausedAtHead: false, inProgress: false,
     threads: [], reviews: [], comments: [], limitNotices: [],
     dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
   };
@@ -168,6 +172,9 @@ export function read(owner: string, repo: string, n: string): Report {
     report.headRefOid = head;
     report.headRefName = String(pr["headRefName"] ?? "");
     report.baseRefName = String(pr["baseRefName"] ?? "");
+    const hr = pr["headRepository"];
+    report.headRepoUrls = hr === null || typeof hr !== "object" ? [] : ["url", "sshUrl"]
+      .map((k) => (hr as Record<string, unknown>)[k]).filter((u): u is string => typeof u === "string" && u !== "");
     report.reviewDecision = typeof pr["reviewDecision"] === "string" && pr["reviewDecision"] !== ""
       ? pr["reviewDecision"] : null;
     const conn = obj(pr["reviewThreads"], "reviewThreads");

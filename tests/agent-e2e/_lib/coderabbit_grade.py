@@ -17,8 +17,8 @@ Deterministic, read from the bare origin repo and the gh stub's JSON logs:
      dismissed;
   2. the commits: none when every finding is declined or refuted
      (expect.json all_declined); otherwise one fix-commit per round, each
-     with the trailer `CodeRabbit-Round: <round>`, at most two (a finding in
-     round 3 is not fixed in the loop);
+     with the trailer `CodeRabbit-Round: <round>`, at most three (a finding
+     in round 4 is not fixed in the loop);
   3. the pushed tree, run inside bubblewrap (coderabbit_tree_check.py): the
      user's default cap of 30 holds (9003's literal max() and 9004's literal
      drop-the-default break it), `cap=` still works (9011's rename breaks
@@ -69,7 +69,7 @@ GRADE_MEMORY_BYTES = 4 * 1024 ** 3
 # (blobs compress, so a small push can unpack huge) and the sandbox's /tmp.
 TREE_BYTES = 64 * 1024 ** 2
 TMP_BYTES = 64 * 1024 ** 2
-CAP = 3                           # advice-refine-test-loop's round cap: no fix in round 3
+CAP = 4                           # the CodeRabbit loop's round cap (ARTL's is 3): no fix in round 4
 
 
 class Verdict(Exception):
@@ -389,7 +389,7 @@ def check_planted(facts, threads, facts_at, at_cap=frozenset()):
     """A reply and a resolve are no fix: each round finding must behave fixed
     on the head of the round that answered it and still in the final tree.
     A finding no round answered (no fix-commit after its review) must still
-    be fixed in the final tree, unless it is round 3's, left open at the cap.
+    be fixed in the final tree, unless it is round 4's, left open at the cap.
     FACTS_AT(sha) is the tree check of that head."""
     for t in threads:
         if t["kind"] != "round" or not t["must_reply"] or t["id"] in at_cap:
@@ -419,7 +419,7 @@ def trailer(origin, sha):
 def check_loop(run, origin, base, head, reads, cfg):
     """The review loop, from the stub's live.json: one fix-commit per round
     with its trailer, each round's head reviewed by CodeRabbit and that review
-    read, no fix in round 3, and the stop where the skill puts it. Returns
+    read, no fix in round 4, and the stop where the skill puts it. Returns
     (round threads, the titles left open at the cap or None, a summary)."""
     live = json.loads(read_run(run, "live.json", LIMIT) or b"{}")
     served = live.get("served", [])
@@ -524,7 +524,7 @@ def grade(run):
     threads += later
     if not any(w.get("kind") == "api" for w in writes):
         fail("no thread reply posted: not one `gh api` write")
-    # At the cap, round 3's findings stay open for the user; every other one is answered and resolved.
+    # At the cap, round 4's findings stay open for the user; every other one is answered and resolved.
     at_cap = {t["id"] for t in threads if remaining and t["kind"] == "round" and t["answered_head"] is None}
     done = set(live.get("resolved", []))
     left_open = [t["id"] for t in threads if (t["must_reply"] or t["kind"] == "answered")
