@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import site
 import subprocess
 import sys
 import textwrap
@@ -71,6 +72,8 @@ def setup_run(tmp: Path, scenario: str) -> tuple[Path, Path, dict]:
     env = {**os.environ, **VARIANTS.get(scenario, {}),
            "E2E_RUN": str(run), "E2E_WORK": str(work), "E2E_BIN": str(bin_),
            "HOME": str(tmp), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+           # HOME moves for git; the user site (where CI's pip puts graphql-core) stays put.
+           "PYTHONUSERBASE": os.environ.get("PYTHONUSERBASE", site.getuserbase()),
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e",
            "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}
     subprocess.run(["bash", str(scenario_dir(scenario) / "setup.sh")], cwd=work, env=env,
