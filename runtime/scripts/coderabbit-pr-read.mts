@@ -18,7 +18,9 @@
 //
 // Whether CodeRabbit is done with the head is derived here, once, so every
 // caller judges it the same way: `headReviewed` (a CodeRabbit review whose
-// commit is the head, not a bare COMMENTED reply inside a thread),
+// commit is the head, not a bare COMMENTED reply inside a thread; or, for a
+// review with no findings, which posts no review object, its summary comment
+// naming the head as the commit it reviewed and saying it found nothing),
 // `pausedAtHead` (its "Reviews paused" notice names the head as "Latest commit,
 // not reviewed"), `inProgress` (its "review in progress" notice), and
 // `limitNotices` (rate or review limit). CodeRabbit edits these notices into
@@ -43,6 +45,22 @@ export const signed = (text: string): string => `${text}\n\n<!-- claude-agent-re
 const LIMIT = /rate limit exceeded|review limit|limit for the number of (commits|files|reviews)/i;
 // Its markers sit in HTML comments, so these are matched before stripping.
 const IN_PROGRESS = /review in progress by coderabbit\.ai|currently processing new changes/i;
+const COVERAGE = /<!-- final_review_risk_coverage:(\{[^<>]*\}) -->/;
+const NOTHING_FOUND = /No actionable comments were generated in the recent review/;
+
+/** The commit a CodeRabbit summary says it reviewed and found nothing in, or null. */
+function cleanReviewOf(raw: string): string | null {
+  const m = COVERAGE.exec(raw);
+  if (m?.[1] === undefined || !NOTHING_FOUND.test(raw)) return null;
+  let cover: unknown;
+  try {
+    cover = JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+  const c = typeof cover === "object" && cover !== null ? cover as Record<string, unknown> : {};
+  return c["kind"] === "reviewed" && typeof c["coveredCommitId"] === "string" ? c["coveredCommitId"] : null;
+}
 
 export interface Text { role: Role; signed: boolean; key: string | null; body: string }
 export interface ThreadComment extends Text { databaseId: number; url: string }
@@ -174,6 +192,7 @@ export function read(owner: string, repo: string, n: string): Report {
     if (typeof next !== "string" || next === cursor) throw new Incomplete("thread pagination stalled");
     cursor = next;
   }
+  let cleanAtHead = false;
   for (const c of rows(`repos/${owner}/${repo}/issues/${n}/comments`)) {
     const u = obj(c["user"] ?? {}, "comment user");
     const who = role(u["login"], u["type"]);
@@ -190,6 +209,7 @@ export function read(owner: string, repo: string, n: string): Report {
       report.pausedAtHead = true;
     }
     if (IN_PROGRESS.test(raw)) report.inProgress = true;
+    if (report.headRefOid !== "" && cleanReviewOf(raw) === report.headRefOid) cleanAtHead = true;
   }
   // Comments are read after the threads, and the head is checked again last: a
   // push in between would let pausedAtHead describe a head the PR no longer
@@ -199,7 +219,7 @@ export function read(owner: string, repo: string, n: string): Report {
   if (now !== report.headRefOid) {
     throw new Incomplete(`head moved during the read (${report.headRefOid.slice(0, 7)} -> ${now.slice(0, 7)}); read again`);
   }
-  report.headReviewed = report.reviews.some((r) => r.role === "coderabbit" &&
+  report.headReviewed = cleanAtHead || report.reviews.some((r) => r.role === "coderabbit" &&
     r.commitId === report.headRefOid && (r.state !== "COMMENTED" || r.body !== ""));
   return report;
 }

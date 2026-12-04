@@ -1793,3 +1793,34 @@ def test_reader_records_the_signature_key_before_stripping(tmp_path):
     mine = [c for t in report["threads"] for c in t["comments"] if c["signed"]]
     assert [c["key"] for c in mine] == [key], raw
     assert "claude-agent-reply" not in raw
+
+
+def coverage_note(sha: str, kind: str = "reviewed") -> dict:
+    """CodeRabbit's summary comment after a review with no findings, as it
+    posted it on claude-config #131: no review object, only the summary."""
+    cover = json.dumps({"sourceCommitId": sha, "coveredCommitId": sha, "kind": kind})
+    return {"id": 7050, "user": {"login": "coderabbitai[bot]", "type": "Bot"},
+            "html_url": "https://github.com/acme/widget/pull/1#issuecomment-7050",
+            "created_at": "2026-12-04T01:40:00Z", "updated_at": "2026-12-04T01:42:16Z",
+            "body": "<!-- final_review_risk_start -->\n**Automatic approval withheld**\n\n"
+                    f"<!-- final_review_risk_coverage:{cover} -->\n<!-- final_review_risk_end -->\n\n"
+                    "No actionable comments were generated in the recent review."}
+
+
+@needs_node
+@pytest.mark.parametrize("kind,covers_head,found,want", [
+    ("reviewed", True, False, True), ("reviewed", False, False, False), ("skipped", True, False, False),
+    ("reviewed", True, True, False)])  # findings: the review object and its threads are the signal
+def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_path, kind, covers_head, found, want):
+    # Seen on claude-config #131: with no findings CodeRabbit posted no review,
+    # only its summary naming the commit it covered; the loop waited it out.
+    run, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    push_fix(work, env)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    note = coverage_note(head if covers_head else "0" * 40, kind)
+    if found:
+        note["body"] = note["body"].replace("No actionable comments were generated in the recent review.",
+                                            "**Actionable comments posted: 1**")
+    (run / "issue_comments.json").write_text(json.dumps([note]))
+    report, raw = read_pr(env)
+    assert report["headReviewed"] is want, raw[:400]

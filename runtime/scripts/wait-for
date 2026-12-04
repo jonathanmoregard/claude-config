@@ -327,14 +327,24 @@ wait_pr() {
     # for its review of the head itself. Only a review whose commit is the
     # current head counts, and not a bare COMMENTED one: that is a reply in a
     # thread (claude-config #122, review 6141107296), not a review that ran.
+    # A review with no findings posts no review object at all (claude-config
+    # #131): then the reviewer's summary comment counts when it names the head
+    # as the commit it reviewed (`final_review_risk_coverage`) and says it
+    # found nothing.
     # Anything unreadable keeps waiting, to the timeout. The match is on the
     # login alone (`gh pr view` gives no account type): for coderabbitai that
     # is unambiguous, since github.com/coderabbitai is CodeRabbit's
     # organization and an organization cannot review. This ends a wait; the
     # skill's reader checks the account type before anything is acted on.
     while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
-      line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews --jq \
-        '.headRefOid as $h | "\(.state) \([.reviews[] | select((.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'" and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length) \($h)"' \
+      line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews,comments --jq \
+        '.headRefOid as $h | def by: (.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'";
+         ([.reviews[] | select(by and .commit.oid == $h and (.state != "COMMENTED" or (.body // "") != ""))] | length)
+         + ([(.comments // [])[] | select(by) | .body
+             | select(test("No actionable comments were generated in the recent review"))
+             | capture("<!-- final_review_risk_coverage:(?<j>\\{[^<>]*\\}) -->") | .j | fromjson?
+             | select(.kind == "reviewed" and .coveredCommitId == $h)] | length) as $n
+         | "\(.state) \($n) \($h)"' \
         2>/dev/null) || line=""
       read -r state n_reviews head _ <<<"$line"
       [ -n "$state" ] || state=OPEN

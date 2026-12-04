@@ -618,10 +618,10 @@ def test_scan_bash(command, cwd, dirs, created):
 BOT = {"login": "coderabbitai", "__typename": "Bot"}
 
 
-def cr_graphql(head="h1", reviews=(), threads=(), recent=()):
+def cr_graphql(head="h1", reviews=(), threads=(), recent=(), comments=()):
     return {"data": {"repository": {
         "pullRequest": {"headRefOid": head, "reviews": {"nodes": list(reviews)},
-                        "reviewThreads": {"nodes": list(threads)}},
+                        "reviewThreads": {"nodes": list(threads)}, "comments": {"nodes": list(comments)}},
         "pullRequests": {"nodes": [{"reviews": {"nodes": list(recent)}}]}}}}
 
 
@@ -686,6 +686,26 @@ def test_the_users_own_open_thread_is_not_counted(w):
     user = {"login": "jonathanmoregard", "__typename": "User"}
     _opened(w, reviews=[cr_review("h1")], threads=[cr_thread(author=user)])
     assert w.run() is None
+
+
+def cr_summary(oid, text="No actionable comments were generated in the recent review.", author=BOT):
+    cover = json.dumps({"sourceCommitId": oid, "coveredCommitId": oid, "kind": "reviewed"})
+    return {"author": author, "body": f"<!-- final_review_risk_coverage:{cover} -->\n\n{text}"}
+
+
+def test_a_clean_review_without_a_review_object_is_the_head_reviewed(w):
+    # claude-config #131: with no findings CodeRabbit posts no review object,
+    # only its summary naming the commit it reviewed.
+    _opened(w, reviews=[cr_review("h0")], threads=[cr_thread(resolved=True)], comments=[cr_summary("h1")])
+    assert w.run() is None
+
+
+@pytest.mark.parametrize("note", [
+    cr_summary("h0"), cr_summary("h1", "**Actionable comments posted: 1**"),
+    cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"})])
+def test_a_summary_of_another_head_or_with_findings_or_by_a_user_is_no_review(w, note):
+    _opened(w, reviews=[cr_review("h0")], comments=[note])
+    assert "has not reviewed its head h1" in ctx(w.run())
 
 
 def test_a_bare_thread_reply_is_no_review_of_the_head(w):

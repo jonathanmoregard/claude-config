@@ -424,11 +424,29 @@ def push_target(top: str, branch: str) -> tuple[str, str, str]:
 
 
 CODERABBIT = "coderabbitai"
+# A review with no findings posts no review object (claude-config #131): its
+# summary comment names the commit it reviewed and says it found nothing.
+_COVERAGE = re.compile(r"<!-- final_review_risk_coverage:(\{[^<>]*\}) -->")
+_NOTHING_FOUND = "No actionable comments were generated in the recent review"
+
+
+def _clean_review_of(body: str) -> str | None:
+    m = _COVERAGE.search(body)
+    if m is None or _NOTHING_FOUND not in body:
+        return None
+    try:
+        cover = json.loads(m.group(1))
+    except ValueError:
+        return None
+    if not isinstance(cover, dict) or cover.get("kind") != "reviewed":
+        return None
+    oid = cover.get("coveredCommitId")
+    return oid if isinstance(oid, str) else None
 # The first 100 threads and the last 100 reviews: an advisory reading. The
 # loop's own reader (coderabbit-pr-read.mts) pages through everything.
 CODERABBIT_Q = """query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){
 pullRequest(number:$n){headRefOid reviews(last:100){nodes{state body author{login __typename}
-commit{oid}}} reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login __typename}}}}}}
+commit{oid}}} comments(last:50){nodes{body author{login __typename}}} reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login __typename}}}}}}
 pullRequests(last:10){nodes{reviews(first:20){nodes{author{login __typename}}}}}}}"""
 READER = "/etc/profiles/per-user/jonathan/bin/node ~/.claude/scripts/coderabbit-pr-read.mts"
 
@@ -445,7 +463,7 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
 
     Done, as addressing-coderabbit-review defines it (user, 2026-12-03, "2a"):
     CodeRabbit reviewed the current head (a bare COMMENTED reply inside a
-    thread is no review) and every thread it started is resolved, outdated
+    thread is no review; a clean review shows only in its summary comment) and every thread it started is resolved, outdated
     ones included. Its approval is not required; failing CI is its own gap."""
     owner, name = nwo.split("/", 1)
     checks = {str(c.get("name") or c.get("context") or "") for c in pr.get("statusCheckRollup") or []}
@@ -465,7 +483,9 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
             or any(_is_coderabbit(r.get("author")) for r in reviews + recent)):
         return None
     reviewed = any(_is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
-                   and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "") for r in reviews)
+                   and (r.get("state") != "COMMENTED" or (r.get("body") or "") != "") for r in reviews) or any(
+        _is_coderabbit(c.get("author")) and _clean_review_of(c.get("body") or "") == head
+        for c in (this.get("comments") or {}).get("nodes") or [])
     open_threads = sum(
         1 for t in threads if not t.get("isResolved")
         and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))

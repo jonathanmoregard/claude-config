@@ -1424,3 +1424,31 @@ def test_pr_review_by_reads_actions_runs_again_after_the_review_wait(tmp_path: P
                      "run list": [green, failed]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
     assert rc == 1 and "failed=1" in out, out
+
+
+# claude-config #131 (2026-12-04): with no findings CodeRabbit posts no review
+# object, only its summary comment naming the commit it reviewed. Every
+# --review-by slice timed out on a head CodeRabbit had finished with.
+def _summary(sha: str, text: str = "No actionable comments were generated in the recent review.") -> dict:
+    cover = json.dumps({"sourceCommitId": sha, "coveredCommitId": sha, "kind": "reviewed"})
+    return {"author": {"login": "coderabbitai"},
+            "body": f"<!-- final_review_risk_coverage:{cover} -->\n\n{text}"}
+
+
+def _pr_with(reviews: list[dict], comments: list[dict]) -> dict:
+    return {"stdout": {**_pr(reviews)["stdout"], "comments": comments}}
+
+
+def test_pr_review_by_a_clean_review_without_a_review_object_counts(tmp_path: Path) -> None:
+    script = {"gh": {"pr view": [_pr_with([CR_OLD], [_summary("head2")])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_a_summary_of_an_older_head_or_with_findings_never_counts(tmp_path: Path) -> None:
+    for note in (_summary("head1"), _summary("head2", "**Actionable comments posted: 1**"),
+                 {**_summary("head2"), "author": {"login": "someone"}}):
+        script = {"gh": {"pr view": [_pr_with([CR_OLD], [note])], "pr checks": [GREEN]}}
+        rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                                  "--review-by", "coderabbitai", timeout="3")
+        assert rc == 124, (note, out)
