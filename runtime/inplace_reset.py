@@ -414,7 +414,9 @@ def _invokes_drained_waiter(command: str) -> bool:
     for i, token in enumerate(tokens[:-1]):
         if os.path.basename(token) == "wait-for" and tokens[i + 1] in DRAINED_WAIT_MODES:
             return True
+        # Only a shell the command itself starts: `sh -c` quoted in heredoc text is not a launch.
         if (i and os.path.basename(tokens[i - 1]) in _SHELLS and re.fullmatch(r"-[a-z]*c", token)
+                and (i == 1 or re.fullmatch(r"[();|&]+", tokens[i - 2]))
                 and _invokes_drained_waiter(tokens[i + 1])):
             return True
     return False

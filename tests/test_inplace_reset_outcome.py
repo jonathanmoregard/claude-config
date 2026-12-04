@@ -445,6 +445,15 @@ def test_a_handoff_written_through_a_heredoc_naming_a_waiter_clears(
     assert (rc, len(requests)) == (0, 1)
 
 
+def test_a_background_heredoc_quoting_a_shell_wrapped_waiter_clears(
+        sessions, registry, monkeypatch):
+    heredoc = ("cat > ~/.claude/sessions/handoff.md <<'EOF'\n# Mission\n"
+               "sh -c 'wait-for pr 406 --merged'\nEOF")
+    rc, requests, _ = drive_with_a_launch_every_handoff(
+        monkeypatch, registry, heredoc, background=True)
+    assert (rc, len(requests)) == (0, 1)
+
+
 def test_work_launched_in_every_handoff_turn_ends_in_a_refusal(
         sessions, registry, monkeypatch):
     rc, requests, sent = drive_with_a_launch_every_handoff(

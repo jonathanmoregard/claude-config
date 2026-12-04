@@ -30,6 +30,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK = REPO_ROOT / "runtime" / "hooks" / "login-expiry.mts"
 NODE = shutil.which("node")
+BASH = shutil.which("bash")
 COREUTILS = os.path.dirname(shutil.which("cat") or "/bin/cat")
 SESSION = "b7ab841b-6972-4ddc-bf56-2f34f87acac3"
 OTHER = "0d1afaf7-792f-4507-acf4-921ce04fe003"
@@ -216,11 +217,36 @@ def test_the_stopfailure_launcher_returns_before_the_recorder_finishes(tmp_path)
     launcher_env = {k: v for k, v in env.items() if k != "LOG"}
     launcher_env["PATH"] += ":" + os.path.dirname(shutil.which("setsid"))
     started = time.monotonic()
-    subprocess.run(["bash", "-c", command], input=json.dumps(failure()), capture_output=True,
+    subprocess.run([BASH, "-c", command], input=json.dumps(failure()), capture_output=True,
                    text=True, env=launcher_env, timeout=20)
     assert time.monotonic() - started < 2
     deadline = time.monotonic() + 10
     while not toasts(env) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert len(toasts(env)) == 1
+
+
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="setsid not on PATH")
+def test_the_hook_commands_run_when_home_holds_a_space(tmp_path):
+    env = make_env(tmp_path)
+    env["HOME"] = str(tmp_path / "my home")
+    hooks = Path(env["HOME"], ".claude", "hooks")
+    hooks.mkdir(parents=True)
+    shutil.copy(HOOK, hooks / HOOK.name)
+    settings = json.loads((REPO_ROOT / "runtime" / "settings.json").read_text())
+    launcher_env = {k: v for k, v in env.items() if k != "LOG"}
+    launcher_env["PATH"] += ":" + os.path.dirname(shutil.which("setsid"))
+
+    def run_registered(event: str, payload: object) -> subprocess.CompletedProcess[str]:
+        command = next(h["command"] for group in settings["hooks"][event] for h in group["hooks"]
+                       if HOOK.name in h["command"])
+        return subprocess.run([BASH, "-c", command], input=json.dumps(payload),
+                              capture_output=True, text=True, env=launcher_env, timeout=20)
+
+    run_registered("StopFailure", failure())
+    deadline = time.monotonic() + 10
+    while not toasts(env) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert len(toasts(env)) == 1
+    assert "authentication_failed" in context(run_registered("UserPromptSubmit", prompt()))
 

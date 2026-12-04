@@ -555,7 +555,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/night-proceed.py ] || exit 0; python3 -S -E $HOME/.claude/hooks/night-proceed.py",
+            "command": "[ -f \"$HOME/.claude/hooks/night-proceed.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/night-proceed.py\"",
             "timeout": 10
           }
         ]
@@ -585,7 +585,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/deny-hints.py ] || exit 0; python3 -S -E $HOME/.claude/hooks/deny-hints.py",
+            "command": "[ -f \"$HOME/.claude/hooks/deny-hints.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/deny-hints.py\"",
             "timeout": 5
           }
         ]
@@ -745,7 +745,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/hooks/scheduled-workflow-health.mts ] || exit 0; node $HOME/.claude/hooks/scheduled-workflow-health.mts",
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/hooks/scheduled-workflow-health.mts\" ] || exit 0; node \"$HOME/.claude/hooks/scheduled-workflow-health.mts\"",
             "timeout": 15,
             "statusMessage": "Checking scheduled workflows..."
           }
@@ -821,7 +821,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/night-proceed.py ] || exit 0; python3 -S -E $HOME/.claude/hooks/night-proceed.py",
+            "command": "[ -f \"$HOME/.claude/hooks/night-proceed.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/night-proceed.py\"",
             "timeout": 45
           }
         ]
@@ -830,7 +830,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/pr-state-guard.py ] || exit 0; python3 $HOME/.claude/hooks/pr-state-guard.py",
+            "command": "[ -f \"$HOME/.claude/hooks/pr-state-guard.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/pr-state-guard.py\"",
             "timeout": 15,
             "statusMessage": "Checking linked PR states..."
           }
@@ -840,7 +840,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/self-compact-trigger.py ] || exit 0; python3 $HOME/.claude/self-compact-trigger.py",
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/self-compact-trigger.py\" ] || exit 0; python3 \"$HOME/.claude/self-compact-trigger.py\"",
             "timeout": 30
           }
         ]
@@ -871,7 +871,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/login-expiry.mts ] || exit 0; setsid -f node $HOME/.claude/hooks/login-expiry.mts >/dev/null 2>&1",
+            "command": "[ -f \"$HOME/.claude/hooks/login-expiry.mts\" ] || exit 0; setsid -f node \"$HOME/.claude/hooks/login-expiry.mts\" >/dev/null 2>&1",
             "timeout": 10
           }
         ]
@@ -915,27 +915,27 @@
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/context-baggage.py ] || exit 0; python3 $HOME/.claude/context-baggage.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/context-baggage.py\" ] || exit 0; python3 \"$HOME/.claude/context-baggage.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/date-reminder-hook.py ] || exit 0; python3 $HOME/.claude/date-reminder-hook.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/date-reminder-hook.py\" ] || exit 0; python3 \"$HOME/.claude/date-reminder-hook.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/wellbeing/work-hours-nudge.py ] || exit 0; python3 $HOME/.claude/wellbeing/work-hours-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/work-hours-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/work-hours-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/wellbeing/habit-nudge.py ] || exit 0; python3 $HOME/.claude/wellbeing/habit-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/habit-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/habit-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/wellbeing/sunset-walk-nudge.py ] || exit 0; python3 $HOME/.claude/wellbeing/sunset-walk-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/sunset-walk-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/sunset-walk-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f $HOME/.claude/hooks/prompt-log.py ] || exit 0; python3 $HOME/.claude/hooks/prompt-log.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/hooks/prompt-log.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/prompt-log.py\""
           }
         ]
       },
@@ -953,7 +953,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/aggregator-recall-hook.py ] || exit 0; python3 $HOME/.claude/aggregator-recall-hook.py",
+            "command": "[ -f \"$HOME/.claude/aggregator-recall-hook.py\" ] || exit 0; python3 \"$HOME/.claude/aggregator-recall-hook.py\"",
             "timeout": 5
           }
         ]
@@ -962,7 +962,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/completion-check.py ] || exit 0; python3 $HOME/.claude/hooks/completion-check.py",
+            "command": "[ -f \"$HOME/.claude/hooks/completion-check.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/completion-check.py\"",
             "timeout": 10,
             "statusMessage": "Checking delivery state..."
           }
@@ -981,7 +981,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/pr-open-gate.py ] || exit 0; python3 -S -E $HOME/.claude/hooks/pr-open-gate.py",
+            "command": "[ -f \"$HOME/.claude/hooks/pr-open-gate.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/pr-open-gate.py\"",
             "timeout": 5
           }
         ]
@@ -990,7 +990,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/login-expiry.mts ] || exit 0; node $HOME/.claude/hooks/login-expiry.mts",
+            "command": "[ -f \"$HOME/.claude/hooks/login-expiry.mts\" ] || exit 0; node \"$HOME/.claude/hooks/login-expiry.mts\"",
             "timeout": 5
           }
         ]
@@ -1001,7 +1001,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/harness-tripwire.py ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
+            "command": "[ -f \"$HOME/.claude/hooks/harness-tripwire.py\" ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
           }
         ]
       }
@@ -1011,7 +1011,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/harness-tripwire.py ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
+            "command": "[ -f \"$HOME/.claude/hooks/harness-tripwire.py\" ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
           }
         ]
       }
@@ -1032,7 +1032,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f $HOME/.claude/hooks/code-span-punct.py ] || exit 0; python3 $HOME/.claude/hooks/code-span-punct.py",
+            "command": "[ -f \"$HOME/.claude/hooks/code-span-punct.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/code-span-punct.py\"",
             "timeout": 5
           }
         ]

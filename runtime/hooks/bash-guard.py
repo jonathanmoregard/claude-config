@@ -1446,7 +1446,8 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
 # gates are refused: replayed against every Bash command in the transcripts,
 # piping anything else into tee is routine (`echo … | sudo tee`, `git diff |
 # tee x.patch`) and must stay allowed.
-_PIPE_STATUS_KEPT = re.compile(r"pipe_?fail|pipestatus", re.IGNORECASE)
+_PIPE_STATUS_READ = re.compile(r"pipestatus", re.IGNORECASE)
+_SET_O_FLAGS = re.compile(r"[-+][A-Za-z]*o[A-Za-z]*")
 _REDIRECT_AMPERSAND = re.compile(r"(?<=[<>])&|&(?=>)")
 _GATE_SUBCOMMANDS = {
     "nix": frozenset({"build", "flake check"}),
@@ -1520,15 +1521,33 @@ def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
     inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
     if depth < 3 and any(_check_gate_tee_masked(v, depth + 1) for s in inner for v in _views(s)):
         return _GATE_TEE_HINT
-    own_text = "\n".join(s for s, script in zip(every_stage, scripts) if script is None)
-    if _PIPE_STATUS_KEPT.search(own_text):
-        return None
-    for stages in pipelines:
+    own_stages = {s for s, script in zip(every_stage, scripts) if script is None}
+    pipefail = False
+    for k, stages in enumerate(pipelines):
+        if len(stages) == 1:
+            pipefail = _pipefail_after(stages[0], pipefail)
+            continue
+        # PIPESTATUS holds the most recent pipeline only, so only the next
+        # command can read the gate's status from it.
+        if pipefail or any(s in own_stages and _PIPE_STATUS_READ.search(s)
+                           for s in (pipelines[k + 1] if k + 1 < len(pipelines) else ())):
+            continue
         heads = [_stage_head(s) for s in stages]
         for i, stage in enumerate(stages[:-1]):
             if "tee" in heads[i + 1:] and _is_gate(_gate_argv(stage)):
                 return _GATE_TEE_HINT
     return None
+
+
+def _pipefail_after(stage: str, pipefail: bool) -> bool:
+    """`set -o pipefail` (also `-euo pipefail`) turns it on, `set +o pipefail` off."""
+    argv = _gate_argv(stage)
+    if argv[:1] != ["set"]:
+        return pipefail
+    for flags, name in zip(argv[1:], argv[2:]):
+        if name == "pipefail" and _SET_O_FLAGS.fullmatch(flags):
+            pipefail = flags[0] == "-"
+    return pipefail
 
 
 # ----------------------------------------------------------------------

@@ -3282,6 +3282,14 @@ TEE_MASKED = (
     ("a newline after the pipe", "cargo test |\ntee log", False),
     ("a shell-fed heredoc opened after a cat heredoc",
      "cat > n.md <<'B' && bash <<'A'\nnotes\nB\ncargo test | tee log\nA", False),
+    ("pipefail only named by a later printf", "cargo test | tee log; printf '%s\\n' pipefail", False),
+    ("pipefail turned off before the pipeline", "set +o pipefail; cargo test | tee log", False),
+    ("pipefail turned on after the pipeline", "cargo test | tee log; set -o pipefail", False),
+    ("pipefail turned on, then off, before the pipeline",
+     "set -o pipefail; set +o pipefail; cargo test | tee log", False),
+    ("PIPESTATUS read after another pipeline",
+     "nix build .#x 2>&1 | tee /tmp/b.log; echo ok | cat; exit ${PIPESTATUS[0]}", True),
+    ("PIPESTATUS read only by a child shell", "cargo test | tee log; bash -c 'exit ${PIPESTATUS[0]}'", False),
 )
 for _label, _cmd, _bg in TEE_MASKED:
     _dec, _why = bg_guard(_cmd, background=_bg)
@@ -3300,6 +3308,9 @@ for _label, _cmd, _bg in (
     ("pipefail set first", "set -o pipefail; nix build .#x 2>&1 | tee /tmp/b.log", False),
     ("PIPESTATUS propagated", "nix build .#x 2>&1 | tee /tmp/b.log; exit ${PIPESTATUS[0]}", True),
     ("zsh pipestatus propagated", "cargo test | tee /tmp/t.log; exit $pipestatus[1]", False),
+    ("pipefail in a set -euo cluster", "set -euo pipefail\ncd x && cargo test 2>&1 | tee log", False),
+    ("pipefail turned off only after the pipeline",
+     "set -o pipefail; cargo test | tee log; set +o pipefail", False),
     ("echo into tee", "echo hi | tee /tmp/x", False),
     ("sudo tee writes a file", "echo 'x=1' | sudo tee -a /etc/x.conf", False),
     ("git diff saved and shown", "git diff | tee /tmp/x.patch", False),
