@@ -3290,6 +3290,20 @@ TEE_MASKED = (
     ("PIPESTATUS read after another pipeline",
      "nix build .#x 2>&1 | tee /tmp/b.log; echo ok | cat; exit ${PIPESTATUS[0]}", True),
     ("PIPESTATUS read only by a child shell", "cargo test | tee log; bash -c 'exit ${PIPESTATUS[0]}'", False),
+    # Only a plain `set` that runs first turns pipefail on: anything before it
+    # can skip it or run it in another shell. PIPESTATUS is no exemption.
+    ("pipefail set in a subshell", "(set -o pipefail); cargo test | tee log", False),
+    ("pipefail set at the end of an earlier subshell", "(cd x; set -o pipefail); cargo test | tee log", False),
+    ("pipefail set in a background job", "set -o pipefail & cargo test | tee log", False),
+    ("pipefail set only after an &&", "false && set -o pipefail; cargo test | tee log", False),
+    ("pipefail set only after an ||", "true || set -o pipefail; cargo test | tee log", False),
+    ("pipefail set in a loop that may not run", "while false; do\nset -o pipefail\ndone\ncargo test | tee log", False),
+    ("pipefail set behind a launcher", "timeout 5 set -o pipefail; cargo test | tee log", False),
+    ("pipefail after a quoted backslash-newline", "set -o 'pipe\\\nfail'; cargo test | tee log", False),
+    ("pipefail after a comment ending in a backslash", "set -o #\\\npipefail; cargo test | tee log", False),
+    ("PIPESTATUS only echoed", "cargo test | tee log; echo ${PIPESTATUS[0]}", False),
+    ("PIPESTATUS propagated", "nix build .#x 2>&1 | tee /tmp/b.log; exit ${PIPESTATUS[0]}", True),
+    ("zsh pipestatus propagated", "cargo test | tee /tmp/t.log; exit $pipestatus[1]", False),
 )
 for _label, _cmd, _bg in TEE_MASKED:
     _dec, _why = bg_guard(_cmd, background=_bg)
@@ -3306,8 +3320,9 @@ check("control: the same log line followed by `exit $rc` -> allowed", _dec is No
       f"decision={_dec!r} {_why[:200]}")
 for _label, _cmd, _bg in (
     ("pipefail set first", "set -o pipefail; nix build .#x 2>&1 | tee /tmp/b.log", False),
-    ("PIPESTATUS propagated", "nix build .#x 2>&1 | tee /tmp/b.log; exit ${PIPESTATUS[0]}", True),
-    ("zsh pipestatus propagated", "cargo test | tee /tmp/t.log; exit $pipestatus[1]", False),
+    ("pipefail set first, then &&", "set -o pipefail && cargo test | tee log", False),
+    ("pipefail on a continued line", "set -o \\\npipefail; cargo test | tee log", False),
+    ("set -euo continued before pipefail", "set -euo \\\n  pipefail\ncargo test 2>&1 | tee log", False),
     ("pipefail in a set -euo cluster", "set -euo pipefail\ncd x && cargo test 2>&1 | tee log", False),
     ("pipefail turned off only after the pipeline",
      "set -o pipefail; cargo test | tee log; set +o pipefail", False),
@@ -3569,6 +3584,8 @@ MERGE_ROUTES = (
     ("owner and repo in one variable", "gh api -X put \"repos/$REPO/pulls/5/merge\""),
     ("every segment a variable", "gh api --method PUT \"repos/${OWNER}/${REPO}/pulls/$PR/merge\""),
     ("a variable base before /merges", "gh api \"$BASE/merges\" -f base=main -f head=feat"),
+    ("GET, then PUT", "gh api -X GET repos/o/r/pulls/5/merge -X PUT"),
+    ("GET, then --method=PUT", "gh api --method GET repos/o/r/pulls/5/merge --method=PUT"),
 )
 for _label, _cmd in MERGE_ROUTES:
     _dec, _why = guard(_cmd)
@@ -3593,6 +3610,8 @@ for _label, _cmd in (
     ("GraphQL read with the query clustered after -i",
      "gh api graphql -if query='{ viewer { login } }'"),
     ("merged-status read with owner and repo in a variable", "gh api \"repos/$REPO/pulls/5/merge\""),
+    ("merged-status read with --method GET", "gh api --method GET repos/o/r/pulls/5/merge"),
+    ("merged-status read with -X GET", "gh api -X GET repos/o/r/pulls/5/merge"),
 ):
     _dec, _why = guard(_cmd)
     check(f"merge control, {_label}: allowed", _dec is None, f"decision={_dec!r} {_why[:200]}")

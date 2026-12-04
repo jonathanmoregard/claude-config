@@ -180,7 +180,7 @@ def test_failures_landing_while_the_session_is_told_are_told_exactly_once(env):
         told = list(pool.map(lambda p: context(run(env, p)),
                              [p for a in agents for p in (failure(agent_type=a), prompt())]))
     told.append(context(run(env, prompt())))
-    assert sorted(a for a in agents for t in told if a in t) == agents
+    assert [sum(t.count(a) for t in told) for a in agents] == [1] * len(agents)
 
 
 def test_failures_starting_an_outage_together_toast_once(tmp_path):

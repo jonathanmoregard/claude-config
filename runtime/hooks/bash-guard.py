@@ -747,7 +747,7 @@ def _check_dcg(command: str) -> str | None:
 def _views(command: str) -> list[str]:
     """`command` as written, then joined if that differs. A layer refuses if it
     refuses either, so the joiner, a best-effort lexer, can add refusals but
-    never lift one."""
+    never lift one, except through `_pipefail_set`."""
     joined = _join_continuations(command)
     return [command] if joined == command else [command, joined]
 
@@ -1446,7 +1446,6 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
 # gates are refused: replayed against every Bash command in the transcripts,
 # piping anything else into tee is routine (`echo … | sudo tee`, `git diff |
 # tee x.patch`) and must stay allowed.
-_PIPE_STATUS_READ = re.compile(r"pipestatus", re.IGNORECASE)
 _SET_O_FLAGS = re.compile(r"[-+][A-Za-z]*o[A-Za-z]*")
 _REDIRECT_AMPERSAND = re.compile(r"(?<=[<>])&|&(?=>)")
 _GATE_SUBCOMMANDS = {
@@ -1463,7 +1462,7 @@ _GATE_TEE_HINT = (
     "status reported is the last pipeline stage's, not the gate's: a failing "
     "build or test run reads as exit 0, and anything chained after it with "
     "`&&` runs anyway.\n"
-    "Keep the gate's status: `set -o pipefail; <cmd> 2>&1 | tee LOG`, or "
+    "Keep the gate's status: start with `set -o pipefail; <cmd> 2>&1 | tee LOG`, or "
     "write the log without a pipe: `<cmd> > LOG 2>&1; rc=$?; tail -n 40 LOG; "
     "exit $rc`."
 )
@@ -1516,38 +1515,33 @@ def _check_gate_tee_masked(command: str, depth: int = 0) -> str | None:
     shell_text, _bodies = _split_heredocs(command)
     shell_text = _REDIRECT_AMPERSAND.sub(" ", shell_text.replace("|&", "|"))
     pipelines = _pipe_stages(shell_text)
-    every_stage = [s for p in pipelines for s in p]
-    scripts = [_shell_c_script(_gate_argv(s)) for s in every_stage]
+    scripts = [_shell_c_script(_gate_argv(s)) for p in pipelines for s in p]
     inner = [s for s in scripts if s is not None] + _shell_heredoc_bodies(command)
     if depth < 3 and any(_check_gate_tee_masked(v, depth + 1) for s in inner for v in _views(s)):
         return _GATE_TEE_HINT
-    own_stages = {s for s, script in zip(every_stage, scripts) if script is None}
-    pipefail = False
-    for k, stages in enumerate(pipelines):
+    # Only a plain `set` that runs first turns pipefail on: anything before it
+    # could skip it or run it in another shell.
+    lead, op = _split_operators(shell_text)[0]
+    pipefail = op in ("", ";", "\n", "&&") and lead.startswith("set ") and _pipefail_set(lead)
+    for stages in pipelines:
         if len(stages) == 1:
-            pipefail = _pipefail_after(stages[0], pipefail)
-            continue
-        # PIPESTATUS holds the most recent pipeline only, so only the next
-        # command can read the gate's status from it.
-        if pipefail or any(s in own_stages and _PIPE_STATUS_READ.search(s)
-                           for s in (pipelines[k + 1] if k + 1 < len(pipelines) else ())):
+            pipefail = pipefail and _pipefail_set(stages[0]) is not False
             continue
         heads = [_stage_head(s) for s in stages]
         for i, stage in enumerate(stages[:-1]):
-            if "tee" in heads[i + 1:] and _is_gate(_gate_argv(stage)):
+            if not pipefail and "tee" in heads[i + 1:] and _is_gate(_gate_argv(stage)):
                 return _GATE_TEE_HINT
     return None
 
 
-def _pipefail_after(stage: str, pipefail: bool) -> bool:
-    """`set -o pipefail` (also `-euo pipefail`) turns it on, `set +o pipefail` off."""
-    argv = _gate_argv(stage)
-    if argv[:1] != ["set"]:
-        return pipefail
-    for flags, name in zip(argv[1:], argv[2:]):
+def _pipefail_set(stage: str) -> bool | None:
+    """True for `set -o pipefail` (also `-euo pipefail`), False for `+o`."""
+    argv = _gate_argv(_join_continuations(stage))
+    found = None
+    for flags, name in zip(argv[1:], argv[2:]) if argv[:1] == ["set"] else ():
         if name == "pipefail" and _SET_O_FLAGS.fullmatch(flags):
-            pipefail = flags[0] == "-"
-    return pipefail
+            found = flags[0] == "-"
+    return found
 
 
 # ----------------------------------------------------------------------
@@ -1564,6 +1558,7 @@ _GH_MERGE_MUTATIONS = re.compile(
 _GH_MERGE_ENDPOINT = re.compile(r"\S*/(?:pulls/[^/\s]+/merge|merges)/?")
 _GH_HOST_PREFIX = re.compile(r"^(?:https?://[^/]+)?/*(?:api/(?:v3/)?)?")
 _GH_WRITE_FLAG = re.compile(r"-[A-Za-z]*[XfF]|--(?:method|field|raw-field|input)(?:=|$)")
+_GH_GET = frozenset({"-XGET", "-X=GET", "--method=GET", "-X\0GET", "--method\0GET"})
 _GH_QUERY_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]|--(?:raw-)?field=)?query=(.*)", re.DOTALL)
 _SHELL_VALUE = re.compile(r"\$\(|\$\{|`|^\$[A-Za-z_]\w*$")
 _GH_MERGE_HINT = (
@@ -1596,8 +1591,9 @@ def _gh_api_merge(words: list[str]) -> str | None:
     paths = {_GH_HOST_PREFIX.sub("", w).split("?", 1)[0].lower() for w in words}
     if "graphql" in paths:
         return _gh_graphql_merge(words)
-    if (any(_GH_MERGE_ENDPOINT.fullmatch(p) for p in paths)
-            and any(_GH_WRITE_FLAG.match(w) for w in words)):
+    if any(_GH_MERGE_ENDPOINT.fullmatch(p) for p in paths) and any(
+            _GH_WRITE_FLAG.match(w) and not {w, w + "\0" + n} & _GH_GET
+            for w, n in zip(words, words[1:] + [""])):
         return "merges a pull request or a branch"
     return None
 
