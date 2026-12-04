@@ -1468,3 +1468,24 @@ def test_pr_review_by_waits_while_a_review_is_in_progress(tmp_path: Path) -> Non
     script = {"gh": {"pr view": [_pr_with([CR_NEW], [busy])], "pr checks": [GREEN]}}
     rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai", timeout="3")
     assert rc == 124, out
+
+
+def test_pr_review_by_an_unsubmitted_review_never_counts(tmp_path: Path) -> None:
+    # CodeRabbit on #132: a PENDING review is a draft its author has not
+    # submitted, visible to that author (--review-by <own login>).
+    draft = {**CR_NEW, "state": "PENDING", "body": "draft"}
+    script = {"gh": {"pr view": [_pr([draft])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
+                              "--review-by", "coderabbitai", timeout="3")
+    assert rc == 124, out
+
+
+def test_pr_review_by_a_conflict_during_the_review_wait_is_reported(tmp_path: Path) -> None:
+    # CodeRabbit on #132: a base update during the review wait left the head
+    # alone but made the PR conflict; the verdict used the mergeable read
+    # from before the wait.
+    conflict = {"stdout": {**_pr([CR_NEW])["stdout"], "mergeable": "CONFLICTING",
+                           "mergeStateStatus": "DIRTY"}}
+    script = {"gh": {"pr view": [_pr([])] * 7 + [conflict], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 2 and "mergeable=CONFLICTING" in out, out

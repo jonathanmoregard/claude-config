@@ -343,7 +343,8 @@ wait_pr() {
       line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews,comments --jq \
         '.headRefOid as $h | def by: (.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'";
          def said: (.body // "") | gsub("<!--[\\s\\S]*?-->"; "") | test("\\S");
-         ([.reviews[] | select(by and .commit.oid == $h and (.state != "COMMENTED" or said))] | length)
+         ([.reviews[] | select(by and .commit.oid == $h and .state != "PENDING"
+                               and (.state != "COMMENTED" or said))] | length)
          + ([(.comments // [])[] | select(by) | .body
              | select(test("No actionable comments were generated in the recent review"))
              | capture("<!-- final_review_risk_coverage:(?<j>\\{[^<>]*\\}) -->") | .j | fromjson?
@@ -363,6 +364,13 @@ wait_pr() {
         reviewed=" review-by=$review_by:reviewed"; break
       fi
       nap 20
+    done
+    # The review wait can outlast a base update that conflicts without moving
+    # the head: read mergeable again, as lazily computed as before the wait.
+    while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
+      m=$(pr_field mergeable)
+      [ "$m" != UNKNOWN ] && break
+      nap 10
     done
     ms=$(pr_field mergeStateStatus)
     if [ "$checks" = present ]; then

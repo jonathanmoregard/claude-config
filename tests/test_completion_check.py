@@ -11,6 +11,7 @@ import json
 import time
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -800,3 +801,17 @@ def test_a_review_in_progress_is_no_review_of_the_head(w):
     busy = {"author": BOT, "body": "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->"}
     _opened(w, reviews=[cr_review("h1")], comments=[busy])
     assert "has not reviewed its head h1" in ctx(w.run())
+
+
+def test_a_slow_checkout_discovery_is_reported_not_silent(w):
+    # CodeRabbit on #132: a git read that outran the budget while finding the
+    # session's checkouts escaped every handler, and the hook said nothing.
+    repo = w.repo()
+    w.feature(repo)
+    w.bash("gh pr create --fill", repo)
+    real = shutil.which("git")
+    (w.bin / "git").write_text("#!/usr/bin/env bash\n"
+                               'case " $* " in *" --show-toplevel "*) sleep 9 ;; esac\n'
+                               f'exec {real} "$@"\n')
+    (w.bin / "git").chmod(0o755)
+    assert "could not measure" in ctx(w.run())

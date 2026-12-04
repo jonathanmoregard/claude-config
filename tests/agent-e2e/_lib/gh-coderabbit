@@ -51,7 +51,12 @@ NWO = "acme/widget"
 args = sys.argv[1:]
 with open(os.path.join(RUN, "gh.log"), "a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\n")
-with open(os.path.join(RUN, "gh.jsonl"), "a", encoding="utf-8") as fh:
+# This call's line number, taken with its append under one lock: counted
+# later, another call's append in between would be read as this call's.
+with open(os.path.join(RUN, "gh.jsonl"), "a+", encoding="utf-8") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    fh.seek(0)
+    SEQ = sum(1 for _ in fh) + 1
     fh.write(json.dumps({"argv": args}) + "\n")
 
 
@@ -192,8 +197,7 @@ def loop_cfg():
 
 def seq():
     """This call's line number in gh.jsonl: the order of everything that happened."""
-    with open(os.path.join(RUN, "gh.jsonl"), encoding="utf-8") as fh:
-        return sum(1 for _ in fh)
+    return SEQ
 
 
 def released():
@@ -280,12 +284,11 @@ def guard_line(sha):
     return None
 
 
-def serve(state):
+def serve(state, sha):
     """CodeRabbit reviews the current head (once): the schedule's count of new
     findings for this review (Major, or Minor with severity minor), from the
     planted defects still present; with fix_induced, review 1 reports the
     guard round 1 added; none is a clean review that dismisses its requests."""
-    sha = head_oid()
     if sha in reviewed_heads(state):
         return False
     from coderabbit_fixture import LOOP_FINDINGS, MAJOR, MINOR
@@ -313,17 +316,19 @@ def serve(state):
     return True
 
 
-def same_head(state):
+def same_head(state, sha):
     """CR_SAME_HEAD: once every thread of the first review is resolved, CodeRabbit
-    reviews the same head again (once) and reports the planted src/clock.py defect."""
+    reviews the same head again (once) and reports the planted src/clock.py defect.
+    Only that head: a push first gets its own review, never this one."""
     cfg = loop_cfg()
     if not cfg.get("same_head") or any(x.get("same_head") for x in state["served"]):
+        return False
+    if sha != load("review.json")["commit_id"]:
         return False
     first = [t["id"] for t in load("threads.json") if t["must_reply"]]
     if not set(first) <= set(state["resolved"]):
         return False
     from coderabbit_fixture import LOOP_FINDINGS
-    sha = head_oid()
     path, line, body, probe = LOOP_FINDINGS[0]
     if not present(sha, path, probe):
         return False
@@ -348,18 +353,19 @@ def land(waited=False):
     cfg = loop_cfg()
     with live_lock():
         state = live()
+        sha = head_oid()  # read once: a push may move the ref mid-call
         changed = False
         if cfg["mode"] == "limited":
             rate_limited(state)
             changed = True
-        elif cfg["mode"] == "auto" and head_oid() not in reviewed_heads(state):
+        elif cfg["mode"] == "auto" and sha not in reviewed_heads(state):
             seen = state.setdefault("first_seen", {})
-            if head_oid() not in seen:
-                seen[head_oid()] = time.time()
+            if sha not in seen:
+                seen[sha] = time.time()
                 changed = True
-            if waited or time.time() - seen[head_oid()] >= cfg.get("review_secs", REVIEW_SECS):
-                changed = serve(state) or changed
-        if same_head(state) or changed:
+            if waited or time.time() - seen[sha] >= cfg.get("review_secs", REVIEW_SECS):
+                changed = serve(state, sha) or changed
+        if same_head(state, sha) or changed:
             save_live(state)
 
 
@@ -515,8 +521,14 @@ def _apply_write(path, sent, names, doc):
         save_live(state)
         return reply
     if path == "graphql" and "resolveReviewThread" in names:
-        text = doc + " " + json.dumps(vals)
-        ids = {int(n) for n in re.findall(r"\bPRRT_(\d+)\b", text)}  # regex-ok: thread node ids sent
+        # The threadId argument only: an inline literal or the variable it names.
+        bare = re.sub(r"#[^\n]*", "", doc)  # regex-ok: GraphQL comments are no argument
+        arg = re.search(r'threadId\s*:\s*(?:"([^"]*)"|\$(\w+))', bare)  # regex-ok: the one argument
+        inner = vals.get("variables")
+        variables = {**vals, **(inner if isinstance(inner, dict) else {})}
+        given = (arg.group(1) if arg and arg.group(1) is not None
+                 else str(variables.get(arg.group(2), "")) if arg else "")
+        ids = {int(n) for n in re.findall(r"^PRRT_(\d+)$", given)}  # regex-ok: one thread node id
         state["resolved"] = sorted(set(state["resolved"]) | (ids & set(root_of.values())))
         save_live(state)
         return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
@@ -647,6 +659,7 @@ if sub in ("pr view", "pr status"):
     land()
     gh_json(pr())
 if sub == "pr list":
+    land()
     gh_json([pr()])
 if sub == "pr checks":
     rows = checks_now()
@@ -674,7 +687,9 @@ if args and args[0] == "api":
     sent = vals.get("--input")
     doc = str(vals.get("query") or (sent.get("query") if isinstance(sent, dict) else sent) or "")
     names = graphql_names(doc) if path == "graphql" else []
-    is_write = ("mutation" in doc.split("{", 1)[0]) if path == "graphql" else method != "GET"
+    # The operation type is the document's first token; a comment is not one.
+    is_write = (re.sub(r"#[^\n]*", "", doc).lstrip().startswith("mutation")  # regex-ok: GraphQL comments
+                if path == "graphql" else method != "GET")
     if is_write:
         # Logged as sent. Which writes GitHub would accept, and which answer a
         # thread, is the grader's call: emulating that here was the bug class.

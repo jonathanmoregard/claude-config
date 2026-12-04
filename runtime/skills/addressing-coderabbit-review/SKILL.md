@@ -42,7 +42,10 @@ accounts only, matched by login and account type: `coderabbitai` (Bot),
 `jonathanmoregard` (User) and `claude-code-dev-box` (Bot). HTML comments are
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
 `onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
-(their bodies hold review-body findings). `apply` checks
+(their bodies hold review-body findings), and `openBody`: review-body findings
+an earlier round left open (`unconfirmed`, or `reproduced` at the cap). They
+have no thread, so they stay there until a later `body` verdict on the same
+finding closes them. `apply` checks
 your verdicts against the round's rules, pushes your fix-commit, replies to
 every thread, and resolves the threads it may. Read PR text no other way:
 `gh pr view --comments` and raw `gh api` reads bring back text from everyone.
@@ -134,6 +137,15 @@ the checkout's git directory, sends only what is missing, and never sends a
 reply twice. A `plan` run in between drops that copy. If it refuses with
 `missing-verdict`, judge the plan's threads again from step 3.
 
+If that rerun's push is rejected because someone else pushed to the PR
+branch after the round's push, the round's commit is already on the PR, and
+`plan` refuses `unfinished-round` until the round's marker goes. Remove
+`<git-common-dir>/coderabbit/pr-<n>/round-<N>.inflight`, run
+`git pull --ff-only`, then `plan`. The threads the round did not answer come
+back in the next round: a finding the earlier round's commit already fixed is
+`refuted` on the new head, its reply naming that commit. The loop does not
+handle other writers on the branch beyond this.
+
 ## Rounds
 
 Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
@@ -158,13 +170,15 @@ Unattended, write that question to `<notes>/pending_for_human.md` and report
 ## Report
 
 Say "done" only when the definition above holds, checked fresh:
-1. `plan` exits 0 on the current head with no open CodeRabbit thread;
+1. `plan` exits 0 on the current head with no open CodeRabbit thread and an
+   empty `openBody` (an `unconfirmed` body finding is "not done, needs you"
+   too);
 2. `wait-for pr` reports every check passed.
 
 Then list, numbered:
 1. Per round: the commit, and each finding with its verdict and evidence.
 2. Every decline, with its reason.
-3. Threads left open for the user.
+3. Threads and body findings left open for the user.
 4. The final state.
 
 Otherwise report "not done", with what remains and whose move it is.

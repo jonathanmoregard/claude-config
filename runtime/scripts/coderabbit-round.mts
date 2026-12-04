@@ -16,8 +16,12 @@
 //        `cap` (N >= 3), and each unresolved thread CodeRabbit or the user
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
-//        made. Prints the plan. Refuses when the checkout's HEAD is not the
-//        PR's head, or CodeRabbit has not finished reviewing that head.
+//        made. `openBody` lists the review-body findings an earlier round left
+//        open (unconfirmed, or reproduced at the cap; <dir>/open-body.json):
+//        they have no thread, so they stay listed until a later body verdict
+//        on the same finding closes them. Prints the plan. Refuses when the
+//        checkout's HEAD is not the PR's head, or CodeRabbit has not finished
+//        reviewing that head.
 // apply  Reads <dir>/round-<N>.json (the highest N) and the agent's verdicts
 //        file, given as the last argument (anywhere: the agent's file tools
 //        may not write under .git), which it copies to
@@ -26,7 +30,8 @@
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
 //                     "verdict": V, "reply": "<text>"}]}
-//        V is fixed | refuted | declined | unconfirmed; S is CodeRabbit's
+//        V is fixed | refuted | declined | unconfirmed | reproduced (the cap
+//        round only); S is CodeRabbit's
 //        label on the body finding (critical | major | minor | trivial |
 //        info); `path` is optional. It checks the round's
 //        rules, pushes the round's one fix-commit, replies to every thread
@@ -39,6 +44,7 @@
 //        needed again.
 //
 // Rules apply enforces (each refusal sends nothing):
+//   - the plan is this repository's PR (the record is kept per PR number);
 //   - every planned thread has a verdict and a non-blank reply;
 //   - `declined` only for a Minor, Trivial or Info finding, or prose (.md),
 //     review-body findings included;
@@ -80,6 +86,20 @@ export interface PlanThread {
 export interface RoundPlan {
   repo: string; pr: number; round: number; cap: boolean; head: string; branch: string; base: string;
   threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
+  openBody: OpenBody[];
+}
+/** A review-body finding an earlier round left open for the user (unconfirmed, or
+ *  reproduced at the cap). It has no thread to stay open on, so the round record
+ *  keeps it until a later body verdict on the same finding closes it. */
+export interface OpenBody { finding: string; severity: Severity; path?: string; round: number }
+const OPEN_BODY = "open-body.json";
+const stillOpen = (v: Verdict): boolean => v === "unconfirmed" || v === "reproduced";
+function readOpenBody(state: string): OpenBody[] {
+  const f = join(state, OPEN_BODY);
+  if (!existsSync(f)) return [];
+  const got: unknown = JSON.parse(readFileSync(f, "utf8"));
+  if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
+  return got as OpenBody[];
 }
 export interface Verdicts {
   threads: Record<string, { verdict: Verdict; reply: string }>;
@@ -203,6 +223,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     .map((x) => ({ id: x.id, state: x.state, body: x.body }));
   const plan: RoundPlan = {
     repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName, threads, reviews,
+    openBody: readOpenBody(state),
   };
   mkdirSync(state, { recursive: true });
   // A later round's files belong to commits the branch no longer has (squashed
@@ -366,8 +387,18 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
     if (!sent(now.comments, text)) gh.comment(signed(text));
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
+    out.open.push(...body.filter((b) => stillOpen(b.verdict)).map((b) => `body: ${b.finding}`));
   }
-  if (state !== undefined) rmSync(inflight(state, p.round), { force: true });
+  if (state !== undefined) {
+    // This round's verdict on a body finding replaces any earlier one; the
+    // ones still open are kept for later plans and for "done".
+    const kept = readOpenBody(state).filter((o) => !body.some((b) => b.finding.trim() === o.finding.trim()));
+    const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
+      finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
+      round: p.round }));
+    writeFileSync(join(state, OPEN_BODY), JSON.stringify([...kept, ...added], null, 1) + "\n");
+    rmSync(inflight(state, p.round), { force: true });
+  }
   return out;
 }
 
@@ -418,6 +449,13 @@ function main(argv: string[]): number {
     }
     const k = latestPlan(state);
     const plan = JSON.parse(readFileSync(join(state, `round-${k}.json`), "utf8")) as RoundPlan;
+    // The record is kept per PR number: a plan written for another repository's
+    // PR of that number holds that PR's head and thread ids.
+    if (plan.repo !== `${owner}/${repo}` || plan.pr !== Number(num)) {
+      throw new RoundError(4, "other-pr", `round ${k}'s plan is for ${plan.repo}#${plan.pr}, not ` +
+        `${owner}/${repo}#${num}: run plan ${owner}/${repo} ${num} first`);
+    }
+    plan.openBody ??= [];
     const vfile = join(state, `round-${k}.verdicts.json`);
     const given = argv[3];
     if (given !== undefined) {

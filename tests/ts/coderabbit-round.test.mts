@@ -529,3 +529,53 @@ test("apply: a push that fails (origin moved) leaves no round in flight to block
   try { makePlan(gh.read(), work, state); } catch (err) { if (err instanceof RoundError) reason = err.reason; else throw err; }
   assert.notEqual(reason, "unfinished-round");
 });
+
+// ------------------------------------------------- CodeRabbit on #132, round 1
+
+test("plan: a review-body finding left unconfirmed stays listed in later plans until a verdict closes it", () => {
+  // Body findings have no thread to stay open: after the round's push the
+  // next plan lists only the new head's reviews, and the finding was gone.
+  const { work, state } = fixture();
+  const base = report(work, [thread("T1", { line: 2 })]);
+  const review = { ...base.reviews[0]!, body: "**Outside diff range: g overflows**" };
+  const gh = new FakeGh({ ...base, reviews: [review] }, work);
+  const p = makePlan(gh.read(), work, state);
+  roundCommit(work, 1, { "notes.md": "1\n" }, false);
+  applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Fixed." } },
+    body: [{ finding: "g overflows", severity: "major", path: "app.py", verdict: "unconfirmed",
+      reply: "g(10**6) returned; no overflow seen, none ruled out." }] }, work, gh, state);
+  gh.state = report(work, []);
+  const next = makePlan(gh.read(), work, state);
+  assert.deepEqual(next.openBody.map((b) => [b.finding, b.round]), [["g overflows", 1]]);
+  applyRound(next, { threads: {}, body: [{ finding: "g overflows", severity: "major", path: "app.py",
+    verdict: "refuted", reply: "g caps at 30: ran g(10**6)." }] }, work, gh, state);
+  gh.state = report(work, []);
+  assert.deepEqual(makePlan(gh.read(), work, state).openBody, []);
+});
+
+test("apply: the skill's recovery after another push lands on an unfinished round plans the next round", () => {
+  // CodeRabbit on #132: with the round's commit pushed and its replies cut
+  // off, a push by someone else rejects every rerun's push, and plan refuses
+  // the unfinished round. The skill's way out: drop the marker, fast-forward,
+  // plan; the unanswered thread comes back in the next round.
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
+  const fix = roundCommit(work, 1, { "notes.md": "1\n" }, false);
+  const verdicts = { threads: { T1: { verdict: "fixed" as const, reply: "Fixed." },
+    T2: { verdict: "fixed" as const, reply: "Fixed too." } } };
+  gh.failReplyTo.add(101);
+  assert.throws(() => applyRound(p, verdicts, work, gh, state), /HTTP 502/);
+  writeFileSync(join(work, "other.txt"), "someone else\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-qm", "chore: someone else's push");
+  git(work, "push", "-q", "origin", "HEAD:feat/x");
+  git(work, "reset", "-q", "--hard", fix);
+  gh.failReplyTo.clear();
+  assert.throws(() => applyRound(p, verdicts, work, gh, state));
+  assert.equal(refusal(() => makePlan(gh.read(), work, state)).reason, "unfinished-round");
+  rmSync(join(state, "round-1.inflight"));
+  git(work, "pull", "-q", "--ff-only");
+  const next = makePlan({ ...gh.read(), threads: gh.state.threads }, work, state);
+  assert.equal(next.round, 2);
+  assert.deepEqual(next.threads.map((t) => t.id), ["T2"]);
+});

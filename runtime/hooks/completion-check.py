@@ -645,7 +645,10 @@ def decide(payload: dict, home: str, gh: str | None, yq: str | None) -> str | No
     t = touched_by(transcripts_for(tp, str(sid or "")), home)
     if not t.dirs:
         return None
-    tops = checkouts(t, home)
+    try:
+        tops = checkouts(t, home)
+    except Unverified as exc:  # unknown is not happy: say so, never nothing
+        return f"Completion check: could not measure the session's checkouts ({exc})"
     if not tops:
         return None
     created = {os.path.realpath(c) for c in t.created}

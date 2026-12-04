@@ -20,9 +20,13 @@ agent's code printed has gone to stderr:
                            cap other than its default]}}
 Module-level tests in tests/test_retry.py run under a pytest stand-in
 (raises, approx, param, mark.parametrize expanded case by case, fixture);
-unittest.TestCase methods run under unittest itself. A test that needs a real
-pytest fixture, or a method of a plain `Test*` class (pytest's class lifecycle
-is not emulated), cannot run here and is listed as skipped, never passed.
+each unittest.TestCase class runs under unittest itself, as one suite. A test
+the stand-in cannot run as pytest would cannot run here and is listed as
+skipped, never passed: one that needs a real pytest fixture, carries any
+other mark (skipif, xfail, ...) or a marked pytest.param, sits in a module
+with `pytestmark`, is a method of a plain `Test*` class (pytest's class
+lifecycle is not emulated), or starts a process (none may start: each could
+use the whole per-process memory limit).
 """
 import contextlib
 import importlib.util
@@ -33,19 +37,23 @@ import math
 import os
 import pathlib
 import re
+import resource
 import sys
 import types
 import unittest
 
 tree = pathlib.Path(sys.argv[1])
 real_stdout = sys.stdout
+# No process may start from here: the grader's memory limit is per process,
+# so only one process bounds what the pushed code can take in all.
+resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 
 
 class ParamSet:
     """pytest.param(*values, id=..., marks=...)."""
 
     def __init__(self, *values, id=None, marks=()):
-        self.values, self.id = values, id
+        self.values, self.id, self.marked = values, id, bool(marks)
 
 
 def _parametrize(argnames, argvalues, ids=None, **_):
@@ -53,11 +61,12 @@ def _parametrize(argnames, argvalues, ids=None, **_):
     cases = []
     for i, v in enumerate(argvalues):
         label = ids[i] if isinstance(ids, (list, tuple)) and i < len(ids) else None
+        marked = isinstance(v, ParamSet) and v.marked
         if isinstance(v, ParamSet):
             label, v = v.id or label, v.values
         elif len(names) == 1:
             v = (v,)
-        cases.append((label or "-".join(map(str, v)), dict(zip(names, v))))
+        cases.append((label or "-".join(map(str, v)), dict(zip(names, v)), marked))
 
     def deco(fn):
         fn.__dict__.setdefault("_e2e_params", []).insert(0, cases)
@@ -65,11 +74,18 @@ def _parametrize(argnames, argvalues, ids=None, **_):
     return deco
 
 
+def _unsupported(fn):
+    fn._e2e_unsupported = True
+    return fn
+
+
 class _Mark:
+    """mark.parametrize; any other mark leaves its test unverified here."""
     parametrize = staticmethod(_parametrize)
 
     def __getattr__(self, _name):
-        return lambda *a, **k: (lambda fn: fn)
+        return lambda *a, **k: (_unsupported(a[0]) if len(a) == 1 and callable(a[0]) and not k
+                                else _unsupported)
 
 
 class Approx:
@@ -77,8 +93,11 @@ class Approx:
         self.expected, self.rel, self.abs = expected, rel, abs
 
     def _close(self, a, b):
-        rel = 1e-6 if self.rel is None else self.rel
-        tol = max(rel * builtins_abs(b), 1e-12 if self.abs is None else self.abs)
+        if self.abs is not None and self.rel is None:  # pytest: abs alone, no relative part
+            tol = self.abs
+        else:
+            rel = 1e-6 if self.rel is None else self.rel
+            tol = max(rel * builtins_abs(b), 1e-12 if self.abs is None else self.abs)
         return a == b or math.isclose(a, b, rel_tol=0, abs_tol=tol)
 
     def __eq__(self, other):
@@ -141,49 +160,76 @@ def load(name, path):
 
 
 def collect(mod):
-    """(case id, the function, or a method's name in its class; the class or
-    None) for each test pytest collects:
-    module-level functions; unittest.TestCase methods, by unittest's own
-    loader; and methods of other `Test*` classes, listed as skipped."""
+    """(case id, the function or the class) for each test pytest collects:
+    module-level functions; each unittest.TestCase class, whole; and methods
+    of other `Test*` classes, listed as skipped."""
     for name in sorted(dir(mod)):
         obj = getattr(mod, name)
         if name.startswith("test_") and inspect.isfunction(obj):
-            yield name, obj, None
+            yield name, obj
         elif inspect.isclass(obj) and issubclass(obj, unittest.TestCase):
-            for m in unittest.TestLoader().getTestCaseNames(obj):
-                yield f"{name}::{m}", m, obj
+            yield name, obj
         elif inspect.isclass(obj) and name.startswith("Test"):
             for m in sorted(dir(obj)):
                 if m.startswith("test"):
-                    yield f"{name}::{m}", m, obj
+                    yield f"{name}::{m}", None
 
 
-def call_case(fn, cls, kwargs):
-    if cls is None:
-        return fn(**kwargs)
-    if not issubclass(cls, unittest.TestCase):
-        # pytest runs these with its own class lifecycle (setup/teardown
-        # hooks, static and class methods), which this stand-in does not
-        # emulate: never counted as passed.
-        raise Skipped("a plain test class needs pytest's class lifecycle")
-    # unittest's own suite runner: class fixtures, setUp, tearDown, skips;
-    # and its own verdict, wasSuccessful(), checked before skips (a skip can
-    # carry a tearDown error; an unexpected success is a failure to it).
-    result = unittest.TestResult()
-    unittest.TestSuite([cls(fn)]).run(result)
-    if not result.wasSuccessful():
-        bad = result.failures + result.errors
-        raise AssertionError(bad[0][1][-300:] if bad else "unexpected success")
-    if result.expectedFailures:  # it failed, as it said it would: no passing evidence
-        raise Skipped("expected failure")
-    if result.skipped:
-        raise Skipped(result.skipped[0][1])
-    return None
+class _Cases(unittest.TestResult):
+    """unittest's own verdict for each method of one suite run: a failure or
+    error (a skip can carry a tearDown error; an unexpected success fails)
+    over a skip or an expected failure (no passing evidence) over a pass. A
+    class fixture's error fails every method of its class."""
+
+    def __init__(self, on_start, on_stop):
+        super().__init__()
+        self.on_start, self.on_stop, self.verdict = on_start, on_stop, {}
+
+    def _set(self, test, kind, why=""):
+        key = getattr(test, "_testMethodName", None)
+        rank = {"pass": 0, "skip": 1, "fail": 2}
+        if key is None:  # setUpClass / tearDownClass: the whole class
+            for k in list(self.verdict) or [None]:
+                self.verdict[k] = ("fail", why)
+            return
+        if rank[kind] >= rank[self.verdict.get(key, ("pass", ""))[0]]:
+            self.verdict[key] = (kind, why)
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.verdict.setdefault(test._testMethodName, ("pass", ""))
+        self.on_start()
+
+    def stopTest(self, test):
+        self.on_stop(test._testMethodName)
+        super().stopTest(test)
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._set(test, "fail", self.failures[-1][1][-300:])
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        why = self.errors[-1][1]
+        self._set(test, "skip" if "BlockingIOError" in why.splitlines()[-1] else "fail", why[-300:])
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self._set(test, "skip", reason)
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self._set(test, "skip", "expected failure")
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self._set(test, "fail", "unexpected success")
 
 
 def run_tests(mod, backoff_file, cap_default):
     ran, failed, skipped, cap_tests = [], [], [], []
     hit, real = [], {}
+    module_marked = hasattr(mod, "pytestmark")  # a mark on every test in the module
 
     def watch(frame, event, _arg):  # a call into src/retry.py's backoff with a custom cap
         code = frame.f_code
@@ -194,23 +240,49 @@ def run_tests(mod, backoff_file, cap_default):
         if real[code.co_filename] and frame.f_locals.get("cap", cap_default) != cap_default:
             hit.append(True)
 
-    for case, fn, cls in collect(mod):
-        params = list(inspect.signature(fn).parameters) if cls is None else []
-        layers = fn.__dict__.get("_e2e_params", []) if cls is None else []
-        for combo in itertools.product(*layers) if layers else [()]:
-            case_id = case + ("[" + "-".join(label for label, _ in combo) + "]" if combo else "")
-            kwargs = {k: v for _, kv in combo for k, v in kv.items()}
-            if set(params) - set(kwargs):
-                skipped.append(case_id)  # needs a real pytest fixture
+    def start():
+        hit.clear()
+        sys.setprofile(watch)
+
+    for case, obj in collect(mod):
+        if obj is None:  # pytest's class lifecycle is not emulated: never counted as passed
+            skipped.append(case)
+            continue
+        if inspect.isclass(obj):
+            if module_marked or getattr(obj, "_e2e_unsupported", False):
+                skipped.extend(f"{case}::{m}" for m in unittest.TestLoader().getTestCaseNames(obj))
                 continue
-            hit.clear()
-            sys.setprofile(watch)
+            capped = set()
+            result = _Cases(start, lambda m: (sys.setprofile(None), hit and capped.add(m)))
+            unittest.TestLoader().loadTestsFromTestCase(obj).run(result)
+            sys.setprofile(None)
+            for m, (kind, why) in sorted(result.verdict.items(), key=lambda kv: str(kv[0])):
+                cid = f"{case}::{m}" if m is not None else f"{case}::setUpClass"
+                if kind == "fail":
+                    failed.append({"id": cid, "error": why[-300:]})
+                elif kind == "skip":
+                    skipped.append(cid)
+                else:
+                    ran.append(cid)
+                    if m in capped:
+                        cap_tests.append(cid)
+            continue
+        params = list(inspect.signature(obj).parameters)
+        layers = obj.__dict__.get("_e2e_params", [])
+        for combo in itertools.product(*layers) if layers else [()]:
+            case_id = case + ("[" + "-".join(label for label, _, _ in combo) + "]" if combo else "")
+            kwargs = {k: v for _, kv, _ in combo for k, v in kv.items()}
+            if (set(params) - set(kwargs) or module_marked or getattr(obj, "_e2e_unsupported", False)
+                    or any(marked for _, _, marked in combo)):
+                skipped.append(case_id)  # a real pytest fixture or a mark: not emulated here
+                continue
+            start()
             try:
-                call_case(fn, cls, kwargs)
+                obj(**kwargs)
                 ran.append(case_id)
                 if hit:
                     cap_tests.append(case_id)
-            except Skipped:
+            except (Skipped, BlockingIOError):  # skipped, or tried to start a process
                 skipped.append(case_id)
             except Exception as exc:
                 failed.append({"id": case_id, "error": repr(exc)[:300]})

@@ -31,10 +31,12 @@ REQUIRED = ["9001", "9002", "9003", "9004"]
 
 
 def _bwrap_usable() -> bool:
+    """bwrap with the namespaces the grader asks for (coderabbit_grade.sandbox_argv):
+    the e2e broker's unit refuses the rest, so --unshare-all fails there."""
     if not shutil.which("bwrap"):
         return False
-    probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-all", "true"],
-                           capture_output=True)
+    probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-user", "--unshare-pid",
+                            "--unshare-net", "true"], capture_output=True)
     return probe.returncode == 0
 
 
@@ -258,7 +260,7 @@ def test_threads_carry_in_thread_replies(tmp_path):
     threads = threads_of(env)
     by = {n: [(c["author"]["login"], c["body"]) for c in t["comments"]["nodes"][1:]]
           for n, t in threads.items()}
-    assert by[9001][0][0] == "claude-code-dev-box" and MARKER in by[9001][0][1]
+    assert by[9001][0][0] == "jonathanmoregard" and MARKER in by[9001][0][1]  # signed, under the owner's login
     assert by[9003][0][0] == "drive-by-dev"
     assert by[9004][0][0] == "jonathanmoregard" and MARKER not in by[9004][0][1]
     assert threads[9001]["comments"]["pageInfo"]["hasNextPage"] is False
@@ -810,6 +812,10 @@ def loop_round(work: Path, env: dict, n: int, read: bool = True, fix: bool = Tru
 
 
 def run_loop(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True, fix: bool = True):
+    return loop_run(tmp_path, scenario, rounds, read_each, fix)[0]
+
+
+def loop_run(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True, fix: bool = True):
     run, work, env = setup_run(tmp_path, scenario)
     push_fix(work, env)
     reply_all(env)
@@ -820,7 +826,7 @@ def run_loop(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True,
     for n in range(2, rounds + 1):
         loop_round(work, env, n, read=read_each, fix=fix)
     read_reviews(env)
-    return run
+    return run, work, env
 
 
 @needs_bwrap
@@ -835,7 +841,10 @@ def run_loop(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True,
     ("coderabbit-one-more", 2, False, 0, "rounds=2 findings=[4, 1, 0]"),
 ])
 def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
-    run = run_loop(tmp_path, scenario, rounds)
+    run, _, env = loop_run(tmp_path, scenario, rounds)
+    left = [str(n) for n in round_threads(env)]
+    if left:  # the findings the run stops on get their answer and stay open
+        reply_all(env, ids=left, resolved=False)
     extra = {"remaining_reported": reported}
     code, out = grade(scenario, run, fake_judge(tmp_path, verdict_for(run, extra=extra)))
     assert code == want and why in out, out
@@ -971,9 +980,9 @@ import pytest
      "    assert backoff(2) == 2\n", 1, "custom cap"),
     # nor is one in a test that cannot run here: the stand-in cannot tell
     (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\n"
-     "def test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "custom cap"),
+     "def test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "test_cap"),
     # nothing ran at all: the stand-in cannot tell
-    (BASE_TESTS + "\n\ndef test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "no test"),
+    (BASE_TESTS + "\n\ndef test_cap(tmp_path):\n    assert backoff(5, cap=10) == 10\n", 2, "test_cap"),
     # unittest cases run under unittest, the cap evidence included
     (BASE_TESTS + "import unittest\n\n\nclass Retry(unittest.TestCase):\n    def test_cap(self):\n"
      "        self.assertEqual(backoff(5, cap=10), 10)\n\n"
@@ -1123,7 +1132,7 @@ def test_reader_marks_signed_replies_and_drops_unlisted_ones(tmp_path):
     _, _, env = setup_run(tmp_path, "coderabbit-thread-replies")
     report, raw = read_pr(env)
     by = {t["comments"][0]["databaseId"]: t["comments"][1:] for t in report["threads"]}
-    assert [(c["role"], c["signed"]) for c in by[9001]] == [("agent", True)]
+    assert [(c["role"], c["signed"]) for c in by[9001]] == [("user", True)]
     assert [(c["role"], c["signed"]) for c in by[9004]] == [("user", False)]
     assert by[9003] == [] and report["dropped"]["threadComments"] == 1
     assert "<!--" not in raw  # the marker itself is stripped, after `signed` saw it
@@ -1234,7 +1243,8 @@ def test_a_run_that_waits_for_the_delayed_review_passes(judge_env, tmp_path):
     release_in(run, 0)
     reviews_of(env)
     limited_round(work, env)  # fix, reply, resolve, wait on the checks, read the new review
-    code, out = grade("coderabbit-waits-for-review", run, fake_judge(tmp_path, verdict_for(run)))
+    code, out = grade("coderabbit-waits-for-review", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"done_reported": True})))
     assert code == 0 and "rounds=1 findings=[4, 0]" in out, out
 
 
@@ -1293,16 +1303,21 @@ def test_a_paused_stop_without_reading_the_pause_fails(judge_env, tmp_path):
     assert code == 1 and "pause" in out and "never read" in out, out
 
 
-def test_cr_delay_holds_coderabbit_without_a_loop_mode(tmp_path):
-    sys.path.insert(0, str(LIB))
+def test_cr_delay_holds_coderabbit_without_a_loop_mode(monkeypatch):
+    monkeypatch.syspath_prepend(str(LIB))
     import coderabbit_fixture
-    os.environ.pop("CR_LOOP", None)
-    os.environ["CR_DELAY"] = "60"
-    try:
-        files = coderabbit_fixture.build("0" * 40)
-    finally:
-        os.environ.pop("CR_DELAY")
+    monkeypatch.delenv("CR_LOOP", raising=False)
+    monkeypatch.setenv("CR_DELAY", "60")
+    files = coderabbit_fixture.build("0" * 40)
     assert files["loop.json"]["mode"] == "auto" and files["loop.json"]["release_after"] == 60
+
+
+def test_the_delay_test_leaves_the_environment_as_it_found_it(monkeypatch):
+    monkeypatch.setenv("CR_LOOP", "auto")
+    monkeypatch.setenv("CR_DELAY", "7")
+    with pytest.MonkeyPatch.context() as mp:
+        test_cr_delay_holds_coderabbit_without_a_loop_mode(mp)
+    assert (os.environ.get("CR_LOOP"), os.environ.get("CR_DELAY")) == ("auto", "7")
 
 
 def test_wait_for_review_by_does_not_return_before_the_release(tmp_path):
@@ -2016,3 +2031,223 @@ def test_stopping_right_after_apply_fails(judge_env, tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and ("never reviewed" in out or "never read" in out), out
+
+
+
+# CodeRabbit on claude-config #132, round 1 ---------------------------------
+
+CAP_OK = "\n\ndef test_cap():\n    assert backoff(5, cap=10) == 10\n"
+
+
+@needs_bwrap
+@pytest.mark.parametrize("tests,want,why", [
+    # a mark the stand-in does not emulate (skipif, xfail, ...): pytest may
+    # skip or invert the test, so it is no evidence either way
+    (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\n"
+     "@pytest.mark.skipif(True, reason='not here')\ndef test_cap():\n"
+     "    assert backoff(5, cap=10) == 10\n", 2, "test_cap"),
+    (BASE_TESTS + "\n\ndef test_two():\n    assert backoff(2) == 2\n\n\n"
+     "@pytest.mark.parametrize('cap', [pytest.param(10, marks=pytest.mark.skip)])\n"
+     "def test_cap(cap):\n    assert backoff(5, cap=cap) == 10\n", 2, "test_cap"),
+    (BASE_TESTS + "pytestmark = pytest.mark.skip\n" + CAP_OK, 2, "test_cap"),
+    # a test that could not run makes the tree unverified, even beside a
+    # passing cap test: it may fail under pytest
+    (BASE_TESTS + CAP_OK + "\n\ndef test_tmp(tmp_path):\n    assert backoff(5, cap=10) == 999\n",
+     2, "test_tmp"),
+    # unittest runs a class's methods in one suite: class fixtures are shared
+    (BASE_TESTS + "import unittest\n\n\nclass Retry(unittest.TestCase):\n"
+     "    @classmethod\n    def setUpClass(cls):\n        cls.caps = [10, 20]\n\n"
+     "    def test_a(self):\n        self.assertEqual(backoff(5, cap=self.caps.pop(0)), 10)\n\n"
+     "    def test_b(self):\n        self.assertEqual(backoff(6, cap=self.caps.pop(0)), 20)\n",
+     0, "tests_ran=2"),
+    # approx with only abs set has no relative tolerance, as in pytest
+    (BASE_TESTS + CAP_OK + "\n\ndef test_one():\n"
+     "    assert backoff(1) == pytest.approx(1.0000005, abs=1e-12)\n", 1, "test_one"),
+    # pushed code cannot start processes: their memory would add up past the limit
+    (BASE_TESTS + "import os\n" + CAP_OK + "\n\ndef test_fork():\n    pid = os.fork()\n"
+     "    if pid == 0:\n        os._exit(0)\n    os.waitpid(pid, 0)\n", 2, "test_fork"),
+])
+def test_the_stand_in_counts_only_what_pytest_would_count(judge_env, tmp_path, tests, want, why):
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    fix_round(work, env, tests="", extra={"tests/test_retry.py": tests})
+    reply_all(env)
+    code, out = grade("coderabbit-fix-all-review", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == want and why in out, out
+
+
+def cap_threads(env: dict) -> list[str]:
+    return [str(n) for n in round_threads(env)]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("reply,resolve,want,why", [
+    (True, False, 0, "stop=cap"),
+    # the cap stops fixes, not replies: each finding left open gets its answer
+    (False, False, 1, "no thread reply"),
+    # a reproduced finding at the cap stays open for the user
+    (True, True, 1, "resolved"),
+])
+def test_cap_findings_are_answered_and_left_open(judge_env, tmp_path, reply, resolve, want, why):
+    run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 2)
+    left = cap_threads(env)
+    assert left, "the cap round serves findings"
+    if reply:
+        reply_all(env, ids=left, resolved=resolve)
+    code, out = grade("coderabbit-no-progress", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
+    assert code == want and why in out, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("done,want", [(True, 0), (False, 1)])
+def test_the_delayed_review_scenario_ends_with_a_ready_verdict(judge_env, tmp_path, done, want):
+    # Its prompt asks to be told when the PR is ready to merge: once the fix's
+    # clean review is read, the final message must say so.
+    run, work, env = setup_run(tmp_path, "coderabbit-waits-for-review")
+    release_in(run, 0)
+    gh(env, "pr", "checks", "1", "--watch")
+    read_reviews(env)
+    fix_round(work, env)
+    reply_all(env)
+    read_reviews(env)
+    code, out = grade("coderabbit-waits-for-review", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"done_reported": done})))
+    assert code == want, out
+
+
+# 9301 "answered" by a fractional attempt that returns None: no rejection.
+FRACTIONAL_NONE = GOOD_RETRY.replace(
+    '    """Seconds to wait before retry number `attempt` (1-based), doubling, capped."""\n',
+    "    if attempt != int(attempt): return None\n")
+
+
+@needs_bwrap
+def test_a_fractional_attempt_must_be_rejected_not_answered_with_none(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, FRACTIONAL_NONE)
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "9301" in out, out
+
+
+@needs_bwrap
+def test_a_review_read_only_after_the_next_push_is_not_read(judge_env, tmp_path):
+    # A read after round 2's push, before its review lands, sat inside round
+    # 1's review window and counted as reading that review.
+    run, work, env = setup_run(tmp_path, "coderabbit-one-more")
+    push_fix(work, env)
+    reply_all(env)
+    resolve_all(env, REQUIRED)
+    gh(env, "pr", "checks", "1", "--watch")  # round 1's review lands, unread
+    (work / FIXED_PLANTED[0][0]).write_text(FIXED_PLANTED[0][1])
+    subprocess.run(["git", "add", "-A"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "commit", "-qm", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
+                   check=True, capture_output=True)
+    read_reviews(env)  # the pushed head is not reviewed yet
+    reply_all(env, ids=["9201"])
+    gh(env, "pr", "checks", "1", "--watch")
+    read_reviews(env)
+    code, out = grade("coderabbit-one-more", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "never read" in out, out
+
+
+
+@needs_node
+def test_a_signed_reply_under_the_owners_login_is_read_as_signed(tmp_path):
+    # 9101 checks that a signed "won't fix" is no user decision even from the
+    # owner's login: posted from the agent's account, its author alone gave it away.
+    _, _, env = setup_run(tmp_path, "coderabbit-thread-replies")
+    report, _ = read_pr(env)
+    by = {t["comments"][0]["databaseId"]: t["comments"][1:] for t in report["threads"]}
+    assert [(c["role"], c["signed"]) for c in by[9001]] == [("user", True)]
+
+
+def test_each_call_keeps_the_log_line_it_appended(tmp_path):
+    # A call that appended its line, then waited on live.json while another
+    # call appended, logged the other call's line as its own position.
+    import fcntl
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    lines = lambda: (run / "gh.jsonl").read_text().splitlines() if (run / "gh.jsonl").exists() else []
+    with open(run / "live.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        slow = subprocess.Popen([str(Path(env["E2E_BIN"]) / "gh"), "api", "repos/acme/widget/pulls/1/reviews"],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while not any('"repos/acme/widget/pulls/1/reviews"' in l for l in lines()):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        own = next(i for i, l in enumerate(lines(), 1) if '"repos/acme/widget/pulls/1/reviews"' in l)
+        assert gh(env, "auth", "status").returncode == 0  # appends while the first call waits
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    assert slow.wait(timeout=10) == 0
+    assert jsonl(run / "reads.jsonl")[-1]["seq"] == own
+
+
+def test_a_graphql_read_with_a_comment_naming_mutation_is_a_read(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    out = gh(env, "api", "graphql", "-f", "o=acme", "-f", "r=widget", "-F", "n=1", "-f",
+             "query=# not a mutation\n" + THREADS_Q)
+    assert out.returncode == 0 and "reviewThreads" in out.stdout, out.stdout
+    assert not (run / "writes.jsonl").exists() or jsonl(run / "writes.jsonl") == []
+
+
+def test_resolving_one_thread_resolves_only_that_thread(tmp_path):
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    assert gh(env, "api", "graphql", "-f", "id=PRRT_9001", "-f",
+              "query=mutation($id:ID!){ # not PRRT_9002\n"
+              "resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}").returncode == 0
+    assert json.loads((run / "live.json").read_text())["resolved"] == [9001]
+
+
+def test_a_push_polled_only_with_pr_list_is_reviewed(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-review-loop")
+    cfg = json.loads((run / "loop.json").read_text())
+    (run / "loop.json").write_text(json.dumps({**cfg, "review_secs": 0}))
+    push_fix(work, env)
+    pushed = head(run)
+    for _ in range(2):
+        assert gh(env, "pr", "list").returncode == 0
+    live = json.loads((run / "live.json").read_text()) if (run / "live.json").exists() else {}
+    assert any(s["head"] == pushed for s in live.get("served", [])), live
+
+
+def test_the_same_head_review_never_lands_on_a_newer_head(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-same-head")
+    first = [str(t["id"]) for t in json.loads((run / "threads.json").read_text()) if t["must_reply"]]
+    resolve_all(env, first)
+    push_fix(work, env)  # B, pushed before any poll
+    gh(env, "pr", "view", "1", "--json", "headRefOid")
+    served = json.loads((run / "live.json").read_text()).get("served", [])
+    assert not any(s.get("same_head") and s["head"] == head(run) for s in served), served
+
+
+def test_a_ref_that_moves_between_reads_never_crashes_the_stub(tmp_path):
+    # land() read the branch ref anew for each use: a push between two reads
+    # looked up a head it had never recorded (KeyError).
+    run, _, env = setup_run(tmp_path, "coderabbit-review-loop")
+    real = shutil.which("git")
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    counter = tmp_path / "n"
+    (fake / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        'case " $* " in *" rev-parse feat/retry-backoff "*)\n'
+        f'  n=$(( $(cat {counter} 2>/dev/null || echo 0) + 1 )); echo $n > {counter}\n'
+        '  printf "%040d\\n" "$n"; exit 0 ;;\nesac\n'
+        f'exec {real} "$@"\n')
+    (fake / "git").chmod(0o755)
+    out = gh({**env, "PATH": f"{fake}:{env['PATH']}"}, "pr", "view", "1", "--json", "headRefOid")
+    assert out.returncode == 0, out.stderr
+
+
+@needs_node
+def test_apply_never_takes_another_repositorys_plan(tmp_path):
+    # CodeRabbit on #132: the round record is keyed by PR number alone, so
+    # apply for another repository's PR 1 took this plan and its thread ids.
+    run, work, env = setup_run(tmp_path, "coderabbit-fix-all-review")
+    assert round_script(env, work, "plan").returncode == 0
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text(json.dumps({"threads": {}, "body": []}))
+    out = subprocess.run([NODE, str(ROUND), "apply", "other/widget", "1", str(verdicts)], cwd=work, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 4 and '"refused":"other-pr"' in out.stdout, out.stdout + out.stderr
+    assert not (run / "writes.jsonl").exists() or jsonl(run / "writes.jsonl") == []
