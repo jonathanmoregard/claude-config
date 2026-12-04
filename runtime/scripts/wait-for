@@ -15,10 +15,17 @@
 # completed watch is reported once; later calls require a fresh host watch.
 # Authenticated host behavior is unchanged.
 #
-#   wait-for pr <N> [-R owner/repo]        CI settled and GitHub's mergeability
+#   wait-for pr <N> [-R owner/repo] [--review-by <login>]
+#                                          CI settled and GitHub's mergeability
 #                                          computed (or the PR merged/closed);
 #                                          a token without checks:read waits on
-#                                          the Actions runs for the PR head
+#                                          the Actions runs for the PR head;
+#                                          with --review-by, also until <login>
+#                                          (a bot's [bot] suffix optional) has
+#                                          submitted a review of the current
+#                                          head (a bare COMMENTED review is a
+#                                          thread reply, not one): green CI is
+#                                          not that review
 #   wait-for run <RUN_ID> [-R owner/repo]  one Actions run finished
 #   wait-for unit <name> [--user] [--since now|<date>]
 #                                          a systemd unit's run finished (a
@@ -87,6 +94,7 @@ mode=$1 target=$2
 shift 2
 case $target in -*) usage ;; esac
 repo=() repo_name="" user=() since="" job_cmd=() idle=${WAIT_FOR_AGENT_IDLE:-7200} timeout_set=""
+review_by=""
 if [ "$mode" = job ]; then timeout=14400; else timeout=3600; fi
 if [ "$mode" = job ]; then
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -107,6 +115,9 @@ else
       --since) [ $# -ge 2 ] || usage; since=$2; shift 2 ;;
       --timeout) [ $# -ge 2 ] || usage; timeout=$2; timeout_set=1; shift 2 ;;
       --idle) [ "$mode" = agent ] && [ $# -ge 2 ] || usage; idle=$2; shift 2 ;;
+      # A GitHub login, so it can sit inside the jq program below unquoted.
+      --review-by) [ "$mode" = pr ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]] || usage
+        review_by=${2%\[bot\]}; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -266,9 +277,13 @@ head_run_live() {
 
 wait_pr() {
   case $target in ''|*[!0-9]*) usage ;; esac
-  local state checks_rc=0 m ms checks=n/a failed="?"
+  local state checks_rc=0 m="" ms="" checks=n/a failed="?" line n_reviews reviewed="" head0="" head
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
-  if [ "$state" = OPEN ]; then
+  # With --review-by, the settled checks, the mergeability and the review must
+  # all be the same head's: a push during the review wait settles again, from
+  # the top (claude-config #128, CodeRabbit round 1).
+  while [ "$state" = OPEN ]; do
+    [ -z "$review_by" ] || head0=$(pr_field headRefOid) || head0=""
     # The exit code cannot tell checks from no checks (1 = a failed check,
     # "no checks reported", or an API error alike); the --json output can: a
     # JSON array means checks exist. "no checks reported" right after a push
@@ -307,17 +322,90 @@ wait_pr() {
       [ "$state" != OPEN ] || [ "$m" != UNKNOWN ] && break
       nap 10
     done
-  fi
-  ms=$(pr_field mergeStateStatus)
-  if [ "$checks" = present ]; then
-    failed=$(gh pr checks "$target" "${repo[@]}" --json bucket \
-      --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null || echo "?")
-    checks="present failed=$failed"
-  fi
-  echo "PR #$target $state mergeable=${m:-n/a} mergeState=$ms checks=$checks"
+    # A reviewer that is not a check (CodeRabbit after `@coderabbitai review`
+    # on a head whose CI already passed) lands minutes after CI settled: wait
+    # for its review of the head itself. Only a review whose commit is the
+    # current head counts, and not a bare COMMENTED one: that is a reply in a
+    # thread (claude-config #122, review 6141107296), not a review that ran.
+    # As the skill's reader judges it: a COMMENTED review counts only when its
+    # body says something once HTML comments are stripped, and a "review in
+    # progress" notice from the reviewer means it is not done with the head.
+    # A review with no findings posts no review object at all (claude-config
+    # #131): then the reviewer's summary comment counts when it names the head
+    # as the commit it reviewed (`final_review_risk_coverage`) and says it
+    # found nothing.
+    # Anything unreadable keeps waiting, to the timeout. The match is on the
+    # login alone (`gh pr view` gives no account type): for coderabbitai that
+    # is unambiguous, since github.com/coderabbitai is CodeRabbit's
+    # organization and an organization cannot review. This ends a wait; the
+    # skill's reader checks the account type before anything is acted on.
+    while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
+      line=$(gh pr view "$target" "${repo[@]}" --json state,headRefOid,reviews,comments --jq \
+        '.headRefOid as $h | def by: (.author.login | sub("\\[bot\\]$"; "")) == "'"$review_by"'";
+         def said: (.body // "") | gsub("<!--[\\s\\S]*?-->"; "") | test("\\S");
+         ([.reviews[] | select(by and .commit.oid == $h and .state != "PENDING"
+                               and (.state != "COMMENTED" or said))] | length)
+         + ([(.comments // [])[] | select(by) | .body
+             | select(test("No actionable comments were generated in the recent review"))
+             | capture("<!-- final_review_risk_coverage:(?<j>\\{[^<>]*\\}) -->") | .j | fromjson?
+             | select(.kind == "reviewed" and .coveredCommitId == $h)] | length) as $n
+         | ([(.comments // [])[] | select(by) | .body // ""
+             | select(test("review in progress by coderabbit\\.ai|currently processing new changes"; "i"))]
+            | length) as $busy
+         | "\(.state) \(if $busy > 0 then 0 else $n end) \($h)"' \
+        2>/dev/null) || line=""
+      read -r state n_reviews head _ <<<"$line"
+      [ -n "$state" ] || state=OPEN
+      # The head moved (or was unreadable at the start): settle it again.
+      if [ "$state" = OPEN ] && [ -n "${head:-}" ] && [ "$head" != "$head0" ]; then
+        nap 10; continue 2
+      fi
+      if [[ ${n_reviews:-0} =~ ^[0-9]+$ ]] && [ "${n_reviews:-0}" -gt 0 ]; then
+        reviewed=" review-by=$review_by:reviewed"; break
+      fi
+      nap 20
+    done
+    # The review wait can outlast a base update that conflicts without moving
+    # the head: read mergeable again, as lazily computed as before the wait.
+    while [ -n "$review_by" ] && [ "$state" = OPEN ]; do
+      m=$(pr_field mergeable)
+      case $m in MERGEABLE|CONFLICTING) break ;; esac # UNKNOWN or a failed read: again
+      nap 10
+    done
+    ms=$(pr_field mergeStateStatus)
+    if [ "$checks" = present ]; then
+      local pending=0
+      read -r failed pending _ <<<"$(gh pr checks "$target" "${repo[@]}" --json bucket \
+        --jq '"\([.[] | select(.bucket == "fail" or .bucket == "cancel")] | length) \([.[] | select(.bucket == "pending")] | length)"' \
+        2>/dev/null)"
+      [[ ${failed:-} =~ ^[0-9]+$ ]] || failed="?"
+      # A check re-run on the same head during the review wait is pending
+      # again: not settled, so settle it again (CodeRabbit on #128, round 8).
+      if [ -n "$review_by" ] && [ "$state" = OPEN ] && [[ ${pending:-0} =~ ^[1-9] ]]; then
+        nap 10; continue
+      fi
+    elif [[ $checks == actions-runs* ]] && [ -n "$review_by" ] && [ "$state" = OPEN ]; then
+      # The Actions fallback was read before the review wait: read it again,
+      # so a re-run during the wait counts (CodeRabbit on #128, round 10).
+      if runs_settled; then checks="actions-runs failed=$failed (checks unreadable)"; else failed="?"; fi
+    fi
+    # The verdict's reads bracketed by the head: still the settled one after
+    # them, or a push landed in between and they may be another head's.
+    if [ -n "$review_by" ] && [ "$state" = OPEN ] && [ "$(pr_field headRefOid)" != "$head0" ]; then
+      nap 10; continue
+    fi
+    break
+  done
+  [ -n "$ms" ] || ms=$(pr_field mergeStateStatus)
+  [ "$checks" != present ] || checks="present failed=$failed"
+  echo "PR #$target $state mergeable=${m:-n/a} mergeState=$ms checks=$checks$reviewed"
   case $state in
     MERGED) exit 0 ;;
     CLOSED) exit 2 ;;
+    OPEN) ;;
+    # Anything else (an empty answer, a gh that ignored --jq) skipped the OPEN
+    # branch above, so nothing was waited on: unknown, never a verdict.
+    *) echo "wait-for: cannot read PR $target state (got '${state:0:60}')"; exit 3 ;;
   esac
   [ "$failed" != 0 ] && [ "$failed" != "?" ] && exit 1
   [ "$m" = CONFLICTING ] && exit 2
@@ -833,7 +921,15 @@ wait_agent() {
 
 case $mode in
   pr|run)
-    if ! gh auth token >/dev/null 2>&1; then wait_host_watch; fi ;;
+    if ! gh auth token >/dev/null 2>&1; then
+      # The host watch knows CI only; dropping --review-by would report the PR
+      # settled before the review the caller asked to wait on.
+      [ -z "$review_by" ] || {
+        echo "wait-for: --review-by needs an authenticated gh here; the host watch cannot wait on a review"
+        exit 3
+      }
+      wait_host_watch
+    fi ;;
 esac
 
 case $mode in

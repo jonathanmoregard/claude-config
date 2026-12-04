@@ -350,7 +350,8 @@ jobs:
       # actually visible. See the commit for the measurements.
       - name: The guards still detect what they are for
         run: |
-          python3 -m pip install --disable-pip-version-check --quiet 'pytest>=8,<9'
+          # graphql-core: the coderabbit-* gh stub parses GraphQL with it (tests/agent-e2e/_lib/gh-coderabbit).
+          python3 -m pip install --disable-pip-version-check --quiet 'pytest>=8,<9' 'graphql-core>=3.2,<4'
           GB=tests/mcps/git-broker/test_git_broker.py
           python3 -m pytest tests -q \
             --ignore=tests/agent-e2e \
