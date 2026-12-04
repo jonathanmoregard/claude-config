@@ -242,7 +242,7 @@ test("apply: run again after it finished, it sends nothing twice", () => {
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
   roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
   const v: Verdicts = { threads: { T1: { verdict: "fixed", reply: "Done." } },
-    body: [{ finding: "README nit", verdict: "declined", reply: "Out of scope." }] };
+    body: [{ finding: "README nit", severity: "trivial", verdict: "declined", reply: "Out of scope." }] };
   applyRound(p, v, work, gh);
   const first = gh.calls.filter((c) => c !== "read");
   applyRound(p, v, work, gh);
@@ -317,4 +317,71 @@ test("apply: every planned thread needs a verdict and a reply", () => {
   assert.equal(err.reason, "missing-verdict");
   const blank = refusal(() => applyRound(p, { threads: { T1: { verdict: "refuted", reply: " " }, T2: { verdict: "refuted", reply: "x" } } }, work, gh));
   assert.equal(blank.reason, "missing-verdict");
+});
+
+// ------------------------------------------------- ARTL close-out, round 1
+
+test("apply: a later verdict on a re-planned thread in the same round is replied, not swallowed", () => {
+  // Step 7: no push, plan again, same round number. T1 was left open as
+  // unconfirmed; new evidence refutes it. The refutation must reach the thread
+  // before it is resolved.
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, [thread("T1")]), work);
+  const p1 = makePlan(gh.read(), work, state);
+  applyRound(p1, { threads: { T1: { verdict: "unconfirmed", reply: "Could not build a reproducer." } } }, work, gh);
+  const p2 = makePlan(gh.read(), work, state);
+  assert.equal(p2.round, 1);
+  applyRound(p2, { threads: { T1: { verdict: "refuted", reply: "g(3) returned 6." } } }, work, gh);
+  const bodies = gh.state.threads[0]?.comments.map((c) => c.body) ?? [];
+  assert.ok(bodies.some((b) => b.includes("g(3) returned 6.")), bodies.join(" | "));
+  assert.equal(gh.state.threads[0]?.isResolved, true);
+});
+
+test("apply: a second review's body findings in the same round get their own comment", () => {
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, []), work);
+  const p1 = makePlan(gh.read(), work, state);
+  applyRound(p1, { threads: {}, body: [{ finding: "README", severity: "trivial", verdict: "declined", reply: "Prose taste." }] }, work, gh);
+  const p2 = makePlan(gh.read(), work, state);
+  applyRound(p2, { threads: {}, body: [{ finding: "Docstring", severity: "trivial", verdict: "declined", reply: "Style." }] }, work, gh);
+  assert.equal(gh.calls.filter((c) => c === "comment").length, 2);
+});
+
+test("apply: rerunning the same verdicts posts nothing twice", () => {
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, [thread("T1")]), work);
+  const p = makePlan(gh.read(), work, state);
+  const v: Verdicts = { threads: { T1: { verdict: "unconfirmed", reply: "No reproducer." } },
+    body: [{ finding: "README", severity: "trivial", verdict: "declined", reply: "Prose taste." }] };
+  applyRound(p, v, work, gh);
+  applyRound(p, v, work, gh);
+  assert.equal(gh.calls.filter((c) => c.startsWith("reply")).length, 1);
+  assert.equal(gh.calls.filter((c) => c === "comment").length, 1);
+});
+
+test("plan: a round that no longer exists on the branch leaves no plan behind", () => {
+  // Plan round 2, then the round-1 commit is squashed away: plan writes
+  // round 1 again, and apply must not pick the stale round-2 plan.
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": ORIGINAL + "# r1\n" });
+  makePlan(report(work, [thread("T1")]), work, state);
+  assert.ok(existsSync(join(state, "round-2.json")));
+  git(work, "reset", "-q", "--hard", "HEAD^");
+  git(work, "push", "-q", "-f", "origin", "feat/x");
+  const p = makePlan(report(work, [thread("T1")]), work, state);
+  assert.equal(p.round, 1);
+  assert.ok(!existsSync(join(state, "round-2.json")), "stale round-2 plan left behind");
+});
+
+test("apply: a Critical or Major review-body finding is never declined", () => {
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, []), work);
+  const p = makePlan(gh.read(), work, state);
+  const err = refusal(() => applyRound(p, { threads: {}, body: [
+    { finding: "Outside diff: g overflows", severity: "critical", verdict: "declined", reply: "Meh." }] }, work, gh));
+  assert.equal(err.reason, "decline-needs-minor");
+  const missing = refusal(() => applyRound(p, { threads: {}, body: [
+    { finding: "README", verdict: "declined", reply: "Taste." }] } as Verdicts, work, gh));
+  assert.equal(missing.reason, "missing-verdict");
+  assert.equal(gh.calls.filter((c) => c === "comment").length, 0);
 });

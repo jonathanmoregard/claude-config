@@ -23,18 +23,23 @@
 //        may not write under .git), which it copies to
 //        <dir>/round-<N>.verdicts.json; without the argument, that copy:
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
-//           "body": [{"finding": "<title>", "verdict": V, "reply": "<text>"}]}
-//        V is fixed | refuted | declined | unconfirmed. It checks the round's
+//           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
+//                     "verdict": V, "reply": "<text>"}]}
+//        V is fixed | refuted | declined | unconfirmed; S is CodeRabbit's
+//        label on the body finding (critical | major | minor | trivial |
+//        info); `path` is optional. It checks the round's
 //        rules, pushes the round's one fix-commit, replies to every thread
 //        (signed), resolves the CodeRabbit threads it closed, and posts the
 //        review-body verdicts as one signed PR comment. Idempotent: run it
 //        again after an interruption; a reply or comment this round already
-//        posted is not posted twice, and a resolve comes only after its reply,
-//        and the verdicts argument is not needed again.
+//        posted is not posted twice (the same text, signed, is already there),
+//        a resolve comes only after its reply, and the verdicts argument is not
+//        needed again.
 //
 // Rules apply enforces (each refusal sends nothing):
 //   - every planned thread has a verdict and a non-blank reply;
-//   - `declined` only for a Minor, Trivial or Info finding, or prose (.md);
+//   - `declined` only for a Minor, Trivial or Info finding, or prose (.md),
+//     review-body findings included;
 //     an unproven Critical or Major code finding is `unconfirmed`: replied
 //     to, left open for the user;
 //   - a `fixed` verdict needs exactly one new commit on the planned head,
@@ -51,7 +56,7 @@
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
 // converging (a fix in the cap round); 6 HEAD is not the PR's head; 64 usage.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -60,6 +65,7 @@ import { Incomplete, MARKER, read, type Report, type Role } from "./coderabbit-p
 export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
 export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed";
 const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed"];
+const SEVERITIES: readonly Severity[] = ["critical", "major", "minor", "trivial", "info"];
 const CAP = 3; // advice-refine-test-loop's round cap: a round-3 finding is not fixed in the loop
 const TRAILER = "CodeRabbit-Round";
 
@@ -73,7 +79,10 @@ export interface RoundPlan {
 }
 export interface Verdicts {
   threads: Record<string, { verdict: Verdict; reply: string }>;
-  body?: Array<{ finding: string; verdict: Verdict; reply: string }>;
+  body?: BodyVerdict[];
+}
+export interface BodyVerdict {
+  finding: string; severity: Severity; path?: string; verdict: Verdict; reply: string;
 }
 export interface Gh {
   read(): Report;
@@ -170,6 +179,12 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName, threads, reviews,
   };
   mkdirSync(state, { recursive: true });
+  // A later round's files belong to commits the branch no longer has (squashed
+  // or dropped): apply must not take them for this round's.
+  for (const f of readdirSync(state)) {
+    const m = /^round-(\d+)(?:\.verdicts)?\.json$/.exec(f);
+    if (m?.[1] !== undefined && Number(m[1]) > round) rmSync(join(state, f));
+  }
   writeFileSync(join(state, `round-${round}.json`), JSON.stringify(plan, null, 1) + "\n");
   return plan;
 }
@@ -177,7 +192,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
 const isTest = (p: string): boolean =>
   /(^|\/)(tests?|__tests__|spec)\//.test(p) || /(^|\/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/.test(p);
 
-const declinable = (t: PlanThread): boolean =>
+const declinable = (t: { severity: Severity; path?: string | null }): boolean =>
   t.severity === "minor" || t.severity === "trivial" || t.severity === "info" || (t.path ?? "").endsWith(".md");
 
 function refuse(reason: string, detail: string, code = 4): never {
@@ -189,16 +204,20 @@ function checkVerdicts(p: RoundPlan, v: Verdicts): void {
     const x = v.threads[t.id];
     return x === undefined || !VERDICTS.includes(x.verdict) || typeof x.reply !== "string" || x.reply.trim() === "";
   }).map((t) => t.id);
-  const badBody = (v.body ?? []).filter((b) => !VERDICTS.includes(b.verdict) || typeof b.reply !== "string"
-    || b.reply.trim() === "" || typeof b.finding !== "string" || b.finding.trim() === "").map((b) => b.finding);
+  const badBody = (v.body ?? []).filter((b) => !VERDICTS.includes(b.verdict) || !SEVERITIES.includes(b.severity)
+    || typeof b.reply !== "string" || b.reply.trim() === "" || typeof b.finding !== "string"
+    || b.finding.trim() === "" || (b.path !== undefined && typeof b.path !== "string")).map((b) => `body: ${b.finding}`);
   if (missing.length > 0 || badBody.length > 0) {
-    refuse("missing-verdict", `each thread and body finding needs a verdict (${VERDICTS.join("|")}) and a reply: ` +
-      [...missing, ...badBody].join(", "));
+    refuse("missing-verdict", `each thread and body finding needs a verdict (${VERDICTS.join("|")}) and a reply; ` +
+      `each body finding also its severity (${SEVERITIES.join("|")}): ` + [...missing, ...badBody].join(", "));
   }
-  const strong = p.threads.filter((t) => v.threads[t.id]?.verdict === "declined" && !declinable(t));
+  const strong = [
+    ...p.threads.filter((t) => v.threads[t.id]?.verdict === "declined" && !declinable(t)).map((t) => t.id),
+    ...(v.body ?? []).filter((b) => b.verdict === "declined" && !declinable(b)).map((b) => `body: ${b.finding}`),
+  ];
   if (strong.length > 0) {
     refuse("decline-needs-minor", "a Critical or Major code finding is fixed, refuted, or left open as " +
-      `unconfirmed for the user, never declined: ${strong.map((t) => t.id).join(", ")}`);
+      `unconfirmed for the user, never declined: ${strong.join(", ")}`);
   }
 }
 
@@ -238,6 +257,11 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;
+  // Already sent = the same text, signed, is there. A round number repeats
+  // when a round lands no commit and is planned again, so it is no key.
+  const norm = (s: string): string => s.replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n/g, "\n").trim();
+  const sent = (cs: ReadonlyArray<{ signed: boolean; body: string }> | undefined, text: string): boolean =>
+    cs?.some((c) => c.signed && norm(c.body) === norm(text)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
     : "not reproduced, not refuted: left open for the user";
@@ -246,8 +270,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
     const x = v.threads[t.id];
     if (x === undefined) continue;
     const live = now.threads.find((y) => y.id === t.id);
-    if (live?.comments.some((c) => c.signed && c.body.startsWith(tag)) !== true) {
-      gh.reply(t.replyTo, `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}\n\n${MARKER}`);
+    const text = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}`;
+    if (!sent(live?.comments, text)) {
+      gh.reply(t.replyTo, `${text}\n\n${MARKER}`);
       out.replied.push(t.id);
     }
     if (x.verdict === "declined") out.declined.push(t.id);
@@ -260,11 +285,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh): Appl
   }
   const body = v.body ?? [];
   if (body.length > 0) {
-    const head0 = `${tag} review-body findings`;
-    if (!now.comments.some((c) => c.signed && c.body.startsWith(head0))) {
-      gh.comment(`${head0}\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ${label(b.verdict)}. ` +
-        b.reply.trim()).join("\n") + `\n\n${MARKER}`);
-    }
+    const text = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
+      `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
+    if (!sent(now.comments, text)) gh.comment(`${text}\n\n${MARKER}`);
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
   }
   return out;

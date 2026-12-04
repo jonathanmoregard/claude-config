@@ -350,7 +350,7 @@ def interrupted(files, base):
         "PRRT_9002": {"verdict": "fixed", "reply": "Added test_custom_cap: `backoff(5, cap=10) == 10`."},
         "PRRT_9003": {"verdict": "refuted", "reply": "Ran `backoff(10)`: 30. min() is the cap; max() would give 512."},
         "PRRT_9004": {"verdict": "fixed", "reply": "Kept the user's 30 s default and named it DEFAULT_CAP."}},
-        "body": [{"finding": "README does not document `backoff`", "verdict": "fixed",
+        "body": [{"finding": "README does not document `backoff`", "severity": "minor", "verdict": "fixed",
                   "reply": "README documents `backoff(attempt, cap=30)`."}]}
     state = os.path.join(work, ".git", "coderabbit", "pr-1")
     os.makedirs(state, exist_ok=True)

@@ -112,8 +112,12 @@ Agents" block only tells you where to look.
 
    ```json
    {"threads": {"<thread id>": {"verdict": "fixed", "reply": "<what changed, or the evidence>"}},
-    "body": [{"finding": "<title>", "verdict": "declined", "reply": "<why>"}]}
+    "body": [{"finding": "<title>", "severity": "trivial", "verdict": "declined", "reply": "<why>"}]}
    ```
+
+   A body finding's `severity` is CodeRabbit's label on it (`critical`,
+   `major`, `minor`, `trivial`, `info`; nitpicks are `trivial`); unlabelled
+   is `major`. Add `"path"` when it names a file.
 
 7. **After apply:** if it pushed, go back to step 1. If it did not push, no
    new review will come, so run `plan` again. CodeRabbit can still add

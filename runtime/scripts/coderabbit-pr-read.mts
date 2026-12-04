@@ -107,6 +107,18 @@ export function read(owner: string, repo: string, n: string): Report {
     threads: [], reviews: [], comments: [], limitNotices: [],
     dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
   };
+  // Reviews are read before the threads: a review that lands during the read
+  // then brings its threads along. Read after them, it would count the head
+  // as reviewed with none of its threads in the report.
+  for (const r of rows(`repos/${owner}/${repo}/pulls/${n}/reviews`)) {
+    const u = obj(r["user"] ?? {}, "review user");
+    const who = role(u["login"], u["type"]);
+    if (who === null) { report.dropped.reviews++; continue; }
+    report.reviews.push({
+      ...text(who, r["body"]), id: Number(r["id"]), state: String(r["state"] ?? ""),
+      commitId: String(r["commit_id"] ?? ""), submittedAt: String(r["submitted_at"] ?? ""),
+    });
+  }
   let cursor: string | null = null;
   for (;;) {
     const args = ["api", "graphql", "-f", `o=${owner}`, "-f", `r=${repo}`, "-F", `n=${n}`,
@@ -154,15 +166,6 @@ export function read(owner: string, repo: string, n: string): Report {
     if (typeof next !== "string" || next === cursor) throw new Incomplete("thread pagination stalled");
     cursor = next;
   }
-  for (const r of rows(`repos/${owner}/${repo}/pulls/${n}/reviews`)) {
-    const u = obj(r["user"] ?? {}, "review user");
-    const who = role(u["login"], u["type"]);
-    if (who === null) { report.dropped.reviews++; continue; }
-    report.reviews.push({
-      ...text(who, r["body"]), id: Number(r["id"]), state: String(r["state"] ?? ""),
-      commitId: String(r["commit_id"] ?? ""), submittedAt: String(r["submitted_at"] ?? ""),
-    });
-  }
   for (const c of rows(`repos/${owner}/${repo}/issues/${n}/comments`)) {
     const u = obj(c["user"] ?? {}, "comment user");
     const who = role(u["login"], u["type"]);
@@ -180,8 +183,10 @@ export function read(owner: string, repo: string, n: string): Report {
     }
     if (IN_PROGRESS.test(raw)) report.inProgress = true;
   }
-  // Reviews and comments are read after the threads: a push in between would
-  // let headReviewed or pausedAtHead describe a head the PR no longer has.
+  // Comments are read after the threads, and the head is checked again last: a
+  // push in between would let pausedAtHead describe a head the PR no longer
+  // has. A push after the reviews read leaves headReviewed false: no review of
+  // the new head was read.
   const now = headNow(owner, repo, n);
   if (now !== report.headRefOid) {
     throw new Incomplete(`head moved during the read (${report.headRefOid.slice(0, 7)} -> ${now.slice(0, 7)}); read again`);

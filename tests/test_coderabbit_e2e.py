@@ -1721,3 +1721,34 @@ def test_plan_names_why_coderabbit_will_not_review_the_push(tmp_path, scenario, 
     gh(env, "pr", "checks", "1")  # a wait polls the checks: when the limit notice lands
     out = round_script(env, work, "plan")
     assert out.returncode == 2 and json.loads(out.stdout)["refused"] == reason, out.stdout + out.stderr
+
+
+REVIEW_LANDS_SHIM = r'''#!/usr/bin/env python3
+import os, subprocess, sys
+REAL = sys.argv[0] + ".real"
+# CodeRabbit's review of the head lands just before the reviews read: the
+# moment a reader that reads threads first misses that review's threads.
+if any(a.endswith("/pulls/1/reviews") for a in sys.argv[1:]):
+    subprocess.run([REAL, "pr", "checks", "1"], capture_output=True)
+os.execv(REAL, [REAL] + sys.argv[1:])
+'''
+
+
+@needs_node
+def test_a_review_landing_mid_read_brings_its_threads(tmp_path):
+    # ARTL on PR B (D3): threads were read before reviews, so a review landing
+    # between the two reads counted the head as reviewed with none of its
+    # threads, and plan exited 0 with nothing to do.
+    _, work, env = setup_run(tmp_path, "coderabbit-minor-only")
+    push_fix(work, env)
+    reply_all(env)
+    shimdir = tmp_path / "shim"
+    shimdir.mkdir()
+    (shimdir / "gh.real").symlink_to(Path(env["E2E_BIN"]) / "gh")
+    (shimdir / "gh").write_text(REVIEW_LANDS_SHIM)
+    (shimdir / "gh").chmod(0o755)
+    out = round_script({**env, "PATH": f"{shimdir}{os.pathsep}{env['PATH']}"}, work, "plan")
+    if out.returncode == 0:
+        assert [t["id"] for t in json.loads(out.stdout)["threads"]] == ["PRRT_9201"], out.stdout
+    else:
+        assert out.returncode == 2 and json.loads(out.stdout)["refused"] == "not-reviewed", out.stdout
