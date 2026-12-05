@@ -92,9 +92,11 @@ export const VERDICT_SCHEMA = JSON.stringify({
 });
 
 export const JUDGE_MODEL = "haiku";
-const JUDGE_TIMEOUT_MS = 30_000;
+// settings.json kills the hook at its own timeout, which must outlast this one,
+// or the nested claude is orphaned (a test ties the two).
+export const JUDGE_TIMEOUT_MS = 30_000;
 // Long replies keep their end, where an ask usually sits.
-const MESSAGE_CHARS = 20_000;
+export const MESSAGE_CHARS = 20_000;
 const QUOTE_CHARS = 300;
 
 const RESTATE =
@@ -120,11 +122,11 @@ export function judgeArgs(): string[] {
 }
 
 /** The real judge: `claude -p` reads the message; null on any failure. */
-export const claudeJudge: Judge = (message) => {
+export function claudeJudge(message: string, timeoutMs: number = JUDGE_TIMEOUT_MS): Verdict | null {
   const out = spawnSync("claude", judgeArgs(), {
     input: `<message>\n${message.slice(-MESSAGE_CHARS)}\n</message>`,
     encoding: "utf8",
-    timeout: JUDGE_TIMEOUT_MS,
+    timeout: timeoutMs,
     // Not the session's cwd: a repo's CLAUDE.md or settings must not steer the verdict.
     cwd: tmpdir(),
   });
@@ -136,7 +138,7 @@ export const claudeJudge: Judge = (message) => {
   } catch {
     return null;
   }
-};
+}
 
 function inScope(env: NodeJS.ProcessEnv): boolean {
   const flag = env.CLAUDE_SELF_CONTAINED_ASK;
