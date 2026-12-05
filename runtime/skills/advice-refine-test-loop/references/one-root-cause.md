@@ -63,8 +63,8 @@ In this situation, this file wins over:
 4. Global rule, `CLAUDE.md` "Build + review": this is one of its stop
    triggers.
 
-A blocking round-3 finding goes to `stop-patching.md` (replacement
-proposal) instead; a non-blocking one stays a follow-up or a question.
+A blocking finding in the caller's cap round (ARTL 3, CodeRabbit 4) goes to
+`stop-patching.md` instead; a non-blocking one stays a follow-up or question.
 
 ## 5. Ledger and report
 

@@ -7,7 +7,8 @@ description: Use when a pull request you own has CodeRabbit (coderabbitai) revie
 
 The agent and CodeRabbit take turns on the PR until it is done; the user
 should not have to notice the PR. Each round, every finding is tested, every
-reproduced one is fixed in one fix-commit, and every thread gets an answer.
+reproduced, blocking one is fixed in one fix-commit (unless "Rounds" says stop
+patching), and every thread gets an answer.
 Order: the `advice-refine-test-loop` close-out comes first, then opening or
 pushing the PR, then this loop.
 
@@ -130,9 +131,8 @@ Agents" block only tells you where to look.
 7. **After apply:** if it pushed, go back to step 1. If it did not push, no
    new review will come, so run `plan` again. CodeRabbit can still add
    findings to the same head (a user's `@coderabbitai review`, say), and any
-   open thread goes through step 3, except one already answered `reproduced`:
-   it waits for the user's answer, never a second reply (an `unconfirmed` one
-   is re-checked). With none left, check done.
+   open thread goes through step 3; one answered `reproduced` gets no second
+   reply until the user answers. With none left, check done.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in

@@ -57,15 +57,15 @@ Then propose, to the user, never on your own:
    `refuted` rows across two or more runs: one entry in `exclusions.md`. A
    note left in `fp_reason` on any other row never counts.
 
-Before putting an `exclude?` line to the user, read
-`exclusion-decisions.tsv`: the categories the user already accepted or
-rejected. Drop, without asking, every candidate that means the same as a
-listed category, however it is worded; the tally counts exact strings and
-cannot tell. Every answer to rule 3, yes or no, gets a row there
-(`fp_reason`, `accepted` or `rejected`, date) in the same change. A reason found only on rows that are not `refuted` is no category:
-its `accepted` row records the answer and adds no `exclusions.md` entry. That
-row does not decide a later `exclude?` line for the same words on `refuted`
-rows: put that one to the user.
+Before putting an `exclude?` line to the user, read `exclusion-decisions.tsv`.
+A category there is a `rejected` row, or an `accepted` row with an
+`exclusions.md` entry; drop, without asking, every candidate that means the
+same as one, however worded (the tally counts exact strings and cannot tell).
+An `accepted` row with no `exclusions.md` entry records an answer on a reason
+found only on rows that are not `refuted`: it is no category and decides no
+later `exclude?` line, which goes to the user. Every answer to rule 3, yes or
+no, gets a row there (`fp_reason`, `accepted` or `rejected`, date) in the
+same change.
 
 `A` cannot be dropped; it is reworded. A change the user accepts goes through
 the normal change process for these files, tally included.

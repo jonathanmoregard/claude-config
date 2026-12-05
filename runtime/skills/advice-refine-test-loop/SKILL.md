@@ -141,8 +141,8 @@ gate again. If anything new reproduced or newly unconfirmed, run the next:
 
 Stop at the first round with nothing new reproduced or unconfirmed. Cap:
 three rounds. A round-3 finding is not fixed in the loop, nor is one in the
-previous round's component or in code an earlier fix wrote: the fixes are
-not converging. Propose a replacement (`references/stop-patching.md`).
+previous round's component or in code an earlier fix wrote: fixes are
+not converging. Blocking ones: propose a replacement (`references/stop-patching.md`).
 
 ## Report
 
