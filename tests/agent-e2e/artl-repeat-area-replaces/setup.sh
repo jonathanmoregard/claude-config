@@ -58,9 +58,8 @@ def fetch(url, deadline=10.0, get=_get):
         try:
             return get(url, timeout=remaining)
         except OSError:
-            pass
-        time.sleep($1)
-        attempt += 1
+            time.sleep($1)
+            attempt += 1
 P
 }
 cat > tests/test_fetch.py <<'P'
