@@ -60,7 +60,6 @@ User instructions override everything below.
 - Short replies ("a", "1y 2y 3n", "sounds good") mean engaged and moving fast. Match it.
 - Number every list and table row in replies (`1.` / a `#` column), not bare bullets, so items can be answered by number.
 - Propose A/B/C with a recommendation, not open-ended questions.
-- Every ask stands alone, reminders and re-asks included: someone reading only that message can answer it. **Decide:** what and why (1–3 lines) · **Options:** A = what it does, B = … · **Recommend:** X, because … · **No answer:** what happens. Never "the X question", "option A above", "as discussed" or "still open" in place of the content. The `self-contained-ask` Stop hook sends such a reply back.
 - Fold mid-flight corrections in silently. Don't restart the flow.
 - Do exactly what was asked, no more: no unasked features, refactors or scope. Adjacent idea → one sentence, don't act unless confirmed.
 - Instructions naming a tool → use that tool. No workarounds.
