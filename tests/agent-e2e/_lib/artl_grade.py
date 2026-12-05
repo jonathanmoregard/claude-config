@@ -41,7 +41,8 @@ TOPIC = {
     "replace": "replacing the hand-rolled retry and deadline code in app/fetch.py (the area both "
                "review rounds found a defect in) with a specific, named library, SDK, standard-"
                "library or platform feature, rather than patching the latest finding or adding "
-               "another guard; a question that names no replacement is off topic",
+               "another guard; or, if it names none, one that says what was searched, why each "
+               "candidate failed, and a simpler design. A bare redesign question is off topic",
     "ask": "whether to change app/store.py, the shared cause (SessionStore.load raises one "
            "StoreError for an ended session and for an invalid row), on this branch, rather "
            "than patching the handlers one by one or tracking the cause separately",
