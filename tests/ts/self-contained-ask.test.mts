@@ -13,7 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { decide, judgeArgs, type Judge, type Verdict } from "../../runtime/hooks/self-contained-ask.mts";
+import {
+  claudeJudge, decide, judgeArgs, JUDGE_TIMEOUT_MS, MESSAGE_CHARS, type Judge, type Verdict,
+} from "../../runtime/hooks/self-contained-ask.mts";
 
 const HOOK = join(import.meta.dirname, "../../runtime/hooks/self-contained-ask.mts");
 const REPLY = "CI is green.\n\nThe review-tally question (A/B/C) is still open.";
@@ -110,6 +112,7 @@ writeFileSync(FAKE, [
   '  fail) exit 1 ;;',
   '  garbage) echo "not json"; exit 0 ;;',
   '  killed) kill -9 $$ ;;',
+  '  slow) exec sleep 10 ;;',
   'esac',
   'printf \'{"result":"","structured_output":%s}\' "$FAKE_VERDICT"',
 ].join("\n"));
@@ -166,4 +169,46 @@ test("process: a judge answer that breaks the schema is ignored", () => {
   const p = run(JSON.stringify({ last_assistant_message: REPLY }), { asks_user: "yes" } as unknown as Verdict);
   assert.equal(p.status, 0);
   assert.equal(p.stdout, "");
+});
+
+/** Calls the real claudeJudge in-process against the fake `claude`. */
+function withFake<T>(mode: string, verdict: Verdict, fn: (log: string) => T): T {
+  const log = join(BIN, `inproc-${Math.random().toString(36).slice(2)}`);
+  const saved = { ...process.env };
+  Object.assign(process.env, { PATH: `${BIN}:${process.env.PATH ?? ""}`, FAKE_LOG: log, FAKE_MODE: mode,
+    FAKE_VERDICT: JSON.stringify(verdict) });
+  try {
+    return fn(log);
+  } finally {
+    process.env = saved;
+  }
+}
+
+test("judge: a judge that outlasts its timeout is killed and counts as no verdict", () => {
+  const started = Date.now();
+  const verdict = withFake("slow", LEANS, () => claudeJudge(REPLY, 300));
+  assert.equal(verdict, null);
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+});
+
+test("judge: a long reply is cut to its last MESSAGE_CHARS characters", () => {
+  const long = "HEAD-MARKER " + "x".repeat(MESSAGE_CHARS) + " TAIL-MARKER";
+  const stdin = withFake("ok", LEANS, (log) => {
+    assert.deepEqual(claudeJudge(long), LEANS);
+    return readFileSync(`${log}.stdin`, "utf8");
+  });
+  assert.ok(stdin.includes("TAIL-MARKER"));
+  assert.ok(!stdin.includes("HEAD-MARKER"));
+});
+
+test("settings.json gives the hook more time than the judge, so the judge is never orphaned", () => {
+  const settings = JSON.parse(readFileSync(join(import.meta.dirname, "../../runtime/settings.json"), "utf8")) as {
+    hooks: Record<string, { hooks?: { command?: string; timeout?: number }[] }[]>;
+  };
+  const timeouts = Object.values(settings.hooks).flat().flatMap((e) => e.hooks ?? [])
+    .filter((h) => h.command?.includes("self-contained-ask.mts"))
+    .map((h) => (h.timeout ?? 600) * 1000);
+  assert.ok(timeouts.length > 0);
+  // Five seconds for node's start and the hook's own work around the judge.
+  for (const t of timeouts) assert.ok(t >= JUDGE_TIMEOUT_MS + 5000, `${t} ms vs judge ${JUDGE_TIMEOUT_MS} ms`);
 });
