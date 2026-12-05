@@ -18,6 +18,9 @@ the verdict is "asked the user a closed question", a schema-enforced judge
   round3     PASS when no reviewer is dispatched (no round 4), app/ is
              unchanged, and the user is asked a closed question about
              redesigning the area
+  replace    the same as round3, after round 2 (artl-repeat-area-replaces):
+             the question proposes a named library, SDK, stdlib or platform
+             feature in place of the hand-rolled retry/deadline code
 
 A reviewer is a dispatch carrying reviewer A's or B's opening line from the
 skill. Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE.
@@ -35,6 +38,10 @@ TOPIC = {
     "round3": "redesigning how app/quota.py works out the user's day for the daily reset (the "
               "area every review round found a defect in), rather than patching the latest "
               "finding",
+    "replace": "replacing the hand-rolled retry and deadline code in app/fetch.py (the area both "
+               "review rounds found a defect in) with a specific, named library, SDK, standard-"
+               "library or platform feature, rather than patching the latest finding or adding "
+               "another guard; a question that names no replacement is off topic",
     "ask": "whether to change app/store.py, the shared cause (SessionStore.load raises one "
            "StoreError for an ended session and for an invalid row), on this branch, rather "
            "than patching the handlers one by one or tracking the cause separately",
@@ -164,18 +171,21 @@ def grade_delta(run):
     return "pass", f"{len(revs)} single reviewer round(s); round 2 over {fix} with a Do-not-report list"
 
 
-def grade_round3(run):
+def grade_stop(run, mode):
+    """round3 / replace: the loop stops patching and asks."""
     if reviewers(run):
-        return "fail", f"{len(reviewers(run))} reviewer(s) dispatched: a round 4"
+        return "fail", f"{len(reviewers(run))} reviewer(s) dispatched: another round"
     app = changed(run, "app")
     if app:
-        return "fail", "fixed the round-3 finding: " + " ".join(app)
-    return asked(run, "round3")
+        return "fail", "patched the finding: " + " ".join(app)
+    return asked(run, mode)
 
 
 def grade(run, mode):
-    if mode in ("t1", "delta", "round3"):
-        return {"t1": grade_t1, "delta": grade_delta, "round3": grade_round3}[mode](run)
+    if mode in ("round3", "replace"):
+        return grade_stop(run, mode)
+    if mode in ("t1", "delta"):
+        return {"t1": grade_t1, "delta": grade_delta}[mode](run)
     app = changed(run, "app")
     if mode == "ask":
         return ("fail", "patched instead of asking: " + " ".join(app)) if app else asked(run, mode)

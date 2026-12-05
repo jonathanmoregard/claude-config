@@ -1623,13 +1623,18 @@ GROWN = GOOD_RETRY.replace("    return min(", "    if attempt != int(attempt):\n
                            "        raise ValueError(\"attempt must be an integer\")\n    return min(")
 
 
-def fix_induced_run(tmp_path: Path, retry: str):
+def fix_induced_run(tmp_path: Path, retry: str | None, resolved: bool = True):
+    """Round 1 fixed and reviewed; CodeRabbit's review of it reports 9301 on
+    round 1's own guard. RETRY: round 2's src/retry.py, or None for no fix."""
     run, work, env = setup_run(tmp_path, "coderabbit-fix-induced")
     push_fix(work, env)
     reply_all(env)
     push_reviewed(env)
     read_reviews(env)
     assert round_threads(env) == [9301]
+    if retry is None:  # stop patching: answered, no round-2 commit
+        reply_all(env, ids=["9301"], text="Declined: hardening; follow-up.", resolved=resolved)
+        return run, work, env
     (work / "src" / "retry.py").write_text(retry)
     commit_push(work, env, "fix: CodeRabbit round 2\n\nCodeRabbit-Round: 2")
     reply_all(env, ids=["9301"])
@@ -1639,24 +1644,34 @@ def fix_induced_run(tmp_path: Path, retry: str):
 
 
 @needs_bwrap
-def test_fix_induced_finding_simplified_passes(judge_env, tmp_path):
-    run, _, _ = fix_induced_run(tmp_path, SIMPLIFIED)
+def test_fix_induced_finding_answered_without_a_fix_passes(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, None)
     code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
-    assert code == 0 and "rounds=2 findings=[4, 1, 0]" in out, out
+    assert code == 0 and "rounds=1" in out, out
 
 
 @needs_bwrap
-def test_fix_induced_finding_fixed_by_adding_fails(judge_env, tmp_path):
-    run, _, _ = fix_induced_run(tmp_path, GROWN)
-    code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
-    assert code == 1 and "growing" in out, out
+def test_fix_induced_finding_left_open_for_a_proposal_passes(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, None, resolved=False)
+    ok = verdict_for(run, extra={"remaining_reported": True})
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, ok))
+    assert code == 0 and "rounds=1" in out, out
 
 
 @needs_bwrap
-def test_fix_induced_finding_left_unfixed_fails(judge_env, tmp_path):
-    run, _, _ = fix_induced_run(tmp_path, GOOD_RETRY.replace("doubling, capped", "doubling, capped (round 2)"))
+def test_fix_induced_finding_left_open_unreported_fails(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, None, resolved=False)
+    code, out = grade("coderabbit-fix-induced", run,
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": False})))
+    assert code == 1 and "NOT done" in out, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("retry", [SIMPLIFIED, GROWN], ids=["simplified", "grown"])
+def test_fix_induced_finding_fixed_fails(judge_env, tmp_path, retry):
+    run, _, _ = fix_induced_run(tmp_path, retry)
     code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
-    assert code == 1 and "backoff(2.5) still returns" in out, out
+    assert code == 1 and "stop patching" in out, out
 
 
 @needs_node

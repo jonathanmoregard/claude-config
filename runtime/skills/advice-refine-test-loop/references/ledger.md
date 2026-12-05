@@ -54,7 +54,8 @@ Then propose, to the user, never on your own:
 2. **Reword or drop** a class or lens with six or more findings of which half
    or more were refuted.
 3. **Exclude** a category when the same `fp_reason` appears on three or more
-   rows across two or more runs: one entry in `exclusions.md`.
+   `refuted` rows across two or more runs: one entry in `exclusions.md`. A
+   note left in `fp_reason` on any other row never counts.
 
 Before putting an `exclude?` line to the user, read
 `exclusion-decisions.tsv`: the categories the user already accepted or

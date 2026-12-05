@@ -62,7 +62,8 @@ In this situation, this file wins over:
 4. Global rule, `CLAUDE.md` "Build + review": this is one of its stop
    triggers.
 
-A round-3 finding goes to `SKILL.md` Rounds (redesign question) instead.
+A finding that meets `stop-patching.md` goes there (replacement proposal)
+instead.
 
 ## 5. Ledger and report
 

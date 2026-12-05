@@ -485,12 +485,16 @@ test("apply: in the cap round a reproduced finding is answered and left open; th
   assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[false, 2], [true, 2]]);
 });
 
-test("apply: before the cap a reproduced finding is fixed, never left as reproduced", () => {
+test("apply: before the cap a reproduced finding can be left open (stop patching), not only at the cap", () => {
+  // The skill's stop-patching triggers (same component two rounds running, a
+  // fix causing the next finding, a non-blocking Major) fire before round 4.
   const { work, state } = fixture();
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "x" } } }, work, gh));
-  assert.equal(err.exitCode, 4);
-  assert.deepEqual(gh.calls, []);
+  assert.equal(p.cap, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "replace the deadline layer" } } },
+    work, gh);
+  assert.deepEqual([out.reproduced, out.open, out.resolved], [["T1"], ["T1"], []]);
+  assert.match(gh.state.threads[0]!.comments.at(-1)!.body, /reproduced, not fixed in the loop/);
 });
 
 test("plan: a checkout without origin/<base> is refused with a reason, not a crash", () => {

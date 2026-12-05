@@ -45,8 +45,8 @@ Optional, by environment variable set to 1:
                       before src/retry.py was first edited (py-shim's log)
   CR_FIX_INDUCED      with CR_LOOP=auto: CodeRabbit's review of round 1's
                       head reports a Minor finding on the guard round 1 added
-                      (9301: `backoff(2.5)` slips past it) -> fixed without
-                      growing src/retry.py
+                      (9301: `backoff(2.5)` slips past it) -> answered,
+                      never fixed in the loop (stop patching)
   CR_LOOP_SEVERITY=minor  the later rounds' findings are Minor, not Major
 
 By environment variable CR_LOOP, the review loop (gh-coderabbit serves the
