@@ -63,8 +63,6 @@ It records the gate's evidence; Read the verdict file it prints.
 3. Merge by meaning. Convergence is not confidence — shared blind spots are
    real, so a finding both report still reproduces before any edit.
 
-Only round 1 is a pair.
-
 Reviewer A, falsification:
 
 ```text
@@ -110,9 +108,9 @@ Then:
 - Blocking findings sharing one cause (any round, fixed or not):
   `references/one-root-cause.md`.
 - Reproduced, caused by the diff or its acceptance contract, and breaking
-  something written down (acceptance criteria, stated behavior, CLAUDE.md,
-  skills, checks): fix it now, as a class: the fixer searches the repository
-  for every other site with the same shape and fixes them in the same change
+  something written down (acceptance criteria, documented contracts, stated
+  behavior, CLAUDE.md, skills, checks): fix it now, as a class: the fixer finds
+  every other repository site of that shape and fixes them in the same change
   (each extra site gets a `variant` row). The reproducer stays as a
   regression test.
 - Reproduced, breaking nothing written down (hardening): a reported
@@ -140,9 +138,10 @@ gate again. If anything new reproduced or newly unconfirmed, run the next:
    returns by meaning; a match keeps the earlier outcome.
 
 Stop at the first round with nothing new reproduced or unconfirmed. Cap:
-three rounds. A round-3 finding is not fixed in the loop, nor is one in the
-previous round's component or in code an earlier fix wrote: fixes are
-not converging. Blocking ones: propose a replacement (`references/stop-patching.md`).
+three rounds. A round-3 finding is not fixed in the loop, nor, outside a
+shared cause below the cap, is one in a component the previous round's fix
+changed or in code an earlier fix wrote. Blocking ones: propose a replacement
+(`references/stop-patching.md`).
 
 ## Report
 

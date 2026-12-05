@@ -89,8 +89,8 @@ Agents" block only tells you where to look.
    | 5 | `reproduced` | Reproduced, not fixed in the loop: it meets "Rounds"' stop-patching rules, or it is a Critical or Major finding that is not blocking (the reply is a self-contained question to the user) | reply, left open; exit 5 |
 
    - **Blocking**: a reproduced finding blocks only if it breaks the spec
-     the PR implements, the PR's stated behavior, CLAUDE.md or a skill, or a
-     check. Hardening ideas and new threat models do not block.
+     the PR implements, a documented contract, the PR's stated behavior,
+     CLAUDE.md, a skill or a check. Hardening and new threat models do not block.
    - **Prose findings** (skills, docs): a claim that reading the files
      confirms (the README does not document X, a sentence contradicts the
      code) is reproduced, so fix it. A claim about how agents or readers will
@@ -108,7 +108,7 @@ Agents" block only tells you where to look.
    fix caused them. A reproduced, blocking one meets "Rounds"' stop-patching
    rules: `reproduced`, never a fix. Exception: findings sharing one cause
    that one change removes go to ARTL's `references/one-root-cause.md` first.
-5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding
+5. **One fix-commit**, when anything is `fixed`. Fix each `fixed` finding
    as a class: sweep for the same shape elsewhere in the PR's code and fix
    those too (ARTL's "fix it now, as a class"). Run the project's gates. The
    commit body lists each finding with its verdict, and the commit ends with
