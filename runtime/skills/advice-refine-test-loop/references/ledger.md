@@ -54,14 +54,16 @@ Then propose, to the user, never on your own:
 2. **Reword or drop** a class or lens with six or more findings of which half
    or more were refuted.
 3. **Exclude** a category when the same `fp_reason` appears on three or more
-   rows across two or more runs: one entry in `exclusions.md`.
+   `refuted` rows across two or more runs: one entry in `exclusions.md`. A
+   note left in `fp_reason` on any other row never counts.
 
-Before putting an `exclude?` line to the user, read
-`exclusion-decisions.tsv`: the categories the user already accepted or
-rejected. Drop, without asking, every candidate that means the same as a
-listed category, however it is worded; the tally counts exact strings and
-cannot tell. Every answer to rule 3, yes or no, gets a row there
-(`fp_reason`, `accepted` or `rejected`, date) in the same change.
+Before putting an `exclude?` line to the user, read `exclusion-decisions.tsv`:
+the reasons the user already answered. Drop, without asking, every candidate
+that means the same as a listed reason, however it is worded; the tally counts
+exact strings and cannot tell. Every answer to rule 3, yes or no, gets a row
+there (`fp_reason`, `accepted` or `rejected`, date) in the same change. An
+`accepted` reason found only on rows that are not `refuted` is no category: it
+adds no `exclusions.md` entry, and its row still settles the question for good.
 
 `A` cannot be dropped; it is reworded. A change the user accepts goes through
 the normal change process for these files, tally included.

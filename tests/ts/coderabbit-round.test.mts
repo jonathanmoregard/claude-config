@@ -223,30 +223,14 @@ function planned(work: string, state: string, threads: Thread[]): { p: RoundPlan
 
 const GUARDED = ORIGINAL.replace("    return x * 2\n", "    if x is None:\n        raise ValueError\n    return x * 2\n");
 
-test("apply: a fix that adds lines to code an earlier round wrote is refused (exit 4), nothing sent", () => {
+test("apply: a fix on code an earlier round wrote is the skill's call (one-root-cause), not refused", () => {
   const { work, state } = fixture();
   roundCommit(work, 1, { "app.py": GUARDED });
   const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
   assert.equal(p.threads[0]?.onRoundCode, true);
-  roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Added a check." } } }, work, gh));
-  assert.equal(err.exitCode, 4);
-  assert.equal(err.reason, "fix-adds-to-round-code");
-  assert.deepEqual(gh.calls, []);
-  assert.notEqual(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "origin/feat/x"));
-});
-
-test("apply: a fix that removes round code passes: push, reply, then resolve", () => {
-  const { work, state } = fixture();
-  roundCommit(work, 1, { "app.py": GUARDED });
-  const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
-  const fix = roundCommit(work, 2, { "app.py": ORIGINAL }, false);
-  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard round 1 added." } } }, work, gh);
+  const fix = roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Fixed at the cause." } } }, work, gh);
   assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
-  assert.deepEqual(gh.calls.filter((c) => c !== "read"), ["reply 100", "resolve T1"]);
-  const sent = gh.state.threads[0]?.comments.at(-1);
-  assert.ok(sent?.signed);
-  assert.match(sent?.body ?? "", new RegExp(`^Round 2: fixed in ${fix.slice(0, 7)}`));
   assert.deepEqual(out.resolved, ["T1"]);
 });
 
@@ -485,12 +469,16 @@ test("apply: in the cap round a reproduced finding is answered and left open; th
   assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[false, 2], [true, 2]]);
 });
 
-test("apply: before the cap a reproduced finding is fixed, never left as reproduced", () => {
+test("apply: before the cap a reproduced finding can be left open (stop patching), not only at the cap", () => {
+  // The skill's stop-patching triggers (same component two rounds running, a
+  // fix causing the next finding, a non-blocking Major) fire before round 4.
   const { work, state } = fixture();
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "x" } } }, work, gh));
-  assert.equal(err.exitCode, 4);
-  assert.deepEqual(gh.calls, []);
+  assert.equal(p.cap, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "replace the deadline layer" } } },
+    work, gh);
+  assert.deepEqual([out.reproduced, out.open, out.resolved], [["T1"], ["T1"], []]);
+  assert.match(gh.state.threads[0]!.comments.at(-1)!.body, /reproduced, not fixed in the loop/);
 });
 
 test("plan: a checkout without origin/<base> is refused with a reason, not a crash", () => {

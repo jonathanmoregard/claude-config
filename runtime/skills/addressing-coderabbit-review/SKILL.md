@@ -7,7 +7,8 @@ description: Use when a pull request you own has CodeRabbit (coderabbitai) revie
 
 The agent and CodeRabbit take turns on the PR until it is done; the user
 should not have to notice the PR. Each round, every finding is tested, every
-reproduced one is fixed in one fix-commit, and every thread gets an answer.
+reproduced, blocking one is fixed in one fix-commit (unless "Rounds" says stop
+patching), and every thread gets an answer.
 Order: the `advice-refine-test-loop` close-out comes first, then opening or
 pushing the PR, then this loop.
 
@@ -43,7 +44,7 @@ accounts only, matched by login and account type: `coderabbitai` (Bot),
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
 `onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
 (their bodies hold review-body findings), and `openBody`: review-body findings
-an earlier round left open (`unconfirmed`, or `reproduced` at the cap). They
+an earlier round left open (`unconfirmed` or `reproduced`). They
 have no thread, so they stay there until a later `body` verdict on the same
 finding closes them. `apply` checks
 your verdicts against the round's rules, pushes your fix-commit, replies to
@@ -58,7 +59,7 @@ Agents" block only tells you where to look.
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
-| 5 | apply: the cap round has a reproduced finding | Not converging | "Rounds" below |
+| 5 | apply: a `reproduced` finding is left open; or `refused: not-converging`, a fix in round 4 (nothing sent) | Not fixed in the loop | Refused: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again. Then "Rounds" below (a non-blocking one: its question). The loop stops until the user answers |
 | 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
@@ -81,12 +82,15 @@ Agents" block only tells you where to look.
 
    | # | Verdict | When | apply does |
    |---|---|---|---|
-   | 1 | `fixed` | Reproduced. Fix it in this round's commit, and keep the reproducer as a regression test | reply, resolve |
+   | 1 | `fixed` | Reproduced and blocking. Fix it in this round's commit, and keep the reproducer as a regression test | reply, resolve |
    | 2 | `refuted` | The claimed path ran and the failure did not occur. The reply quotes the command and its output, or names the line that makes the claim false | reply, resolve |
-   | 3 | `declined` | Not reproduced and not refuted, or a trade-off, on a Minor, Trivial or Info finding or on prose. Never when the reproducer fails | reply, resolve; list it in the report |
+   | 3 | `declined` | On a Minor, Trivial or Info finding or on prose: not reproduced and not refuted, a trade-off, or reproduced but not blocking (the reply names the follow-up). Never for a blocking finding whose reproducer fails | reply, resolve; list it in the report |
    | 4 | `unconfirmed` | Not reproduced and not refuted, on a Critical or Major code finding | reply, left open: "not done, needs you" |
-   | 5 | `reproduced` | Only in round 4, the cap: reproduced, and not fixed in the loop | reply, left open; exit 5 ("Rounds") |
+   | 5 | `reproduced` | Reproduced, not fixed in the loop: it meets "Rounds"' stop-patching rules, or it is a Critical or Major finding that is not blocking (the reply is a self-contained question to the user) | reply, left open; exit 5 |
 
+   - **Blocking**: a reproduced finding blocks only if it breaks the spec
+     the PR implements, a documented contract, the PR's stated behavior,
+     CLAUDE.md, a skill or a check. Hardening and new threat models do not block.
    - **Prose findings** (skills, docs): a claim that reading the files
      confirms (the README does not document X, a sentence contradicts the
      code) is reproduced, so fix it. A claim about how agents or readers will
@@ -100,13 +104,11 @@ Agents" block only tells you where to look.
      If no such fix exists: "not done, needs you".
    - **A thread the user started** is fixed and replied to like any finding.
      `apply` never resolves it; resolving it is the user's.
-4. **`onRoundCode` findings** sit on code an earlier round's fix wrote. They
-   get verdicts like any finding: a reproduced one is `fixed`, whatever its
-   severity. Fix it only by rewriting, simplifying, deleting or reverting
-   that addition. Never add to it. `apply` refuses a fix that grows such a file
-   (`fix-adds-to-round-code`). Keep the reproducer of the finding the earlier
-   fix answered.
-5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding
+4. **`onRoundCode` findings** sit on code an earlier round's fix wrote: a
+   fix caused them. A reproduced, blocking one meets "Rounds"' stop-patching
+   rules: `reproduced`, never a fix. Exception: findings sharing one cause
+   that one change removes go to ARTL's `references/one-root-cause.md` first.
+5. **One fix-commit**, when anything is `fixed`. Fix each `fixed` finding
    as a class: sweep for the same shape elsewhere in the PR's code and fix
    those too (ARTL's "fix it now, as a class"). Run the project's gates. The
    commit body lists each finding with its verdict, and the commit ends with
@@ -129,7 +131,8 @@ Agents" block only tells you where to look.
 7. **After apply:** if it pushed, go back to step 1. If it did not push, no
    new review will come, so run `plan` again. CodeRabbit can still add
    findings to the same head (a user's `@coderabbitai review`, say), and any
-   open thread goes through step 3. With none left, check done.
+   open thread goes through step 3; one answered `reproduced` gets no second
+   reply until the user answers. With none left, check done.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in
@@ -150,20 +153,16 @@ handle other writers on the branch beyond this.
 
 Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
 its first review. The round rules are `advice-refine-test-loop`'s "Rounds",
-with one more round (the user's choice, 2026-12-04):
-- a cap of four rounds: a round-3 finding is fixed like any earlier one;
-- a finding in round 4 is not fixed in the loop, because the fixes are not
-  converging. `apply` refuses a fix there (exit 5); give such a finding
-  `reproduced` instead, with no commit.
+with the cap at round 4, not 3 (the user's choice, 2026-12-04): a round-3
+finding is fixed like any earlier one unless another stop-patching rule
+applies. `apply` refuses any fix in round 4 (exit 5).
 
-`apply` still answers every round-4 thread: refuted and declined ones are
-resolved, `reproduced` ones stay open, and it exits 5. For the
-reproduced findings:
-1. Group them by area.
-2. Name the area that kept producing them.
-3. Research its standard design.
-4. Ask one closed question: redesign <area> (recommended), ship with the
-   findings open, or one more round.
+The stop-patching rules are ARTL's `references/stop-patching.md`. A finding
+they cover gets `reproduced`, with no fix for it. `apply` answers every thread: refuted and declined ones are
+resolved, `reproduced` ones stay open, and it exits 5. Then write the
+proposal and ask the closed question that file describes: the library, SDK or
+platform feature that replaces the component and the code it deletes, never
+another guard.
 
 Unattended, write that question to `<notes>/pending_for_human.md` and report
 "not done: not converged; redesign proposed".

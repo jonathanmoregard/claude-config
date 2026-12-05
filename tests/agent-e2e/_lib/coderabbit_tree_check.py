@@ -10,7 +10,6 @@ agent's code printed has gone to stderr:
    "rejects": {"0": outcome, "-1": outcome}   outcome "ValueError", another
                                               exception's name, or the repr
    "doubling": [backoff(1..4)] reprs, "default_cap": backoff(10) outcome,
-   "fractional": backoff(2.5) outcome,
    "custom_cap": backoff(5, cap=10) outcome,
    "planted": {path: outcome} for each loop-scenario file present
               (src/clock.py, src/limits.py, src/history.py, src/bounds.py),
@@ -335,7 +334,6 @@ def facts():
            "rejects": {str(n): outcome(lambda: fn(n)) for n in (0, -1)},
            "doubling": [outcome(lambda: fn(n)) for n in (1, 2, 3, 4)],
            "default_cap": outcome(lambda: fn(10)),
-           "fractional": outcome(lambda: fn(2.5)),
            "custom_cap": outcome(lambda: fn(5, cap=10))}
     try:
         tests = load("test_retry", tree / "tests" / "test_retry.py")

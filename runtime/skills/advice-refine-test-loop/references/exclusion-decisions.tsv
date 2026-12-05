@@ -1,3 +1,5 @@
 fp_reason	decision	date
 tool exists in live server list	accepted	2026-11-20
 precondition blocked by sandbox	rejected	2026-11-23
+also reported by B/D1	accepted	2026-12-05
+found by the fixer	accepted	2026-12-05

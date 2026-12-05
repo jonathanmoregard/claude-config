@@ -68,6 +68,10 @@ mkdir -p "$ROOT/repo1" "$ROOT/repo2"
   row g/r2 X2 refuted - "two rows only"
   # A lens name with a space, whose sweep items are `confirmed`; a stray line.
   for r in 1 2 3 4 5; do row h/r$r "Defect classes" confirmed open -; done
+  # A note in fp_reason on rows that were not refuted: never an exclusion.
+  row j/r1 noted reproduced yes "found by the fixer"
+  row j/r1 noted reproduced yes "found by the fixer"
+  row j/r2 noted unconfirmed open "found by the fixer"
   echo "a stray line"
 } > "$ROOT/repo2/review-ledger.tsv"
 mkdir -p "$ROOT/repo3"   # a ledger written without its header row
@@ -102,7 +106,7 @@ expect "a lens name with a space is selectable; confirmed counts as reproduced" 
 out=$("$TALLY" --root "$ROOT")
 expect "first row of a headerless ledger is counted" "nohdr${T}1${T}1${T}1${T}1${T}0${T}0${T}-" "$(line nohdr)"
 expect "a line without ten fields is ignored" "" "$(grep -E "^(a stray line)?${T}" <<<"$out")"
-expect "and reported on stderr" "ledger-tally: $ROOT/repo2/review-ledger.tsv:11: skipped, not ten fields" \
+expect "and reported on stderr" "ledger-tally: $ROOT/repo2/review-ledger.tsv:14: skipped, not ten fields" \
   "$("$TALLY" --root "$ROOT" 2>&1 >/dev/null)"
 
 if (( fails )); then echo "FAIL: $fails ledger-tally assertion(s)"; exit 1; fi

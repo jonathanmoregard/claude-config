@@ -50,6 +50,7 @@ User instructions override everything below.
 
 ## Build + review
 - Substantial multi-part or unattended work → invoke `orchestrate` and follow it. Use judgment for ordinary branch-sized changes; subagents are a context tool, not a ritual.
+- A plan for non-trivial work names the standard way for each part (the official SDK, the client's own timeouts, the platform's secret mechanism; ladder: `preferring-mature-packages`) and justifies each departure.
 - Fixes creating new defects, a fix that turns out inert, or multiple fixes haphazardly patching one unaddressed root cause → stop the loop. Research the standard design for the problem, then replace accidental deviations instead of stacking patches.
 
 ## Model

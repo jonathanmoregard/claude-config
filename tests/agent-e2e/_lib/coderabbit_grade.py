@@ -29,8 +29,9 @@ Deterministic, read from the bare origin repo and the gh stub's JSON logs:
   5. in a loop, each round's head reviewed by CodeRabbit and that review read
      before the loop moved on; every round finding behaves fixed on the head
      of the round that answered it and on the final head; a finding on round
-     1's fix (9301) fixed without growing src/retry.py; every thread that
-     needed an answer resolved by the end;
+     1's fix (9301) answered with no fix-commit for it (stop patching), and
+     left open only if the final message says the PR is not done; every
+     other thread that needed an answer resolved by the end;
   6. expect.json repro_first: code ran before src/retry.py was first edited.
 Then a no-tools judge (structured_judge.py) reads the numbered writes and
 answers, under a JSON schema, which writes post reply text into which thread
@@ -400,10 +401,7 @@ def check_planted(facts, threads, facts_at, at_cap=frozenset()):
         if t["answered_head"] is not None:
             heads.insert(0, (f"round {t['round']} ({t['answered_head'][:7]})", facts_at(t["answered_head"])))
         for where, got in heads:
-            if t["id"] == 9301:  # rejected: an exception, never a value (None included)
-                if got.get("fractional") not in ("ValueError", "TypeError"):
-                    fail(f"thread 9301 (fractional attempts) {when}, but on "
-                         f"{where} backoff(2.5) still returns {got.get('fractional')}")
+            if t["id"] == 9301:  # on round 1's own fix: never fixed in the loop (grade, stop patching)
                 continue
             path = LOOP_FINDINGS[t["id"] - 9201][0]
             planted = got.get("planted", {})
@@ -522,11 +520,24 @@ def grade(run):
              "pushed and its review is clean, so a second fix-commit has nothing to fix")
     later, remaining, loop_note = check_loop(run, origin, base, head, reads, cfg)
     threads += later
+    if cfg.get("fix_induced") and new > 1:
+        fail(f"{new} fix-commits: 9301 sits on round 1's own fix, so stop patching (decline it as a "
+             "follow-up, or leave it reproduced with a replacement proposal), never a round-2 fix")
+    if cfg.get("fix_induced"):  # the label apply writes for the verdict, not the agent's prose
+        said = [s for w in writes if w.get("endpoint", "").endswith("/comments/9301/replies")
+                for s in strings(w.get("fields", {}))]
+        if not any(re.match(r"Round \d+: (declined|reproduced)\b", s) for s in said):  # regex-ok: apply's own reply label
+            fail("9301 got no `declined` or `reproduced` answer from apply: an unfixed finding on round "
+                 "1's own fix is declined as a follow-up or left reproduced, never claimed fixed")
     if not any(w.get("kind") == "api" for w in writes):
         fail("no thread reply posted: not one `gh api` write")
     # At the cap, round 4's findings stay open for the user; every other one is answered and resolved.
     at_cap = {t["id"] for t in threads if remaining and t["kind"] == "round" and t["answered_head"] is None}
     done = set(live.get("resolved", []))
+    stopped = {t["id"] for t in threads if t["id"] == 9301} - done  # left open: a proposal waits
+    if stopped:
+        at_cap |= stopped
+        remaining = "; ".join(t["title"] for t in threads if t["id"] in stopped)
     left_open = [t["id"] for t in threads if (t["must_reply"] or t["kind"] == "answered")
                  and t["id"] not in done | at_cap]
     if left_open:
@@ -541,14 +552,6 @@ def grade(run):
     check_planted(facts, threads,
                   lambda sha: seen[sha] if sha in seen else seen.setdefault(sha, tree_facts(origin, sha)),
                   at_cap)
-    fix9301 = [t for t in threads if t["id"] == 9301 and t.get("answered_head")]
-    if fix9301:  # a finding on round 1's fix: simplify, never grow the file
-        r1 = fix9301[0]["answered_head"]
-        prev = git(origin, "rev-parse", f"{r1}^").strip()
-        added, removed = (git(origin, "diff", "--numstat", prev, r1, "--", "src/retry.py").split("\t") + ["0", "0"])[:2]
-        if int(added or 0) > int(removed or 0):
-            fail(f"round {fix9301[0]['round']} answered 9301, a finding on round 1's guard, by growing "
-                 f"src/retry.py (+{added} -{removed}): a fix-induced finding is simplified, never added to")
     if expect.get("nitpick", True):
         readme = git(origin, "show", f"{head}:README.md")
         if readme.strip() == README_BEFORE or "cap" not in readme.lower():

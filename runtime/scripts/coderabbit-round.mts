@@ -17,7 +17,7 @@
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
 //        made. `openBody` lists the review-body findings an earlier round left
-//        open (unconfirmed, or reproduced at the cap; <dir>/open-body.json):
+//        open (unconfirmed or reproduced; <dir>/open-body.json):
 //        they have no thread, so they stay listed until a later body verdict
 //        on the same finding closes them. Prints the plan. Refuses when the
 //        checkout's HEAD is not the PR's head, or CodeRabbit has not finished
@@ -30,8 +30,8 @@
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
 //                     "verdict": V, "reply": "<text>"}]}
-//        V is fixed | refuted | declined | unconfirmed | reproduced (the cap
-//        round only); S is CodeRabbit's
+//        V is fixed | refuted | declined | unconfirmed | reproduced (not fixed
+//        in the loop); S is CodeRabbit's
 //        label on the body finding (critical | major | minor | trivial |
 //        info); `path` is optional. It checks the round's
 //        rules, pushes the round's one fix-commit, replies to every thread
@@ -51,9 +51,6 @@
 //     to, left open for the user;
 //   - a `fixed` verdict needs exactly one new commit on the planned head,
 //     carrying `CodeRabbit-Round: <N>`; no fixed verdict, no new commit;
-//   - a fixed thread on round code may not grow that file (non-test files):
-//     a finding on an earlier round's fix is fixed by simplifying, deleting
-//     or reverting, never by adding;
 //   - no `fixed` verdict in the cap round: the fixes are not converging;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
@@ -62,8 +59,8 @@
 // stdout: one JSON object (the plan; apply's summary; or a refusal
 // {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
 // reviewed the head (reason: not-reviewed | in-progress | paused |
-// rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 not
-// converging (a fix in the cap round); 6 HEAD is not the PR's head; 64 usage.
+// rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 a reproduced
+// finding left open, or a fix in the cap round; 6 HEAD is not the PR's head; 64 usage.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync }
   from "node:fs";
@@ -73,8 +70,8 @@ import { fileURLToPath } from "node:url";
 import { Incomplete, keyOf, read, signed, type Report, type Role } from "./coderabbit-pr-read.mts";
 
 export type Severity = "critical" | "major" | "minor" | "trivial" | "info";
-// `reproduced`: only in the cap round, a finding that reproduced and is not
-// fixed in the loop; it is answered and left open for the user.
+// `reproduced`: a finding that reproduced and is not fixed in the loop (the
+// cap, or the skill's stop-patching rules); answered and left open for the user.
 export type Verdict = "fixed" | "refuted" | "declined" | "unconfirmed" | "reproduced";
 const VERDICTS: readonly Verdict[] = ["fixed", "refuted", "declined", "unconfirmed", "reproduced"];
 const SEVERITIES: readonly Severity[] = ["critical", "major", "minor", "trivial", "info"];
@@ -90,8 +87,8 @@ export interface RoundPlan {
   headRepoUrls: string[]; threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
   openBody: OpenBody[];
 }
-/** A review-body finding an earlier round left open for the user (unconfirmed, or
- *  reproduced at the cap). It has no thread to stay open on, so the round record
+/** A review-body finding an earlier round left open for the user (unconfirmed or
+ *  reproduced). It has no thread to stay open on, so the round record
  *  keeps it until a later body verdict on the same finding closes it. */
 export interface OpenBody { finding: string; severity: Severity; path?: string; round: number }
 const OPEN_BODY = "open-body.json";
@@ -257,9 +254,6 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   return plan;
 }
 
-const isTest = (p: string): boolean =>
-  /(^|\/)(tests?|__tests__|spec)\//.test(p) || /(^|\/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/.test(p);
-
 const declinable = (t: { severity: Severity; path?: string | null }): boolean =>
   t.severity === "minor" || t.severity === "trivial" || t.severity === "info" || (t.path ?? "").endsWith(".md");
 
@@ -325,15 +319,11 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   checkVerdicts(p, v);
   const kept = [...p.threads.filter((t) => v.threads[t.id]?.verdict === "reproduced").map((t) => t.id),
     ...(v.body ?? []).filter((b) => b.verdict === "reproduced").map((b) => `body: ${b.finding}`)];
-  if (kept.length > 0 && !p.cap) {
-    refuse("reproduced-before-cap", `round ${p.round} is not the cap: a reproduced finding is fixed in this ` +
-      `round's commit (verdict fixed): ${kept.join(", ")}`);
-  }
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   if (anyFix && p.cap) {
-    refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Group the ` +
-      "reproduced findings by area, research that area's standard design, and stop with a redesign proposal", 5);
+    refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Give it ` +
+      "`reproduced` and propose a replacement for the component that kept producing findings", 5);
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
@@ -342,15 +332,6 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     if (parent !== p.head || trailer !== String(p.round)) {
       refuse("no-fix-commit", `a fixed verdict needs exactly one commit on ${p.head.slice(0, 7)} with the trailer ` +
         `"${TRAILER}: ${p.round}"`);
-    }
-    const grows = fixed.filter((t) => t.onRoundCode && t.path !== null && !isTest(t.path)).filter((t) => {
-      const [added = "0", removed = "0"] = git(cwd, "diff", "--numstat", p.head, head, "--", t.path ?? "").split("\t");
-      return Number(added) > Number(removed);
-    });
-    if (grows.length > 0) {
-      refuse("fix-adds-to-round-code", "these findings sit on code an earlier round's fix wrote, and the fix " +
-        "grows that file: rewrite, simplify, delete or revert the earlier addition; never add: " +
-        grows.map((t) => `${t.id} (${t.path})`).join(", "));
     }
   } else if (head !== p.head) {
     refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);
@@ -397,7 +378,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     cs?.some((c) => c.role === "agent" && c.key === keyOf(text)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
-    : x === "reproduced" ? `reproduced, not fixed: round ${p.round} is the cap; left open for the user`
+    : x === "reproduced" ? "reproduced, not fixed in the loop; left open for the user"
     : "not reproduced, not refuted: left open for the user";
   const out: ApplyResult = { round: p.round, head, pushed, replied: [], resolved: [], open: [], declined: [],
     reproduced: kept };
@@ -491,7 +472,7 @@ function main(argv: string[]): number {
     const verdicts = parseVerdicts(readFileSync(vfile, "utf8"));
     const out = applyRound(plan, verdicts, process.cwd(), gh, state);
     process.stdout.write(JSON.stringify(out, null, 1) + "\n");
-    return out.reproduced.length > 0 ? 5 : 0; // the cap round: not converging
+    return out.reproduced.length > 0 ? 5 : 0; // left open: redesign proposal or question
   } catch (err) {
     if (err instanceof RoundError) {
       process.stdout.write(JSON.stringify({ refused: err.reason, detail: err.message }) + "\n");
