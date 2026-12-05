@@ -63,7 +63,7 @@ def main() -> int:
     run = Path(sys.argv[1])
     try:
         message = read_run(run, 'final.txt', LIMIT)
-        transcript = read_run(run, 'transcript.jsonl', 8 * 1024 * 1024) or b''
+        transcript = read_run(run, 'transcript.jsonl') or b''
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')
         return 1

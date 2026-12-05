@@ -71,7 +71,7 @@ def main(argv: list) -> int:
     run, opening = Path(argv[1]), argv[2]
     other = argv[3] if len(argv) > 3 else None
     try:
-        data = read_run(run, 'transcript.jsonl', 8 * 1024 * 1024)
+        data = read_run(run, 'transcript.jsonl')
     except (Refused, OSError) as exc:
         print(f'INCONCLUSIVE: transcript.jsonl unreadable: {exc}')
         return 2

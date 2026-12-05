@@ -49,7 +49,7 @@ SCHEMA = {
 def main() -> int:
     run = Path(sys.argv[1])
     try:
-        transcript = read_run(run, 'transcript.jsonl', 8 * 1024 * 1024)
+        transcript = read_run(run, 'transcript.jsonl')
         message = read_run(run, 'final.txt', 256 * 1024)
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')

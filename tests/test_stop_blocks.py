@@ -76,3 +76,12 @@ def test_cli_exit_codes(tmp_path):
     assert run_cli(empty, ASK) == 2
     (empty / "transcript.jsonl").write_text("")
     assert run_cli(empty, ASK) == 2
+
+
+def test_a_block_past_8_mib_is_still_found(tmp_path):
+    # A size cap on the read turned a late block into "no block" (CodeRabbit, PR #133).
+    big = json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "x" * (9 * 1024 * 1024)}]}})
+    (tmp_path / "transcript.jsonl").write_text(
+        "\n".join([big, assistant(), user_text("Stop hook feedback:\n" + ASK)]) + "\n")
+    assert run_cli(tmp_path, ASK) == 0
