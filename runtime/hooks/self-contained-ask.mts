@@ -25,7 +25,7 @@
 // finding, or anything unparseable -> no output, exit 0.
 //
 // Measured 2026-12-05 on the last assistant text of every turn in 30 days of
-// transcripts: 90 of 6051 replies (1.5%) hit. Hand-read, about 85 were the
+// transcripts: 89 of 6054 replies (1.5%) hit. Hand-read, about 85 were the
 // lapse ("Still waiting on #220 (the pentest): A, B or C?", "Your A or B on
 // per-lamp dimming is still open."); the rest talk about A/B/C questions
 // without asking one ("I'll put it to you as A/B/C once the verifier
@@ -36,7 +36,9 @@
 // excuses a shorthand reference to another; a pointer that names no letter
 // and no "question"/"decision" noun ("that thing from before") is not seen;
 // "the X question is still open: <the question>?" counts as restated even
-// without options or a recommendation.
+// without options or a recommendation; the reply that follows any Stop
+// hook's block (stop_hook_active) is not checked, so a rewrite that is still
+// shorthand, or one written after night-proceed's block, goes through.
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -78,9 +80,22 @@ const PAREN = String.raw`(?:\s*\([^)\n]{0,40}\))?`;
 const STALE = [
   // "the review-tally question (A/B/C) is still open"
   new RegExp(REF + PAREN + String.raw`\s+(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:open|pending|outstanding|unanswered|undecided)\b`, "i"),
-  // "still waiting on your answer to the tally question"
-  new RegExp(String.raw`\b(?:awaiting|waiting\s+(?:on|for)|need(?:ing)?)\s+your\s+(?:answer|reply|call|decision|pick|choice|input|go-ahead)\s+(?:on|to|for|about)\s+` + REF, "i"),
+  // "still waiting on your answer to the tally question", "just your decision
+  // on the round-count question"
+  new RegExp(String.raw`\byour\s+(?:answer|reply|call|decision|pick|choice|input|go-ahead)\s+(?:on|to|for|about)\s+` + REF, "i"),
+  // "I still need your round-count decision." -- named, and nothing more.
+  /\b(?:need|needs|needing|awaiting|waiting\s+(?:on|for))\s+your\s+[\w'’/-]+(?:\s+[\w'’/-]+)?\s+(?:answer|decision|call|pick|choice)s?(?=\s*(?:[.;,!)]|$))/i,
 ];
+// A stale reference with no "you" in its sentence is report prose when the
+// sentence goes on past it: "The root-cause question is still open: the heap
+// dump shows nothing." Ending right there, it is the reminder.
+const ENDS_THERE = /^\s*(?:\([^)\n]*\))?\s*[.!]?\s*$/;
+// "Should I revert the earlier decision to pin httpx at 0.27?" names a past
+// decision inside a fresh, whole question.
+const FRESH_QUESTION = /^\s*(?:should|shall|can|could|do|does|would|may|want|is|are)\b[^?]*\?\s*$/i;
+// The options of a restated question, listed under it: "1. **Every push:** a
+// rebase burns a round." A label, a separator, and what it does.
+const OPTION_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\*\*|__)?[^\n:—=–]{1,60}?(?:\*\*|__)?\s*[:—=–]\s*(?:\*\*|__)?\s*\S+(?:\s+\S+)+/;
 // "Still open:" / "Open questions:" lead-in, whose items are only references.
 const HEADER = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?(?:still\s+(?:open|pending)|open\s+(?:questions?|asks?|decisions?)|pending\s+(?:questions?|asks?|decisions?)|outstanding(?:\s+(?:questions?|asks?|decisions?))?|unanswered(?:\s+questions?)?)(?:\*\*|__)?\s*:(.*)$/i;
 const BARE_ITEM = new RegExp(String.raw`^\s*(?:[-*+]\s*|\d+[.)]\s*)?(?:\*\*|__)?` + REF.slice(2) + PAREN + String.raw`\s*(?:\*\*|__)?\s*[.,;:]?\s*$`, "i");
@@ -121,7 +136,7 @@ function defines(text: string, letter: string): boolean {
   // "A (recommended):" -- a short parenthetical between letter and separator.
   const note = String.raw`(?:\s+\([^)\n]{1,40}\))?`;
   const lineStart = new RegExp(String.raw`^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:[Oo]ption\s+)?(?:\(${L}\)|${L}${note}(?:\*\*|__)?(?:[.):=]|\s+[—–-]))(?:\*\*|__)?\s*(?:[—–:=-]\s*)?\S`, "m");
-  const inline = new RegExp(String.raw`(?:^|[\s,;:(])(?:[Oo]ption\s+)?(?:\*\*)?${L}(?:\*\*)?(?:\)|\s*[:=]|\s+[—–])\s*(?:\*\*)?\s*[A-Za-z\d"'“\x60(]`, "m");
+  const inline = new RegExp(String.raw`(?:^|[\s,;:(])(?:[Oo]ption\s+)?(?:\*\*)?${L}(?:\*\*)?(?:\)|\s*[:=]|\s+[—–]|\s+-\s)\s*(?:\*\*)?\s*[A-Za-z\d"'“\x60(]`, "m");
   const tableRow = new RegExp(String.raw`^\s*\|\s*(?:\*\*)?(?:[Oo]ption\s+)?${L}(?:\*\*)?\s*\|\s*\S`, "m");
   // "Reply A (another fix pass) or C (close it)": the letter, then what it does.
   const described = new RegExp(String.raw`(?:^|[\s*])(?:\*\*)?${L}(?:\*\*)?\s+\([a-z][^)\n]{2,60}\)`, "m");
@@ -160,7 +175,12 @@ export function findings(text: string): Finding[] {
       if (AB_TEST.test(rest)) continue;
       const letters = new Set(m[0].match(/[A-H]/g) ?? []);
       if (letters.size < 2) continue;
+      // "Findings A, B and D are fixed": a list of labels, not a choice.
+      if (!/\/|\bor\b/.test(m[0])) continue;
       const parenthesized = m[0].startsWith("(") && m[0].endsWith(")");
+      // A bare "A/B" is an experiment ("rerun the A/B on sonnet?") unless it
+      // names a choice: "your A/B answer".
+      if (!parenthesized && /^A\s*\/\s*B$/.test(m[0]) && !AS_ADJECTIVE.test(rest)) continue;
       if (!parenthesized && !(AS_ADJECTIVE.test(rest) ? OWNED : ASK_CONTEXT).test(sentence)) continue;
       if ([...letters].every((l) => definedLetters.includes(l))) continue;
       out.push({ kind: "letters", quote: clip(sentence) });
@@ -173,17 +193,33 @@ export function findings(text: string): Finding[] {
   // "Two questions from earlier are still open:" leads a list; the list's
   // items are what restate the questions or fail to, judged below.
   const leadIn = (s: string): boolean => s.trimEnd().endsWith(":");
+  const lines = body.split("\n");
+  // The sentence ends its line and the next non-blank lines list two or more
+  // options with what each does: the question restated, numbered.
+  const optionsFollow = (sentence: string): boolean => {
+    const i = lines.findIndex((l) => l.trimEnd().endsWith(sentence.trim()));
+    if (i < 0) return false;
+    let j = i + 1;
+    while (j < lines.length && (lines[j] ?? "").trim() === "") j++;
+    let n = 0;
+    while (j < lines.length && OPTION_ITEM.test(lines[j] ?? "")) { n++; j++; }
+    return n >= 2;
+  };
   for (const sentence of said.filter((s) => !leadIn(s))) {
     let stale = STALE.map((rx) => rx.exec(sentence)).find((m) => m !== null);
-    if (stale && BARE_REF.test(stale[0]) && !TO_USER.test(sentence)) stale = undefined;
+    if (stale && !TO_USER.test(sentence)
+        && (BARE_REF.test(stale[0]) || !ENDS_THERE.test(sentence.slice(stale.index + stale[0].length)))) {
+      stale = undefined;
+    }
     const pointer = POINTER.exec(sentence);
+    const freshQuestion = pointer !== null && /decision|choice/i.test(pointer[0]) && FRESH_QUESTION.test(sentence);
+    if (optionsFollow(sentence)) continue;
     if (stale && !asksItAfter(sentence, stale.index)) out.push({ kind: "stale", quote: clip(sentence) });
-    else if (!stale && pointer && ASKING.test(sentence) && !asksItAfter(sentence, pointer.index)) {
+    else if (!stale && pointer && !freshQuestion && ASKING.test(sentence) && !asksItAfter(sentence, pointer.index)) {
       out.push({ kind: "pointer", quote: clip(sentence) });
     }
   }
 
-  const lines = body.split("\n");
   lines.forEach((line, i) => {
     const head = HEADER.exec(line)
       ?? (leadIn(line) && (STALE.some((rx) => rx.test(line)) || POINTER.test(line)) ? ["", ""] : null);

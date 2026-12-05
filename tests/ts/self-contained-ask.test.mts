@@ -9,37 +9,43 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { decide, findings } from "../../runtime/hooks/self-contained-ask.mts";
+import { decide, findings, type Finding } from "../../runtime/hooks/self-contained-ask.mts";
 
 const HOOK = join(import.meta.dirname, "../../runtime/hooks/self-contained-ask.mts");
+const LAPSE = "Your tally answer (A, B or C) is still open.";
 
-const BLOCK: readonly string[] = [
+// Each lapse with the kind of its first finding, so a fixture cannot pass on
+// an unrelated match.
+const BLOCK: readonly (readonly [string, Finding["kind"]])[] = [
   // The reported lapses, verbatim.
-  "Your tally answer (A, B or C) is still open.",
-  "Still open: 1. Go ahead with the claude-config PR for research changes 1–4 (yes or no)? "
-    + "2. The review-tally question (A, B or C).",
-  "CI is green on all three branches.\n\nThe review-tally question (A/B/C) is still open.",
+  ["Your tally answer (A, B or C) is still open.", "letters"],
+  ["Still open: 1. Go ahead with the claude-config PR for research changes 1–4 (yes or no)? "
+    + "2. The review-tally question (A, B or C).", "letters"],
+  ["CI is green on all three branches.\n\nThe review-tally question (A/B/C) is still open.", "letters"],
   // Same lapse, other words.
-  "Merged the fix. The earlier question about the cache layout is still pending.",
-  "Pushed. Your call on option B above?",
-  "As discussed, which way do you want to go?",
-  "Still waiting on your answer to the tally question.",
-  "Still open:\n- the merge-order decision\n- the review-tally question",
-  "Everything else is done. Your call: A, B or C.",
-  "Two things are pending your reply: the rename decision is still open, and so is the PR question.",
+  ["The review-tally question is still open.", "stale"],
+  ["Merged the fix. The earlier question about the cache layout is still pending.", "pointer"],
+  ["Pushed. Your call on option B above?", "pointer"],
+  ["As discussed, which way do you want to go?", "pointer"],
+  ["Still waiting on your answer to the tally question.", "stale"],
+  ["Just your decision on the round-count question.", "stale"],
+  ["I still need your round-count decision.", "stale"],
+  ["Still open:\n- the merge-order decision\n- the review-tally question", "stale"],
+  ["Everything else is done. Your call: A, B or C.", "letters"],
+  ["Two things are pending your reply: the rename decision is still open, and so is the PR question.", "stale"],
   // A and B are defined, C is not: "or C)" inside the shorthand is no definition.
-  "A) keep the cache. B) drop it.\n\nThe tally question (A, B or C) is still open.",
+  ["A) keep the cache. B) drop it.\n\nThe tally question (A, B or C) is still open.", "letters"],
   // Measured on a week of real replies, 2026-12-05.
-  "Your two answers on the earlier questions are still open: the shell parser for e and f, "
-    + "and the skill wording. I recommend A for both.",
-  "The video-recording question is answered above, with options A/B/C. Pick one whenever you like.",
-  "Still waiting on your A/B answer for 35895c6. I recommend A: leave it on the egress branch.",
-  "That was the leftover idle alarm. Nothing to do.\n\nQUESTION: A, B or C for the gate fix's PR?",
-  "The question is still open whenever you get to it.",
-  "**Waiting on your A/B/C answer.** No PR yet.",
-  "The A/B/C choice is still yours, and I haven't touched anything since the fix landed.",
-  "Nothing merged — that click is yours, and the finding-5 question is still open.",
-  "Two questions from earlier are still open:\n1. The lock-wait question.\n2. The erase-page decision.",
+  ["Your two answers on the earlier questions are still open: the shell parser for e and f, "
+    + "and the skill wording. I recommend A for both.", "stale"],
+  ["The video-recording question is answered above, with options A/B/C. Pick one whenever you like.", "letters"],
+  ["Still waiting on your A/B answer for 35895c6. I recommend A: leave it on the egress branch.", "letters"],
+  ["That was the leftover idle alarm. Nothing to do.\n\nQUESTION: A, B or C for the gate fix's PR?", "letters"],
+  ["The question is still open whenever you get to it.", "stale"],
+  ["**Waiting on your A/B/C answer.** No PR yet.", "letters"],
+  ["The A/B/C choice is still yours, and I haven't touched anything since the fix landed.", "letters"],
+  ["Nothing merged — that click is yours, and the finding-5 question is still open.", "stale"],
+  ["Two questions from earlier are still open:\n1. The lock-wait question.\n2. The erase-page decision.", "stale"],
 ];
 
 // A fully restated ask: what, why, every option with its meaning, the
@@ -103,6 +109,17 @@ const PASS: readonly string[] = [
   "Two questions from earlier are still open:\n"
     + "1. Should the lock wait be 30 s or 60 s? 30 s fails fast; 60 s rides out a slow disk. I recommend 30 s.\n"
     + "2. Should the erase page link home? Yes adds a link; no keeps it bare. I recommend yes.",
+  // Close-out review, 2026-12-05.
+  "Want me to rerun the A/B on sonnet?",
+  "Should I redo the A/B comparison?",
+  "The round-count question is still open.\n\n1. **Every push:** a rebase or merge burns a round.\n"
+    + "2. **Fix rounds only:** a clean review is free.\n3. **Every review:** strictest.\n\n"
+    + "I recommend 2. Without an answer I hold the counter.",
+  "Options: A - every push counts, B - fix-commit reviews only, C - every review. I recommend B. A, B or C?",
+  "Findings A, B and D are fixed; C is still open.",
+  "Fixed findings A, B and C as you asked.",
+  "The root-cause question is still open: the heap dump shows nothing.",
+  "Should I revert the earlier decision to pin httpx at 0.27?",
   // Quoted and code text is not this reply asking.
   "The old reply said:\n\n> The review-tally question (A/B/C) is still open.\n\nThat is the lapse.",
   "The hook blocks `The review-tally question (A/B/C) is still open.` and passes a restatement.",
@@ -113,12 +130,14 @@ const PASS: readonly string[] = [
   "",
 ];
 
-for (const text of BLOCK) {
-  test(`blocks: ${JSON.stringify(text.slice(0, 70))}`, () => {
-    assert.ok(findings(text).length > 0, "expected a finding");
+for (const [text, kind] of BLOCK) {
+  test(`blocks (${kind}): ${JSON.stringify(text.slice(0, 70))}`, () => {
+    const found = findings(text);
+    assert.equal(found[0]?.kind, kind);
     const out = decide({ last_assistant_message: text });
     assert.equal(out?.decision, "block");
-    assert.match(out?.reason ?? "", /restate/i);
+    // The reason quotes what it found, so the rewrite is a paste, not a hunt.
+    assert.ok(out?.reason.includes(found[0]?.quote ?? "\u0000"), out?.reason);
   });
 }
 
@@ -135,7 +154,7 @@ test("the reason quotes the offending phrase", () => {
 });
 
 test("never blocks twice in one Stop chain", () => {
-  assert.equal(decide({ last_assistant_message: BLOCK[0], stop_hook_active: true }), null);
+  assert.equal(decide({ last_assistant_message: LAPSE, stop_hook_active: true }), null);
 });
 
 test("ignores payloads without a message", () => {
@@ -150,7 +169,7 @@ function run(stdin: string): { status: number | null; stdout: string } {
 }
 
 test("process: a lapse prints a block decision and exits 0", () => {
-  const p = run(JSON.stringify({ hook_event_name: "Stop", last_assistant_message: BLOCK[0] }));
+  const p = run(JSON.stringify({ hook_event_name: "Stop", last_assistant_message: LAPSE }));
   assert.equal(p.status, 0);
   const out: unknown = JSON.parse(p.stdout);
   assert.equal((out as { decision?: unknown }).decision, "block");
@@ -161,7 +180,7 @@ test("process: a clean reply, unparseable stdin or stop_hook_active print nothin
     JSON.stringify({ last_assistant_message: RESTATED }),
     "not json",
     "[]",
-    JSON.stringify({ last_assistant_message: BLOCK[0], stop_hook_active: true }),
+    JSON.stringify({ last_assistant_message: LAPSE, stop_hook_active: true }),
   ]) {
     const p = run(stdin);
     assert.equal(p.status, 0, stdin);
