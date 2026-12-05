@@ -51,9 +51,8 @@
 //     to, left open for the user;
 //   - a `fixed` verdict needs exactly one new commit on the planned head,
 //     carrying `CodeRabbit-Round: <N>`; no fixed verdict, no new commit;
-//   - a fixed thread on round code may not grow that file (non-test files):
-//     a finding on an earlier round's fix is fixed by simplifying, deleting
-//     or reverting, never by adding;
+//   - no `fixed` verdict on round code (non-test files): a finding on an
+//     earlier round's fix stops patching;
 //   - no `fixed` verdict in the cap round: the fixes are not converging;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
@@ -328,8 +327,8 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   if (anyFix && p.cap) {
-    refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Group the ` +
-      "reproduced findings by area, research that area's standard design, and stop with a redesign proposal", 5);
+    refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Give it ` +
+      "`reproduced` and propose a replacement for the component that kept producing findings", 5);
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
@@ -339,14 +338,11 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       refuse("no-fix-commit", `a fixed verdict needs exactly one commit on ${p.head.slice(0, 7)} with the trailer ` +
         `"${TRAILER}: ${p.round}"`);
     }
-    const grows = fixed.filter((t) => t.onRoundCode && t.path !== null && !isTest(t.path)).filter((t) => {
-      const [added = "0", removed = "0"] = git(cwd, "diff", "--numstat", p.head, head, "--", t.path ?? "").split("\t");
-      return Number(added) > Number(removed);
-    });
-    if (grows.length > 0) {
-      refuse("fix-adds-to-round-code", "these findings sit on code an earlier round's fix wrote, and the fix " +
-        "grows that file: rewrite, simplify, delete or revert the earlier addition; never add: " +
-        grows.map((t) => `${t.id} (${t.path})`).join(", "));
+    const onRound = fixed.filter((t) => t.onRoundCode && t.path !== null && !isTest(t.path));
+    if (onRound.length > 0) {
+      refuse("fix-on-round-code", "these findings sit on code an earlier round's fix wrote: a fix caused them, so " +
+        "stop patching. Give each `reproduced` (or `declined` when not blocking) and propose a replacement: " +
+        onRound.map((t) => `${t.id} (${t.path})`).join(", "));
     }
   } else if (head !== p.head) {
     refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);

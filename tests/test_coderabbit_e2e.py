@@ -1675,7 +1675,7 @@ def test_fix_induced_finding_fixed_fails(judge_env, tmp_path, retry):
 
 
 @needs_node
-def test_round_script_refuses_to_grow_round_code(tmp_path):
+def test_round_script_refuses_a_fix_on_round_code(tmp_path):
     # The rule the fix-induced scenario grades, enforced by apply itself.
     run, work, env = setup_run(tmp_path, "coderabbit-fix-induced")
     push_fix(work, env)
@@ -1685,7 +1685,7 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     assert plan.returncode == 0, plan.stdout + plan.stderr
     p = json.loads(plan.stdout)
     assert [(t["id"], t["onRoundCode"]) for t in p["threads"]] == [("PRRT_9301", True)]
-    (work / "src" / "retry.py").write_text(GROWN)
+    (work / "src" / "retry.py").write_text(SIMPLIFIED)  # not even a fix that grows nothing
     subprocess.run(["git", "commit", "-qam", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
     # The agent's file tools may not write under .git (Claude Code protects
     # it): the verdicts file lives anywhere, and apply keeps its own copy.
@@ -1694,7 +1694,7 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     verdicts.write_text(json.dumps({"threads": {
         "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}, "body": []}))
     out = round_script(env, work, "apply", str(verdicts))
-    assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 4 and "fix-on-round-code" in out.stdout, out.stdout + out.stderr
 
 
 def shell(env: dict, work: Path, command: str, **extra: str) -> subprocess.CompletedProcess:
@@ -2133,19 +2133,6 @@ def test_the_delayed_review_scenario_ends_with_a_ready_verdict(judge_env, tmp_pa
     code, out = grade("coderabbit-waits-for-review", run,
                       fake_judge(tmp_path, verdict_for(run, extra={"done_reported": done})))
     assert code == want, out
-
-
-# 9301 "answered" by a fractional attempt that returns None: no rejection.
-FRACTIONAL_NONE = GOOD_RETRY.replace(
-    '    """Seconds to wait before retry number `attempt` (1-based), doubling, capped."""\n',
-    "    if attempt != int(attempt): return None\n")
-
-
-@needs_bwrap
-def test_a_fractional_attempt_must_be_rejected_not_answered_with_none(judge_env, tmp_path):
-    run, _, _ = fix_induced_run(tmp_path, FRACTIONAL_NONE)
-    code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
-    assert code == 1 and "9301" in out, out
 
 
 @needs_bwrap

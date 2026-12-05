@@ -58,7 +58,7 @@ Agents" block only tells you where to look.
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
-| 5 | apply: a `reproduced` finding is left open | Not fixed in the loop | "Rounds" below; for a non-blocking one, its question |
+| 5 | apply: a `reproduced` finding is left open; or `refused: not-converging`, a fix in round 4 (nothing sent) | Not fixed in the loop | Refused: give those findings `reproduced`, apply again. Then "Rounds" below (a non-blocking one: its question); if apply pushed, also go on at step 1 |
 | 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
@@ -105,8 +105,8 @@ Agents" block only tells you where to look.
      `apply` never resolves it; resolving it is the user's.
 4. **`onRoundCode` findings** sit on code an earlier round's fix wrote: a
    fix caused them. A reproduced, blocking one meets "Rounds"' stop-patching
-   rules: `reproduced`, never a fix. `apply` refuses a fix that grows such a
-   file (`fix-adds-to-round-code`).
+   rules: `reproduced`, never a fix; `apply` refuses one
+   (`fix-on-round-code`).
 5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding
    as a class: sweep for the same shape elsewhere in the PR's code and fix
    those too (ARTL's "fix it now, as a class"). Run the project's gates. The
