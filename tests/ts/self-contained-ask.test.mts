@@ -46,6 +46,12 @@ const BLOCK: readonly (readonly [string, Finding["kind"]])[] = [
   ["The A/B/C choice is still yours, and I haven't touched anything since the fix landed.", "letters"],
   ["Nothing merged — that click is yours, and the finding-5 question is still open.", "stale"],
   ["Two questions from earlier are still open:\n1. The lock-wait question.\n2. The erase-page decision.", "stale"],
+  // Close-out review round 2.
+  ["The review-tally question is still open, so the PR waits.", "stale"],
+  ["**The review-tally question is still open.**", "stale"],
+  ["Everything else is done. Your call: A/B.", "letters"],
+  ["Your A/B on per-lamp dimming is still open.", "letters"],
+  ["Your tally decision is still open.\n\n1. Tests: 71/71 pass now.\n2. PR 12: merged this morning.", "stale"],
 ];
 
 // A fully restated ask: what, why, every option with its meaning, the
@@ -110,11 +116,10 @@ const PASS: readonly string[] = [
     + "1. Should the lock wait be 30 s or 60 s? 30 s fails fast; 60 s rides out a slow disk. I recommend 30 s.\n"
     + "2. Should the erase page link home? Yes adds a link; no keeps it bare. I recommend yes.",
   // Close-out review, 2026-12-05.
-  "Want me to rerun the A/B on sonnet?",
-  "Should I redo the A/B comparison?",
-  "The round-count question is still open.\n\n1. **Every push:** a rebase or merge burns a round.\n"
-    + "2. **Fix rounds only:** a clean review is free.\n3. **Every review:** strictest.\n\n"
-    + "I recommend 2. Without an answer I hold the counter.",
+  "Per your answer to the scope question, I implemented B.",
+  "I need your round-count decision. Should a rebase count as a round? Yes burns one per push; "
+    + "no counts fix rounds. I recommend no.",
+  "This doesn't need your final decision.",
   "Options: A - every push counts, B - fix-commit reviews only, C - every review. I recommend B. A, B or C?",
   "Findings A, B and D are fixed; C is still open.",
   "Fixed findings A, B and C as you asked.",

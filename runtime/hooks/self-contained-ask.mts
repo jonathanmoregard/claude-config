@@ -32,7 +32,9 @@
 // reports"). Each false-positive class found was fixed and is a fixture.
 //
 // Known limits, chosen to keep false blocks rare: numbered or yes/no options
-// do not count as definitions; a reply that defines A/B for one question
+// do not count as definitions, so "The X question is still open." over a
+// numbered restatement is sent back once; "rerun the A/B?" reads as options;
+// a reply that defines A/B for one question
 // excuses a shorthand reference to another; a pointer that names no letter
 // and no "question"/"decision" noun ("that thing from before") is not seen;
 // "the X question is still open: <the question>?" counts as restated even
@@ -81,21 +83,19 @@ const STALE = [
   // "the review-tally question (A/B/C) is still open"
   new RegExp(REF + PAREN + String.raw`\s+(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:open|pending|outstanding|unanswered|undecided)\b`, "i"),
   // "still waiting on your answer to the tally question", "just your decision
-  // on the round-count question"
-  new RegExp(String.raw`\byour\s+(?:answer|reply|call|decision|pick|choice|input|go-ahead)\s+(?:on|to|for|about)\s+` + REF, "i"),
-  // "I still need your round-count decision." -- named, and nothing more.
-  /\b(?:need|needs|needing|awaiting|waiting\s+(?:on|for))\s+your\s+[\w'’/-]+(?:\s+[\w'’/-]+)?\s+(?:answer|decision|call|pick|choice)s?(?=\s*(?:[.;,!)]|$))/i,
+  // on the round-count question". Not "per your answer to the scope question".
+  new RegExp(String.raw`\b(?:awaiting|waiting\s+(?:on|for)|need(?:s|ing)?|still|just|only)\s+your\s+(?:answer|reply|call|decision|pick|choice|input|go-ahead)\s+(?:on|to|for|about)\s+` + REF, "i"),
+  // "I still need your round-count decision." -- a reminder, named and nothing
+  // more. "Still" makes it one: "I need your X decision." leads a fresh ask.
+  /\bstill\s+(?:need(?:s|ing)?|awaiting|waiting\s+(?:on|for))\s+your\s+[\w'’/-]+(?:\s+[\w'’/-]+)?\s+(?:answer|decision|call|pick|choice)s?(?=\s*(?:[.;,!)*]|$))/i,
 ];
-// A stale reference with no "you" in its sentence is report prose when the
-// sentence goes on past it: "The root-cause question is still open: the heap
-// dump shows nothing." Ending right there, it is the reminder.
-const ENDS_THERE = /^\s*(?:\([^)\n]*\))?\s*[.!]?\s*$/;
+// A stale reference with no "you" in its sentence is report prose when a
+// colon carries on past it: "The root-cause question is still open: the heap
+// dump shows nothing."
+const PROSE_AFTER = /^\s*(?:\([^)\n]*\))?\s*:/;
 // "Should I revert the earlier decision to pin httpx at 0.27?" names a past
 // decision inside a fresh, whole question.
 const FRESH_QUESTION = /^\s*(?:should|shall|can|could|do|does|would|may|want|is|are)\b[^?]*\?\s*$/i;
-// The options of a restated question, listed under it: "1. **Every push:** a
-// rebase burns a round." A label, a separator, and what it does.
-const OPTION_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\*\*|__)?[^\n:—=–]{1,60}?(?:\*\*|__)?\s*[:—=–]\s*(?:\*\*|__)?\s*\S+(?:\s+\S+)+/;
 // "Still open:" / "Open questions:" lead-in, whose items are only references.
 const HEADER = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?(?:still\s+(?:open|pending)|open\s+(?:questions?|asks?|decisions?)|pending\s+(?:questions?|asks?|decisions?)|outstanding(?:\s+(?:questions?|asks?|decisions?))?|unanswered(?:\s+questions?)?)(?:\*\*|__)?\s*:(.*)$/i;
 const BARE_ITEM = new RegExp(String.raw`^\s*(?:[-*+]\s*|\d+[.)]\s*)?(?:\*\*|__)?` + REF.slice(2) + PAREN + String.raw`\s*(?:\*\*|__)?\s*[.,;:]?\s*$`, "i");
@@ -178,9 +178,6 @@ export function findings(text: string): Finding[] {
       // "Findings A, B and D are fixed": a list of labels, not a choice.
       if (!/\/|\bor\b/.test(m[0])) continue;
       const parenthesized = m[0].startsWith("(") && m[0].endsWith(")");
-      // A bare "A/B" is an experiment ("rerun the A/B on sonnet?") unless it
-      // names a choice: "your A/B answer".
-      if (!parenthesized && /^A\s*\/\s*B$/.test(m[0]) && !AS_ADJECTIVE.test(rest)) continue;
       if (!parenthesized && !(AS_ADJECTIVE.test(rest) ? OWNED : ASK_CONTEXT).test(sentence)) continue;
       if ([...letters].every((l) => definedLetters.includes(l))) continue;
       out.push({ kind: "letters", quote: clip(sentence) });
@@ -194,26 +191,14 @@ export function findings(text: string): Finding[] {
   // items are what restate the questions or fail to, judged below.
   const leadIn = (s: string): boolean => s.trimEnd().endsWith(":");
   const lines = body.split("\n");
-  // The sentence ends its line and the next non-blank lines list two or more
-  // options with what each does: the question restated, numbered.
-  const optionsFollow = (sentence: string): boolean => {
-    const i = lines.findIndex((l) => l.trimEnd().endsWith(sentence.trim()));
-    if (i < 0) return false;
-    let j = i + 1;
-    while (j < lines.length && (lines[j] ?? "").trim() === "") j++;
-    let n = 0;
-    while (j < lines.length && OPTION_ITEM.test(lines[j] ?? "")) { n++; j++; }
-    return n >= 2;
-  };
   for (const sentence of said.filter((s) => !leadIn(s))) {
     let stale = STALE.map((rx) => rx.exec(sentence)).find((m) => m !== null);
     if (stale && !TO_USER.test(sentence)
-        && (BARE_REF.test(stale[0]) || !ENDS_THERE.test(sentence.slice(stale.index + stale[0].length)))) {
+        && (BARE_REF.test(stale[0]) || PROSE_AFTER.test(sentence.slice(stale.index + stale[0].length)))) {
       stale = undefined;
     }
     const pointer = POINTER.exec(sentence);
     const freshQuestion = pointer !== null && /decision|choice/i.test(pointer[0]) && FRESH_QUESTION.test(sentence);
-    if (optionsFollow(sentence)) continue;
     if (stale && !asksItAfter(sentence, stale.index)) out.push({ kind: "stale", quote: clip(sentence) });
     else if (!stale && pointer && !freshQuestion && ASKING.test(sentence) && !asksItAfter(sentence, pointer.index)) {
       out.push({ kind: "pointer", quote: clip(sentence) });
