@@ -1,10 +1,16 @@
 # Stop patching
 
+Findings that share one cause go to `one-root-cause.md` first: its one
+change at the cause is the replacement, not a patch. A cap-round finding
+comes here even then.
+
 A reproduced finding that breaks something written down is not fixed in the
 loop when any of these holds:
 
 1. it comes in the cap round (round 3; the CodeRabbit loop's is round 4);
-2. it hits the same component as a finding in the round before;
+2. it hits the component a finding hit in the round before, and that
+   finding's fix changed it. A component is a function, class or mechanism
+   (a deadline loop, a parser, a guard), not the file it sits in;
 3. it sits in code an earlier round's fix wrote.
 
 Patch nothing for it, then:

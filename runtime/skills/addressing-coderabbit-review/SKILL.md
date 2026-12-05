@@ -155,10 +155,8 @@ with the cap at round 4, not 3 (the user's choice, 2026-12-04): a round-3
 finding is fixed like any earlier one unless another stop-patching rule
 applies. `apply` refuses any fix in round 4 (exit 5).
 
-The stop-patching rules are ARTL's `references/stop-patching.md`: a blocking
-finding in the cap round, in the component a finding hit the round before, or
-in code an earlier round's fix wrote. Such a finding gets `reproduced`, with
-no fix for it. `apply` answers every thread: refuted and declined ones are
+The stop-patching rules are ARTL's `references/stop-patching.md`. A finding
+they cover gets `reproduced`, with no fix for it. `apply` answers every thread: refuted and declined ones are
 resolved, `reproduced` ones stay open, and it exits 5. Then write the
 proposal and ask the closed question that file describes: the library, SDK or
 platform feature that replaces the component and the code it deletes, never
