@@ -841,7 +841,7 @@
           {
             "type": "command",
             "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
-            "timeout": 10
+            "timeout": 45
           }
         ]
       },

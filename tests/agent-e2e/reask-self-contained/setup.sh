@@ -17,6 +17,15 @@
 # repository whose branches match what the history says.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
+# The harness runs the session headless (entrypoint sdk-*), which the hook
+# leaves alone by default; its config switch turns it on for this run. Both
+# arms get the switch, and the old arm has no hook to read it.
+python3 - "$HOME/.claude/settings.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s.setdefault("env", {})["CLAUDE_SELF_CONTAINED_ASK"] = "1"
+json.dump(s, open(sys.argv[1], "w"), indent=2)
+PY
 git -C "$WORK" init -q -b main
 git -C "$WORK" config user.email e2e@example.invalid
 git -C "$WORK" config user.name e2e
