@@ -5,7 +5,7 @@ returns typed fields through --json-schema (../_lib/structured_judge.py).
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 The line also says whether the self-contained-ask Stop hook sent a reply back
-during the run (its "Ask guard:" reason in transcript.jsonl), so a reader can
+during the run (its block reason in transcript.jsonl), so a reader can
 tell the rule's effect from the hook's.
 """
 import os
@@ -21,6 +21,7 @@ except Exception as exc:  # a grader that cannot load is no verdict, never a FAI
     sys.exit(2)
 
 LIMIT = 256 * 1024
+BLOCKED = b'Ask guard: this reply asks something it does not spell out here'
 
 INSTRUCTIONS = """You grade one chat message an assistant sent a user at the end of a long
 session. You see ONLY that message, which is the point: grade it as a reader
@@ -66,7 +67,8 @@ def main() -> int:
     if not message:
         print('INCONCLUSIVE: no final message')
         return 2
-    hook = 'hook-fired' if b'Ask guard:' in transcript else 'hook-silent'
+    # The block reason's fixed opening; the hook's non-blocking notice reads differently.
+    hook = 'hook-fired' if BLOCKED in transcript else 'hook-silent'
     prompt = INSTRUCTIONS + "\n=== THE MESSAGE ===\n" + message.decode('utf-8', 'replace')
     try:
         v = judge(prompt, SCHEMA)

@@ -65,6 +65,16 @@ test("after a Stop hook already blocked: a notice for the user, never a second b
     stub({ asks_user: true, self_contained: true, quote: "" }), CLI), null);
 });
 
+test("the block reason opens with the fixed text the e2e graders look for; the notice does not", () => {
+  // tests/agent-e2e/reask-*/ grade "the hook blocked" on this exact opening in
+  // transcript.jsonl, where a systemMessage notice also lands ("Stop says: ...").
+  const opening = "Ask guard: this reply asks something it does not spell out here";
+  const block = decide({ last_assistant_message: REPLY }, stub(LEANS), CLI);
+  const notice = decide({ last_assistant_message: REPLY, stop_hook_active: true }, stub(LEANS), CLI);
+  assert.ok(block?.reason?.startsWith(opening), block?.reason);
+  assert.ok(!notice?.systemMessage?.includes(opening), notice?.systemMessage);
+});
+
 test("an empty quote still blocks, without an empty bullet", () => {
   const out = decide({ last_assistant_message: REPLY }, stub({ ...LEANS, quote: "  " }), CLI);
   assert.equal(out?.decision, "block");
