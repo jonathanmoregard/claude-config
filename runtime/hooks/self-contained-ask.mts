@@ -95,8 +95,6 @@ export const JUDGE_MODEL = "haiku";
 // settings.json kills the hook at its own timeout, which must outlast this one,
 // or the nested claude is orphaned (a test ties the two).
 export const JUDGE_TIMEOUT_MS = 30_000;
-// Long replies keep their end, where an ask usually sits.
-export const MESSAGE_CHARS = 20_000;
 const QUOTE_CHARS = 300;
 
 const RESTATE =
@@ -124,7 +122,8 @@ export function judgeArgs(): string[] {
 /** The real judge: `claude -p` reads the message; null on any failure. */
 export function claudeJudge(message: string, timeoutMs: number = JUDGE_TIMEOUT_MS): Verdict | null {
   const out = spawnSync("claude", judgeArgs(), {
-    input: `<message>\n${message.slice(-MESSAGE_CHARS)}\n</message>`,
+    // The whole reply: options defined at its top answer an ask at its end.
+    input: `<message>\n${message}\n</message>`,
     encoding: "utf8",
     timeout: timeoutMs,
     // Not the session's cwd: a repo's CLAUDE.md or settings must not steer the verdict.

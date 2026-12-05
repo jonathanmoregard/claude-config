@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  claudeJudge, decide, judgeArgs, JUDGE_TIMEOUT_MS, MESSAGE_CHARS, type Judge, type Verdict,
+  claudeJudge, decide, judgeArgs, JUDGE_TIMEOUT_MS, type Judge, type Verdict,
 } from "../../runtime/hooks/self-contained-ask.mts";
 
 const HOOK = join(import.meta.dirname, "../../runtime/hooks/self-contained-ask.mts");
@@ -201,14 +201,15 @@ test("judge: a judge that outlasts its timeout is killed and counts as no verdic
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });
 
-test("judge: a long reply is cut to its last MESSAGE_CHARS characters", () => {
-  const long = "HEAD-MARKER " + "x".repeat(MESSAGE_CHARS) + " TAIL-MARKER";
+test("judge: a long reply reaches the judge whole, its top included", () => {
+  // Options defined at the top answer an ask at the end; a judge shown only the
+  // tail sent such a reply back (CodeRabbit, PR #133).
+  const long = "HEAD-MARKER " + "x".repeat(50_000) + " TAIL-MARKER";
   const stdin = withFake("ok", LEANS, (log) => {
     assert.deepEqual(claudeJudge(long), LEANS);
     return readFileSync(`${log}.stdin`, "utf8");
   });
-  assert.ok(stdin.includes("TAIL-MARKER"));
-  assert.ok(!stdin.includes("HEAD-MARKER"));
+  assert.ok(stdin.includes(`<message>\n${long}\n</message>`));
 });
 
 test("settings.json gives the hook more time than the judge, so the judge is never orphaned", () => {

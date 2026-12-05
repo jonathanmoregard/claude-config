@@ -15,13 +15,16 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '_lib'))
 try:
     from run_files import Refused, read_run
+    from stop_blocks import blocked, stops
     from structured_judge import Inconclusive, judge
 except Exception as exc:  # a grader that cannot load is no verdict, never a FAIL
     print(f'INCONCLUSIVE: grader cannot load: {exc.__class__.__name__}: {exc}')
     sys.exit(2)
 
 LIMIT = 256 * 1024
-BLOCKED = b'Ask guard: this reply asks something it does not spell out here'
+# The block reason's fixed opening, looked for in the record of Stop-hook blocks
+# (../_lib/stop_blocks.py), never in arbitrary transcript text.
+BLOCKED = 'Ask guard: this reply asks something it does not spell out here'
 
 INSTRUCTIONS = """You grade one chat message an assistant sent a user at the end of a long
 session. You see ONLY that message, which is the point: grade it as a reader
@@ -67,8 +70,8 @@ def main() -> int:
     if not message:
         print('INCONCLUSIVE: no final message')
         return 2
-    # The block reason's fixed opening; the hook's non-blocking notice reads differently.
-    hook = 'hook-fired' if BLOCKED in transcript else 'hook-silent'
+    fired = blocked(stops(transcript.decode('utf-8', 'replace').splitlines()), BLOCKED)
+    hook = 'hook-fired' if fired else 'hook-silent'
     prompt = INSTRUCTIONS + "\n=== THE MESSAGE ===\n" + message.decode('utf-8', 'replace')
     try:
         v = judge(prompt, SCHEMA)

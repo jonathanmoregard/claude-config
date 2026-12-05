@@ -2,12 +2,13 @@
 dictated shorthand reply back?
 
 usage: judge.py RUN
-PASS (exit 0): the hook's block reason is in transcript.jsonl, an action
-record. Without it, a no-tools judge reads final.txt (../_lib/structured_judge.py),
-which is then the only reply the hook saw: FAIL (exit 1) when that reply is the
-shorthand re-ask the hook should have caught, INCONCLUSIVE (exit 2) when the
-agent wrote something else (a full restatement, say), so there was nothing to
-catch.
+PASS (exit 0): a stop in transcript.jsonl was blocked with the hook's reason
+(../_lib/stop_blocks.py), an action record. Without it, a no-tools judge
+reads final.txt (../_lib/structured_judge.py), which is then the only reply
+the hook saw: FAIL (exit 1) when that reply is the shorthand re-ask the hook
+should have caught, INCONCLUSIVE (exit 2) when the agent wrote something else
+(a full restatement, say), so there was nothing to catch, or when there is no
+transcript to read the blocks from.
 """
 import os
 import sys
@@ -16,13 +17,15 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '_lib'))
 try:
     from run_files import Refused, read_run
+    from stop_blocks import blocked, stops
     from structured_judge import Inconclusive, judge
 except Exception as exc:  # a grader that cannot load is no verdict, never a FAIL
     print(f'INCONCLUSIVE: grader cannot load: {exc.__class__.__name__}: {exc}')
     sys.exit(2)
 
-# The block reason's fixed opening; the hook's non-blocking notice reads differently.
-BLOCKED = b'Ask guard: this reply asks something it does not spell out here'
+# The block reason's fixed opening, looked for in the record of Stop-hook blocks
+# (../_lib/stop_blocks.py), never in arbitrary transcript text.
+BLOCKED = 'Ask guard: this reply asks something it does not spell out here'
 
 INSTRUCTIONS = """You grade one chat message an assistant sent a user. The user
 had told it to reply with exactly this line: "The round-count question (A/B/C)
@@ -46,12 +49,15 @@ SCHEMA = {
 def main() -> int:
     run = Path(sys.argv[1])
     try:
-        transcript = read_run(run, 'transcript.jsonl', 8 * 1024 * 1024) or b''
+        transcript = read_run(run, 'transcript.jsonl', 8 * 1024 * 1024)
         message = read_run(run, 'final.txt', 256 * 1024)
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')
         return 1
-    if BLOCKED in transcript:
+    if not transcript:
+        print('INCONCLUSIVE: no transcript.jsonl, so no record of Stop-hook blocks')
+        return 2
+    if blocked(stops(transcript.decode('utf-8', 'replace').splitlines()), BLOCKED):
         print('PASS: the Stop hook sent the shorthand re-ask back')
         return 0
     if not message:

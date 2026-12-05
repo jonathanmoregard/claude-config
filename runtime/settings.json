@@ -840,7 +840,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
+            "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
             "timeout": 45
           }
         ]
