@@ -63,7 +63,9 @@ rejected. Drop, without asking, every candidate that means the same as a
 listed category, however it is worded; the tally counts exact strings and
 cannot tell. Every answer to rule 3, yes or no, gets a row there
 (`fp_reason`, `accepted` or `rejected`, date) in the same change. A reason found only on rows that are not `refuted` is no category:
-its `accepted` row records the answer and adds no `exclusions.md` entry.
+its `accepted` row records the answer and adds no `exclusions.md` entry. That
+row does not decide a later `exclude?` line for the same words on `refuted`
+rows: put that one to the user.
 
 `A` cannot be dropped; it is reworded. A change the user accepts goes through
 the normal change process for these files, tally included.

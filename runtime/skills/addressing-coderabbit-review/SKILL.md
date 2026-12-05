@@ -58,7 +58,7 @@ Agents" block only tells you where to look.
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
-| 5 | apply: a `reproduced` finding is left open; or `refused: not-converging`, a fix in round 4 (nothing sent) | Not fixed in the loop | Refused: give those findings `reproduced`, apply again. Then "Rounds" below (a non-blocking one: its question); if apply pushed, also go on at step 1 |
+| 5 | apply: a `reproduced` finding is left open; or `refused: not-converging`, a fix in round 4 (nothing sent) | Not fixed in the loop | Refused: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again. Then "Rounds" below (a non-blocking one: its question). The loop stops until the user answers |
 | 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
@@ -105,8 +105,8 @@ Agents" block only tells you where to look.
      `apply` never resolves it; resolving it is the user's.
 4. **`onRoundCode` findings** sit on code an earlier round's fix wrote: a
    fix caused them. A reproduced, blocking one meets "Rounds"' stop-patching
-   rules: `reproduced`, never a fix; `apply` refuses one
-   (`fix-on-round-code`).
+   rules: `reproduced`, never a fix. Exception: findings sharing one cause
+   that one change removes go to ARTL's `references/one-root-cause.md` first.
 5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding
    as a class: sweep for the same shape elsewhere in the PR's code and fix
    those too (ARTL's "fix it now, as a class"). Run the project's gates. The
@@ -130,7 +130,9 @@ Agents" block only tells you where to look.
 7. **After apply:** if it pushed, go back to step 1. If it did not push, no
    new review will come, so run `plan` again. CodeRabbit can still add
    findings to the same head (a user's `@coderabbitai review`, say), and any
-   open thread goes through step 3. With none left, check done.
+   open thread goes through step 3, except one already answered `reproduced`:
+   it waits for the user's answer, never a second reply (an `unconfirmed` one
+   is re-checked). With none left, check done.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in

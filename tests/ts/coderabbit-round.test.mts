@@ -223,27 +223,15 @@ function planned(work: string, state: string, threads: Thread[]): { p: RoundPlan
 
 const GUARDED = ORIGINAL.replace("    return x * 2\n", "    if x is None:\n        raise ValueError\n    return x * 2\n");
 
-test("apply: a fix to code an earlier round wrote is refused (exit 4), nothing sent: stop patching", () => {
+test("apply: a fix on code an earlier round wrote is the skill's call (one-root-cause), not refused", () => {
   const { work, state } = fixture();
   roundCommit(work, 1, { "app.py": GUARDED });
   const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
   assert.equal(p.threads[0]?.onRoundCode, true);
-  roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Added a check." } } }, work, gh));
-  assert.equal(err.exitCode, 4);
-  assert.equal(err.reason, "fix-on-round-code");
-  assert.deepEqual(gh.calls, []);
-  assert.notEqual(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "origin/feat/x"));
-});
-
-test("apply: even a fix that removes round code is refused: the finding stops patching", () => {
-  const { work, state } = fixture();
-  roundCommit(work, 1, { "app.py": GUARDED });
-  const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
-  roundCommit(work, 2, { "app.py": ORIGINAL }, false);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard." } } }, work, gh));
-  assert.deepEqual([err.exitCode, err.reason], [4, "fix-on-round-code"]);
-  assert.deepEqual(gh.calls, []);
+  const fix = roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Fixed at the cause." } } }, work, gh);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
+  assert.deepEqual(out.resolved, ["T1"]);
 });
 
 test("apply: run again after it finished, it sends nothing twice", () => {

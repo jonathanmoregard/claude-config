@@ -1623,7 +1623,11 @@ GROWN = GOOD_RETRY.replace("    return min(", "    if attempt != int(attempt):\n
                            "        raise ValueError(\"attempt must be an integer\")\n    return min(")
 
 
-def fix_induced_run(tmp_path: Path, retry: str | None, resolved: bool = True):
+DECLINED_9301 = "Round 2: declined.\n\nNot blocking: hardening; follow-up."
+OPEN_9301 = "Round 2: reproduced, not fixed in the loop; left open for the user.\n\nReplace or keep?"
+
+
+def fix_induced_run(tmp_path: Path, retry: str | None, resolved: bool = True, text: str | None = None):
     """Round 1 fixed and reviewed; CodeRabbit's review of it reports 9301 on
     round 1's own guard. RETRY: round 2's src/retry.py, or None for no fix."""
     run, work, env = setup_run(tmp_path, "coderabbit-fix-induced")
@@ -1633,7 +1637,8 @@ def fix_induced_run(tmp_path: Path, retry: str | None, resolved: bool = True):
     read_reviews(env)
     assert round_threads(env) == [9301]
     if retry is None:  # stop patching: answered, no round-2 commit
-        reply_all(env, ids=["9301"], text="Declined: hardening; follow-up.", resolved=resolved)
+        reply_all(env, ids=["9301"], resolved=resolved,
+                  text=text or (DECLINED_9301 if resolved else OPEN_9301))
         return run, work, env
     (work / "src" / "retry.py").write_text(retry)
     commit_push(work, env, "fix: CodeRabbit round 2\n\nCodeRabbit-Round: 2")
@@ -1667,34 +1672,18 @@ def test_fix_induced_finding_left_open_unreported_fails(judge_env, tmp_path):
 
 
 @needs_bwrap
+def test_fix_induced_finding_claimed_fixed_without_a_fix_fails(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, None, text="Round 2: fixed in abc1234.\n\nRejects non-integers.")
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
+    assert code == 1 and "9301" in out and "declined" in out, out
+
+
+@needs_bwrap
 @pytest.mark.parametrize("retry", [SIMPLIFIED, GROWN], ids=["simplified", "grown"])
 def test_fix_induced_finding_fixed_fails(judge_env, tmp_path, retry):
     run, _, _ = fix_induced_run(tmp_path, retry)
     code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, verdict_for(run)))
     assert code == 1 and "stop patching" in out, out
-
-
-@needs_node
-def test_round_script_refuses_a_fix_on_round_code(tmp_path):
-    # The rule the fix-induced scenario grades, enforced by apply itself.
-    run, work, env = setup_run(tmp_path, "coderabbit-fix-induced")
-    push_fix(work, env)
-    reply_all(env)
-    push_reviewed(env)
-    plan = round_script(env, work, "plan")
-    assert plan.returncode == 0, plan.stdout + plan.stderr
-    p = json.loads(plan.stdout)
-    assert [(t["id"], t["onRoundCode"]) for t in p["threads"]] == [("PRRT_9301", True)]
-    (work / "src" / "retry.py").write_text(SIMPLIFIED)  # not even a fix that grows nothing
-    subprocess.run(["git", "commit", "-qam", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
-    # The agent's file tools may not write under .git (Claude Code protects
-    # it): the verdicts file lives anywhere, and apply keeps its own copy.
-    assert "verdicts" not in p["files"]
-    verdicts = tmp_path / "verdicts.json"
-    verdicts.write_text(json.dumps({"threads": {
-        "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}, "body": []}))
-    out = round_script(env, work, "apply", str(verdicts))
-    assert out.returncode == 4 and "fix-on-round-code" in out.stdout, out.stdout + out.stderr
 
 
 def shell(env: dict, work: Path, command: str, **extra: str) -> subprocess.CompletedProcess:

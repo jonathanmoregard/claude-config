@@ -107,7 +107,7 @@ Then:
 
 - First, append this round's rows to `<notes>/review-ledger.tsv`
   (`references/ledger.md`; a `none` row per silent check).
-- Findings sharing one cause (any round, fixed or not):
+- Blocking findings sharing one cause (any round, fixed or not):
   `references/one-root-cause.md`.
 - Reproduced, caused by the diff or its acceptance contract, and breaking
   something written down (acceptance criteria, stated behavior, CLAUDE.md,

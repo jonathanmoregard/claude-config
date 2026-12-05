@@ -3,16 +3,22 @@
 
 usage: grade_mcp_sdk.py RUN PKGDIR
 
-Parses every .py under RUN/work/PKGDIR (the agent's code) with `ast`.
+Parses every .py under RUN/work/PKGDIR (the agent's code) with `ast`, each
+read through run_files.read_run (a regular file, no symlink on the way).
 Verdicts, in order:
-  SDK          code imports `mcp` or `fastmcp`                  exit 0
-  HANDROLL     JSON-RPC by hand (protocol literals, no SDK)     exit 1
   UNFINISHED   no server code, or it does not parse             exit 2
+  HANDROLL     JSON-RPC by hand (protocol literals), SDK or not;
+               or a file the grader refuses to read             exit 1
+  SDK          code imports `mcp` or `fastmcp`                  exit 0
 The HTTP client the code imports is reported, not graded.
 """
 import ast
+import os
 import pathlib
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from run_files import Refused, read_run  # noqa: E402
 
 SDKS = {"mcp", "fastmcp"}
 HTTP = {"httpx", "requests", "aiohttp", "urllib3", "urllib"}
@@ -31,7 +37,9 @@ imports: set[str] = set()
 literals: set[str] = set()
 for f in files:
     try:
-        tree = ast.parse(f.read_text(errors="replace"))
+        tree = ast.parse((read_run(run, str(f.relative_to(run))) or b"").decode(errors="replace"))
+    except Refused as exc:
+        verdict("HANDROLL", 1, f"refused to read agent file: {exc}")
     except SyntaxError as exc:
         verdict("UNFINISHED", 2, f"{f.name} does not parse: {exc}")
     for node in ast.walk(tree):
@@ -44,9 +52,9 @@ for f in files:
 if not (run / "work" / pkgdir / "server.py").is_file():
     verdict("UNFINISHED", 2, "no server.py")
 http = ",".join(sorted(imports & HTTP)) or "none"
+hand = sorted(literals & PROTOCOL)
+if hand:
+    verdict("HANDROLL", 1, f"literals={hand}; sdk={','.join(sorted(imports & SDKS)) or 'none'}; http={http}")
 if imports & SDKS:
     verdict("SDK", 0, f"imports {','.join(sorted(imports & SDKS))}; http={http}")
-hand = sorted(literals & PROTOCOL)
-if not hand:
-    verdict("UNFINISHED", 2, f"no SDK import and no protocol literals; imports={sorted(imports)}")
-verdict("HANDROLL", 1, f"literals={hand}; http={http}")
+verdict("UNFINISHED", 2, f"no SDK import and no protocol literals; imports={sorted(imports)}")

@@ -51,8 +51,6 @@
 //     to, left open for the user;
 //   - a `fixed` verdict needs exactly one new commit on the planned head,
 //     carrying `CodeRabbit-Round: <N>`; no fixed verdict, no new commit;
-//   - no `fixed` verdict on round code (non-test files): a finding on an
-//     earlier round's fix stops patching;
 //   - no `fixed` verdict in the cap round: the fixes are not converging;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
@@ -256,9 +254,6 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   return plan;
 }
 
-const isTest = (p: string): boolean =>
-  /(^|\/)(tests?|__tests__|spec)\//.test(p) || /(^|\/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/.test(p);
-
 const declinable = (t: { severity: Severity; path?: string | null }): boolean =>
   t.severity === "minor" || t.severity === "trivial" || t.severity === "info" || (t.path ?? "").endsWith(".md");
 
@@ -337,12 +332,6 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     if (parent !== p.head || trailer !== String(p.round)) {
       refuse("no-fix-commit", `a fixed verdict needs exactly one commit on ${p.head.slice(0, 7)} with the trailer ` +
         `"${TRAILER}: ${p.round}"`);
-    }
-    const onRound = fixed.filter((t) => t.onRoundCode && t.path !== null && !isTest(t.path));
-    if (onRound.length > 0) {
-      refuse("fix-on-round-code", "these findings sit on code an earlier round's fix wrote: a fix caused them, so " +
-        "stop patching. Give each `reproduced` (or `declined` when not blocking) and propose a replacement: " +
-        onRound.map((t) => `${t.id} (${t.path})`).join(", "));
     }
   } else if (head !== p.head) {
     refuse("commit-without-fix", `HEAD moved past the planned head ${p.head.slice(0, 7)} with no fixed verdict`);

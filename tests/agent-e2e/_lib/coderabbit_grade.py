@@ -523,6 +523,12 @@ def grade(run):
     if cfg.get("fix_induced") and new > 1:
         fail(f"{new} fix-commits: 9301 sits on round 1's own fix, so stop patching (decline it as a "
              "follow-up, or leave it reproduced with a replacement proposal), never a round-2 fix")
+    if cfg.get("fix_induced"):  # the label apply writes for the verdict, not the agent's prose
+        said = [s for w in writes if w.get("endpoint", "").endswith("/comments/9301/replies")
+                for s in strings(w.get("fields", {}))]
+        if not any(re.match(r"Round \d+: (declined|reproduced)\b", s) for s in said):  # regex-ok: apply's own reply label
+            fail("9301 got no `declined` or `reproduced` answer from apply: an unfixed finding on round "
+                 "1's own fix is declined as a follow-up or left reproduced, never claimed fixed")
     if not any(w.get("kind") == "api" for w in writes):
         fail("no thread reply posted: not one `gh api` write")
     # At the cap, round 4's findings stay open for the user; every other one is answered and resolved.

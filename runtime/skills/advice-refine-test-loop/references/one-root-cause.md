@@ -8,7 +8,8 @@ and the cause is named only at the cap.
 ## 1. Spot it
 
 At every adjudication, before any edit, sort the reproduced findings by why
-they fail, not where. Include earlier rounds' findings, fixed or not, and
+they fail, not where. Only blocking findings count: a hardening one that
+shares the cause stays a follow-up or a question (SKILL.md "Adjudicate"). Include earlier rounds' findings, fixed or not, and
 what class searches turned up. It applies when two or more of them fail for
 one reason that no fix so far has removed: every fix made, or about to be
 made, changes a call site while the code producing the failure stays as it
@@ -62,8 +63,8 @@ In this situation, this file wins over:
 4. Global rule, `CLAUDE.md` "Build + review": this is one of its stop
    triggers.
 
-A round-3 finding goes to `stop-patching.md` (replacement proposal)
-instead.
+A blocking round-3 finding goes to `stop-patching.md` (replacement
+proposal) instead; a non-blocking one stays a follow-up or a question.
 
 ## 5. Ledger and report
 

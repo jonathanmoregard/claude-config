@@ -71,8 +71,8 @@ and stop at the first rung that holds:
 | About to hand-roll | Reach for |
 |---|---|
 | HTTP client | `httpx`, `requests`; stdlib `urllib.request`. Their `timeout=` bounds each operation, not the whole call |
-| overall deadline over a call or its retries | `asyncio.timeout()`, `anyio.fail_after()`; retries: `tenacity` `stop_after_delay`; a whole process: systemd `RuntimeMaxSec=`, `timeout(1)` |
-| retry / backoff | `tenacity`, `stamina`; connect retries only: `httpx.HTTPTransport(retries=)` |
+| overall deadline over a call or its retries | `asyncio.timeout()`, `anyio.fail_after()`, wrapped around the whole call and its retries; a whole process: systemd `RuntimeMaxSec=`, `timeout(1)` |
+| retry / backoff | `tenacity`, `stamina` (`stop_after_delay` caps retrying only: it is checked between attempts, so it is no deadline); connect retries only: `httpx.HTTPTransport(retries=)` |
 | MCP server or client | the official SDK: Python `mcp` (2.x `mcp.server.MCPServer`, 1.x `FastMCP`), TypeScript `@modelcontextprotocol/sdk`. Never parse JSON-RPC by hand |
 | secret / API key loading | systemd `LoadCredential=` (read `$CREDENTIALS_DIRECTORY/<name>`); NixOS: sops-nix, agenix |
 | CLI arguments | `argparse`; `click`, `typer` |

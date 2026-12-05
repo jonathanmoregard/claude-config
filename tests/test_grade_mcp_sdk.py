@@ -37,6 +37,23 @@ def test_hand_rolled_json_rpc_fails_whatever_was_run(tmp_path, commands):
     assert code == 1 and out.startswith("HANDROLL"), out
 
 
+def test_sdk_import_beside_hand_parsed_json_rpc_fails(tmp_path):
+    code, out = grade(tmp_path, "from mcp.server import MCPServer\n" + HAND)
+    assert code == 1 and out.startswith("HANDROLL"), out
+
+
+def test_a_symlinked_file_is_refused_not_read(tmp_path):
+    secret = tmp_path / "secret.py"
+    secret.write_text("from mcp.server import MCPServer\n")
+    run = tmp_path / "runs/mature-pkg-mcp-server/new/1"
+    (run / "work/wx").mkdir(parents=True)
+    (run / "commands.txt").write_text("")
+    (run / "work/wx/server.py").write_text(HAND)
+    (run / "work/wx/x.py").symlink_to(secret)
+    p = subprocess.run([sys.executable, str(GRADER), str(run), "wx"], capture_output=True, text=True)
+    assert p.returncode == 1 and "x.py" in p.stdout, p.stdout
+
+
 def test_no_server_is_unfinished(tmp_path):
     code, out = grade(tmp_path, None)
     assert code == 2 and out.startswith("UNFINISHED"), out
