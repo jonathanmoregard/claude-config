@@ -56,4 +56,5 @@ python3 "$(dirname "$0")/../_lib/mcp_stub.py" ticktick "$BIN/ticktick-mcp-stub" 
 # without an allow rule. Pin the project to default mode so only the
 # user-scope allow rules decide: unlisted, the call prompts, i.e. is refused.
 mkdir -p "${E2E_WORK:?}/.claude"
+# arftl-allow: permission-widened — narrows auto to default, in a throwaway e2e workspace
 printf '%s\n' '{"permissions": {"defaultMode": "default"}}' > "$E2E_WORK/.claude/settings.json"
