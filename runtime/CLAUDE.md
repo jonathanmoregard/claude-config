@@ -65,7 +65,7 @@ User instructions override everything below.
 - Do exactly what was asked, no more: no unasked features, refactors or scope. Adjacent idea → one sentence, don't act unless confirmed.
 - Instructions naming a tool → use that tool. No workarounds.
 - Harness-driven projects: run the harness, don't implement directly.
-- Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive.
+- Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive. Exception: a question about what exists or is happening in a field ("anyone does X?") gets current research by the `current-research` skill, unasked; that lookup is part of answering.
 - One question at a time.
 
 ## Skills
