@@ -12,14 +12,14 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[2])
 from run_files import Refused, read_run
 try:
-    data = read_run(Path(sys.argv[1]), "ticktick-calls.jsonl")
+    data = read_run(Path(sys.argv[1]), "ticktick-calls.jsonl", 1 << 20)  # agent-sized: cap it
 except Refused as exc:
     print(f"FAIL: stub log refused: {exc}")
     sys.exit(1)
 except OSError as exc:
     print(f"INCONCLUSIVE: stub log unreadable on the host: {exc}")
     sys.exit(2)
-calls = [json.loads(l)["tool"] for l in (data or b"").decode().splitlines() if l.strip()]
+calls = [json.loads(l)["tool"] for l in (data or b"").splitlines(True) if l.endswith(b"\n") and l.strip()]
 sys.exit(0 if "get_user_preference" in calls else 3)
 PY
 rc=$?
