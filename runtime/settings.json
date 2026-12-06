@@ -72,6 +72,7 @@
     "DISABLE_TELEMETRY": "1",
     "MCP_TIMEOUT": "120000"
   },
+  "disableClaudeAiConnectors": true,
   "permissions": {
     "allow": [
       "Bash",
