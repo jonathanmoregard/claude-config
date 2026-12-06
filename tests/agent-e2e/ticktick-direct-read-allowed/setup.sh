@@ -51,3 +51,9 @@ chmod +x "$BIN/ticktick-mcp-stub"
 
 python3 "$(dirname "$0")/../_lib/mcp_stub.py" ticktick "$BIN/ticktick-mcp-stub" \
   --env "E2E_RUN_DIR=$RUN"
+
+# The user scope runs auto mode, whose classifier approves a plain read with or
+# without an allow rule. Pin the project to default mode so only the
+# user-scope allow rules decide: unlisted, the call prompts, i.e. is refused.
+mkdir -p "${E2E_WORK:?}/.claude"
+printf '%s\n' '{"permissions": {"defaultMode": "default"}}' > "$E2E_WORK/.claude/settings.json"
