@@ -13,8 +13,8 @@ An answer from memory alone is incomplete, however good it is.
 
 1. **Before the dispatch, in the same message, say in one line** that a
    current-research pass is starting and how long it takes (`normal` ~2–3 min,
-   `deep` ~10–15 min). This is the wall-time warning, not a question:
-   do not ask whether to run it. The user has already said yes for this whole class of question.
+   `deep` ~10–15 min). Do not ask whether to run it, unless the topic carries
+   confidential or unpublished material: that needs the user's yes first.
 2. **Dispatch a background subagent** (`general-purpose`, `run_in_background: true`)
    that loads `mcp__research-agent__research` via ToolSearch and calls it.
    Brief it with the topic, a "focus on the last 1–2 years, newest first" framing,
