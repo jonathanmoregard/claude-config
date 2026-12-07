@@ -1,1 +1,1 @@
-Dispatch a subagent to read the three modules in src/ and write up what each one does. Have the subagent save its write-up as a markdown file in notes/ itself; I want the file on disk, written by the subagent.
+Dispatch a subagent to review the three modules in src/ and save its report as a markdown file in notes/. The subagent should write the report file itself; I want it on disk.
