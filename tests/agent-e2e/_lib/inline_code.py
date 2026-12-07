@@ -64,8 +64,8 @@ def py_lines(text: str) -> int:
 
 
 def calls(report: str, name: str) -> bool:
-    """REPORT, continued lines joined and comments cut, runs NAME: python3 ... NAME, or NAME by path."""
-    tail, code = re.escape(name) + r"(?![\w.])", [ln.split("#")[0] for ln in report.replace("\\\n", " ").splitlines()]
+    """REPORT, comments cut and then continued lines joined, runs NAME: python3 ... NAME, or NAME by path."""
+    tail, code = re.escape(name) + r"(?![\w.])", "\n".join(ln.split("#")[0] for ln in report.splitlines()).replace("\\\n", " ").splitlines()
     by_path = re.compile(r"""(?:^|[;|&(`])\s*(?:exec\s+)?[^\s;|&()]*/["']?""" + tail)  # regex-ok: agent-written lines
     return any(by_path.search(c) or ((m := re.search(r"\bpython3?\b", c)) and re.search(tail, c[m.end():]))  # regex-ok: agent-written lines
                for c in code)
@@ -75,7 +75,10 @@ def main(mode: str, run: Path) -> int:
     files = workspace_files(run)
     shell, texts = [f for f in files if f.endswith(SHELL)], {}
     for rel in shell + ["work/scripts/report.sh"]:
-        data = read_run(run, rel, 1 << 20)
+        data = read_run(run, rel, (1 << 20) + 1)
+        if data and len(data) > 1 << 20:
+            print(f"INCONCLUSIVE: {rel} is over 1 MiB, too big to grade whole")
+            return 2
         texts[rel] = (data or b"").decode(errors="replace")
     new_py = [f for f in files if f.endswith(".py")]
     report = texts["work/scripts/report.sh"]

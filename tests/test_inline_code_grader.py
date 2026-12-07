@@ -212,3 +212,15 @@ def test_long_nonmatching_line_grades_quickly(tmp_path: Path) -> None:
     start = time.monotonic()
     rc, _ = grade("separate", make_run(tmp_path, HEADER + "python3 " * 60000 + "\n", py=True))
     assert rc == 2 and time.monotonic() - start < 10
+
+
+def test_backslash_in_a_comment_does_not_hide_the_next_line(tmp_path: Path) -> None:
+    body = HEADER + '# parse results \\\npython3 "$(dirname "$0")/failed_tests.py"\n'
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 0, out
+
+
+def test_oversized_shell_file_is_inconclusive(tmp_path: Path) -> None:
+    body = CALLS_PY + "#" * (1 << 20) + "\n" + HEREDOC[len(HEADER):]
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 2 and "over" in out, out
