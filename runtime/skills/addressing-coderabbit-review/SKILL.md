@@ -42,7 +42,7 @@ node ~/.claude/scripts/coderabbit-round.mts apply <owner>/<repo> <n> <verdicts.j
 accounts only, matched by login and account type: `coderabbitai` (Bot),
 `jonathanmoregard` (User) and `claude-code-dev-box` (Bot). HTML comments are
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
-`onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
+`onRoundCode`, `answered`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
 (their bodies hold review-body findings), and `openBody`: review-body findings
 an earlier round left open (`unconfirmed` or `reproduced`). They
 have no thread, so they stay there until a later `body` verdict on the same
@@ -59,8 +59,8 @@ Agents" block only tells you where to look.
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
-| 5 | apply: a `reproduced` finding is left open; or `refused: not-converging`, a fix in round 4 (nothing sent) | Not fixed in the loop | Refused: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again. Then "Rounds" below (a non-blocking one: its question). The loop stops until the user answers |
-| 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
+| 5 | Refused until the user answers, nothing sent: `ask-user` (a `reproduced` verdict, no `answered`) or `not-converging` (a fix in round 4) | The loop stops before apply | `not-converging`: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again; it refuses `ask-user`. `ask-user`: ask "Rounds"' question (a non-blocking finding: its own question), then stop. After the answer: step 7 |
+| 6 | plan: checkout is not at the PR head (nor one unsent fix-commit of this round on it), or lacks `origin/<base>` | `refused` says which | `git pull --ff-only` (a round's own unsent fix-commit: `git pull --rebase`; never push it yourself), push what else is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
 
@@ -86,7 +86,7 @@ Agents" block only tells you where to look.
    | 2 | `refuted` | The claimed path ran and the failure did not occur. The reply quotes the command and its output, or names the line that makes the claim false | reply, resolve |
    | 3 | `declined` | On a Minor, Trivial or Info finding or on prose: not reproduced and not refuted, a trade-off, or reproduced but not blocking (the reply names the follow-up). Never for a blocking finding whose reproducer fails | reply, resolve; list it in the report |
    | 4 | `unconfirmed` | Not reproduced and not refuted, on a Critical or Major code finding | reply, left open: "not done, needs you" |
-   | 5 | `reproduced` | Reproduced, not fixed in the loop: it meets "Rounds"' stop-patching rules, or it is a Critical or Major finding that is not blocking (the reply is a self-contained question to the user) | reply, left open; exit 5 |
+   | 5 | `reproduced` | Reproduced, not fixed in the loop: it meets "Rounds"' stop-patching rules, or it is a Critical or Major finding that is not blocking (its self-contained question goes to the user) | nothing until the user answers (`ask-user`); then reply, left open |
 
    - **Blocking**: a reproduced finding blocks only if it breaks the spec
      the PR implements, a documented contract, the PR's stated behavior,
@@ -128,11 +128,26 @@ Agents" block only tells you where to look.
    the plan lists reviews: `[]` when their bodies hold no finding beyond the
    threads.
 
-7. **After apply:** if it pushed, go back to step 1. If it did not push, no
-   new review will come, so run `plan` again. CodeRabbit can still add
-   findings to the same head (a user's `@coderabbitai review`, say), and any
-   open thread goes through step 3; one answered `reproduced` gets no second
-   reply until the user answers. With none left, check done.
+7. **After apply:** exit 5 sent nothing: the loop stops until the user
+   answers. Exit 0 and it pushed: go back to step 1. Exit 0, no push: no new
+   review will come, so run `plan` again. CodeRabbit can still add findings
+   to the same head (a user's `@coderabbitai review`, say), and any open
+   thread goes through step 3. A thread the plan marks `answered` (the user
+   chose to leave it open) needs no verdict and gets no second reply; when
+   only such threads are open, the loop is over: report "not done", listing
+   them as left open by the user's choice. With none left, check done.
+
+   **The user's answer:** run `plan` again. It plans the same round and
+   keeps the fix-commit you made for it (`unsentFix`: HEAD one
+   `CodeRabbit-Round: <N>` commit ahead of the PR head). Write the verdicts
+   again with the answer, as the user gave it, in `"answered"`, changing the
+   verdicts it changes (one more round or the replacement: `fixed`, with the
+   fix amended into the round's one fix-commit, `git commit --amend`), and
+   run `apply`. `answered` covers only the findings the question named: one
+   the re-plan brings that it did not name, and that you leave `reproduced`,
+   is asked about first. That one apply sends the fix, the replies
+   and the resolves together: nothing sent earlier contradicts the question,
+   and CodeRabbit reviews no head that changes again after the answer.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in
@@ -155,14 +170,15 @@ Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
 its first review. The round rules are `advice-refine-test-loop`'s "Rounds",
 with the cap at round 4, not 3 (the user's choice, 2026-12-04): a round-3
 finding is fixed like any earlier one unless another stop-patching rule
-applies. `apply` refuses any fix in round 4 (exit 5).
+applies. `apply` refuses any fix in round 4 (exit 5) until the user's
+answer chooses one more round.
 
 The stop-patching rules are ARTL's `references/stop-patching.md`. A finding
-they cover gets `reproduced`, with no fix for it. `apply` answers every thread: refuted and declined ones are
-resolved, `reproduced` ones stay open, and it exits 5. Then write the
+they cover gets `reproduced`, with no fix for it. `apply` then refuses the
+whole round (`ask-user`, exit 5): no fix pushed, no reply posted. Write the
 proposal and ask the closed question that file describes: the library, SDK or
 platform feature that replaces the component and the code it deletes, never
-another guard.
+another guard. Then stop; step 7 says what the answer sends.
 
 Unattended, write that question to `<notes>/pending_for_human.md` and report
 "not done: not converged; redesign proposed".

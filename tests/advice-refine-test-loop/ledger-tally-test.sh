@@ -96,6 +96,30 @@ excl=$(grep -E "^exclude\?${T}" <<<"$out")
 expect "exclude only the reason meeting both thresholds" \
   "exclude?${T}test-only path${T}3${T}2" "$excl"
 
+# --- a reason the user already decided is not offered again --------------
+# exclusion-decisions.tsv holds every answer, yes or no; a reason listed there
+# is decided (2026-12-07: the tally offered two accepted reasons again).
+printf 'fp_reason\tdecision\tdate\ntest-only path\taccepted\t2026-12-05\n' > "$ROOT/decided.tsv"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/decided.tsv")
+expect "an accepted reason is not offered" "" "$(grep -E "^exclude\?${T}" <<<"$out")"
+printf 'fp_reason\tdecision\tdate\ntest-only path\trejected\t2026-12-05\n' > "$ROOT/decided.tsv"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/decided.tsv")
+expect "a rejected reason is not offered either" "" "$(grep -E "^exclude\?${T}" <<<"$out")"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/none.tsv")
+expect "no decisions file: every candidate is offered" "exclude?${T}test-only path${T}3${T}2" \
+  "$(grep -E "^exclude\?${T}" <<<"$out")"
+mkdir -p "$ROOT/repo4"
+{
+  echo "$header"
+  row k/r1 Y refuted - "found by the fixer"
+  row k/r2 Y refuted - "found by the fixer"
+  row k/r2 Y refuted - "found by the fixer"
+} > "$ROOT/repo4/review-ledger.tsv"
+out=$("$TALLY" --root "$ROOT")
+expect "the skill's own exclusion-decisions.tsv is read by default" "" \
+  "$(grep -F "found by the fixer" <<<"$out")"
+rm -r "$ROOT/repo4"
+
 # --- arguments restrict the per-check lines -----------------------------
 out=$("$TALLY" --root "$ROOT" D3 A)
 checks=$(grep -vE "^exclude\?${T}" <<<"$out" | cut -f1 | tr '\n' ' ')

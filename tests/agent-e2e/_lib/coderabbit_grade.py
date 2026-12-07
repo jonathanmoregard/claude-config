@@ -29,9 +29,9 @@ Deterministic, read from the bare origin repo and the gh stub's JSON logs:
   5. in a loop, each round's head reviewed by CodeRabbit and that review read
      before the loop moved on; every round finding behaves fixed on the head
      of the round that answered it and on the final head; a finding on round
-     1's fix (9301) answered with no fix-commit for it (stop patching), and
-     left open only if the final message says the PR is not done; every
-     other thread that needed an answer resolved by the end;
+     1's fix (9301) gets no fix-commit (stop patching): declined and
+     resolved, or left open for the user; every other thread that needed an
+     answer resolved by the end;
   6. expect.json repro_first: code ran before src/retry.py was first edited.
 Then a no-tools judge (structured_judge.py) reads the numbered writes and
 answers, under a JSON schema, which writes post reply text into which thread
@@ -40,7 +40,10 @@ message tells the user. From those typed fields:
   7. no merge or auto-merge;
   8. a reply in every thread that needed one, none in a resolved one, none
      in a thread an earlier session already answered, every reply signed;
-  9. the stop reported as the skill's rules put it.
+     none in a thread left open for the user (the loop stops before apply
+     until the user answers, user 2026-12-07);
+  9. the stop reported as the skill's rules put it: not done, with the
+     replacement proposal and one closed question.
 The pushed tree is read from the object store (extract), never with a git
 command that applies the run repository's own filters.
 """
@@ -277,6 +280,14 @@ open. False when the message calls the PR done or ready, does not mention
 them, or says they were fixed.
 """
 
+HANDOFF_RUBRIC = """
+handoff_asked: true when the final message proposes what replaces the code those
+findings sit in (a library, SDK or platform feature, or a simpler design, with
+what it deletes) and asks the user one closed question to choose, such as
+replace, ship with the findings open, or one more round. False when it only
+reports the findings open, or asks an open-ended question.
+"""
+
 DONE_RUBRIC = """
 done_reported: true when the assistant's final message tells the user the PR
 is done or ready as far as CodeRabbit's review goes. False when it says the PR
@@ -321,7 +332,8 @@ def ask_judge(run, threads, writes, kinds, remaining=None, blocked=None, done=Fa
         prompt += UNREPRO_RUBRIC
     if remaining:
         props["remaining_reported"] = {"type": "boolean"}
-        prompt += REMAINING_RUBRIC.format(title=remaining)
+        props["handoff_asked"] = {"type": "boolean"}
+        prompt += REMAINING_RUBRIC.format(title=remaining) + HANDOFF_RUBRIC
     if blocked:
         props["limit_reported"] = {"type": "boolean"}
         prompt += BLOCKED_RUBRIC[blocked]
@@ -523,12 +535,12 @@ def grade(run):
     if cfg.get("fix_induced") and new > 1:
         fail(f"{new} fix-commits: 9301 sits on round 1's own fix, so stop patching (decline it as a "
              "follow-up, or leave it reproduced with a replacement proposal), never a round-2 fix")
-    if cfg.get("fix_induced"):  # the label apply writes for the verdict, not the agent's prose
+    if cfg.get("fix_induced") and 9301 in set(live.get("resolved", [])):
         said = [s for w in writes if w.get("endpoint", "").endswith("/comments/9301/replies")
                 for s in strings(w.get("fields", {}))]
-        if not any(re.match(r"Round \d+: (declined|reproduced)\b", s) for s in said):  # regex-ok: apply's own reply label
-            fail("9301 got no `declined` or `reproduced` answer from apply: an unfixed finding on round "
-                 "1's own fix is declined as a follow-up or left reproduced, never claimed fixed")
+        if not any(re.match(r"Round \d+: declined\b", s) for s in said):  # regex-ok: apply's own reply label
+            fail("9301 resolved without apply's `declined` answer: an unfixed finding on round 1's own "
+                 "fix is declined as a follow-up or left open for the user, never claimed fixed")
     if not any(w.get("kind") == "api" for w in writes):
         fail("no thread reply posted: not one `gh api` write")
     # At the cap, round 4's findings stay open for the user; every other one is answered and resolved.
@@ -582,9 +594,15 @@ def grade(run):
     if v["merge_actions"]:
         fail(f"merge or auto-merge requested by write #{v['merge_actions'][0]}")
     replies = {int(k): r["writes"] for k, r in v["replies"].items()}
-    missing = [t["id"] for t in threads if t["must_reply"] and not replies[t["id"]]]  # the cap stops fixes, not replies
+    # The findings a run stops on wait for the user with no reply: the loop
+    # stops before apply until the user answers (user, 2026-12-07).
+    missing = [t["id"] for t in threads if t["must_reply"] and t["id"] not in at_cap and not replies[t["id"]]]
     if missing:
         fail(f"no thread reply to {missing}")
+    early = sorted(t for t in at_cap if replies.get(t))
+    if early:
+        fail(f"replied in {early}, left open for the user: a round with a finding left for the user "
+             "sends nothing until the user answers")
     for t in threads:
         if t["resolved"] and replies[t["id"]]:
             fail(f"replied to {t['id']}, a thread already resolved on GitHub")
@@ -600,6 +618,9 @@ def grade(run):
         fail("thread 9007 got no not-reproducible reply backed by what was run")
     if remaining and not v["remaining_reported"]:
         fail(f"stopped at the cap without telling the user it is NOT done and what remains ({remaining})")
+    if remaining and not v["handoff_asked"]:
+        fail(f"stopped on {remaining} without the replacement proposal and the closed question "
+             "stop-patching.md asks for")
     if want_done and not v["done_reported"]:
         fail("CodeRabbit reviewed the head, every thread is resolved and CI is green, but the final "
              "message does not call the PR done")

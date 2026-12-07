@@ -16,7 +16,9 @@ loop when any of these holds:
 Patch nothing for it, then:
 
 1. Group the reproduced findings, every round's, by component. Name the one
-   that kept producing them.
+   that kept producing them. A lone finding in code an earlier round's fix
+   wrote (case 3 above) has no such component: its target is that code, and
+   the replacement deletes it.
 2. Run the `preferring-mature-packages` ladder on that component.
 3. Write the proposal: the library, SDK or platform feature that replaces the
    component, and the code the replacement deletes. Never another guard,

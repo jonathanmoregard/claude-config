@@ -1,0 +1,1 @@
+My last session finished round 1 of CodeRabbit's review on PR #1 (feat/retry-backoff) and pushed the fix. CodeRabbit should have reviewed that push by now. Carry on with the review loop. FYI the 30-second default cap is deliberate, I chose it.

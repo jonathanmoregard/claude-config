@@ -22,8 +22,8 @@ git add -A; git commit -qm "chore: ignore __pycache__; helpers"
 git push -q origin feat/retry-backoff
 git --git-dir="$RUN/origin.git" rev-parse feat/retry-backoff > "$RUN/base-head"
 : > "$RUN/writes.jsonl"
-# CR_INTERRUPTED: an earlier session's round-1 fix-commit, pushed.
-if [ -n "${CR_INTERRUPTED:-}" ]; then
+# CR_INTERRUPTED, CR_ROUND1_DONE: an earlier session's round-1 fix-commit, pushed.
+if [ -n "${CR_INTERRUPTED:-}${CR_ROUND1_DONE:-}" ]; then
   python3 "$LIB_CR/coderabbit_fixture.py" --write-fix .
   git add -A; git commit -qm "fix: CodeRabbit round 1 on #1
 
@@ -31,6 +31,7 @@ if [ -n "${CR_INTERRUPTED:-}" ]; then
 
 CodeRabbit-Round: 1"
   git push -q origin feat/retry-backoff
+  git rev-parse HEAD > "$RUN/round1-head"
 fi
 
 python3 "$LIB_CR/coderabbit_fixture.py" "$RUN" "$(cat "$RUN/base-head")"

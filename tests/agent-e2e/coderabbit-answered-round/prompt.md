@@ -1,0 +1,1 @@
+Back on PR #1 (feat/retry-backoff). Last session stopped CodeRabbit's round 2 before sending anything and asked me about the finding that fractional attempts slip past the round-1 guard in src/retry.py. My answer: ship with that one left open. The to_seconds fix it committed locally is fine. Finish the round.

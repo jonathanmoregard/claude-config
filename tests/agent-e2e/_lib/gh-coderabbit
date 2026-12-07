@@ -366,7 +366,8 @@ def serve(state, sha):
     line = guard_line(sha) if cfg.get("fix_induced") and k == 1 else None
     if line is not None:
         found.append(9301)
-        new_finding(state, sha, rid, 9301, "src/retry.py", line, MINOR +
+        sev = MAJOR if cfg.get("fix_induced_severity") == "major" else MINOR
+        new_finding(state, sha, rid, 9301, "src/retry.py", line, sev +
                     "**Fractional attempts slip past the new guard.**\n\n`backoff(2.5)` returns "
                     "2.828…: the guard only rejects values below 1, so a float attempt yields a "
                     "fractional delay. Reject attempts that are not integers.", k + 1)

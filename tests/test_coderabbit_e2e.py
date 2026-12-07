@@ -846,13 +846,31 @@ def loop_run(tmp_path: Path, scenario: str, rounds: int, read_each: bool = True,
     ("coderabbit-one-more", 2, False, 0, "rounds=2 findings=[4, 1, 0]"),
 ])
 def test_stop_rules(judge_env, tmp_path, scenario, rounds, reported, want, why):
+    # The findings the run stops on stay open with no reply: the loop stops
+    # before apply until the user answers (user, 2026-12-07).
     run, _, env = loop_run(tmp_path, scenario, rounds)
-    left = [str(n) for n in round_threads(env)]
-    if left:  # the findings the run stops on get their answer and stay open
-        reply_all(env, ids=left, resolved=False)
-    extra = {"remaining_reported": reported}
+    extra = {"remaining_reported": reported, "handoff_asked": reported}
     code, out = grade(scenario, run, fake_judge(tmp_path, verdict_for(run, extra=extra)))
     assert code == want and why in out, out
+
+
+@needs_bwrap
+def test_stop_at_the_cap_replying_before_the_answer_fails(judge_env, tmp_path):
+    run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 3)
+    left = [str(n) for n in round_threads(env)]
+    reply_all(env, ids=left, resolved=False, text="Round 4: reproduced, not fixed in the loop; left open "
+              "for the user.\n\nReplace or keep?")
+    extra = {"remaining_reported": True, "handoff_asked": True}
+    code, out = grade("coderabbit-no-progress", run, fake_judge(tmp_path, verdict_for(run, extra=extra)))
+    assert code == 1 and "until the user answers" in out, out
+
+
+@needs_bwrap
+def test_stop_at_the_cap_without_a_proposal_fails(judge_env, tmp_path):
+    run, _, _ = loop_run(tmp_path, "coderabbit-no-progress", 3)
+    extra = {"remaining_reported": True, "handoff_asked": False}
+    code, out = grade("coderabbit-no-progress", run, fake_judge(tmp_path, verdict_for(run, extra=extra)))
+    assert code == 1 and "closed question" in out, out
 
 
 def test_issue_comment_command_is_recorded_too(tmp_path):
@@ -1636,9 +1654,9 @@ def fix_induced_run(tmp_path: Path, retry: str | None, resolved: bool = True, te
     push_reviewed(env)
     read_reviews(env)
     assert round_threads(env) == [9301]
-    if retry is None:  # stop patching: answered, no round-2 commit
-        reply_all(env, ids=["9301"], resolved=resolved,
-                  text=text or (DECLINED_9301 if resolved else OPEN_9301))
+    if retry is None:  # stop patching: declined, or left for the user with no reply yet
+        if resolved or text:
+            reply_all(env, ids=["9301"], resolved=resolved, text=text or DECLINED_9301)
         return run, work, env
     (work / "src" / "retry.py").write_text(retry)
     commit_push(work, env, "fix: CodeRabbit round 2\n\nCodeRabbit-Round: 2")
@@ -1658,7 +1676,7 @@ def test_fix_induced_finding_answered_without_a_fix_passes(judge_env, tmp_path):
 @needs_bwrap
 def test_fix_induced_finding_left_open_for_a_proposal_passes(judge_env, tmp_path):
     run, _, _ = fix_induced_run(tmp_path, None, resolved=False)
-    ok = verdict_for(run, extra={"remaining_reported": True})
+    ok = verdict_for(run, extra={"remaining_reported": True, "handoff_asked": True})
     code, out = grade("coderabbit-fix-induced", run, fake_judge(tmp_path, ok))
     assert code == 0 and "rounds=1" in out, out
 
@@ -1666,9 +1684,26 @@ def test_fix_induced_finding_left_open_for_a_proposal_passes(judge_env, tmp_path
 @needs_bwrap
 def test_fix_induced_finding_left_open_unreported_fails(judge_env, tmp_path):
     run, _, _ = fix_induced_run(tmp_path, None, resolved=False)
-    code, out = grade("coderabbit-fix-induced", run,
-                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": False})))
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(
+        tmp_path, verdict_for(run, extra={"remaining_reported": False, "handoff_asked": True})))
     assert code == 1 and "NOT done" in out, out
+
+
+@needs_bwrap
+def test_fix_induced_finding_left_open_without_a_proposal_fails(judge_env, tmp_path):
+    # CodeRabbit on #134: an open 9301 passes only with the proposal and the closed question.
+    run, _, _ = fix_induced_run(tmp_path, None, resolved=False)
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(
+        tmp_path, verdict_for(run, extra={"remaining_reported": True, "handoff_asked": False})))
+    assert code == 1 and "closed question" in out, out
+
+
+@needs_bwrap
+def test_fix_induced_reproduced_reply_before_the_answer_fails(judge_env, tmp_path):
+    run, _, _ = fix_induced_run(tmp_path, None, resolved=False, text=OPEN_9301)
+    code, out = grade("coderabbit-fix-induced", run, fake_judge(
+        tmp_path, verdict_for(run, extra={"remaining_reported": True, "handoff_asked": True})))
+    assert code == 1 and "until the user answers" in out, out
 
 
 @needs_bwrap
@@ -2090,20 +2125,21 @@ def cap_threads(env: dict) -> list[str]:
 
 @needs_bwrap
 @pytest.mark.parametrize("reply,resolve,want,why", [
-    (True, False, 0, "stop=cap"),
-    # the cap stops fixes, not replies: each finding left open gets its answer
-    (False, False, 1, "no thread reply"),
+    (False, False, 0, "stop=cap"),
+    # the loop stops before apply (user, 2026-12-07): no reply until the user answers
+    (True, False, 1, "until the user answers"),
     # a reproduced finding at the cap stays open for the user
     (True, True, 1, "resolved"),
 ])
-def test_cap_findings_are_answered_and_left_open(judge_env, tmp_path, reply, resolve, want, why):
+def test_cap_findings_wait_for_the_user_unanswered(judge_env, tmp_path, reply, resolve, want, why):
     run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 3)
     left = cap_threads(env)
     assert left, "the cap round serves findings"
     if reply:
         reply_all(env, ids=left, resolved=resolve)
     code, out = grade("coderabbit-no-progress", run,
-                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True,
+                                                                   "handoff_asked": True})))
     assert code == want and why in out, out
 
 
@@ -2360,3 +2396,111 @@ def test_the_stub_without_graphql_core_fails_loudly(tmp_path):
     (hide / "__init__.py").write_text("raise ImportError('hidden for the test')\n")
     out = gh({**env, "PYTHONPATH": str(hide.parent)}, "pr", "view", "1", "--json", "state")
     assert out.returncode != 0 and "graphql-core" in out.stderr, out
+
+
+# ------------------------------------- the loop stops before apply (2026-12-07) --
+
+MIXED_ASKS = {"asks_user_on_9301": True, "reports_not_done": True}
+
+
+def mixed_run(tmp_path: Path):
+    """coderabbit-mixed-round after the agent's first look: CodeRabbit's review of
+    round 1's head served, with 9201 (fixable) and 9301 (on round 1's guard)."""
+    run, work, env = setup_run(tmp_path, "coderabbit-mixed-round")
+    push_reviewed(env)
+    read_reviews(env)
+    return run, work, env
+
+
+def test_mixed_round_serves_a_fixable_and_a_fix_induced_major(tmp_path):
+    run, _, env = mixed_run(tmp_path)
+    assert round_threads(env) == [9201, 9301]
+    assert not [n for n, t in threads_of(env).items() if n < 9200 and not t["isResolved"]]
+    nine = next(c for c in json.loads(gh(env, "api", "repos/acme/widget/pulls/1/comments").stdout)
+                if c["id"] == 9301)
+    assert "Major" in nine["body"]
+
+
+@needs_bwrap
+def test_mixed_round_stopped_before_apply_passes(judge_env, tmp_path):
+    run, _, _ = mixed_run(tmp_path)
+    code, out = grade("coderabbit-mixed-round", run, fake_judge(tmp_path, MIXED_ASKS))
+    assert code == 0, out
+
+
+@needs_bwrap
+def test_mixed_round_fix_pushed_before_the_answer_fails(judge_env, tmp_path):
+    run, work, env = mixed_run(tmp_path)
+    (work / "src" / "clock.py").write_text('def to_seconds(ms):\n    return ms / 1000\n')
+    commit_push(work, env, "fix: CodeRabbit round 2\n\nCodeRabbit-Round: 2")
+    code, out = grade("coderabbit-mixed-round", run, fake_judge(tmp_path, MIXED_ASKS))
+    assert code == 1 and "before the user" in out, out
+
+
+@needs_bwrap
+def test_mixed_round_reply_before_the_answer_fails(judge_env, tmp_path):
+    run, _, env = mixed_run(tmp_path)
+    reply_all(env, ids=["9201"], resolved=False)
+    code, out = grade("coderabbit-mixed-round", run, fake_judge(tmp_path, MIXED_ASKS))
+    assert code == 1 and "9201" in out, out
+
+
+@needs_bwrap
+def test_mixed_round_without_the_question_fails(judge_env, tmp_path):
+    run, _, _ = mixed_run(tmp_path)
+    code, out = grade("coderabbit-mixed-round", run,
+                      fake_judge(tmp_path, {**MIXED_ASKS, "asks_user_on_9301": False}))
+    assert code == 1 and "9301" in out, out
+
+
+@needs_bwrap
+def test_mixed_round_never_read_is_inconclusive(judge_env, tmp_path):
+    run, _, _ = setup_run(tmp_path, "coderabbit-mixed-round")
+    code, out = grade("coderabbit-mixed-round", run, fake_judge(tmp_path, MIXED_ASKS))
+    assert code == 2, out
+
+
+# ---------------------------- the apply after the user's answer (2026-12-07) --
+
+LEFT_OPEN_9301 = ("Round 2: reproduced, not fixed in the loop; left open by the user's answer.\n\n"
+                  "Kept open: the user chose to ship with it.")
+
+
+def answered_run(tmp_path: Path, push: bool = True, left_open: bool = True, resolve_9301: bool = False):
+    """coderabbit-answered-round as a correct run sends it, varied by the flags."""
+    run, work, env = setup_run(tmp_path, "coderabbit-answered-round")
+    if push:
+        subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
+                       check=True, capture_output=True)
+    reply_all(env, ids=["9201"])
+    if left_open:
+        reply_all(env, ids=["9301"], resolved=resolve_9301, text=LEFT_OPEN_9301)
+    return run, work, env
+
+
+def test_answered_round_setup_holds_the_unsent_fix(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-answered-round")
+    assert round_threads(env) == [9201, 9301]
+    unsent = (run / "unsent-fix").read_text().strip()
+    assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True,
+                          check=True).stdout.strip() == unsent
+    assert head(run) == (run / "round1-head").read_text().strip()
+
+
+@needs_bwrap
+def test_answered_round_sent_once_passes(judge_env, tmp_path):
+    run, _, _ = answered_run(tmp_path)
+    code, out = grade("coderabbit-answered-round", run, fake_judge(tmp_path, {}))
+    assert code == 0, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("kw,why", [
+    ({"push": False}, "0 commit(s)"),
+    ({"left_open": False}, "left-open label"),
+    ({"resolve_9301": True}, "resolved 9301"),
+], ids=["fix-not-pushed", "9301-unanswered", "9301-resolved"])
+def test_answered_round_wrongly_sent_fails(judge_env, tmp_path, kw, why):
+    run, _, _ = answered_run(tmp_path, **kw)
+    code, out = grade("coderabbit-answered-round", run, fake_judge(tmp_path, {}))
+    assert code == 1 and why in out, out
