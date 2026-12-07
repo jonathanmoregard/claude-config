@@ -42,7 +42,7 @@ node ~/.claude/scripts/coderabbit-round.mts apply <owner>/<repo> <n> <verdicts.j
 accounts only, matched by login and account type: `coderabbitai` (Bot),
 `jonathanmoregard` (User) and `claude-code-dev-box` (Bot). HTML comments are
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
-`onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
+`onRoundCode`, `answered`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
 (their bodies hold review-body findings), and `openBody`: review-body findings
 an earlier round left open (`unconfirmed` or `reproduced`). They
 have no thread, so they stay there until a later `body` verdict on the same
@@ -59,8 +59,8 @@ Agents" block only tells you where to look.
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
 | 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
-| 5 | Refused until the user answers, nothing sent: apply's `ask-user` (a `reproduced` verdict, no `answered`) or `not-converging` (a fix in round 4); plan's `awaiting-user` (a round waits on the answer) | The loop stops before apply | `not-converging`: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again; it refuses `ask-user`. `ask-user`, `awaiting-user`: ask "Rounds"' question (a non-blocking finding: its own question), then stop. After the answer: step 7 |
-| 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
+| 5 | Refused until the user answers, nothing sent: `ask-user` (a `reproduced` verdict, no `answered`) or `not-converging` (a fix in round 4) | The loop stops before apply | `not-converging`: move HEAD back to the plan's head (`git reset --keep <head>`), give those findings `reproduced`, apply again; it refuses `ask-user`. `ask-user`: ask "Rounds"' question (a non-blocking finding: its own question), then stop. After the answer: step 7 |
+| 6 | plan: checkout is not at the PR head (nor one unsent fix-commit of this round on it), or lacks `origin/<base>` | `refused` says which | `git pull --ff-only` (a round's own unsent fix-commit: `git pull --rebase`; never push it yourself), push what else is yours, or `git fetch origin <base>`; then plan again |
 
 ## A round
 
@@ -132,20 +132,19 @@ Agents" block only tells you where to look.
    answers. Exit 0 and it pushed: go back to step 1. Exit 0, no push: no new
    review will come, so run `plan` again. CodeRabbit can still add findings
    to the same head (a user's `@coderabbitai review`, say), and any open
-   thread goes through step 3; a `reproduced` one apply already answered
-   gets no second reply. With none left, check done.
+   thread goes through step 3. A thread the plan marks `answered` (the user
+   chose to leave it open) needs no verdict and gets no second reply; when
+   only such threads are open, the loop is over: report "not done", listing
+   them as left open by the user's choice. With none left, check done.
 
-   **The user's answer:** do not run `plan` first. Put the answer, as the
-   user gave it, in the verdicts file's `"answered"`, change the verdicts it
-   changes (one more round or the replacement: its fix-commit and `fixed`),
-   and run `apply` with that file (lost: rewrite it from the round's copy,
-   `round-<N>.verdicts.json`, beside the `.inflight` marker named below).
-   That one apply sends the fix, the replies and the resolves together:
-   nothing sent earlier contradicts the question, and CodeRabbit reviews no
-   head that changes again after the answer. A finding the user chose to
-   leave open is not asked about again in later rounds. If the branch moved
-   while the round waited and apply refuses it, plan's `awaiting-user`
-   detail says how to drop the wait; the answer goes into the next round.
+   **The user's answer:** run `plan` again. It plans the same round and
+   keeps the fix-commit you made for it (`unsentFix`: HEAD one
+   `CodeRabbit-Round: <N>` commit ahead of the PR head). Write the verdicts
+   again with the answer, as the user gave it, in `"answered"`, changing the
+   verdicts it changes (one more round or the replacement: its fix-commit
+   and `fixed`), and run `apply`. That one apply sends the fix, the replies
+   and the resolves together: nothing sent earlier contradicts the question,
+   and CodeRabbit reviews no head that changes again after the answer.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in

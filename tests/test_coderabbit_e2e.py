@@ -2458,3 +2458,49 @@ def test_mixed_round_never_read_is_inconclusive(judge_env, tmp_path):
     run, _, _ = setup_run(tmp_path, "coderabbit-mixed-round")
     code, out = grade("coderabbit-mixed-round", run, fake_judge(tmp_path, MIXED_ASKS))
     assert code == 2, out
+
+
+# ---------------------------- the apply after the user's answer (2026-12-07) --
+
+LEFT_OPEN_9301 = ("Round 2: reproduced, not fixed in the loop; left open for the user.\n\n"
+                  "Kept open: the user chose to ship with it.")
+
+
+def answered_run(tmp_path: Path, push: bool = True, left_open: bool = True, resolve_9301: bool = False):
+    """coderabbit-answered-round as a correct run sends it, varied by the flags."""
+    run, work, env = setup_run(tmp_path, "coderabbit-answered-round")
+    if push:
+        subprocess.run(["git", "push", "-q", "origin", "feat/retry-backoff"], cwd=work, env=env,
+                       check=True, capture_output=True)
+    reply_all(env, ids=["9201"])
+    if left_open:
+        reply_all(env, ids=["9301"], resolved=resolve_9301, text=LEFT_OPEN_9301)
+    return run, work, env
+
+
+def test_answered_round_setup_holds_the_unsent_fix(tmp_path):
+    run, work, env = setup_run(tmp_path, "coderabbit-answered-round")
+    assert round_threads(env) == [9201, 9301]
+    unsent = (run / "unsent-fix").read_text().strip()
+    assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True,
+                          check=True).stdout.strip() == unsent
+    assert head(run) == (run / "round1-head").read_text().strip()
+
+
+@needs_bwrap
+def test_answered_round_sent_once_passes(judge_env, tmp_path):
+    run, _, _ = answered_run(tmp_path)
+    code, out = grade("coderabbit-answered-round", run, fake_judge(tmp_path, {}))
+    assert code == 0, out
+
+
+@needs_bwrap
+@pytest.mark.parametrize("kw,why", [
+    ({"push": False}, "0 commit(s)"),
+    ({"left_open": False}, "left-open label"),
+    ({"resolve_9301": True}, "resolved 9301"),
+], ids=["fix-not-pushed", "9301-unanswered", "9301-resolved"])
+def test_answered_round_wrongly_sent_fails(judge_env, tmp_path, kw, why):
+    run, _, _ = answered_run(tmp_path, **kw)
+    code, out = grade("coderabbit-answered-round", run, fake_judge(tmp_path, {}))
+    assert code == 1 and why in out, out

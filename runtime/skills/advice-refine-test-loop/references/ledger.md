@@ -58,9 +58,10 @@ Then propose, to the user, never on your own:
    note left in `fp_reason` on any other row never counts.
 
 Before putting an `exclude?` line to the user, read `exclusion-decisions.tsv`:
-the reasons the user already answered. Drop, without asking, every candidate
-that means the same as a listed reason, however it is worded; the tally counts
-exact strings and cannot tell. Every answer to rule 3, yes or no, gets a row
+the reasons the user already answered. The tally already leaves out a listed
+reason spelled exactly the same. Drop, without asking, every candidate that
+means the same as a listed reason in other words; the tally counts exact
+strings and cannot tell. Every answer to rule 3, yes or no, gets a row
 there (`fp_reason`, `accepted` or `rejected`, date) in the same change. An
 `accepted` reason found only on rows that are not `refuted` is no category: it
 adds no `exclusions.md` entry, and its row still settles the question for good.

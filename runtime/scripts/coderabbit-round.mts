@@ -16,7 +16,7 @@
 //        `cap` (N >= 4), and each unresolved thread CodeRabbit or the user
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
-//        made. `openBody` lists the review-body findings an earlier round left
+//        made; `answered`: the user already answered it and left it open. `openBody` lists the review-body findings an earlier round left
 //        open (unconfirmed or reproduced; <dir>/open-body.json):
 //        they have no thread, so they stay listed until a later body verdict
 //        on the same finding closes them. Prints the plan. Refuses when the
@@ -57,11 +57,13 @@
 //     one more round): the fixes are not converging;
 //   - no `reproduced` verdict without `answered`: the loop stops before apply
 //     (user, 2026-12-07), so the round's fix, replies and resolves go out
-//     together after the user's answer. The refusal leaves
-//     <dir>/round-<N>.awaiting, and plan refuses (awaiting-user) while it is
-//     there: a new plan would drop the verdicts the answer completes. A
-//     finding the user already answered and left open (<dir>/answered.json)
-//     does not count again, and gets no second reply;
+//     together after the user's answer. Nothing is kept for the wait: the PR
+//     and the branch record it. plan plans the round again with its unsent
+//     fix-commit (HEAD exactly one `CodeRabbit-Round: <N>` commit ahead of the
+//     PR head, `unsentFix`), and a finding the user already answered is
+//     `answered` in the plan: a thread carrying apply's signed "left open for
+//     the user" reply, or an open body finding recorded `reproduced`. It needs
+//     no verdict, does not stop the round again, and gets no second reply;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
 //   - a thread the user started is never resolved here: that is the user's.
@@ -70,8 +72,8 @@
 // {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
 // reviewed the head (reason: not-reviewed | in-progress | paused |
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 refused until
-// the user answers (ask-user, awaiting-user, not-converging), nothing sent; 6
-// HEAD is not the PR's head; 64 usage.
+// the user answers (ask-user, not-converging), nothing sent; 6 HEAD is not the
+// PR's head (nor one unsent round fix-commit on it); 64 usage.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync }
   from "node:fs";
@@ -92,36 +94,34 @@ const TRAILER = "CodeRabbit-Round";
 export interface PlanThread {
   id: string; replyTo: number; path: string | null; line: number | null; severity: Severity;
   title: string; startedBy: Role; isOutdated: boolean; onRoundCode: boolean;
+  /** The user answered it and left it open: it carries apply's signed LEFT_OPEN reply. */
+  answered: boolean;
 }
 export interface RoundPlan {
   repo: string; pr: number; round: number; cap: boolean; head: string; branch: string; base: string;
   headRepoUrls: string[]; threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
   openBody: OpenBody[];
+  /** The round's fix-commit, made while the round waited on the user and not yet sent. */
+  unsentFix?: string;
 }
 /** A review-body finding an earlier round left open for the user (unconfirmed or
  *  reproduced). It has no thread to stay open on, so the round record
  *  keeps it until a later body verdict on the same finding closes it. */
-export interface OpenBody { finding: string; severity: Severity; path?: string; round: number }
+export interface OpenBody { finding: string; severity: Severity; path?: string; round: number; verdict?: Verdict }
 const OPEN_BODY = "open-body.json";
 const stillOpen = (v: Verdict): boolean => v === "unconfirmed" || v === "reproduced";
+const sameBody = (a: { finding: string; path?: string }, b: { finding: string; path?: string }): boolean =>
+  a.path === b.path && a.finding.trim() === b.finding.trim();
+// apply's label on a `reproduced` reply. apply sends one only with the user's
+// answer, so an agent reply carrying it marks the thread answered.
+const LEFT_OPEN = "reproduced, not fixed in the loop; left open for the user";
+const leftOpen = (body: string): boolean => body.trim().replace(/^Round \d+: /, "").startsWith(LEFT_OPEN);
 function readOpenBody(state: string): OpenBody[] {
   const f = join(state, OPEN_BODY);
   if (!existsSync(f)) return [];
   const got: unknown = JSON.parse(readFileSync(f, "utf8"));
   if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
   return got as OpenBody[];
-}
-// The findings the user answered and left open (answered.json in the round
-// record, keys from answerKey): a later round's `reproduced` verdict on one
-// asks nothing again and posts no second reply.
-const ANSWERED = "answered.json";
-const answerKey = (f: { finding: string; path?: string }): string => `body:${f.path ?? ""}:${f.finding.trim()}`;
-function readAnswered(state: string | undefined): Set<string> {
-  const f = state === undefined ? "" : join(state, ANSWERED);
-  if (f === "" || !existsSync(f)) return new Set();
-  const got: unknown = JSON.parse(readFileSync(f, "utf8"));
-  if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
-  return new Set(got.map(String));
 }
 export interface Verdicts {
   threads: Record<string, { verdict: Verdict; reply: string }>;
@@ -178,7 +178,7 @@ function titleOf(body: string): string {
 }
 
 /** The commits on this branch (since origin/<base>) that a CodeRabbit round made. */
-function roundCommits(cwd: string, base: string): Set<string> {
+function roundCommits(cwd: string, base: string, head: string): Set<string> {
   try {
     git(cwd, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`);
   } catch {
@@ -186,15 +186,15 @@ function roundCommits(cwd: string, base: string): Set<string> {
       `the checkout has no origin/${base} to count round commits from: git fetch origin ${base}, then plan again`);
   }
   const out = git(cwd, "log", `--format=%H %(trailers:key=${TRAILER},valueonly,separator=%x2C)`,
-    `origin/${base}..HEAD`);
+    `origin/${base}..${head}`);
   return new Set(out.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length > 1 && p[1] !== "")
     .map((p) => p[0] ?? ""));
 }
 
-function blamedCommits(cwd: string, path: string, start: number, end: number): Set<string> {
+function blamedCommits(cwd: string, rev: string, path: string, start: number, end: number): Set<string> {
   let out: string;
   try {
-    out = git(cwd, "blame", "--porcelain", "-L", `${start},${end}`, "HEAD", "--", path);
+    out = git(cwd, "blame", "--porcelain", "-L", `${start},${end}`, rev, "--", path);
   } catch {
     return new Set(); // the lines are gone on this head: not round code
   }
@@ -214,10 +214,6 @@ function notReviewed(r: Report): string | null {
 // removes it when it finishes: while it exists, a round is half sent, and only
 // apply finishes it.
 const inflight = (state: string, round: number): string => join(state, `round-${round}.inflight`);
-// apply writes this when it refuses a round with a `reproduced` verdict and no
-// answer (nothing sent), and removes it when the answered apply finishes: while
-// it exists the round waits on the user, and plan must not drop its verdicts.
-const awaiting = (state: string, round: number): string => join(state, `round-${round}.awaiting`);
 /** The round record of REPO's PR #PR, under the checkout's git directory GIT. */
 export const stateDir = (git: string, repo: string, pr: number): string =>
   join(git, "coderabbit", encodeURIComponent(repo), `pr-${pr}`);
@@ -240,22 +236,22 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     throw new RoundError(4, "unfinished-round", `${stuck.replace(".inflight", "")}'s apply stopped partway: run ` +
       "apply again, without a verdicts path, to finish it before planning the next round");
   }
-  const waits = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.awaiting$/.test(f)) : undefined;
-  if (waits !== undefined) {
-    throw new RoundError(5, "awaiting-user", `${waits.replace(".awaiting", "")} waits on the user's answer to ` +
-      "its question: once they answer, put it in the verdicts' `answered` and run apply with that file. If the " +
-      `branch moved since, so that apply refuses the answered round, remove ${join(state, waits)}, move HEAD ` +
-      "back to the PR's head, and plan again: the answer goes into the new round's `answered`");
-  }
   const why = notReviewed(r);
   if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
-  const head = git(cwd, "rev-parse", "HEAD");
-  if (head !== r.headRefOid) {
-    throw new RoundError(6, "head-mismatch",
-      `checkout HEAD ${head.slice(0, 7)} is not the PR head ${r.headRefOid.slice(0, 7)}: pull or push first`);
-  }
-  const ours = roundCommits(cwd, r.baseRefName);
+  const local = git(cwd, "rev-parse", "HEAD");
+  const head = r.headRefOid;
+  const ours = roundCommits(cwd, r.baseRefName, local === head ? local : `${local}^`);
   const round = ours.size + 1;
+  // A round that waited on the user may hold its fix-commit, made and not sent:
+  // exactly one commit on the PR head, carrying this round's trailer.
+  const unsent = local !== head && git(cwd, "rev-parse", `${local}^`) === head
+    && git(cwd, "log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`, local).trim() === String(round);
+  if (local !== head && !unsent) {
+    throw new RoundError(6, "head-mismatch",
+      `checkout HEAD ${local.slice(0, 7)} is not the PR head ${head.slice(0, 7)}, nor this round's one unsent ` +
+      "fix-commit on it: pull (a round's own fix-commit: git pull --rebase, never push it yourself) or push " +
+      "first");
+  }
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;
@@ -263,12 +259,13 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     if (first === undefined) continue;
     let onRoundCode = false;
     if (!t.isOutdated && t.path !== null && t.line !== null) {
-      const hit = blamedCommits(cwd, t.path, t.startLine ?? t.line, t.line);
+      const hit = blamedCommits(cwd, head, t.path, t.startLine ?? t.line, t.line);
       onRoundCode = [...hit].some((sha) => ours.has(sha));
     }
     threads.push({
       id: t.id, replyTo: first.databaseId, path: t.path, line: t.line, severity: severityOf(first.body),
       title: titleOf(first.body), startedBy: t.startedBy, isOutdated: t.isOutdated, onRoundCode,
+      answered: t.comments.some((c) => c.role === "agent" && leftOpen(c.body)),
     });
   }
   const reviews = r.reviews.filter((x) => x.role === "coderabbit" && x.commitId === head && x.body !== "")
@@ -277,6 +274,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName,
     headRepoUrls: r.headRepoUrls, threads, reviews,
     openBody: readOpenBody(state),
+    ...(unsent ? { unsentFix: local } : {}),
   };
   mkdirSync(state, { recursive: true });
   // A later round's files belong to commits the branch no longer has (squashed
@@ -338,6 +336,7 @@ function checkVerdicts(p: RoundPlan, v: Verdicts): void {
   }
   const missing = p.threads.filter((t) => {
     const x = v.threads[t.id];
+    if (x === undefined && t.answered === true) return false; // the user's call stands: nothing to judge
     return x === undefined || !VERDICTS.includes(x.verdict) || typeof x.reply !== "string" || x.reply.trim() === "";
   }).map((t) => t.id);
   const badBody = (v.body ?? []).filter((b) => !VERDICTS.includes(b.verdict) || !SEVERITIES.includes(b.severity)
@@ -364,12 +363,13 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   const answered = v.answered !== undefined;
-  const prior = readAnswered(state);
-  const reproducedNow: Array<[string, string]> = [
-    ...p.threads.filter((t) => v.threads[t.id]?.verdict === "reproduced").map((t): [string, string] => [t.id, t.id]),
-    ...(v.body ?? []).filter((b) => b.verdict === "reproduced")
-      .map((b): [string, string] => [`body: ${b.finding}`, answerKey(b)])];
-  const fresh = reproducedNow.filter(([, k]) => !prior.has(k)).map(([label]) => label);
+  // Answered already: the user's call stands, so it neither stops the round nor gets a second reply.
+  const done = new Set(p.threads.filter((t) => t.answered === true).map((t) => t.id));
+  const doneBody = (b: BodyVerdict): boolean => b.verdict === "reproduced"
+    && (p.openBody ?? []).some((o) => o.verdict === "reproduced" && sameBody(o, b));
+  const fresh = [
+    ...p.threads.filter((t) => v.threads[t.id]?.verdict === "reproduced" && !done.has(t.id)).map((t) => t.id),
+    ...(v.body ?? []).filter((b) => b.verdict === "reproduced" && !doneBody(b)).map((b) => `body: ${b.finding}`)];
   if (anyFix && p.cap && !answered) {
     refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Give it ` +
       "`reproduced` and propose a replacement for the component that kept producing findings", 5);
@@ -378,13 +378,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     // The loop stops before apply (user, 2026-12-07): no fix pushed, no reply,
     // so nothing contradicts the question, and CodeRabbit reviews no head that
     // changes again after the answer.
-    if (state !== undefined) {
-      mkdirSync(state, { recursive: true });
-      writeFileSync(awaiting(state, p.round), "");
-    }
     refuse("ask-user", `${fresh.join(", ")} left \`reproduced\`: nothing was pushed or sent. Ask the user the ` +
       "round's question and stop; once they answer, put their answer in the verdicts' `answered` (and change " +
-      "the verdicts it changes), then run apply with that file. One apply then sends everything", 5);
+      "the verdicts it changes), plan again and apply with that file. One apply then sends everything", 5);
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
@@ -424,7 +420,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       && b.finding.trim() === o.finding));
     const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
       finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
-      round: p.round }));
+      round: p.round, verdict: b.verdict }));
     writeFileSync(join(state, `${OPEN_BODY}.new`), JSON.stringify([...kept, ...added], null, 1) + "\n");
     renameSync(join(state, `${OPEN_BODY}.new`), join(state, OPEN_BODY));
   }
@@ -439,15 +435,14 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     cs?.some((c) => c.role === "agent" && c.key === keyOf(text)) === true;
   const label = (x: Verdict): string => x === "fixed" ? `fixed in ${head.slice(0, 7)}`
     : x === "refuted" ? "not changed: refuted" : x === "declined" ? "declined"
-    : x === "reproduced" ? "reproduced, not fixed in the loop; left open for the user"
+    : x === "reproduced" ? LEFT_OPEN
     : "not reproduced, not refuted: left open for the user";
   const out: ApplyResult = { round: p.round, head, pushed, replied: [], resolved: [], open: [], declined: [],
     reproduced: kept };
   for (const t of p.threads) {
     const x = v.threads[t.id];
-    if (x === undefined) continue;
-    if (x.verdict === "reproduced" && prior.has(t.id)) { // answered already: the user's call stands
-      out.open.push(t.id);
+    if (x === undefined || (x.verdict === "reproduced" && done.has(t.id))) {
+      if (done.has(t.id)) out.open.push(t.id); // the user's call stands: no second reply
       continue;
     }
     const live = now.threads.find((y) => y.id === t.id);
@@ -464,7 +459,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       out.resolved.push(t.id);
     }
   }
-  const told = body.filter((b) => !(b.verdict === "reproduced" && prior.has(answerKey(b))));
+  const told = body.filter((b) => !doneBody(b));
   if (told.length > 0) {
     const text = `${tag} review-body findings\n\n` + told.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
       `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
@@ -475,11 +470,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     out.open.push(...body.filter((b) => stillOpen(b.verdict)).map((b) => `body: ${b.finding}`));
   }
   if (state !== undefined) {
-    const all = [...prior, ...reproducedNow.map(([, k]) => k)];
-    writeFileSync(join(state, `${ANSWERED}.new`), JSON.stringify([...new Set(all)], null, 1) + "\n");
-    renameSync(join(state, `${ANSWERED}.new`), join(state, ANSWERED));
     rmSync(inflight(state, p.round), { force: true });
-    rmSync(awaiting(state, p.round), { force: true });
   }
   return out;
 }

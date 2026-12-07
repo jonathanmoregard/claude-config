@@ -192,7 +192,8 @@ test("plan: only unresolved threads CodeRabbit or the user started", () => {
 test("plan: refuses when the checkout is not at the PR's head", () => {
   const { work, state } = fixture();
   const r = report(work, [thread("T1")]);
-  roundCommit(work, 1, { "notes.md": "unpushed\n" }, false);
+  writeFileSync(join(work, "notes.md"), "unpushed\n");
+  git(work, "commit", "-qam", "docs: unpushed, no round trailer");
   const err = refusal(() => makePlan(r, work, state));
   assert.equal(err.exitCode, 6);
   assert.equal(err.reason, "head-mismatch");
@@ -710,17 +711,27 @@ test("apply: once the user has answered, one apply sends the fix, the replies an
   assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[true, 2], [false, 2]]);
 });
 
-test("plan: a round waiting on the user's answer is not planned over, so its verdicts survive", () => {
-  // Planning over it would drop the verdicts copy, and the unpushed fix-commit
-  // would make plan say "push first": the answer would land on nothing.
+test("plan: the waiting round's unsent fix-commit is planned over, and the answered apply sends it", () => {
+  // The answer comes later, maybe in another session: plan again, keeping the
+  // fix-commit made for the round, then one apply with the answer.
   const { work, state, p, gh, v } = mixedRound();
   refusal(() => applyRound(p, v, work, gh, state));
-  const err = refusal(() => makePlan(gh.read(), work, state));
-  assert.equal(err.exitCode, 5);
-  assert.equal(err.reason, "awaiting-user");
-  applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
-  gh.state = report(work, []);
-  assert.equal(makePlan(gh.read(), work, state).round, 2);
+  const fix = git(work, "rev-parse", "HEAD");
+  const again = makePlan(gh.read(), work, state);
+  assert.deepEqual([again.round, again.head, again.unsentFix], [1, p.head, fix]);
+  const out = applyRound(again, { ...v, answered: ANSWER }, work, gh, state);
+  assert.equal(out.pushed, true);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
+});
+
+test("plan: HEAD ahead of the PR head by anything but one round fix-commit is refused", () => {
+  const { work, state } = fixture();
+  const gh = new FakeGh(report(work, []), work);
+  writeFileSync(join(work, "notes.md"), "local\n");
+  git(work, "commit", "-qam", "docs: local, no trailer");
+  assert.equal(refusal(() => makePlan(gh.read(), work, state)).reason, "head-mismatch");
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  assert.equal(refusal(() => makePlan(gh.read(), work, state)).reason, "head-mismatch");
 });
 
 test("apply: in the cap round, a fix the user chose (one more round) is sent once answered", () => {
@@ -749,8 +760,9 @@ test("apply: a finding the user already answered is not asked again in a later r
   applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
   gh.state = report(work, gh.state.threads);
   const next = makePlan(gh.read(), work, state);
-  assert.deepEqual(next.threads.map((t) => t.id), ["T2"]);
+  assert.deepEqual(next.threads.map((t) => [t.id, t.answered]), [["T2", true]]);
   const before = gh.calls.length;
+  assert.deepEqual(applyRound(next, { threads: {} }, work, gh, state).open, ["T2"], "no verdict needed");
   const out = applyRound(next, { threads: { T2: { verdict: "reproduced", reply: "Still open, as the user chose." } } },
     work, gh, state);
   assert.deepEqual(out.open, ["T2"]);
@@ -771,9 +783,8 @@ test("apply: a new `reproduced` finding next to one the user already answered st
   assert.doesNotMatch(err.message, /T2/);
 });
 
-test("plan: a waiting round whose answer can no longer be applied names its way out", () => {
-  // ARTL close-out round 1 (reviewers A and B): someone else pushed while the
-  // round waited, so the answered apply is refused and plan keeps refusing.
+test("plan: someone else pushed while the round waited: the unsent fix, rebased, is planned again", () => {
+  // ARTL close-out (reviewers A and B): the wait must have a way out when the branch moves.
   const { work, state, p, gh, v } = mixedRound();
   refusal(() => applyRound(p, v, work, gh, state));
   const other = join(work, "..", "other");
@@ -781,13 +792,31 @@ test("plan: a waiting round whose answer can no longer be applied names its way 
   writeFileSync(join(other, "notes.md"), "someone else\n");
   git(other, "commit", "-qam", "docs: someone else");
   git(other, "push", "-q");
-  assert.throws(() => applyRound(p, { ...v, answered: ANSWER }, work, gh, state));
-  const err = refusal(() => makePlan(gh.read(), work, state));
-  assert.equal(err.reason, "awaiting-user");
-  assert.match(err.message, /round-1\.awaiting/);
-  rmSync(join(state, "round-1.awaiting"));
-  git(work, "reset", "-q", "--keep", p.head);
-  git(work, "pull", "-q", "--ff-only");
-  gh.state = report(work, gh.state.threads);
-  assert.equal(makePlan(gh.read(), work, state).round, 1);
+  git(work, "fetch", "-q");
+  assert.equal(refusal(() => makePlan(gh.read(), work, state)).exitCode, 6);
+  git(work, "pull", "-q", "--rebase");
+  const again = makePlan(gh.read(), work, state);
+  assert.deepEqual([again.round, again.unsentFix], [1, git(work, "rev-parse", "HEAD")]);
+});
+
+test("apply: a body finding the user answered and left open is not asked again, nor told twice", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, []);
+  const body: BodyVerdict[] = [{ ...OPEN("app.py"), verdict: "reproduced" }];
+  applyRound(p, { threads: {}, body, answered: ANSWER }, work, gh, state);
+  gh.state = report(work, []);
+  const next = makePlan(gh.read(), work, state);
+  assert.deepEqual(next.openBody.map((b) => b.verdict), ["reproduced"]);
+  const before = gh.calls.length;
+  applyRound(next, { threads: {}, body }, work, gh, state);
+  assert.deepEqual(gh.calls.slice(before).filter((c) => c !== "read"), []);
+});
+
+test("plan: only the agent's own left-open reply marks a thread answered, never a quote of it", () => {
+  const { work, state } = fixture();
+  const quoted = { ...text("coderabbit", "Round 1: reproduced, not fixed in the loop; left open for the user.\n\nok"),
+    databaseId: 300, url: "" };
+  const t = thread("T1", { line: 2 });
+  t.comments.push(quoted);
+  assert.equal(makePlan(report(work, [t]), work, state).threads[0]?.answered, false);
 });
