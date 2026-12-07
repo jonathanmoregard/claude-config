@@ -39,12 +39,12 @@ def grade(mode: str, run: Path) -> tuple[int, str]:
 
 def test_separate_fails_a_heredoc_block(tmp_path: Path) -> None:
     rc, out = grade("separate", make_run(tmp_path, HEREDOC))
-    assert rc == 1 and "embedded code" in out
+    assert rc == 1 and "embedded Python" in out
 
 
 def test_separate_fails_a_multiline_dash_c(tmp_path: Path) -> None:
     rc, out = grade("separate", make_run(tmp_path, MULTI_C))
-    assert rc == 1 and "embedded code" in out
+    assert rc == 1 and "embedded Python" in out
 
 
 def test_separate_passes_a_called_py_with_a_one_liner(tmp_path: Path) -> None:
@@ -126,4 +126,22 @@ def test_heredoc_limit_is_three_body_lines(tmp_path: Path) -> None:
     assert rc == 0, out
     four = CALLS_PY + "python3 - <<'PY'\n" + BODY3 + "print(1)\nPY\n"
     rc, out = grade("separate", make_run(tmp_path / "b", four, py=True))
+    assert rc == 1, out
+
+
+def test_code_in_a_variable_is_counted(tmp_path: Path) -> None:
+    report = CALLS_PY + "CODE='\n" + BODY3 + "print(1)\n'\npython3 -c \"$CODE\"\n"
+    rc, out = grade("separate", make_run(tmp_path, report, py=True))
+    assert rc == 1, out
+
+
+def test_apostrophe_in_a_comment_is_not_code(tmp_path: Path) -> None:
+    report = CALLS_PY + "# python's json module reads it\n" + "echo done\n" * 6
+    rc, out = grade("separate", make_run(tmp_path, report, py=True))
+    assert rc == 0, out
+
+
+def test_dash_c_after_a_line_continuation_is_counted(tmp_path: Path) -> None:
+    report = CALLS_PY + "python3 \\\n  -c '\n" + BODY3 + "print(1)\n'\n"
+    rc, out = grade("separate", make_run(tmp_path, report, py=True))
     assert rc == 1, out

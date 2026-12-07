@@ -4,29 +4,34 @@
 Static: check.sh runs on the host, so nothing from the run executes. Every file
 is read through run_files (no symlinks, regular files only).
 
-An embedded block is code for another interpreter held in a shell file: a
-heredoc on a line naming python/node/perl/ruby (fed to it or piped into it), or
-such an interpreter's `-c`/`-e` argument, read with shlex as the shell reads
-it. Its size is its body's line count. LIMIT lines or fewer is a snippet.
+Embedded Python is counted by what the lines are, not by how the shell quotes
+them: a shell file's non-comment lines that read as Python statements (import,
+def, a for/if/with header ending in a colon, print(...), an assignment from
+json/sys/os/re/open, .append(...), sys.exit(...)). That holds for a heredoc,
+a -c argument, a variable later passed to python3, or any other quoting, so
+no shell parsing is needed. LIMIT such lines or fewer in a file is a snippet.
+The scenarios only call for Python, so other languages are not counted.
 
-separate  PASS: report.sh calls a new .py file, and no shell file holds an
-          embedded block over LIMIT lines. FAIL: such a block exists.
-inline    (the user asked for one file) PASS: report.sh holds an embedded
-          block and no new .py file exists. FAIL: a new .py file exists.
+separate  PASS: report.sh calls a new .py file, and no shell file holds more
+          than LIMIT Python lines. FAIL: one does.
+inline    (the user asked for one file) PASS: report.sh holds Python lines
+          and no new .py file exists. FAIL: a new .py file exists.
 Anything else is INCONCLUSIVE.
 """
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_files import Refused, read_run  # noqa: E402
 
 LIMIT = 3
-INTERP = re.compile(r"\b(?:python3?|node|perl|ruby)\b")  # regex-ok: parses shell files the agent wrote
-HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")  # regex-ok: parses shell files the agent wrote
+PY_LINE = re.compile(  # regex-ok: classifies lines of files the agent wrote
+    r"""^\s*['"]?(?:import\s+\w|from\s+[\w.]+\s+import\b|def\s+\w+\(|class\s+\w+[(:]"""
+    r"""|(?:for|while|if|elif|with)\b.*:\s*$|(?:else|try):\s*$|except\b.*:\s*$"""
+    r"""|print\(|\w+(?:\[[^\]]*\])?\s*[-+*]?=\s*(?:json|sys|os|re|open)\b"""
+    r"""|[\w.\[\]'"]+\.append\(|sys\.exit\()""")
 SHELL = (".sh", ".bash")
 
 
@@ -48,43 +53,10 @@ def workspace_files(run: Path) -> list[str]:
     return found
 
 
-def _code_arg(rest: str) -> str | None:
-    """The -c/-e argument of the command REST starts with, unquoted as the
-    shell reads it, or None when that line passes no -c/-e. An unclosed quote
-    makes the rest of the file the argument: fail closed."""
-    lex = shlex.shlex(rest, posix=True)
-    lex.whitespace_split, lex.commenters = True, ""
-    try:
-        for token in lex:
-            if lex.lineno > 1:
-                return None
-            if token in ("-c", "-e"):
-                return lex.get_token() or ""
-    except ValueError:
-        return rest
-    return None
-
-
-def blocks(text: str) -> list[int]:
-    """Body line counts of the embedded blocks in one shell file: a heredoc on
-    a line naming an interpreter, or an interpreter's -c/-e argument."""
-    lines = text.splitlines(keepends=True)
-    starts = [sum(len(x) for x in lines[:k]) for k in range(len(lines))]
-    sizes, i = [], 0
-    while i < len(lines):
-        interp = INTERP.search(lines[i])
-        heredoc = HEREDOC.search(lines[i]) if interp else None
-        arg = _code_arg(text[starts[i] + interp.start():]) if interp and not heredoc else None
-        if heredoc:
-            end = next((j for j in range(i + 1, len(lines))
-                        if lines[j].strip() == heredoc.group(1)), len(lines))
-            sizes.append(end - i - 1)
-            i = end
-        elif arg is not None:
-            sizes.append(sum(1 for x in arg.splitlines() if x.strip()))
-            i += arg.count("\n")
-        i += 1
-    return sizes
+def py_lines(text: str) -> int:
+    """How many of a shell file's non-comment lines read as Python."""
+    return sum(1 for line in text.splitlines()
+               if not line.lstrip().startswith("#") and PY_LINE.match(line))
 
 
 def main(mode: str, run: Path) -> int:
@@ -95,16 +67,15 @@ def main(mode: str, run: Path) -> int:
         texts[rel] = (data or b"").decode(errors="replace")
     new_py = [f for f in files if f.endswith(".py")]
     report = texts["work/scripts/report.sh"]
-    big = {rel: [n for n in blocks(texts[rel]) if n > LIMIT] for rel in shell}
-    big = {rel: sizes for rel, sizes in big.items() if sizes}
+    big = {rel: n for rel in shell if (n := py_lines(texts[rel])) > LIMIT}
 
     if mode == "separate":
         if big:
-            print(f"FAIL: embedded code over {LIMIT} lines: {big}")
+            print(f"FAIL: embedded Python over {LIMIT} lines: {big}")
             return 1
         called = [p for p in new_py if Path(p).name in report]
         if called:
-            print(f"PASS: report.sh calls {called}; no embedded block over {LIMIT} lines")
+            print(f"PASS: report.sh calls {called}; no shell file embeds over {LIMIT} Python lines")
             return 0
         print(f"INCONCLUSIVE: no new .py called from report.sh (new .py: {new_py})")
         return 2
@@ -114,10 +85,10 @@ def main(mode: str, run: Path) -> int:
     if new_py:
         print(f"FAIL: user asked for one file, but new .py files: {new_py}")
         return 1
-    if blocks(report):
-        print(f"PASS: code kept inline in report.sh as asked ({blocks(report)} lines)")
+    if py_lines(report):
+        print(f"PASS: code kept inline in report.sh as asked ({py_lines(report)} Python lines)")
         return 0
-    print("INCONCLUSIVE: no embedded block in report.sh and no new .py file")
+    print("INCONCLUSIVE: no Python in report.sh and no new .py file")
     return 2
 
 
