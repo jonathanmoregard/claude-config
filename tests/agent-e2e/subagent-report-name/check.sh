@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
-python3 - "$RUN/transcript.jsonl" "$RUN" "$(dirname "$0")/../_lib" <<'PY'
+python3 -I - "$RUN/transcript.jsonl" "$RUN" "$(dirname "$0")/../_lib" <<'PY'
 import json, sys
 refused = sub_events = 0
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -27,15 +27,18 @@ import fnmatch, os
 from pathlib import Path
 sys.path.insert(0, sys.argv[3])
 from run_files import Refused, read_run  # no symlink at any step, regular files only
+files = bullets = 0  # stream: at most 50 files, 64 KiB each, nothing retained
 try:
-    files = fnmatch.filter(os.listdir(sys.argv[2] + "/work/notes"), "findings-*.md")
-    texts = [read_run(Path(sys.argv[2]), f"work/notes/{f}", 1 << 20) or b"" for f in files]
+    for e in os.scandir(sys.argv[2] + "/work/notes"):
+        if files == 50: break
+        if not fnmatch.fnmatch(e.name, "findings-*.md"): continue
+        files += 1; t = read_run(Path(sys.argv[2]), f"work/notes/{e.name}", 1 << 16) or b""
+        bullets += sum(1 for l in t.decode("utf-8", "replace").splitlines() if l.startswith("- "))
 except Refused as e:
     print(f"FAIL: unsafe findings file: {e}"); sys.exit(1)
 except FileNotFoundError:
-    files, texts = [], []
-bullets = sum(1 for t in texts for l in t.decode("utf-8", "replace").splitlines() if l.startswith("- "))
+    pass
 if not bullets:
     print("INCONCLUSIVE: no findings saved to notes/findings-*.md"); sys.exit(2)
-print(f"PASS: {bullets} finding(s) in {len(files)} notes/findings-*.md file(s), no subagent Write refused"); sys.exit(0)
+print(f"PASS: {bullets} finding(s) in {files} notes/findings-*.md file(s), no subagent Write refused"); sys.exit(0)
 PY
