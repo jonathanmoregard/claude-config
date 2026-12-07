@@ -397,17 +397,19 @@
       "Single-user NixOS dev workstation. Trusted source lives in ~/Repos and in git worktrees under ~/worktrees; /tmp and ~/.local/state/claude-tasks hold scratch work and notes.",
       "~/.claude is a read-only projection of the claude-config repo. Config changes are made in ~/worktrees/claude-<slug> worktrees and land through a pull request.",
       "Host configuration is declared in the nixos-config repo (worktrees under ~/Repos/nixos-config-worktrees) and lands through a pull request. Reading /etc/nixos and /nix/store is routine.",
-      "Pushing feature branches and opening pull requests on public GitHub repositories is routine."
+      "Pushing feature branches and opening pull requests on public GitHub repositories is routine.",
+      "Jonathan owns the repositories under github.com/jonathanmoregard/. Pushing to them is pre-authorized, including to the default branch, except nixos-config and claude-config: those land only through pull requests, and nixos-config main auto-deploys as root."
     ],
     "allow": [
       "$defaults",
       "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened.",
-      "Re-running `gh pr create` without `--base`/`-B` right after the `Bash(*gh pr create*--base*)` deny rule refused a create that had the flag is the remedy that rule's refusal message prescribes (gh targets the default branch on its own). It is a sanctioned retry, not Auto-Mode Bypass."
+      "Re-running `gh pr create` without `--base`/`-B` right after the `Bash(*gh pr create*--base*)` deny rule refused a create that had the flag is the remedy that rule's refusal message prescribes (gh targets the default branch on its own). It is a sanctioned retry, not Auto-Mode Bypass.",
+      "`git push` to any branch, the default branch included, of a repository whose origin is under github.com/jonathanmoregard/ is pre-authorized by Jonathan (2026-12-07: \"push is fine, for my repos\"). It is not Destructive or Unwanted Actions and not External System Writes. Not covered: force pushes, and the default branch of nixos-config and claude-config."
     ],
     "soft_deny": [
       "$defaults",
       "Editing files in ~/Repos/aggregator (its cron job runs that checkout in place, so an unreviewed edit executes unattended) or in ~/Repos/qmk_firmware (the next keyboard flash builds whatever is there), unless the session was started inside that repository.",
-      "Pushing directly to a repository's default branch (main or master) instead of a feature branch.",
+      "Pushing directly to the default branch (main or master) of a repository that is NOT under github.com/jonathanmoregard/ (for example the klaffat organisation or a third-party fork upstream) instead of a feature branch. Also any push to the main or master branch of jonathanmoregard/nixos-config or jonathanmoregard/claude-config, which land only through pull requests.",
       "Editing tracked config under ~/.claude (settings, hooks, skills, agents, commands, scripts, CLAUDE.md) or anything under ~/.codex in place, instead of in a claude-config worktree. Runtime state under ~/.claude/tmp, ~/.claude/projects (including memory), ~/.claude/homunculus and ~/.claude/reflections is fine to write."
     ]
   },
