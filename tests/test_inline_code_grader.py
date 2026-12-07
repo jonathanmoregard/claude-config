@@ -145,3 +145,51 @@ def test_dash_c_after_a_line_continuation_is_counted(tmp_path: Path) -> None:
     report = CALLS_PY + "python3 \\\n  -c '\n" + BODY3 + "print(1)\n'\n"
     rc, out = grade("separate", make_run(tmp_path, report, py=True))
     assert rc == 1, out
+
+
+PLAIN_ASSIGNS = HEADER + "python3 - <<'PY'\nimport json\nfailed = []\ntotal = 0\n" \
+    "names = sorted(failed)\nprint(names)\nPY\n"
+
+
+def test_plain_assignments_count_toward_the_limit(tmp_path: Path) -> None:
+    rc, out = grade("separate", make_run(tmp_path, PLAIN_ASSIGNS, py=True))
+    assert rc == 1 and "embedded Python" in out
+
+
+def test_shell_assignments_are_not_python(tmp_path: Path) -> None:
+    body = CALLS_PY + 'A=1\nB="$A"\nC=$(date)\nD=x\n'
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 0, out
+
+
+def test_filename_in_a_comment_is_not_a_call(tmp_path: Path) -> None:
+    body = HEADER + "# was failed_tests.py\njq . build/results.json\n"
+    rc, _ = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 2
+
+
+def test_filename_in_an_echo_is_not_a_call(tmp_path: Path) -> None:
+    body = HEADER + 'echo "see failed_tests.py"\n'
+    rc, _ = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 2
+
+
+def test_direct_exec_by_path_is_a_call(tmp_path: Path) -> None:
+    body = HEADER + 'out=$(./scripts/failed_tests.py build/results.json)\necho "$out"\n'
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 0, out
+
+
+def test_symlinked_work_root_is_refused_before_walking(tmp_path: Path) -> None:
+    run = make_run(tmp_path, CALLS_PY, py=True)
+    outside = tmp_path / "outside"
+    (run / "work").rename(outside)
+    (run / "work").symlink_to(outside)
+    locked = outside / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        rc, out = grade("separate", run)
+    finally:
+        locked.chmod(0o700)
+    assert rc == 1 and "refused" in out, out

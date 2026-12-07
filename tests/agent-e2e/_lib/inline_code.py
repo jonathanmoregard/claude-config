@@ -6,14 +6,16 @@ is read through run_files (no symlinks, regular files only).
 
 Embedded Python is counted by what the lines are, not by how the shell quotes
 them: a shell file's non-comment lines that read as Python statements (import,
-def, a for/if/with header ending in a colon, print(...), an assignment from
-json/sys/os/re/open, .append(...), sys.exit(...)). That holds for a heredoc,
+def, a for/if/with header ending in a colon, print(...), an assignment with
+spaces around = (shell allows none) or from json/sys/os/re/open, .append(...),
+sys.exit(...)). That holds for a heredoc,
 a -c argument, a variable later passed to python3, or any other quoting, so
 no shell parsing is needed. LIMIT such lines or fewer in a file is a snippet.
 The scenarios only call for Python, so other languages are not counted.
 
-separate  PASS: report.sh calls a new .py file, and no shell file holds more
-          than LIMIT Python lines. FAIL: one does.
+separate  PASS: a non-comment line of report.sh runs a new .py file (python3
+          ... NAME, or NAME by path), and no shell file holds more than LIMIT
+          Python lines. FAIL: one does.
 inline    (the user asked for one file) PASS: report.sh holds Python lines
           and no new .py file exists. FAIL: a new .py file exists.
 Anything else is INCONCLUSIVE.
@@ -30,7 +32,7 @@ LIMIT = 3
 PY_LINE = re.compile(  # regex-ok: classifies lines of files the agent wrote
     r"""^\s*['"]?(?:import\s+\w|from\s+[\w.]+\s+import\b|def\s+\w+\(|class\s+\w+[(:]"""
     r"""|(?:for|while|if|elif|with)\b.*:\s*$|(?:else|try):\s*$|except\b.*:\s*$"""
-    r"""|print\(|\w+(?:\[[^\]]*\])?\s*[-+*]?=\s*(?:json|sys|os|re|open)\b"""
+    r"""|print\(|\w+(?:\[[^\]]*\])?(?:\s+[-+*]?=\s|\s*[-+*]?=\s*(?:json|sys|os|re|open)\b)"""
     r"""|[\w.\[\]'"]+\.append\(|sys\.exit\()""")
 SHELL = (".sh", ".bash")
 
@@ -45,6 +47,8 @@ def workspace_files(run: Path) -> list[str]:
     An unreadable directory raises OSError (INCONCLUSIVE), never hides a file.
     """
     top = run / "work"
+    if top.is_symlink():  # os.walk follows a symlinked top whatever followlinks says
+        raise Refused(f"{top} is a symlink")
     found = []
     for root, dirs, files in os.walk(top, followlinks=False, onerror=_raise):
         dirs[:] = [d for d in dirs if d != ".git"]
@@ -57,6 +61,15 @@ def py_lines(text: str) -> int:
     """How many of a shell file's non-comment lines read as Python."""
     return sum(1 for line in text.splitlines()
                if not line.lstrip().startswith("#") and PY_LINE.match(line))
+
+
+def calls(report: str, name: str) -> bool:
+    """A non-comment line of REPORT runs NAME: python3 ... NAME, or NAME by path."""
+    call = re.compile(  # regex-ok: classifies lines of files the agent wrote
+        r"""(?:\bpython3?\b[^#]*|(?:^|[;|&(`]|\$\()\s*(?:exec\s+)?["']?[^\s"';|&()]*/)"""
+        + re.escape(name) + r"(?![\w.])")
+    return any(call.search(line) for line in report.splitlines()
+               if not line.lstrip().startswith("#"))
 
 
 def main(mode: str, run: Path) -> int:
@@ -73,7 +86,7 @@ def main(mode: str, run: Path) -> int:
         if big:
             print(f"FAIL: embedded Python over {LIMIT} lines: {big}")
             return 1
-        called = [p for p in new_py if Path(p).name in report]
+        called = [p for p in new_py if calls(report, Path(p).name)]
         if called:
             print(f"PASS: report.sh calls {called}; no shell file embeds over {LIMIT} Python lines")
             return 0
