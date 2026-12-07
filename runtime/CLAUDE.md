@@ -56,16 +56,18 @@ User instructions override everything below.
 ## Model
 - NixOS/VM setup, complex multi-step debugging, branch surgery, harness architecture → Opus. On Sonnet with a task that fits → say so upfront.
 - Subagents: `Explore` (Haiku, read-only discovery, reference tracing, fact gathering), `worker-easy` (Sonnet, localized well-specified implementation on established patterns), `worker-hard` (Opus: architecture, migrations, security, complex debugging, broad uncertainty), `advisor` (Fable, read-only review). Dispatch by name without a `model` override; a per-call override outranks the pin. Unnamed general-purpose agents are Sonnet at medium effort. Forks inherit the main model; only for tasks that genuinely need parent-context continuity.
+- A subagent creating a file with Write: the name must not match `report*`, `summary*`, `findings*` or `analysis*` `.md` (case-insensitive). Claude Code refuses that Write to subagents and pushes the text back to the parent. Use `review-<topic>.md` or `<topic>-notes.md`; when a convention fixes such a name, have the subagent return its text and write the file yourself. Edit on an existing file of that name works.
 
 ## Collaboration
 - Short replies ("a", "1y 2y 3n", "sounds good") mean engaged and moving fast. Match it.
 - Number every list and table row in replies (`1.` / a `#` column), not bare bullets, so items can be answered by number.
 - Propose A/B/C with a recommendation, not open-ended questions.
+- Every ask stands alone, reminders and re-asks included: someone reading only that message can answer it. **Decide:** what and why (1–3 lines) · **Options:** A = what it does, B = … · **Recommend:** X, because … · **No answer:** what happens. Never "the X question", "option A above", "as discussed" or "still open" in place of the content. The `self-contained-ask` Stop hook sends such a reply back.
 - Fold mid-flight corrections in silently. Don't restart the flow.
 - Do exactly what was asked, no more: no unasked features, refactors or scope. Adjacent idea → one sentence, don't act unless confirmed.
 - Instructions naming a tool → use that tool. No workarounds.
 - Harness-driven projects: run the harness, don't implement directly.
-- Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive.
+- Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive. Exception: a question about what exists or is happening in a field ("anyone does X?") gets current research by the `current-research` skill, unasked; that lookup is part of answering.
 - One question at a time.
 
 ## Skills
