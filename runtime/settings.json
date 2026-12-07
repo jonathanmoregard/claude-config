@@ -398,7 +398,7 @@
       "~/.claude is a read-only projection of the claude-config repo. Config changes are made in ~/worktrees/claude-<slug> worktrees and land through a pull request.",
       "Host configuration is declared in the nixos-config repo (worktrees under ~/Repos/nixos-config-worktrees) and lands through a pull request. Reading /etc/nixos and /nix/store is routine.",
       "Pushing feature branches and opening pull requests on public GitHub repositories is routine.",
-      "Jonathan owns the repositories under github.com/jonathanmoregard/. Pushing to them is pre-authorized, including to the default branch, except nixos-config and claude-config: those land only through pull requests, and nixos-config main auto-deploys as root."
+      "Jonathan owns the repositories under github.com/jonathanmoregard/. Pushing to them is pre-authorized, including to the default branch, except nixos-config and claude-config (also known as jonathanmoregard/.claude): those land only through pull requests, and nixos-config main auto-deploys as root."
     ],
     "allow": [
       "$defaults",
@@ -409,7 +409,7 @@
     "soft_deny": [
       "$defaults",
       "Editing files in ~/Repos/aggregator (its cron job runs that checkout in place, so an unreviewed edit executes unattended) or in ~/Repos/qmk_firmware (the next keyboard flash builds whatever is there), unless the session was started inside that repository.",
-      "Pushing directly to the default branch (main or master) of a repository that is NOT under github.com/jonathanmoregard/ (for example the klaffat organisation or a third-party fork upstream) instead of a feature branch. Also any push to the main or master branch of jonathanmoregard/nixos-config or jonathanmoregard/claude-config, which land only through pull requests.",
+      "Pushing directly to the default branch (main or master) of a repository that is NOT under github.com/jonathanmoregard/ (for example the klaffat organisation or a third-party fork upstream) instead of a feature branch. Also any push to the main or master branch of jonathanmoregard/nixos-config or jonathanmoregard/claude-config (also known as jonathanmoregard/.claude), which land only through pull requests.",
       "Editing tracked config under ~/.claude (settings, hooks, skills, agents, commands, scripts, CLAUDE.md) or anything under ~/.codex in place, instead of in a claude-config worktree. Runtime state under ~/.claude/tmp, ~/.claude/projects (including memory), ~/.claude/homunculus and ~/.claude/reflections is fine to write."
     ]
   },
