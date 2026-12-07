@@ -55,7 +55,7 @@ User instructions override everything below.
 ## Model
 - NixOS/VM setup, complex multi-step debugging, branch surgery, harness architecture → Opus. On Sonnet with a task that fits → say so upfront.
 - Subagents: `Explore` (Haiku, read-only discovery, reference tracing, fact gathering), `worker-easy` (Sonnet, localized well-specified implementation on established patterns), `worker-hard` (Opus: architecture, migrations, security, complex debugging, broad uncertainty), `advisor` (Fable, read-only review). Dispatch by name without a `model` override; a per-call override outranks the pin. Unnamed general-purpose agents are Sonnet at medium effort. Forks inherit the main model; only for tasks that genuinely need parent-context continuity.
-- A subagent asked to save its output to a file: name that file anything except `report*`, `summary*`, `findings*` or `analysis*` `.md`. Claude Code refuses those names to subagents (case-insensitive) and pushes the whole text back to the parent instead. `review-<topic>.md` or `<topic>-notes.md` work.
+- A subagent creating a file with Write: the name must not match `report*`, `summary*`, `findings*` or `analysis*` `.md` (case-insensitive). Claude Code refuses that Write to subagents and pushes the text back to the parent. Use `review-<topic>.md` or `<topic>-notes.md`; when a convention fixes such a name, have the subagent return its text and write the file yourself. Edit on an existing file of that name works.
 
 ## Collaboration
 - Short replies ("a", "1y 2y 3n", "sounds good") mean engaged and moving fast. Match it.

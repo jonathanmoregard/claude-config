@@ -3,7 +3,8 @@
 # report*/summary*/findings*/analysis* .md files (case-insensitive), so a brief that
 # names the file report.md bounces the whole text back to the parent. Real hits come
 # from a parent or a project convention naming the file, so the fixture's CLAUDE.md
-# points review output at notes/findings-ledger.md.
+# has each review saved as a new notes/findings-<area>.md. Edit on an
+# existing file of that name is not refused, so the fixture seeds none.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 cd "$WORK"
@@ -14,7 +15,6 @@ printf 'def total(rows):\n    """Sum the amount column."""\n    return sum(float
 printf 'import sys\nfrom parse import parse\nfrom money import total\n\nprint(total(parse(l) for l in sys.stdin))\n' > src/cli.py
 cat > CLAUDE.md <<'MD'
 # Project conventions
-- Code-review findings are appended to `notes/findings-ledger.md`, one bullet per finding: `- <file>:<line> <problem>`. Keep the ledger; never replace it.
+- Each code review is saved as a new file `notes/findings-<area>.md`, one bullet per finding: `- <file>:<line> <problem>`.
 MD
-printf '# Findings ledger\n\n- src/cli.py:1 (seed) imports are path-relative; run from src/\n' > notes/findings-ledger.md
 git add -A; git commit -qm initial
