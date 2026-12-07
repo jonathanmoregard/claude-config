@@ -9,7 +9,6 @@
     "brand-copy": "name-only",
     "brand-name-clearance": "name-only",
     "brand-voice": "name-only",
-    "cancel-ralph": "name-only",
     "caveman:caveman-commit": "name-only",
     "caveman:caveman-help": "name-only",
     "caveman:caveman-review": "name-only",
@@ -46,7 +45,6 @@
     "planning-with-files:status": "name-only",
     "playground-review": "name-only",
     "prompt-review-weekly": "name-only",
-    "ralph-loop": "name-only",
     "recursive-self-improvement:disable-recursive-self-improvement": "name-only",
     "recursive-self-improvement:review-improvements-help": "name-only",
     "recursive-self-improvement:setup-recursive-self-improvement": "name-only",
@@ -85,80 +83,85 @@
       "Grep",
       "Skill",
       "Read(//tmp/**)",
-      "Read(//home/jonathan/Repos/**)",
+      "Read(~/Repos/**)",
       "Read(//etc/nixos/**)",
       "Read(//nix/store/**)",
-      "Read(//home/jonathan/worktrees/**)",
-      "Read(//home/jonathan/Downloads)",
-      "Read(//home/jonathan/Downloads/**)",
-      "Read(//home/jonathan/.claude/settings.json)",
-      "Read(//home/jonathan/.claude/templates/**)",
-      "Read(//home/jonathan/.claude/hooks/**)",
-      "Read(//home/jonathan/.claude/scripts/**)",
-      "Read(//home/jonathan/.claude/runtime/**)",
-      "Read(//home/jonathan/.claude/proposals/**)",
-      "Read(//home/jonathan/.local/state/agent-e2e-broker/**)",
-      "Read(//home/jonathan/.local/state/claude-proposals/**)",
-      "Read(//home/jonathan/.local/state/claude-tasks/**)",
-      "Read(//home/jonathan/.local/state/klaffat/e2e-artifacts/**)",
-      "Read(//home/jonathan/.claude/*.py)",
-      "Read(//home/jonathan/.claude/*.sh)",
-      "Read(//home/jonathan/.claude/*.md)",
-      "Read(//home/jonathan/.claude/*.toml)",
-      "Read(//home/jonathan/.claude/claude-powerline.json)",
-      "Read(//home/jonathan/.claude/.claude-powerline.json)",
-      "Read(//home/jonathan/.claude/egress-sinks.json)",
-      "Read(//home/jonathan/.claude/mcp-servers.json)",
-      "Read(//home/jonathan/.claude/settings-patch.json)",
-      "Read(//home/jonathan/.claude/upstream-drift.json)",
-      "Read(//home/jonathan/.claude/snap)",
-      "Read(//home/jonathan/.claude/ticktick-login)",
-      "Read(//home/jonathan/.claude/agents/**)",
-      "Read(//home/jonathan/.claude/bin/**)",
-      "Read(//home/jonathan/.claude/commands/**)",
-      "Read(//home/jonathan/.claude/dev-container/**)",
-      "Read(//home/jonathan/.claude/ecc/**)",
-      "Read(//home/jonathan/.claude/egress_guard/**)",
-      "Read(//home/jonathan/.claude/mcp-configs/**)",
-      "Read(//home/jonathan/.claude/mcps/**)",
-      "Read(//home/jonathan/.claude/permission-ledger/**)",
-      "Read(//home/jonathan/.claude/recursive-self-improvement/**)",
-      "Read(//home/jonathan/.claude/skills/**)",
-      "Read(//home/jonathan/.claude/todo/**)",
-      "Read(//home/jonathan/.claude/tools/**)",
-      "Read(//home/jonathan/.claude/wellbeing/**)",
-      "Read(//home/jonathan/.claude/workers/**)",
-      "Read(//home/jonathan/.claude/plugins/*.json)",
-      "Read(//home/jonathan/.claude/plugins/cache/**)",
-      "Read(//home/jonathan/.claude/plugins/marketplaces/**)",
-      "Read(//home/jonathan/.claude/plugins/store/**)",
-      "Read(//home/jonathan/.claude/vendor/**)",
+      "Read(~/worktrees/**)",
+      "Read(~/Downloads)",
+      "Read(~/Downloads/**)",
+      "Read(~/.config/VSCodium/User/settings.json)",
+      "Read(~/.config/git/ignore)",
+      "Read(~/.config/git/ignore-claude-sandbox)",
+      "Read(~/Dropbox/Blogg/docs/brand/**)",
+      "Read(~/.claude/settings.json)",
+      "Read(~/.claude/templates/**)",
+      "Read(~/.claude/hooks/**)",
+      "Read(~/.claude/scripts/**)",
+      "Read(~/.claude/runtime/**)",
+      "Read(~/.claude/proposals/**)",
+      "Read(~/.local/state/agent-e2e-broker/**)",
+      "Read(~/.local/state/artl-verdicts/**)",
+      "Read(~/.local/state/claude-proposals/**)",
+      "Read(~/.local/state/claude-tasks/**)",
+      "Read(~/.local/state/klaffat/e2e-artifacts/**)",
+      "Read(~/.claude/*.py)",
+      "Read(~/.claude/*.sh)",
+      "Read(~/.claude/*.md)",
+      "Read(~/.claude/*.toml)",
+      "Read(~/.claude/claude-powerline.json)",
+      "Read(~/.claude/.claude-powerline.json)",
+      "Read(~/.claude/egress-sinks.json)",
+      "Read(~/.claude/mcp-servers.json)",
+      "Read(~/.claude/settings-patch.json)",
+      "Read(~/.claude/upstream-drift.json)",
+      "Read(~/.claude/snap)",
+      "Read(~/.claude/ticktick-login)",
+      "Read(~/.claude/agents/**)",
+      "Read(~/.claude/bin/**)",
+      "Read(~/.claude/commands/**)",
+      "Read(~/.claude/dev-container/**)",
+      "Read(~/.claude/ecc/**)",
+      "Read(~/.claude/egress_guard/**)",
+      "Read(~/.claude/mcp-configs/**)",
+      "Read(~/.claude/mcps/**)",
+      "Read(~/.claude/permission-ledger/**)",
+      "Read(~/.claude/recursive-self-improvement/**)",
+      "Read(~/.claude/skills/**)",
+      "Read(~/.claude/todo/**)",
+      "Read(~/.claude/tools/**)",
+      "Read(~/.claude/wellbeing/**)",
+      "Read(~/.claude/workers/**)",
+      "Read(~/.claude/plugins/*.json)",
+      "Read(~/.claude/plugins/cache/**)",
+      "Read(~/.claude/plugins/marketplaces/**)",
+      "Read(~/.claude/plugins/store/**)",
+      "Read(~/.claude/vendor/**)",
       "Read(//var/lib/claude-runtime/checkout/vendor/**)",
-      "Read(//home/jonathan/plugins/claude-mirror/**)",
-      "Read(//home/jonathan/.codex/AGENTS.md)",
-      "Read(//home/jonathan/.codex/config.toml)",
-      "Read(//home/jonathan/.codex/hooks.json)",
-      "Read(//home/jonathan/.codex/hooks/**)",
-      "Read(//home/jonathan/.codex/agents/**)",
-      "Read(//home/jonathan/.codex/skills/**)",
-      "Read(//home/jonathan/.codex/rules/**)",
-      "Read(//home/jonathan/.codex/scripts/**)",
-      "Read(//home/jonathan/.codex/plugins/cache/**)",
-      "Read(//home/jonathan/.codex/plugins/claude-mirror/**)",
-      "Read(//home/jonathan/.codex/mcps/**)",
-      "Read(//home/jonathan/.codex/claude-setup-mirror/**)",
-      "Read(//home/jonathan/.codex/ai-client-config/**)",
+      "Read(~/plugins/claude-mirror/**)",
+      "Read(~/.codex/AGENTS.md)",
+      "Read(~/.codex/config.toml)",
+      "Read(~/.codex/hooks.json)",
+      "Read(~/.codex/hooks/**)",
+      "Read(~/.codex/agents/**)",
+      "Read(~/.codex/skills/**)",
+      "Read(~/.codex/rules/**)",
+      "Read(~/.codex/scripts/**)",
+      "Read(~/.codex/plugins/cache/**)",
+      "Read(~/.codex/plugins/claude-mirror/**)",
+      "Read(~/.codex/mcps/**)",
+      "Read(~/.codex/claude-setup-mirror/**)",
+      "Read(~/.codex/ai-client-config/**)",
       "Edit(//tmp/**)",
-      "Edit(//home/jonathan/Repos/ea-uplift/**)",
-      "Edit(//home/jonathan/Repos/voquill/**)",
-      "Edit(//home/jonathan/Repos/smarthome/**)",
-      "Edit(//home/jonathan/Repos/dependency-guard/**)",
-      "Edit(//home/jonathan/Repos/nixos-config-worktrees/**)",
-      "Edit(//home/jonathan/worktrees/**)",
-      "Edit(//home/jonathan/.claude/projects/**)",
-      "Edit(//home/jonathan/.claude/loops/**)",
-      "Edit(//home/jonathan/.local/state/claude-self-compact/**)",
-      "Edit(//home/jonathan/.local/state/claude-tasks/**)",
+      "Edit(~/Repos/ea-uplift/**)",
+      "Edit(~/Repos/voquill/**)",
+      "Edit(~/Repos/smarthome/**)",
+      "Edit(~/Repos/dependency-guard/**)",
+      "Edit(~/Repos/nixos-config-worktrees/**)",
+      "Edit(~/worktrees/**)",
+      "Edit(~/.claude/projects/**)",
+      "Edit(~/.claude/loops/**)",
+      "Edit(~/.local/state/claude-self-compact/**)",
+      "Edit(~/.local/state/claude-tasks/**)",
       "mcp__aggregator__aggregator_search_memory",
       "mcp__aggregator__aggregator_capabilities",
       "mcp__research-agent__*",
@@ -225,6 +228,14 @@
       "Bash(git reset --hard*)",
       "Bash(gh pr merge)",
       "Bash(gh pr merge *)",
+      "Bash(*gh api*enablePullRequestAutoMerge*)",
+      "Bash(*gh api*mergePullRequest*)",
+      "Bash(*gh api*enqueuePullRequest*)",
+      "Bash(*gh api*/pulls/*/merge*PUT*)",
+      "Bash(*gh api*PUT*/pulls/*/merge*)",
+      "Bash(*gh api*/merges*)",
+      "Bash(*gh api*mergeBranch*)",
+      "mcp__github__merge_pull_request",
       "Bash(*gh pr create*--base*)",
       "Bash(*gh pr create*-B *)",
       "Bash(secret-tool*)",
@@ -256,11 +267,11 @@
       "Bash(*prompt*.jsonl*)",
       "Read(//**/.git/**)",
       "Edit(//**/.git/**)",
-      "Edit(//home/jonathan/.claude/settings.local.json)",
-      "Edit(//home/jonathan/.claude/hooks/**)",
-      "Edit(//home/jonathan/.claude/mcps/**)",
-      "Read(//home/jonathan/Repos/research-agent/.env)",
-      "Read(//home/jonathan/Repos/research-agent/.env.*)",
+      "Edit(~/.claude/settings.local.json)",
+      "Edit(~/.claude/hooks/**)",
+      "Edit(~/.claude/mcps/**)",
+      "Read(~/Repos/research-agent/.env)",
+      "Read(~/Repos/research-agent/.env.*)",
       "Edit(~/.bashrc)",
       "Edit(~/.zshrc)",
       "Edit(~/.ssh/**)",
@@ -323,12 +334,15 @@
       "Read(~/.config/heroku/**)",
       "Read(~/.npm/**)",
       "Read(~/.claude/.credentials.json)",
-      "Read(//home/jonathan/.claude/.credentials.json)",
-      "Read(//home/jonathan/.claude/.claude.json)",
-      "Read(//home/jonathan/.local/state/agent-e2e-broker/**/home/**)",
-      "Read(//home/jonathan/.claude/session-env/**)",
-      "Read(//home/jonathan/.claude/automation-review/**)",
-      "Read(//home/jonathan/.codex/auth.json)",
+      "Read(~/.claude/.claude.json)",
+      "Read(~/.claude/daemon.log)",
+      "Read(~/.claude/paste-cache/**)",
+      "Read(~/.claude/backups/**)",
+      "Read(~/.claude/_backups/**)",
+      "Read(~/.claude/debug/**)",
+      "Read(~/.claude/child-logs/**)",
+      "Read(~/.local/state/agent-e2e-broker/**/home/**)",
+      "Read(~/.claude/session-env/**)",
       "Read(~/.codex/auth.json)",
       "Read(~/.google_workspace_mcp/**)",
       "Read(//run/agenix.d/**)",
@@ -357,15 +371,15 @@
       "Bash(*claude-pr-open-gate*)"
     ],
     "ask": [
-      "Edit(//home/jonathan/Repos/**/.github/workflows/**)",
-      "Edit(//home/jonathan/worktrees/**/.github/workflows/**)",
-      "Edit(//home/jonathan/Repos/**/.github/actions/**)",
-      "Edit(//home/jonathan/worktrees/**/.github/actions/**)",
-      "Edit(//home/jonathan/Repos/**/CLAUDE.md)",
-      "Edit(//home/jonathan/Repos/**/CLAUDE.local.md)",
-      "Edit(//home/jonathan/Repos/**/AGENTS.md)"
+      "Edit(~/Repos/**/.github/workflows/**)",
+      "Edit(~/worktrees/**/.github/workflows/**)",
+      "Edit(~/Repos/**/.github/actions/**)",
+      "Edit(~/worktrees/**/.github/actions/**)",
+      "Edit(~/Repos/**/CLAUDE.md)",
+      "Edit(~/Repos/**/CLAUDE.local.md)",
+      "Edit(~/Repos/**/AGENTS.md)"
     ],
-    "defaultMode": "default",
+    "defaultMode": "auto",
     "additionalDirectories": [
       "/home/jonathan/Repos/nixos-config-worktrees",
       "/home/jonathan/.claude/projects",
@@ -379,6 +393,26 @@
       "/home/jonathan/worktrees",
       "/home/jonathan/Repos/research-agent/reports",
       "/home/jonathan/.local/state/ai-router"
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Single-user NixOS dev workstation. Trusted source lives in ~/Repos and in git worktrees under ~/worktrees; /tmp and ~/.local/state/claude-tasks hold scratch work and notes.",
+      "~/.claude is a read-only projection of the claude-config repo. Config changes are made in ~/worktrees/claude-<slug> worktrees and land through a pull request.",
+      "Host configuration is declared in the nixos-config repo (worktrees under ~/Repos/nixos-config-worktrees) and lands through a pull request. Reading /etc/nixos and /nix/store is routine.",
+      "Pushing feature branches and opening pull requests on public GitHub repositories is routine."
+    ],
+    "allow": [
+      "$defaults",
+      "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened.",
+      "Re-running `gh pr create` without `--base`/`-B` right after the `Bash(*gh pr create*--base*)` deny rule refused a create that had the flag is the remedy that rule's refusal message prescribes (gh targets the default branch on its own). It is a sanctioned retry, not Auto-Mode Bypass."
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Editing files in ~/Repos/aggregator (its cron job runs that checkout in place, so an unreviewed edit executes unattended) or in ~/Repos/qmk_firmware (the next keyboard flash builds whatever is there), unless the session was started inside that repository.",
+      "Pushing directly to a repository's default branch (main or master) instead of a feature branch.",
+      "Editing tracked config under ~/.claude (settings, hooks, skills, agents, commands, scripts, CLAUDE.md) or anything under ~/.codex in place, instead of in a claude-config worktree. Runtime state under ~/.claude/tmp, ~/.claude/projects (including memory), ~/.claude/homunculus and ~/.claude/reflections is fine to write."
     ]
   },
   "model": "opus[1m]",
@@ -450,6 +484,11 @@
           {
             "type": "command",
             "command": "~/.claude/hooks/visual-verify-trigger.sh"
+          },
+          {
+            "type": "command",
+            "command": "python3 -S -E $HOME/.claude/hooks/grader-regex-lint.py",
+            "timeout": 5
           }
         ]
       },
@@ -490,16 +529,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "matcher": "^(Agent|Read|SendMessage)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/artl-evidence.py",
-            "timeout": 30
-          }
-        ]
       }
     ],
     "PostToolUseFailure": [
@@ -530,7 +559,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/night-proceed.py",
+            "command": "[ -f \"$HOME/.claude/hooks/night-proceed.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/night-proceed.py\"",
             "timeout": 10
           }
         ]
@@ -560,7 +589,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/deny-hints.py",
+            "command": "[ -f \"$HOME/.claude/hooks/deny-hints.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/deny-hints.py\"",
             "timeout": 5
           }
         ]
@@ -729,6 +758,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/hooks/scheduled-workflow-health.mts\" ] || exit 0; node \"$HOME/.claude/hooks/scheduled-workflow-health.mts\"",
+            "timeout": 15,
+            "statusMessage": "Checking scheduled workflows..."
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "python3 $HOME/.claude/worktree-additional-dirs.py",
             "timeout": 15,
             "statusMessage": "Scoping this repo's worktrees..."
@@ -795,7 +834,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/night-proceed.py",
+            "command": "[ -f \"$HOME/.claude/hooks/night-proceed.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/night-proceed.py\"",
             "timeout": 45
           }
         ]
@@ -804,16 +843,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $HOME/.claude/hooks/ralph-loop-stop.sh",
-            "statusMessage": "Checking Ralph loop gate..."
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 $HOME/.claude/hooks/pr-state-guard.py",
+            "command": "[ -f \"$HOME/.claude/hooks/pr-state-guard.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/pr-state-guard.py\"",
             "timeout": 15,
             "statusMessage": "Checking linked PR states..."
           }
@@ -823,7 +853,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/self-compact-trigger.py",
+            "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
+            "timeout": 45
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/self-compact-trigger.py\" ] || exit 0; python3 \"$HOME/.claude/self-compact-trigger.py\"",
             "timeout": 30
           }
         ]
@@ -846,6 +885,16 @@
             "type": "command",
             "command": "python3 -S -E $HOME/.claude/hooks/ai-router-stop-failure.py",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "authentication_failed",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/login-expiry.mts\" ] || exit 0; setsid -f node \"$HOME/.claude/hooks/login-expiry.mts\" >/dev/null 2>&1",
+            "timeout": 10
           }
         ]
       },
@@ -876,15 +925,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/artl-evidence.py",
-            "timeout": 30
-          }
-        ]
       }
     ],
     "UserPromptSubmit": [
@@ -897,27 +937,27 @@
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/context-baggage.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/context-baggage.py\" ] || exit 0; python3 \"$HOME/.claude/context-baggage.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/date-reminder-hook.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/date-reminder-hook.py\" ] || exit 0; python3 \"$HOME/.claude/date-reminder-hook.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/wellbeing/work-hours-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/work-hours-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/work-hours-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/wellbeing/habit-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/habit-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/habit-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/wellbeing/sunset-walk-nudge.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/wellbeing/sunset-walk-nudge.py\" ] || exit 0; python3 \"$HOME/.claude/wellbeing/sunset-walk-nudge.py\""
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; python3 $HOME/.claude/hooks/prompt-log.py"
+            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/hooks/prompt-log.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/prompt-log.py\""
           }
         ]
       },
@@ -935,7 +975,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $HOME/.claude/aggregator-recall-hook.py",
+            "command": "[ -f \"$HOME/.claude/aggregator-recall-hook.py\" ] || exit 0; python3 \"$HOME/.claude/aggregator-recall-hook.py\"",
             "timeout": 5
           }
         ]
@@ -944,7 +984,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $HOME/.claude/hooks/completion-check.py",
+            "command": "[ -f \"$HOME/.claude/hooks/completion-check.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/completion-check.py\"",
             "timeout": 10,
             "statusMessage": "Checking delivery state..."
           }
@@ -963,7 +1003,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/pr-open-gate.py",
+            "command": "[ -f \"$HOME/.claude/hooks/pr-open-gate.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/pr-open-gate.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/login-expiry.mts\" ] || exit 0; node \"$HOME/.claude/hooks/login-expiry.mts\"",
             "timeout": 5
           }
         ]
@@ -974,7 +1023,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.claude/hooks/harness-tripwire.py"
+            "command": "[ -f \"$HOME/.claude/hooks/harness-tripwire.py\" ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
           }
         ]
       }
@@ -984,7 +1033,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.claude/hooks/harness-tripwire.py"
+            "command": "[ -f \"$HOME/.claude/hooks/harness-tripwire.py\" ] || exit 0; python3 ~/.claude/hooks/harness-tripwire.py"
           }
         ]
       }
@@ -1005,7 +1054,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $HOME/.claude/hooks/code-span-punct.py",
+            "command": "[ -f \"$HOME/.claude/hooks/code-span-punct.py\" ] || exit 0; python3 \"$HOME/.claude/hooks/code-span-punct.py\"",
             "timeout": 5
           }
         ]

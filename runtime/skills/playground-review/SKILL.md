@@ -5,7 +5,7 @@ description: Use when the user wants to review LIVE interactive component playgr
 
 # Playground review
 
-When the review target is a running dev server's playground page (interactive, click/hover/focus actually work), use this tool instead of `screenshot-review`. It iframes the live page + collects notes per URL. Element-pin (📌 toggle) works when the host page cooperates — see "Same-origin embedded mode" below; the notes textarea is per-playground and autosaves either way.
+The review target is a running dev server's playground page (interactive, click/hover/focus actually work). This tool iframes the live page + collects notes per URL. Element-pin (📌 toggle) works when the host page cooperates — see "Same-origin embedded mode" below; the notes textarea is per-playground and autosaves either way.
 
 ## Launch — standalone (cross-origin fallback)
 
@@ -60,8 +60,8 @@ The `</> source` button in the toolbar re-captures the current one on demand
   `KLAFFAT_PGR_SOURCE_DIR`. A host without that route falls back to browser
   downloads (three files into your download dir).
 - **Cross-origin fallback** — `contentDocument` is null, so nothing can be
-  read. Capture with `visual-verify` against the same URLs instead; it emits
-  the identical `<shot>.source.*` trio.
+  read. Invoke `visual-verify` against the same URLs instead; its captures
+  carry the identical `<shot>.source.*` trio.
 
 **Agent contract:** read `<name>.source.html` for the playground a note was
 written against, locate the element the note describes, then grep templates for
@@ -75,11 +75,6 @@ their own DOM.
 - `/dev/components/<slug>` interactive live previews (klaffat Ph-5)
 - `/dev/pages/<slug>` page-pattern playgrounds
 - Any dev-server surface where the review is about HOW IT FEELS to interact, not just how it looks
-
-## When NOT to use
-
-- Static-image reviews → `screenshot-review`
-- Full-surface UI reviews of shipping pages → `visual-verify` + `screenshot-review`
 
 ## Requirements
 

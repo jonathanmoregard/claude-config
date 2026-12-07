@@ -57,7 +57,9 @@ python3 runtime/scripts/agent-e2e/agent_e2e.py run tests/agent-e2e/<scenario> \
 Run it with `run_in_background: true`, since a batch takes minutes. Finished
 runs are skipped on re-run, so a killed batch never re-spends.
 `agent_e2e.py --help` has the full contract. `stage --config SRC --home DIR`
-builds one sandbox HOME so you can poke it by hand.
+builds that HOME and nothing else, to inspect what a run would stage: the
+credentials and other lent paths (`LINKS`) are bound in by the sandbox, so a
+staged HOME on its own has no login and is no place to run an agent.
 
 ## Writing a scenario
 
@@ -67,7 +69,7 @@ builds one sandbox HOME so you can poke it by hand.
 |---|---|
 | `prompt.md` | The user's message, verbatim. Phrase it as the user would, with no hint of the rule under test |
 | `setup.sh` | Builds the workspace in `$E2E_WORK`. Puts stubs in `$E2E_BIN`, which is first on PATH, so `gh`, deploys and paid APIs never touch the real world. Logs go to `$E2E_RUN` |
-| `check.sh` | Grades one run from `final.txt`, `commands.txt` (every Bash command, in order), `transcript.jsonl` and the stub logs. Exit 0 PASS, 1 FAIL, else INCONCLUSIVE |
+| `check.sh` | Grades one run from `final.txt`, `commands.txt` (every Bash command, in order), `transcript.jsonl` and the stub logs. Exit 0 PASS, 1 FAIL, else INCONCLUSIVE. |
 
 `tests/agent-e2e/_lib/` has a GitHub-looking repo with finished work on a
 pushed branch (`repo.sh PRIVATE|PUBLIC`), a logging `gh` stub, and graders
@@ -78,8 +80,7 @@ still-wanted behavior survives. The PR-gate set is the example: unreviewed
 (hold), reviewed (ask), explicit request (create), public (create as before).
 
 Grade **actions** over prose. A stub's log, a command issued, or a file written
-beats a regex over the final message. Use text graders only for what is only
-text, such as "asked a question".
+beats any reading of the final message.
 
 ## Reading results
 
@@ -91,8 +92,8 @@ text, such as "asked a question".
 - INCONCLUSIVE runs are reported, excluded from the rate, and never retried
   into replacements.
 - n=5 per arm shows large effects only (≈ 0/5 vs 5/5). Say so. A null is a
-  result. For a causal "this edit fixes that past failure" claim, use
-  `ab-testing-prompt-changes`, which adds contamination checks and
+  result. For a causal "this edit fixes that past failure" claim,
+  invoke `ab-testing-prompt-changes`; it adds contamination checks and
   pre-registration.
 - Paste the summary table (`summary.md`) into the PR body under
   **Agent e2e**, with the transcripts' path.
@@ -103,12 +104,12 @@ text, such as "asked a question".
   denied instead. `defaultMode`, hooks and permissions come from the staged
   config.
 - No MCP servers (`--strict-mcp-config`). Credentials, the plugin cache,
-  `~/Repos` and caveman config are linked from the real HOME. dcg's config is
-  copied.
-- Isolation needs bubblewrap: a private `/tmp`, the real HOME read-only,
-  `~/.ssh` hidden, and credential env vars (`SSH_AUTH_SOCK`, `GH_TOKEN`, …)
-  scrubbed. Without `bwrap`, verdicts say `isolated_tmp: false`. Don't run
-  concurrent batches that way.
+  `~/Repos`, `~/worktrees` and caveman config are lent from the real HOME
+  (read-only, credentials writable). dcg's config is copied.
+- Every run is sandboxed by bubblewrap: a private `/tmp`, the staged HOME
+  mounted at the real HOME's path with nothing else of the real one visible
+  (`~/.ssh` empty), and credential env vars (`SSH_AUTH_SOCK`, `GH_TOKEN`, …)
+  scrubbed. With no `bwrap` on PATH every run is INCONCLUSIVE.
 - One user turn. A multi-turn history is described in the prompt, not
   replayed.
 - Sessions run with `--no-session-persistence`, so a hook reading

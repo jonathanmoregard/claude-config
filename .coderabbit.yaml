@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Review behaviour (profile, auto approvals, incremental reviews) is set once
+# for every repository in the central jonathanmoregard/coderabbit repo. This
+# file layers on it and on the organization settings: without inheritance,
+# every key left unset here takes the schema default instead.
+inheritance: true
+reviews:
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Facts about this repository:
+        - It is one user's configuration for Claude Code and Codex agents on a single-user NixOS machine.
+        - `runtime/` is projected read-only to `~/.claude` and read live by the agent harness.
+        - Markdown under `runtime/` (CLAUDE.md, skills/*/SKILL.md, agents/) is instructions that language-model agents read, not documentation for people. Each behaviour change to it is tested by running real headless agents through scenarios in `tests/agent-e2e/`; the PR body carries the results.
+        - Scripts and hooks run as the user, started by the user's own agents. Text that comes from GitHub (PR comments, reviews, PR bodies) is untrusted input.
+    - path: "tests/agent-e2e/**"
+      instructions: |
+        Facts about this directory:
+        - It is a test rig: `setup.sh` builds a workspace with stub binaries (`gh` and others), `check.sh` grades one run, `_lib/` holds the shared stubs and graders.

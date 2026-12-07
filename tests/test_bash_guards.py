@@ -569,7 +569,7 @@ check(
 check(
     "mcps/git-broker/ exists only as a dormant Codex broker asset",
     os.path.isfile(os.path.join(RUNTIME, "mcps", "git-broker", "server.py")),
-    "ai-client-config consumes this source for Codex; Claude remains on native "
+    "the codex/ renderer consumes this source for Codex; Claude remains on native "
     "Bash because settings.json and mcp-servers.json do not register it",
 )
 check(
@@ -2061,7 +2061,8 @@ check("gate denials are not reported as a broken guard", BROKEN_MARKER not in wh
 # --- pushes that must still go through --------------------------------
 w = branch_with(
     make_repo(),
-    "chore: bump a pin\n\nPre-push checklist:\n- Type: pure-data\n",
+    "chore: bump a pin\n\nPre-push checklist:\n- Type: pure-data\n"
+    "- Justification: version string only\n",
     {"docs/a.md": "just data\n"},
 )
 dec, why = push_guard(w)

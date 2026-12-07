@@ -19,12 +19,12 @@ change; never assume a CSS/template edit produced the intended look.
    surface, labelled by role (e.g. `admin-`/`guest-`/`system-`), written to a single
    folder. Keep an `INVENTORY.md` listing every surface — **a screen not captured is a
    screen not reviewed.** Refresh the set against the current build before each round.
-2. **Serve it for review.** REQUIRED TOOL: use the **screenshot-review** skill —
+2. **Serve it for review.** Invoke `screenshot-review` —
    `~/.claude/skills/screenshot-review/serve.sh <image-dir>` opens the images one at a
    time with per-image feedback capture (voice or typed).
 3. **User reviews → returns a markdown doc** whose `## <folder>/<file>.png` headings
    delimit one section per image, feedback beneath each.
-4. **Apply per-screen fixes.** REQUIRED SUB-SKILL: use **integrating-feedback** —
+4. **Apply per-screen fixes.** Invoke `integrating-feedback` —
    ledger EVERY item (atomize compound ones, tag `must-fix`/`question`/`discussion`,
    never implement `question`/`discussion`), and close no item until it's verified
    against the regenerated screenshot. For each heading with notes: map the filename to

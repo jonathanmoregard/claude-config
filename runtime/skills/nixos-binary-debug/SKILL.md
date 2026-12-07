@@ -109,10 +109,8 @@ version is loaded. Causes:
 
 ### File-based debug logging from C inside the patched binary
 
-**Do not use `fprintf(stderr, …)`** — see `nixos-automated-testing`
-SKILL.md "Test-script gotchas" section for full rationale. Short
-version: stderr is invisible in VM test harness output, and fflush
-won't save you.
+**Do not use `fprintf(stderr, …)`**: stderr is invisible in VM test
+harness output, and fflush won't save you.
 
 Pattern:
 
@@ -194,17 +192,8 @@ libinput properties the kernel/Xorg chain assigned, which is often
 where "scroll detected as motion" or "wrong device class" bugs
 hide.
 
-## What this skill does NOT cover
-
-- Booting / driving the feature-vm — that's `nixos-agent-testing`.
-- Authoring the testScript or extending a `tests/<feature>.nix`
-  lane — that's `nixos-automated-testing` (incl. the stderr-invisible
-  callout in "Test-script gotchas").
-- The push-gate checklist trailer — that's `nixos-config-dev`.
-- GitHub Actions failures + cache-action behaviour — that's the
-  cross-project `gha-debug` skill in `~/.claude/skills/gha-debug/`.
-- General nixpkgs / overlay structure — read existing
-  `overlays/<pkg>.nix` files in this repo for templates.
+For general nixpkgs / overlay structure, read existing
+`overlays/<pkg>.nix` files in this repo for templates.
 
 ## Where this skill plugs into the pipeline
 
@@ -216,10 +205,10 @@ overlay patch edited
   ├─ this skill: verify the patch reached the binary
   │     strings → nm → nm -D → ldd / /proc/<pid>/maps
   │
-  ├─ nixos-agent-testing: boot feature-vm, drive runtime
+  ├─ feature VM: boot it, drive the runtime
   │     ssh + xdotool + xi-monitor + cat /tmp/<debug>.log
   │
-  ├─ nixos-automated-testing: lane assertion captures the proof
+  ├─ test lane: an assertion captures the proof
   │
   ▼
 commit + push (pre-push gate enforces Behavioural evidence claim)

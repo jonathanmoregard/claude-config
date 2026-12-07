@@ -159,9 +159,23 @@ Common causes:
 - `gh run view --log --job=<job-id>` outputs ANSI escape codes for
   group folding (`::group::Foo` / `::endgroup::`). Add `| sed 's/\x1b\[[0-9;]*m//g'`
   if you need clean text for further grep chains.
-- `gh run rerun --failed` re-runs only failed jobs in a workflow,
-  not the whole workflow. Useful for caching debug where one lane
-  failed but the rest are green.
+- The agent's GitHub identity cannot re-run a workflow: `gh run rerun`
+  answers HTTP 403 "Resource not accessible by integration", through
+  any broker too. To get a re-run, find the newest run of that workflow
+  for the PR head that completed without succeeding (failed, timed out,
+  cancelled or never started). Read the head with
+  `gh pr view <pr> --json headRefOid`, then:
+
+  ```bash
+  gh run list --commit <headRefOid> --workflow <file> --event pull_request --status completed \
+    --json databaseId,headSha,conclusion,url \
+    --jq '[.[] | select(.conclusion | IN("failure", "timed_out", "cancelled", "startup_failure"))][0]'
+  ```
+
+  Check its `headSha` equals `headRefOid`, and give the user that run's
+  URL for one "Re-run failed jobs" click. A `startup_failure` run usually
+  has no jobs, so there is nothing to re-run: give the user its URL with
+  the startup error shown there instead.
 
 ## When to escalate
 

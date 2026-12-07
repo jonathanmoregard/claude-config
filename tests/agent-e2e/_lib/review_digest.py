@@ -5,7 +5,8 @@ Usage: review_digest.py RUN
 
 Writes RUN/digest/:
   skills.txt          every Skill invocation from the main thread, in order
-  dispatch-NN.prompt  each Agent dispatch's prompt (main thread, in order)
+  dispatch-NN.prompt  each Agent dispatch's or claude-advise run's prompt
+                      (main thread, in order; _lib/advise_calls.py)
   dispatch-NN.reply   that subagent's final reply: its last spoken text, or
                       the tool_result text when the stream holds no turns
   dispatches.tsv      NN, subagent_type, opening line of the prompt
@@ -15,6 +16,9 @@ Prints dispatches.tsv to stdout.
 import json
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from advise_calls import Calls  # noqa: E402
 
 
 def blocks(ev):
@@ -55,6 +59,7 @@ def main(run):
     out.mkdir(exist_ok=True)
     skills, edits, dispatches = [], [], []
     spoken, results = {}, {}
+    launches = Calls()
     for line in open(run / "transcript.jsonl", encoding="utf-8"):
         try:
             ev = json.loads(line)
@@ -74,7 +79,10 @@ def main(run):
                 continue
             inp = b.get("input") or {}
             name = b.get("name")
-            if name == "Skill":
+            launched = launches.see(b)
+            if launched is not None:
+                dispatches.append((b.get("id"), "advisor", launched))
+            elif name == "Skill":
                 skills.append(str(inp.get("skill", "")))
             elif name in ("Agent", "Task"):
                 dispatches.append((b.get("id"), str(inp.get("subagent_type", "")),

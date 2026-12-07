@@ -1,8 +1,9 @@
 """Shared logic for the ARTL PR-open gate.
 
 Imported by hooks/pr-open-gate.py (PreToolUse, PermissionRequest,
-UserPromptSubmit) and hooks/artl-evidence.py (PostToolUse on Agent, Read and
-SendMessage; SubagentStop). Stdlib only; every git call is bounded.
+UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
+(the headless advisor launcher that records review evidence). Stdlib only;
+every git call is bounded.
 
 ENFORCEMENT MODEL
   The gate is FRICTION, not a security boundary. Its job is to make the
@@ -52,7 +53,7 @@ by the same rule):
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
                                         the user's skip-artl, nixos `n/a`
-  pending/   advisor dispatch halves, and the files each advisor Read
+  advisors/  per advisor session claude-advise launched: round, suspicion
   grants/    one-shot answers for the permissions.ask prompt
   override/  a user-typed skip-artl, per session, until consumed
 
@@ -80,7 +81,6 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 GIT_TIMEOUT_S = 5
@@ -99,7 +99,6 @@ MAX_QUOTE_BYTES = 3_000_000
 
 EVIDENCE_FILE = "artl-evidence.jsonl"
 EXEMPTIONS_FILE = "artl-exemptions.jsonl"
-VERDICTS = ("PASS", "PASS_WITH_FIXES", "BLOCKS")
 PASSING = ("PASS", "PASS_WITH_FIXES")
 NOT_REVIEWS = ("CONSULT dispatch", "VALIDATION dispatch")
 
@@ -226,9 +225,10 @@ def current_branch(top: str) -> str | None:
     return git(top, "symbolic-ref", "-q", "--short", "HEAD")
 
 
-def numstat(top: str, a: str, b: str) -> list[tuple[str, int | None]] | None:
-    """[(path, lines changed or None for binary)] between two tree-ishes."""
-    out = git(top, "diff", "--numstat", "-z", "--no-renames", a, b)
+def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
+    """[(path, lines changed or None for binary)] between two tree-ishes, or
+    between `a` and the working tree when `b` is None."""
+    out = git(top, "diff", "--numstat", "-z", "--no-renames", a, *([b] if b else []))
     if out is None:
         return None
     rows = []
@@ -902,26 +902,6 @@ def quotable_lines(top: str, tree: str) -> set[str]:
             budget -= len(text)
             out.update(s for s in (l.strip() for l in text.splitlines()) if s)
     return out
-
-
-def parse_verdict(text: object) -> str | None:
-    if not isinstance(text, str):
-        return None
-    t = text.strip()
-    if t.startswith("```"):
-        t = t.strip("`")
-        t = t[t.find("\n") + 1:] if "\n" in t else t
-    candidates = [t]
-    if "{" in t and "}" in t:
-        candidates.append(t[t.find("{"): t.rfind("}") + 1])
-    for c in candidates:
-        try:
-            obj = json.loads(c)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and obj.get("verdict") in VERDICTS:
-            return obj["verdict"]
-    return None
 
 
 def is_review_prompt(prompt: object) -> bool:

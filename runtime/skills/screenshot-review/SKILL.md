@@ -37,8 +37,7 @@ Notes autosave to `localStorage` per folder. Fully local — no upload, no build
 
 ## Element pinning (Figma-style comment-on-element)
 
-When a `<base>.dom.json` sidecar sits next to `<base>.png` (visual-verify emits
-these), pin mode (default ON, toggle with `a` or the 📌 button) hover-highlights
+When a `<base>.dom.json` sidecar sits next to `<base>.png`, pin mode (default ON, toggle with `a` or the 📌 button) hover-highlights
 the DOM element under the cursor with its `tag.class "label"`. Click → type a
 note → Enter. The pin lands in two places:
 
@@ -57,15 +56,15 @@ element — feed `el.desc` + `el.label` + `note` straight into the feedback ledg
 as one row each; grep templates for the class in `el.desc` to locate the source.
 No interpretation guessing on WHICH element the user meant.
 
-To prep a folder for element-exact review: capture surfaces with visual-verify,
-then copy `fullpage-1280.png` → `<surface>.png`, `fullpage-1280.dom.json` →
+To prep a folder for element-exact review: invoke `visual-verify` to capture
+the surfaces, then copy `fullpage-1280.png` → `<surface>.png`, `fullpage-1280.dom.json` →
 `<surface>.dom.json`, and the three `fullpage-1280.source.*` files →
 `<surface>.source.*` into one flat folder; serve it. Copy the source sidecars
 every time — a review handover without them cannot be mapped back to markup.
 
 ## Per-page source snapshot (html + css + js)
 
-`visual-verify` emits three more sidecars per shot, next to `<base>.png`:
+A capture carries three more sidecars per shot, next to `<base>.png`:
 
 | file | contents |
 |---|---|

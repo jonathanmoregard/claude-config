@@ -31,6 +31,21 @@ refactor, not a CI overhaul.
 
    Real bug → stop; fix the bug, this skill does not apply.
 3. **Re-run to unblock**, in parallel with step 4. Never as the last action.
+   The agent's GitHub identity cannot re-run (`gh run rerun` answers HTTP 403
+   "Resource not accessible by integration"). Take the newest run of the
+   workflow for the PR head that completed without succeeding (failed, timed
+   out, cancelled or never started):
+
+   ```bash
+   gh run list --commit <headRefOid> --workflow <file> --event pull_request --status completed \
+     --json databaseId,headSha,conclusion,url \
+     --jq '[.[] | select(.conclusion | IN("failure", "timed_out", "cancelled", "startup_failure"))][0]'
+   ```
+
+   Check its `headSha` equals the PR's `headRefOid`, and give the user that
+   run's URL for one "Re-run failed jobs" click. A `startup_failure` run
+   usually has no jobs, so there is nothing to re-run: give the user its URL
+   with the startup error shown there instead.
 4. **Harden**, then push it to the same PR. Pick the cheapest fix that holds:
 
    | Failure shape | Cheapest hardening |

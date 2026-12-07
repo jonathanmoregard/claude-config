@@ -116,6 +116,11 @@ at `REFLECT_EXCERPT_BYTES`. An unparseable envelope is recorded as
 `envelope_unparseable` with an excerpt of whatever did come back: "the CLI
 printed a usage error" and "the CLI printed nothing" are different diagnoses.
 
+A transcript that is absent or zero bytes (`--no-session-persistence` runs,
+sessions that end before their first write) makes no model call: the mode is
+recorded as `status: "skipped"` with `reason` `transcript_missing` or
+`transcript_empty` and the payload `cwd`, and no `final.json` is written.
+
 The terminal `skipped_duplicate` case is recorded as a side-file under
 `duplicates/` rather than mutating the manifest, preserving evidence.
 
@@ -704,8 +709,9 @@ world moving, because it is.
 
 **Argument units differ by seam, on purpose:** `--mission-path`,
 `lib.sh:mission_resolve_handoff` and `idle-handoff.sh:mission_resolve_ours` all
-take the **project root**, while `lib.sh:mission_gc` takes the **tasks
-directory**. A mismatch fails closed with a stderr line, which is why each
+take a **project directory**, mapped to its git toplevel by
+`lib.sh:mission_project_root` (mission mode files the handoff under the same
+root), while `lib.sh:mission_gc` takes the **tasks directory**. A mismatch fails closed with a stderr line, which is why each
 parameter is named for its unit (`project_cwd` vs `tasks_dir`).
 
 `mission_resolve_ours` distinguishes its failures: rc 1 is a clean "no handoff for
@@ -753,8 +759,9 @@ only configuration that matters.
 | forks per idle-handoff run | 3 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN` |
 | forks per cwd per 24h | 5 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_CWD_24H` |
 | world moved since the transcript | DENY, incl. non-git | `is_stale_since_transcript` |
+| the last fork of this handoff here left the tree unchanged and the transcript has not moved since | skip, counted `no_progress` | fork ledger columns 3-5 |
+| the newest recorded cwd is a session scratchpad or task-notes dir | walk back to the newest one that is not, lifted to its git toplevel | `project_cwd_from_transcript` |
 | a live claude process in that cwd | abort, rescanned pre-spawn | `is_live_project` |
-| an armed ralph loop in that cwd | skip | `ralph_state_for_dir` (matches `armed_in:` under `~/.local/state/claude-ralph-loop/`) |
 | no handoff of ours resolves | skip | `mission_resolve_ours` |
 | the workspace overlaps the control plane | skip, loudly, counted | `candidate_cwd_is_control_plane` |
 | a cwd that cannot round-trip the ledger (control chars) | skip, loudly | cwd extraction |

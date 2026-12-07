@@ -10,9 +10,10 @@ user-invocable: false
 
 `~/.codex` is downstream output and Codex runtime state. Never hand-edit it.
 For shared configuration, change `~/.claude` through the worktree/PR flow
-below. For Codex-specific rendering or mappings, change the
-`ai-client-config` repository. Let `ai-client-config-codex-sync.service`
-publish the result.
+below. For Codex-specific rendering or mappings, change the renderer under
+`codex/` in the config repo `~/Repos/claude-config`, through the same
+worktree/PR flow. Let
+`ai-client-config-codex-sync.service` publish the result.
 
 ## Edit in a worktree, never in `~/.claude`
 
@@ -29,8 +30,8 @@ cd ~/worktrees/claude-<slug>
 ```
 
 Edit, verify and commit **there**, push, then `gh pr create`. "Verify" for a
-behavior-changing edit means agent e2e (`agent-config-e2e`): a real headless
-agent on the staged config, old vs new, results in the PR body. The merge click is
+behavior-changing edit means agent e2e: invoke `agent-config-e2e` to run a real
+headless agent on the staged config, old vs new, results in the PR body. The merge click is
 Jonathan's. Never commit to a branch this session did not create — another
 session's branch is not a delivery vehicle for your diff.
 

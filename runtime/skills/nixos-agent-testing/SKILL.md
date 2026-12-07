@@ -264,7 +264,7 @@ read. Verify the real-credential path on the host after deploy.
 
 When the change-under-test legitimately needs one of the above, fall
 back to: stage your change in a worktree, run the automated gate
-(`nixos-automated-testing` skill), open the PR, and verify on the
+(invoke `nixos-automated-testing`), open the PR, and verify on the
 real host after auto-deploy with `sudo nixos-rebuild switch
 --rollback` ready as the safety net.
 
@@ -273,8 +273,8 @@ real host after auto-deploy with `sudo nixos-rebuild switch
 ```
 edit nix file
   │
-  ├─ nixos-automated-testing skill → assertion gate (`vm-minimal`)
-  ├─ nixos-agent-testing skill     → interactive smoke (this skill)
+  ├─ automated assertion gate (`vm-minimal`)
+  ├─ interactive smoke (this skill)
   │     ← only when branching / multistep / GUI / daemon-poke
   │       changes warrant it; pure data changes skip this layer.
   ▼

@@ -73,6 +73,26 @@ HINTS: list[tuple[tuple[str, ...], str]] = [
         + _ROUTING_NOTE,
     ),
     (
+        (
+            "gh pr merge",
+            "gh pr merge *",
+            "*gh api*enablePullRequestAutoMerge*",
+            "*gh api*mergePullRequest*",
+            "*gh api*enqueuePullRequest*",
+            "*gh api*/pulls/*/merge*PUT*",
+            "*gh api*PUT*/pulls/*/merge*",
+            "*gh api*/merges*",
+            "*gh api*mergeBranch*",
+        ),
+        "Why the rule exists: merging a PR, turning on auto-merge or "
+        "queueing it is the user's click (CLAUDE.md: merging stays the "
+        "user's click). An answer you recommended in an open A/B/C is not "
+        "their choice.\n"
+        "Do instead: report the PR as ready with its full URL and leave the "
+        "merge or auto-merge to the user. Do not reach the same mutation "
+        "another way (REST, GraphQL, an MCP tool).\n" + _ROUTING_NOTE,
+    ),
+    (
         ("sudo", "sudo *"),
         "Why the rule exists: privilege escalation is the operator's job "
         "(CLAUDE.md: escalate only for `sudo`).\n"
@@ -121,14 +141,15 @@ HINTS: list[tuple[tuple[str, ...], str]] = [
         "Why the rule exists: ~/.local/state/claude-pr-open-gate/ holds the "
         "PR-open gate's records -- advisor verdicts, the files each advisor "
         "read, exemptions, one-shot grants and the user's skip-artl override. "
-        "Only hooks/pr-open-gate.py and hooks/artl-evidence.py write them; a "
+        "Only hooks/pr-open-gate.py and the ARTL claude-advise launcher write "
+        "them; a "
         "shell command that touches them can forge the review the gate asks "
         "for.\n"
         "Do instead: run the advice-refine-test-loop skill; its advisor "
         "verdicts are recorded automatically, and the gate's refusal says "
         "what is missing. If the advisor is unavailable, only the user can "
-        "waive the review: their own message with the waiver word (skip-artl) "
-        "standing alone on a line of its own.\n" + _ROUTING_NOTE,
+        "waive the review: their own message with the waiver word and the branch "
+        "(skip-artl <branch>) standing alone on a line of its own.\n" + _ROUTING_NOTE,
     ),
 ]
 
