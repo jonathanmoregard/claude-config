@@ -35,12 +35,15 @@ def main() -> int:
     path = os.environ.get("CLAUDE_ENV_FILE")
     if not path:
         return 0
+    existing = ""
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
-            if MARKER in f.read():
+            existing = f.read()
+            if MARKER in existing:
                 return 0
     with open(path, "a", encoding="utf-8") as f:
-        f.write(BLOCK)
+        # Earlier content without a final newline would swallow the marker line.
+        f.write(("\n" if existing and not existing.endswith("\n") else "") + BLOCK)
     return 0
 
 

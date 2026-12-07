@@ -53,7 +53,7 @@ HINTS: list[tuple[str, re.Pattern[str], str]] = [
         "nix's git fetcher cannot open, and that read-only placeholder cannot "
         "be replaced from inside. Outside the sandbox (dangerouslyDisableSandbox), "
         "commit an empty .gitmodules at the repo root: "
-        "`touch .gitmodules && git add .gitmodules && git commit -m 'chore: empty .gitmodules'`.",
+        "`touch .gitmodules && git add .gitmodules && git commit -m 'chore: empty .gitmodules' -- .gitmodules`.",
     ),
     (
         "read-only",

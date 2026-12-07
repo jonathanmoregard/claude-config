@@ -104,3 +104,25 @@ def test_request_to_leave_the_sandbox_is_logged_not_blocked(tmp_path: Path) -> N
 def test_unparseable_input_fails_open(tmp_path: Path) -> None:
     proc, _ = run_hook(tmp_path, "not json")
     assert (proc.returncode, proc.stdout) == (0, "")
+
+
+def test_gitmodules_fix_commits_only_gitmodules(tmp_path: Path) -> None:
+    # The hinted command must leave the user's other staged work out of the commit.
+    err = ("error: parsing .gitmodules file: failed open - "
+           "'/home/u/worktrees/r/.gitmodules' is locked: Permission denied")
+    proc, _ = run_hook(tmp_path, failed(err, command="nix build .#x"))
+    command = proc.stderr.rsplit("`", 2)[-2]
+    repo = tmp_path / "repo"
+    ident = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    env = {"PATH": "/run/current-system/sw/bin:/usr/bin:/bin", "HOME": str(tmp_path), **ident}
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, env=env, check=True,  # noqa: E731
+                                    capture_output=True, text=True)
+    repo.mkdir()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "init")
+    (repo / "other.txt").write_text("staged work\n")
+    git("add", "other.txt")
+    subprocess.run(["bash", "-c", command], cwd=repo, env=env, check=True, capture_output=True)
+    assert git("show", "--name-only", "--format=", "HEAD").stdout.split() == [".gitmodules"]
+    assert git("diff", "--cached", "--name-only").stdout.split() == ["other.txt"]

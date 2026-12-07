@@ -71,3 +71,14 @@ def test_repeated_session_start_appends_once(tmp_path):
 def test_no_env_file_is_a_no_op(tmp_path):
     subprocess.run([sys.executable, "-S", "-E", str(HOOK)],
                    env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, check=True)
+
+
+def test_block_starts_on_its_own_line_after_content_without_a_newline(tmp_path):
+    env_file = tmp_path / "env.sh"
+    env_file.write_text("export FOO=1")
+    run_hook(env_file)
+    proc = subprocess.run(["bash", "-c", f'. "{env_file}" && printf %s "$FOO"'],
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+                          capture_output=True, text=True, check=True)
+    assert proc.stdout == "1"
+    assert proc.stderr == ""

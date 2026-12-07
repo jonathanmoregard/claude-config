@@ -19,6 +19,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+# Run from a sandboxed shell, the helper would inherit SANDBOX_RUNTIME=1 and
+# skip its fetch; the sandbox cases below set it themselves.
+unset SANDBOX_RUNTIME
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
