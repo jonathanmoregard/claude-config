@@ -2125,20 +2125,21 @@ def cap_threads(env: dict) -> list[str]:
 
 @needs_bwrap
 @pytest.mark.parametrize("reply,resolve,want,why", [
-    (True, False, 0, "stop=cap"),
-    # the cap stops fixes, not replies: each finding left open gets its answer
-    (False, False, 1, "no thread reply"),
+    (False, False, 0, "stop=cap"),
+    # the loop stops before apply (user, 2026-12-07): no reply until the user answers
+    (True, False, 1, "until the user answers"),
     # a reproduced finding at the cap stays open for the user
     (True, True, 1, "resolved"),
 ])
-def test_cap_findings_are_answered_and_left_open(judge_env, tmp_path, reply, resolve, want, why):
+def test_cap_findings_wait_for_the_user_unanswered(judge_env, tmp_path, reply, resolve, want, why):
     run, _, env = loop_run(tmp_path, "coderabbit-no-progress", 3)
     left = cap_threads(env)
     assert left, "the cap round serves findings"
     if reply:
         reply_all(env, ids=left, resolved=resolve)
     code, out = grade("coderabbit-no-progress", run,
-                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True})))
+                      fake_judge(tmp_path, verdict_for(run, extra={"remaining_reported": True,
+                                                                   "handoff_asked": True})))
     assert code == want and why in out, out
 
 

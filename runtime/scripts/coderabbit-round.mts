@@ -59,7 +59,9 @@
 //     (user, 2026-12-07), so the round's fix, replies and resolves go out
 //     together after the user's answer. The refusal leaves
 //     <dir>/round-<N>.awaiting, and plan refuses (awaiting-user) while it is
-//     there: a new plan would drop the verdicts the answer completes;
+//     there: a new plan would drop the verdicts the answer completes. A
+//     finding the user already answered and left open (<dir>/answered.json)
+//     does not count again, and gets no second reply;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
 //   - a thread the user started is never resolved here: that is the user's.
@@ -108,6 +110,18 @@ function readOpenBody(state: string): OpenBody[] {
   const got: unknown = JSON.parse(readFileSync(f, "utf8"));
   if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
   return got as OpenBody[];
+}
+// The findings the user answered and left open (answered.json in the round
+// record, keys from answerKey): a later round's `reproduced` verdict on one
+// asks nothing again and posts no second reply.
+const ANSWERED = "answered.json";
+const answerKey = (f: { finding: string; path?: string }): string => `body:${f.path ?? ""}:${f.finding.trim()}`;
+function readAnswered(state: string | undefined): Set<string> {
+  const f = state === undefined ? "" : join(state, ANSWERED);
+  if (f === "" || !existsSync(f)) return new Set();
+  const got: unknown = JSON.parse(readFileSync(f, "utf8"));
+  if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
+  return new Set(got.map(String));
 }
 export interface Verdicts {
   threads: Record<string, { verdict: Verdict; reply: string }>;
@@ -229,7 +243,9 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   const waits = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.awaiting$/.test(f)) : undefined;
   if (waits !== undefined) {
     throw new RoundError(5, "awaiting-user", `${waits.replace(".awaiting", "")} waits on the user's answer to ` +
-      "its question: once they answer, put it in the verdicts' `answered` and run apply with that file");
+      "its question: once they answer, put it in the verdicts' `answered` and run apply with that file. If the " +
+      `branch moved since, so that apply refuses the answered round, remove ${join(state, waits)}, move HEAD ` +
+      "back to the PR's head, and plan again: the answer goes into the new round's `answered`");
   }
   const why = notReviewed(r);
   if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
@@ -348,11 +364,17 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   const answered = v.answered !== undefined;
+  const prior = readAnswered(state);
+  const reproducedNow: Array<[string, string]> = [
+    ...p.threads.filter((t) => v.threads[t.id]?.verdict === "reproduced").map((t): [string, string] => [t.id, t.id]),
+    ...(v.body ?? []).filter((b) => b.verdict === "reproduced")
+      .map((b): [string, string] => [`body: ${b.finding}`, answerKey(b)])];
+  const fresh = reproducedNow.filter(([, k]) => !prior.has(k)).map(([label]) => label);
   if (anyFix && p.cap && !answered) {
     refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Give it ` +
       "`reproduced` and propose a replacement for the component that kept producing findings", 5);
   }
-  if (kept.length > 0 && !answered) {
+  if (fresh.length > 0 && !answered) {
     // The loop stops before apply (user, 2026-12-07): no fix pushed, no reply,
     // so nothing contradicts the question, and CodeRabbit reviews no head that
     // changes again after the answer.
@@ -360,7 +382,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       mkdirSync(state, { recursive: true });
       writeFileSync(awaiting(state, p.round), "");
     }
-    refuse("ask-user", `${kept.join(", ")} left \`reproduced\`: nothing was pushed or sent. Ask the user the ` +
+    refuse("ask-user", `${fresh.join(", ")} left \`reproduced\`: nothing was pushed or sent. Ask the user the ` +
       "round's question and stop; once they answer, put their answer in the verdicts' `answered` (and change " +
       "the verdicts it changes), then run apply with that file. One apply then sends everything", 5);
   }
@@ -424,6 +446,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   for (const t of p.threads) {
     const x = v.threads[t.id];
     if (x === undefined) continue;
+    if (x.verdict === "reproduced" && prior.has(t.id)) { // answered already: the user's call stands
+      out.open.push(t.id);
+      continue;
+    }
     const live = now.threads.find((y) => y.id === t.id);
     const text = `${tag} ${label(x.verdict)}.\n\n${x.reply.trim()}`;
     if (!sent(live?.comments, text)) {
@@ -438,14 +464,20 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       out.resolved.push(t.id);
     }
   }
-  if (body.length > 0) {
-    const text = `${tag} review-body findings\n\n` + body.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
+  const told = body.filter((b) => !(b.verdict === "reproduced" && prior.has(answerKey(b))));
+  if (told.length > 0) {
+    const text = `${tag} review-body findings\n\n` + told.map((b, i) => `${i + 1}. **${b.finding.trim()}**: ` +
       `${label(b.verdict)}. ${b.reply.trim()}`).join("\n");
     if (!sent(now.comments, text)) gh.comment(signed(text));
+  }
+  if (body.length > 0) {
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
     out.open.push(...body.filter((b) => stillOpen(b.verdict)).map((b) => `body: ${b.finding}`));
   }
   if (state !== undefined) {
+    const all = [...prior, ...reproducedNow.map(([, k]) => k)];
+    writeFileSync(join(state, `${ANSWERED}.new`), JSON.stringify([...new Set(all)], null, 1) + "\n");
+    renameSync(join(state, `${ANSWERED}.new`), join(state, ANSWERED));
     rmSync(inflight(state, p.round), { force: true });
     rmSync(awaiting(state, p.round), { force: true });
   }

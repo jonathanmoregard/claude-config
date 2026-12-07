@@ -740,3 +740,54 @@ test("apply: an `answered` that is not a non-blank string is refused", () => {
   assert.equal(refusal(() => parseVerdicts('{"threads": {}, "answered": ""}')).reason, "bad-verdicts");
   assert.equal(refusal(() => parseVerdicts('{"threads": {}, "answered": true}')).reason, "bad-verdicts");
 });
+
+test("apply: a finding the user already answered is not asked again in a later round, nor replied to twice", () => {
+  // ARTL close-out round 1 (reviewer A): the answered thread stays open, the next
+  // plan lists it, and its `reproduced` verdict must not stop the loop again.
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
+  gh.state = report(work, gh.state.threads);
+  const next = makePlan(gh.read(), work, state);
+  assert.deepEqual(next.threads.map((t) => t.id), ["T2"]);
+  const before = gh.calls.length;
+  const out = applyRound(next, { threads: { T2: { verdict: "reproduced", reply: "Still open, as the user chose." } } },
+    work, gh, state);
+  assert.deepEqual(out.open, ["T2"]);
+  assert.deepEqual(gh.calls.slice(before).filter((c) => c !== "read"), []);
+});
+
+test("apply: a new `reproduced` finding next to one the user already answered still waits for the user", () => {
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
+  gh.state = report(work, [...gh.state.threads, thread("T3", { line: 2 }, MAJOR, 102)]);
+  const next = makePlan(gh.read(), work, state);
+  const err = refusal(() => applyRound(next, { threads: {
+    T2: { verdict: "reproduced", reply: "Still open." }, T3: { verdict: "reproduced", reply: "New." } } },
+  work, gh, state));
+  assert.equal(err.reason, "ask-user");
+  assert.match(err.message, /T3/);
+  assert.doesNotMatch(err.message, /T2/);
+});
+
+test("plan: a waiting round whose answer can no longer be applied names its way out", () => {
+  // ARTL close-out round 1 (reviewers A and B): someone else pushed while the
+  // round waited, so the answered apply is refused and plan keeps refusing.
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  const other = join(work, "..", "other");
+  git(join(work, ".."), "clone", "-q", "-b", "feat/x", join(work, "..", "origin.git"), other);
+  writeFileSync(join(other, "notes.md"), "someone else\n");
+  git(other, "commit", "-qam", "docs: someone else");
+  git(other, "push", "-q");
+  assert.throws(() => applyRound(p, { ...v, answered: ANSWER }, work, gh, state));
+  const err = refusal(() => makePlan(gh.read(), work, state));
+  assert.equal(err.reason, "awaiting-user");
+  assert.match(err.message, /round-1\.awaiting/);
+  rmSync(join(state, "round-1.awaiting"));
+  git(work, "reset", "-q", "--keep", p.head);
+  git(work, "pull", "-q", "--ff-only");
+  gh.state = report(work, gh.state.threads);
+  assert.equal(makePlan(gh.read(), work, state).round, 1);
+});

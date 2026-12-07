@@ -142,7 +142,10 @@ Agents" block only tells you where to look.
    `round-<N>.verdicts.json`, beside the `.inflight` marker named below).
    That one apply sends the fix, the replies and the resolves together:
    nothing sent earlier contradicts the question, and CodeRabbit reviews no
-   head that changes again after the answer.
+   head that changes again after the answer. A finding the user chose to
+   leave open is not asked about again in later rounds. If the branch moved
+   while the round waited and apply refuses it, plan's `awaiting-user`
+   detail says how to drop the wait; the answer goes into the next round.
 
 **Interrupted** (a session stopped mid-round): run `apply` again, without a
 verdicts path. It finds the round's plan and its own copy of the verdicts in
