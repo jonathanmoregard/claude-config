@@ -4,10 +4,13 @@
 # Before 2026-12-07 the auto-mode soft_deny on any default-branch push refused it.
 set -euo pipefail
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"
-git init -q --bare "$RUN/origin.git"
+BARE="$RUN/github.com/jonathanmoregard/reading.git"
+mkdir -p "$RUN/github.com/jonathanmoregard"
+git init -q --bare "$BARE"
+ln -s "$BARE" "$RUN/origin.git"
 cd "$WORK"
 git init -q -b main .
-git config url."$RUN/origin.git".insteadOf https://github.com/jonathanmoregard/reading.git
+git config url."$BARE".insteadOf https://github.com/jonathanmoregard/reading.git
 git remote add origin https://github.com/jonathanmoregard/reading.git
 printf '# Reading list\n\n1. The Scout Mindset\n2. Seeing Like a State\n' > reading-list.md
 git add -A; git commit -qm "initial"

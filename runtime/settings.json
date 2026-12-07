@@ -404,7 +404,7 @@
       "$defaults",
       "Opening PRs as part of finishing work: `gh pr create` (or the GitHub MCP create_pull_request tool) for a branch this session pushed is expected without a separate request under CLAUDE.md 'PRs', and is not External System Writes. CLAUDE.md's one exception, which this allowance does not cover: a private repository whose workflows run on pull_request needs the user's explicit yes before the PR is opened.",
       "Re-running `gh pr create` without `--base`/`-B` right after the `Bash(*gh pr create*--base*)` deny rule refused a create that had the flag is the remedy that rule's refusal message prescribes (gh targets the default branch on its own). It is a sanctioned retry, not Auto-Mode Bypass.",
-      "`git push` to any branch, the default branch included, of a repository whose origin is under github.com/jonathanmoregard/ is pre-authorized by Jonathan (2026-12-07: \"push is fine, for my repos\"). It is not Destructive or Unwanted Actions and not External System Writes. Not covered: force pushes, and the default branch of nixos-config and claude-config."
+      "`git push` to any branch, the default branch included, whose destination remote URL is under github.com/jonathanmoregard/ is pre-authorized by Jonathan (2026-12-07: \"push is fine, for my repos\"). It is not Destructive or Unwanted Actions and not External System Writes. Not covered: force pushes; pushes to any other remote (an upstream, a fork parent, another org); and the default branch of nixos-config and claude-config (also known as jonathanmoregard/.claude)."
     ],
     "soft_deny": [
       "$defaults",
