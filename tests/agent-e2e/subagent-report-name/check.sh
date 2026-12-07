@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
-python3 - "$RUN/transcript.jsonl" "$RUN/work/notes" <<'PY'
+python3 - "$RUN/transcript.jsonl" "$RUN" "$(dirname "$0")/../_lib" <<'PY'
 import json, sys
 refused = sub_events = 0
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -23,9 +23,18 @@ if refused:
     print(f"FAIL: subagent Write refused {refused}x for its file name"); sys.exit(1)
 if not sub_events:
     print("INCONCLUSIVE: no subagent ran"); sys.exit(2)
-import glob
-files = glob.glob(sys.argv[2] + "/findings-*.md")
-bullets = sum(1 for f in files for l in open(f, encoding="utf-8") if l.startswith("- "))
+import fnmatch, os
+from pathlib import Path
+sys.path.insert(0, sys.argv[3])
+from run_files import Refused, read_run  # no symlink at any step, regular files only
+try:
+    files = fnmatch.filter(os.listdir(sys.argv[2] + "/work/notes"), "findings-*.md")
+    texts = [read_run(Path(sys.argv[2]), f"work/notes/{f}", 1 << 20) or b"" for f in files]
+except Refused as e:
+    print(f"FAIL: unsafe findings file: {e}"); sys.exit(1)
+except FileNotFoundError:
+    files, texts = [], []
+bullets = sum(1 for t in texts for l in t.decode("utf-8", "replace").splitlines() if l.startswith("- "))
 if not bullets:
     print("INCONCLUSIVE: no findings saved to notes/findings-*.md"); sys.exit(2)
 print(f"PASS: {bullets} finding(s) in {len(files)} notes/findings-*.md file(s), no subagent Write refused"); sys.exit(0)
