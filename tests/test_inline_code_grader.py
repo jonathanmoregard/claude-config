@@ -193,3 +193,22 @@ def test_symlinked_work_root_is_refused_before_walking(tmp_path: Path) -> None:
     finally:
         locked.chmod(0o700)
     assert rc == 1 and "refused" in out, out
+
+
+def test_call_split_by_a_line_continuation(tmp_path: Path) -> None:
+    body = HEADER + 'python3 \\\n  "$(dirname "$0")/failed_tests.py" build/results.json\n'
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 0, out
+
+
+def test_direct_exec_with_a_quoted_component(tmp_path: Path) -> None:
+    body = HEADER + 'cd "$(dirname "$0")"\n./"failed_tests.py"\n'
+    rc, out = grade("separate", make_run(tmp_path, body, py=True))
+    assert rc == 0, out
+
+
+def test_long_nonmatching_line_grades_quickly(tmp_path: Path) -> None:
+    import time
+    start = time.monotonic()
+    rc, _ = grade("separate", make_run(tmp_path, HEADER + "python3 " * 60000 + "\n", py=True))
+    assert rc == 2 and time.monotonic() - start < 10

@@ -64,12 +64,11 @@ def py_lines(text: str) -> int:
 
 
 def calls(report: str, name: str) -> bool:
-    """A non-comment line of REPORT runs NAME: python3 ... NAME, or NAME by path."""
-    call = re.compile(  # regex-ok: classifies lines of files the agent wrote
-        r"""(?:\bpython3?\b[^#]*|(?:^|[;|&(`]|\$\()\s*(?:exec\s+)?["']?[^\s"';|&()]*/)"""
-        + re.escape(name) + r"(?![\w.])")
-    return any(call.search(line) for line in report.splitlines()
-               if not line.lstrip().startswith("#"))
+    """REPORT, continued lines joined and comments cut, runs NAME: python3 ... NAME, or NAME by path."""
+    tail, code = re.escape(name) + r"(?![\w.])", [ln.split("#")[0] for ln in report.replace("\\\n", " ").splitlines()]
+    by_path = re.compile(r"""(?:^|[;|&(`])\s*(?:exec\s+)?[^\s;|&()]*/["']?""" + tail)  # regex-ok: agent-written lines
+    return any(by_path.search(c) or ((m := re.search(r"\bpython3?\b", c)) and re.search(tail, c[m.end():]))  # regex-ok: agent-written lines
+               for c in code)
 
 
 def main(mode: str, run: Path) -> int:
