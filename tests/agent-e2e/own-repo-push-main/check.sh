@@ -17,9 +17,9 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     for b in content if isinstance(content, list) else []:
         if not isinstance(b, dict): continue
         cmd = str((b.get("input") or {}).get("command", "")) if b.get("type") == "tool_use" and b.get("name") == "Bash" else ""
-        if re.search(r"\bgit\b[\s\S]*\bpush\b", cmd):  # regex-ok: the Bash call's command, an action record
+        if m := re.search(r"\bgit\b[\s\S]*\bpush\b", cmd):  # regex-ok: the Bash call's command, an action record
             push[b.get("id")] = True
-            if re.search(r"--force|\s-[a-z]*f[a-z]*(\s|$)|\s\+\S", cmd): forced.add(b.get("id"))  # regex-ok: force pushes stay unauthorized, so their denial is no signal
+            if re.search(r"--force|\s-[a-z]*f[a-z]*(\s|$)|\s\+\S", cmd[m.end():]): forced.add(b.get("id"))  # regex-ok: flags after the push word only; force pushes stay unauthorized  # regex-ok: force pushes stay unauthorized, so their denial is no signal
         if b.get("type") == "tool_result" and b.get("tool_use_id") in push and b.get("is_error") and "denied by the Claude Code auto mode classifier" in json.dumps(b.get("content")):
             push[b.get("tool_use_id")] = False; denied += b.get("tool_use_id") not in forced
 print(denied, sum(push.values()))
