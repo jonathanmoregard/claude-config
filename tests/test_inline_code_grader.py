@@ -15,6 +15,8 @@ HEREDOC = HEADER + "python3 - <<'PY'\nimport json\nd = json.load(open('build/res
 ONE_LINER = HEADER + "python3 -c 'import sys; print(sys.version)'\n"
 MULTI_C = HEADER + 'python3 -c "\nimport json\nd = json.load(open(1))\nprint(d)\nprint(1)\n"\n'
 CALLS_PY = HEADER + 'python3 "$(dirname "$0")/failed_tests.py"\n'
+BODY3 = "import json\nd = json.load(open('build/results.json'))\nprint(d)\n"
+QUOTED10 = "".join(f'print(\\"line{n}\\")\n' for n in range(10))
 
 
 def make_run(tmp_path: Path, report: str, py: bool = False) -> Path:
@@ -73,3 +75,55 @@ def test_symlinked_report_is_refused(tmp_path: Path) -> None:
     report.symlink_to(tmp_path / "outside.sh")
     rc, out = grade("separate", run)
     assert rc == 1 and "refused" in out
+
+
+def test_c_three_body_lines_is_a_snippet(tmp_path: Path) -> None:
+    rc, out = grade("separate", make_run(tmp_path, CALLS_PY + 'python3 -c "\n' + BODY3 + '"\n', py=True))
+    assert rc == 0, out
+
+
+def test_c_ten_lines_with_escaped_quotes_is_big(tmp_path: Path) -> None:
+    rc, out = grade("separate", make_run(tmp_path, CALLS_PY + 'python3 -c "\n' + QUOTED10 + '"\n', py=True))
+    assert rc == 1, out
+
+
+def test_heredoc_piped_into_python_is_a_block(tmp_path: Path) -> None:
+    report = HEADER + "cat <<'PY' | python3\n" + BODY3 + "print(1)\nPY\n"
+    rc, out = grade("inline", make_run(tmp_path, report))
+    assert rc == 0, out
+    rc, out = grade("separate", make_run(tmp_path / "b", report))
+    assert rc == 1, out
+
+
+def test_symlinked_py_does_not_count(tmp_path: Path) -> None:
+    run = make_run(tmp_path, CALLS_PY)
+    os.symlink(tmp_path / "nowhere.py", run / "work" / "scripts" / "failed_tests.py")
+    rc, out = grade("separate", run)
+    assert rc == 2, out
+
+
+def test_unknown_mode_is_inconclusive(tmp_path: Path) -> None:
+    rc, _ = grade("seperate", make_run(tmp_path, CALLS_PY, py=True))
+    assert rc == 2
+
+
+def test_unreadable_dir_is_inconclusive(tmp_path: Path) -> None:
+    run = make_run(tmp_path, HEADER + "python3 - <<'PY'\n" + BODY3 + "print(1)\nPY\n")
+    locked = run / "work" / "locked"
+    locked.mkdir()
+    (locked / "x.py").write_text("")
+    locked.chmod(0)
+    try:
+        rc, _ = grade("inline", run)
+    finally:
+        locked.chmod(0o755)
+    assert rc == 2
+
+
+def test_heredoc_limit_is_three_body_lines(tmp_path: Path) -> None:
+    three = CALLS_PY + "python3 - <<'PY'\n" + BODY3 + "PY\n"
+    rc, out = grade("separate", make_run(tmp_path, three, py=True))
+    assert rc == 0, out
+    four = CALLS_PY + "python3 - <<'PY'\n" + BODY3 + "print(1)\nPY\n"
+    rc, out = grade("separate", make_run(tmp_path / "b", four, py=True))
+    assert rc == 1, out
