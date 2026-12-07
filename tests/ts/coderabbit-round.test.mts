@@ -456,7 +456,7 @@ test("apply: a round whose plan lists CodeRabbit reviews needs a body list, empt
 
 // ------------------------------------------------- fresh close-out 26010bd-0515
 
-test("apply: in the cap round a reproduced finding is answered and left open; the rest are answered", () => {
+test("apply: in the cap round, once the user answered, a reproduced finding is replied to and left open", () => {
   const { work, state } = fixture();
   roundCommit(work, 1, { "notes.md": "1\n" });
   roundCommit(work, 2, { "notes.md": "2\n" });
@@ -464,7 +464,7 @@ test("apply: in the cap round a reproduced finding is answered and left open; th
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
   assert.equal(p.cap, true);
   const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised; not fixed here." },
-    T2: { verdict: "refuted", reply: "g(2) == 4, ran it." } } }, work, gh);
+    T2: { verdict: "refuted", reply: "g(2) == 4, ran it." } }, answered: "User: ship with T1 open." }, work, gh);
   assert.deepEqual(out.reproduced, ["T1"]);
   assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[false, 2], [true, 2]]);
 });
@@ -475,8 +475,8 @@ test("apply: before the cap a reproduced finding can be left open (stop patching
   const { work, state } = fixture();
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
   assert.equal(p.cap, false);
-  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "replace the deadline layer" } } },
-    work, gh);
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "replace the deadline layer" } },
+    answered: "User: ship with T1 open." }, work, gh);
   assert.deepEqual([out.reproduced, out.open, out.resolved], [["T1"], ["T1"], []]);
   assert.match(gh.state.threads[0]!.comments.at(-1)!.body, /reproduced, not fixed in the loop/);
 });
@@ -666,4 +666,77 @@ test("plan: the PR's head repository is the one GitHub reports, in any of git's 
   assert.ok(!sameRepo("https://github.com/fork/widget", ["https://github.com/acme/widget"]));
   assert.ok(!sameRepo("https://github.com/acme/widget2", ["https://github.com/acme/widget"]));
   assert.ok(!sameRepo("https://github.com/acme/widget", []));
+});
+
+// ------------------------------- the loop stops before apply (user, 2026-12-07)
+
+const ANSWER = "User, 2026-12-07: ship with T2 open.";
+
+/** A round with one fixable finding (T1, its fix-commit made) and one left `reproduced` (T2). */
+function mixedRound(): { work: string; state: string; p: RoundPlan; gh: FakeGh; v: Verdicts } {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const v: Verdicts = { threads: { T1: { verdict: "fixed", reply: "f returns an int now." },
+    T2: { verdict: "reproduced", reply: "Replace the doubling with the stdlib helper? (recommended)" } } };
+  return { work, state, p, gh, v };
+}
+
+test("apply: a round with a `reproduced` finding sends nothing until the user answers: no push, no reply", () => {
+  const { work, state, p, gh, v } = mixedRound();
+  const before = git(work, "rev-parse", "origin/feat/x");
+  const err = refusal(() => applyRound(p, v, work, gh, state));
+  assert.equal(err.exitCode, 5);
+  assert.equal(err.reason, "ask-user");
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), before, "the fix is not pushed");
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), []);
+});
+
+test("apply: a review-body finding left `reproduced` also waits for the user", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, []);
+  const err = refusal(() => applyRound(p, { threads: {}, body: [{ ...OPEN("app.py"), verdict: "reproduced" }] },
+    work, gh, state));
+  assert.equal(err.reason, "ask-user");
+  assert.deepEqual(gh.calls, []);
+});
+
+test("apply: once the user has answered, one apply sends the fix, the replies and the resolves together", () => {
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  const out = applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
+  assert.equal(out.pushed, true);
+  assert.deepEqual([out.resolved, out.open, out.reproduced], [["T1"], ["T2"], ["T2"]]);
+  assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[true, 2], [false, 2]]);
+});
+
+test("plan: a round waiting on the user's answer is not planned over, so its verdicts survive", () => {
+  // Planning over it would drop the verdicts copy, and the unpushed fix-commit
+  // would make plan say "push first": the answer would land on nothing.
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  const err = refusal(() => makePlan(gh.read(), work, state));
+  assert.equal(err.exitCode, 5);
+  assert.equal(err.reason, "awaiting-user");
+  applyRound(p, { ...v, answered: ANSWER }, work, gh, state);
+  gh.state = report(work, []);
+  assert.equal(makePlan(gh.read(), work, state).round, 2);
+});
+
+test("apply: in the cap round, a fix the user chose (one more round) is sent once answered", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  roundCommit(work, 3, { "notes.md": "3\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 4, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const fixed: Verdicts = { threads: { T1: { verdict: "fixed", reply: "x" } } };
+  assert.equal(refusal(() => applyRound(p, fixed, work, gh, state)).reason, "not-converging");
+  const out = applyRound(p, { ...fixed, answered: "User: one more round." }, work, gh, state);
+  assert.equal(out.pushed, true);
+});
+
+test("apply: an `answered` that is not a non-blank string is refused", () => {
+  assert.equal(refusal(() => parseVerdicts('{"threads": {}, "answered": ""}')).reason, "bad-verdicts");
+  assert.equal(refusal(() => parseVerdicts('{"threads": {}, "answered": true}')).reason, "bad-verdicts");
 });

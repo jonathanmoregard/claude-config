@@ -29,11 +29,13 @@
 //        plan drops it: a new plan needs new verdicts):
 //          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
 //           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
-//                     "verdict": V, "reply": "<text>"}]}
+//                     "verdict": V, "reply": "<text>"}],
+//           "answered": "<the user's answer>"}
 //        V is fixed | refuted | declined | unconfirmed | reproduced (not fixed
 //        in the loop); S is CodeRabbit's
 //        label on the body finding (critical | major | minor | trivial |
-//        info); `path` is optional. It checks the round's
+//        info); `path` is optional; `answered` only once the user has
+//        answered the round's question. It checks the round's
 //        rules, pushes the round's one fix-commit, replies to every thread
 //        (signed), resolves the CodeRabbit threads it closed, and posts the
 //        review-body verdicts as one signed PR comment. Idempotent: run it
@@ -51,7 +53,13 @@
 //     to, left open for the user;
 //   - a `fixed` verdict needs exactly one new commit on the planned head,
 //     carrying `CodeRabbit-Round: <N>`; no fixed verdict, no new commit;
-//   - no `fixed` verdict in the cap round: the fixes are not converging;
+//   - no `fixed` verdict in the cap round, unless `answered` (the user chose
+//     one more round): the fixes are not converging;
+//   - no `reproduced` verdict without `answered`: the loop stops before apply
+//     (user, 2026-12-07), so the round's fix, replies and resolves go out
+//     together after the user's answer. The refusal leaves
+//     <dir>/round-<N>.awaiting, and plan refuses (awaiting-user) while it is
+//     there: a new plan would drop the verdicts the answer completes;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
 //   - a thread the user started is never resolved here: that is the user's.
@@ -59,8 +67,9 @@
 // stdout: one JSON object (the plan; apply's summary; or a refusal
 // {"refused": <reason>, "detail": ...}). Exit 0 done; 2 CodeRabbit has not
 // reviewed the head (reason: not-reviewed | in-progress | paused |
-// rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 a reproduced
-// finding left open, or a fix in the cap round; 6 HEAD is not the PR's head; 64 usage.
+// rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 refused until
+// the user answers (ask-user, awaiting-user, not-converging), nothing sent; 6
+// HEAD is not the PR's head; 64 usage.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync }
   from "node:fs";
@@ -103,6 +112,10 @@ function readOpenBody(state: string): OpenBody[] {
 export interface Verdicts {
   threads: Record<string, { verdict: Verdict; reply: string }>;
   body?: BodyVerdict[];
+  /** The user's answer to the round's question, as they gave it: a round with a
+   *  `reproduced` verdict sends nothing without it, and with it a cap-round fix
+   *  the user chose is sent. */
+  answered?: string;
 }
 export interface BodyVerdict {
   finding: string; severity: Severity; path?: string; verdict: Verdict; reply: string;
@@ -187,6 +200,10 @@ function notReviewed(r: Report): string | null {
 // removes it when it finishes: while it exists, a round is half sent, and only
 // apply finishes it.
 const inflight = (state: string, round: number): string => join(state, `round-${round}.inflight`);
+// apply writes this when it refuses a round with a `reproduced` verdict and no
+// answer (nothing sent), and removes it when the answered apply finishes: while
+// it exists the round waits on the user, and plan must not drop its verdicts.
+const awaiting = (state: string, round: number): string => join(state, `round-${round}.awaiting`);
 /** The round record of REPO's PR #PR, under the checkout's git directory GIT. */
 export const stateDir = (git: string, repo: string, pr: number): string =>
   join(git, "coderabbit", encodeURIComponent(repo), `pr-${pr}`);
@@ -208,6 +225,11 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   if (stuck !== undefined) {
     throw new RoundError(4, "unfinished-round", `${stuck.replace(".inflight", "")}'s apply stopped partway: run ` +
       "apply again, without a verdicts path, to finish it before planning the next round");
+  }
+  const waits = existsSync(state) ? readdirSync(state).find((f) => /^round-\d+\.awaiting$/.test(f)) : undefined;
+  if (waits !== undefined) {
+    throw new RoundError(5, "awaiting-user", `${waits.replace(".awaiting", "")} waits on the user's answer to ` +
+      "its question: once they answer, put it in the verdicts' `answered` and run apply with that file");
   }
   const why = notReviewed(r);
   if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
@@ -284,6 +306,10 @@ export function parseVerdicts(text: string): Verdicts {
   if (body !== undefined && (!Array.isArray(body) || body.some((x) => !isObj(x)))) {
     bad("`body` is not a list of objects");
   }
+  const answered = o["answered"];
+  if (answered !== undefined && (typeof answered !== "string" || answered.trim() === "")) {
+    bad("`answered` is not the user's answer as a non-blank string");
+  }
   const v = { ...o, threads } as Record<string, unknown>;
   if (body === undefined) delete v["body"];
   return v as unknown as Verdicts;
@@ -321,9 +347,22 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     ...(v.body ?? []).filter((b) => b.verdict === "reproduced").map((b) => `body: ${b.finding}`)];
   const fixed = p.threads.filter((t) => v.threads[t.id]?.verdict === "fixed");
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
-  if (anyFix && p.cap) {
+  const answered = v.answered !== undefined;
+  if (anyFix && p.cap && !answered) {
     refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Give it ` +
       "`reproduced` and propose a replacement for the component that kept producing findings", 5);
+  }
+  if (kept.length > 0 && !answered) {
+    // The loop stops before apply (user, 2026-12-07): no fix pushed, no reply,
+    // so nothing contradicts the question, and CodeRabbit reviews no head that
+    // changes again after the answer.
+    if (state !== undefined) {
+      mkdirSync(state, { recursive: true });
+      writeFileSync(awaiting(state, p.round), "");
+    }
+    refuse("ask-user", `${kept.join(", ")} left \`reproduced\`: nothing was pushed or sent. Ask the user the ` +
+      "round's question and stop; once they answer, put their answer in the verdicts' `answered` (and change " +
+      "the verdicts it changes), then run apply with that file. One apply then sends everything", 5);
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
@@ -406,7 +445,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     out.declined.push(...body.filter((b) => b.verdict === "declined").map((b) => `body: ${b.finding}`));
     out.open.push(...body.filter((b) => stillOpen(b.verdict)).map((b) => `body: ${b.finding}`));
   }
-  if (state !== undefined) rmSync(inflight(state, p.round), { force: true });
+  if (state !== undefined) {
+    rmSync(inflight(state, p.round), { force: true });
+    rmSync(awaiting(state, p.round), { force: true });
+  }
   return out;
 }
 
@@ -472,7 +514,7 @@ function main(argv: string[]): number {
     const verdicts = parseVerdicts(readFileSync(vfile, "utf8"));
     const out = applyRound(plan, verdicts, process.cwd(), gh, state);
     process.stdout.write(JSON.stringify(out, null, 1) + "\n");
-    return out.reproduced.length > 0 ? 5 : 0; // left open: redesign proposal or question
+    return 0; // a `reproduced` finding left open got here only with the user's answer
   } catch (err) {
     if (err instanceof RoundError) {
       process.stdout.write(JSON.stringify({ refused: err.reason, detail: err.message }) + "\n");
