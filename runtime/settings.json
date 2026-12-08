@@ -51,7 +51,6 @@
     "repo-autosync": "name-only",
     "repo-worktree-policy": "name-only",
     "research-ops": "name-only",
-    "review-inbox": "name-only",
     "screenshot-review": "name-only",
     "seo": "name-only",
     "skill-comply": "name-only",
@@ -59,7 +58,6 @@
     "skill-stocktake": "name-only",
     "sota-security-audit": "name-only",
     "spec-splitter": "name-only",
-    "strategic-compact": "name-only",
     "suggest-plan-mode": "name-only",
     "vaven-event-cover": "name-only",
     "virsh-vm-control": "name-only"

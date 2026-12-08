@@ -12,9 +12,7 @@
         "hooks",
         "skills/brainstorming",
         "skills/diagnosing-superpowers",
-        "skills/dispatching-parallel-agents",
         "skills/executing-plans",
-        "skills/finishing-a-development-branch",
         "skills/receiving-code-review",
         "skills/requesting-code-review",
         "skills/researching-prior-art",
@@ -29,9 +27,11 @@
       ],
       "customized_paths": [
         "skills/brainstorming",
+        "skills/executing-plans",
         "skills/researching-prior-art",
         "skills/subagent-driven-development",
         "skills/test-driven-development",
+        "skills/using-superpowers",
         "skills/writing-plans",
         "skills/writing-skills"
       ]
@@ -48,7 +48,6 @@
         "skills/brand-voice",
         "skills/codebase-onboarding",
         "skills/content-engine",
-        "skills/context-budget",
         "skills/database-migrations",
         "skills/deep-research",
         "skills/frontend-patterns",
@@ -59,15 +58,14 @@
         "skills/security-review",
         "skills/seo",
         "skills/skill-comply",
-        "skills/skill-stocktake",
-        "skills/strategic-compact"
+        "skills/skill-stocktake"
       ],
       "customized_paths": [
         "skills/brand-voice",
+        "skills/database-migrations",
         "skills/deep-research",
         "skills/seo",
-        "skills/skill-stocktake",
-        "skills/strategic-compact"
+        "skills/skill-stocktake"
       ]
     }
   ]
