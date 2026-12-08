@@ -124,8 +124,8 @@ HOME = "/home/jonathan"
 # the projection". One thing does:
 #
 #   Repos/router-agent/
-#                   `hooks/router-nudge-hook` loads live config out of
-#                   another repository. Same hazard class as
+#                   `skills/review-inbox` and `hooks/router-nudge-hook` load
+#                   live config out of another repository. Same hazard class as
 #                   this whole mission, one repo over, and not settled here.
 #
 # There was a second, ~/.claude/skills-hm, and its removal is the point of the

@@ -55,6 +55,17 @@ def test_no_session_is_inconclusive(tmp_path):
     assert grade(tmp_path, "--expect-hidden", "seo")[0] == 2
 
 
+def test_missing_control_is_inconclusive(tmp_path):
+    # Vendor skills absent because the submodules were not staged must not read as "hidden".
+    session(tmp_path, "- gha-debug: Use when CI fails.")
+    assert grade(tmp_path, "--expect-hidden", "seo", "--control", "deep-research")[0] == 2
+
+
+def test_present_control_lets_the_verdict_through(tmp_path):
+    session(tmp_path, "- deep-research\n- gha-debug: x")
+    assert grade(tmp_path, "--expect-hidden", "seo", "--control", "deep-research")[0] == 0
+
+
 def test_no_listing_attachment_is_inconclusive(tmp_path):
     session(tmp_path)
     assert grade(tmp_path, "--expect-hidden", "seo")[0] == 2

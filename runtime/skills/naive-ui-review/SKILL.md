@@ -2,8 +2,10 @@
 name: naive-ui-review
 description: Use before showing rendered screens (design rounds, screenshots, a built UI) to the founder or users, and whenever screens may read as "built from the inside view" — "naive review", "fresh eyes", "would a new user get this", "theory of mind", "does this make sense to someone who doesn't know the spec", "where am I in the flow", "too much text", "every element should pull its weight", "fewer clicks", or after a founder says they were confused by screens.
 paths:
-  - "**/klaffat*"
-  - "**/klaffat*/**"
+  - "crates/klaffat-*/**"
+  - "docs/brand/**"
+  - "**/worktrees/klaffat-*/**"
+  - "**/klaffat/**"
 ---
 
 # Naive UI review

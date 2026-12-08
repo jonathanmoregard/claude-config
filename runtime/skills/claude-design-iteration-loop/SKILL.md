@@ -2,8 +2,10 @@
 name: claude-design-iteration-loop
 description: Use when a product feature should be designed in Claude Design (claude.ai/design) as the source of truth and the agent drives it autonomously - "iterate in Claude Design", "drive Claude Design", "design round", "send a round to Claude Design", "make Claude Design the source of truth", "design→impl pipeline", or when implementation subagents need design files they cannot fetch themselves.
 paths:
-  - "**/klaffat*"
-  - "**/klaffat*/**"
+  - "crates/klaffat-*/**"
+  - "docs/brand/**"
+  - "**/worktrees/klaffat-*/**"
+  - "**/klaffat/**"
 ---
 
 # Claude Design iteration loop

@@ -1,6 +1,6 @@
 """Which skills did the session's skill listing name?
 
-usage: listed_skills.py HOME_DIR --expect-listed|--expect-hidden NAME...
+usage: listed_skills.py HOME_DIR --expect-listed|--expect-hidden NAME... [--control NAME...]
 
 Reads the persisted session transcript(s) under HOME_DIR/.claude/projects
 (the scenario needs a `persist-session` file): stream-json does not carry the
@@ -10,7 +10,11 @@ mid-session arrive as a later listing attachment, so every attachment counts.
 
 --expect-listed: PASS when every NAME was listed at some point.
 --expect-hidden: PASS when no NAME was ever listed.
-Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (no session file or no listing at all).
+--control: skills that must be listed for the run to say anything, e.g. an
+always-listed vendor skill: a staging without the vendor submodules hides
+vendor skills for a reason that has nothing to do with the config.
+Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (no session file, no listing at all, or a
+control skill missing).
 """
 import glob
 import json
@@ -38,13 +42,19 @@ def listed_names(home):
 
 
 def main():
-    home, mode, wanted = sys.argv[1], sys.argv[2], sys.argv[3:]
+    home, mode, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+    controls = rest[rest.index("--control") + 1:] if "--control" in rest else []
+    wanted = rest[:rest.index("--control")] if "--control" in rest else rest
     files, listings, names = listed_names(home)
     if not files:
         print("INCONCLUSIVE: no persisted session transcript")
         return 2
     if not listings:
         print("INCONCLUSIVE: session transcript has no skill_listing attachment")
+        return 2
+    absent = sorted(c for c in controls if c not in names)
+    if absent:
+        print(f"INCONCLUSIVE: control skill(s) not listed: {', '.join(absent)} (not staged?)")
         return 2
     seen = sorted(n for n in wanted if n in names)
     missing = sorted(n for n in wanted if n not in names)

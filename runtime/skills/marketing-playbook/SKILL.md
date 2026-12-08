@@ -1,9 +1,6 @@
 ---
 name: marketing-playbook
 description: Use when building a brand identity, tonality, positioning, marketing playbook, or marketing copy for a product from scratch — including renames/rebrands, founder-led marketing, or when the user rejects branding options as generic/costume-y and wants marketing that "connects to something real".
-paths:
-  - "**/klaffat*"
-  - "**/klaffat*/**"
 ---
 
 # Marketing Playbook (Marketing for Hippies method)
