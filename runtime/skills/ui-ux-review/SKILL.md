@@ -1,6 +1,9 @@
 ---
 name: ui-ux-review
 description: Use when reviewing how an app's screens actually look, doing a UI/UX or visual-design pass, gathering per-screen design feedback, or when the user says "review the UI", "do a UX review", "let's go through the screens", "review the screenshots of the app", or wants to give feedback on rendered surfaces one at a time.
+paths:
+  - "**/klaffat*"
+  - "**/klaffat*/**"
 ---
 
 # UI/UX review loop

@@ -1,6 +1,9 @@
 ---
 name: e2e-test-seams
 description: Use when writing or reviewing end-to-end / black-box / integration tests against a running server and a needed state or event is hard to reach — a background/scheduled job, an emailed or signed token, an external provider's response, a rare domain state — and you're tempted to add a test-only HTTP route, `/test/...` endpoint, or "inject this state" flag to force it.
+paths:
+  - "**/klaffat*"
+  - "**/klaffat*/**"
 ---
 
 # e2e Test Seams
