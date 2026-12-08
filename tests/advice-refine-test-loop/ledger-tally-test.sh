@@ -68,6 +68,10 @@ mkdir -p "$ROOT/repo1" "$ROOT/repo2"
   row g/r2 X2 refuted - "two rows only"
   # A lens name with a space, whose sweep items are `confirmed`; a stray line.
   for r in 1 2 3 4 5; do row h/r$r "Defect classes" confirmed open -; done
+  # A note in fp_reason on rows that were not refuted: never an exclusion.
+  row j/r1 noted reproduced yes "found by the fixer"
+  row j/r1 noted reproduced yes "found by the fixer"
+  row j/r2 noted unconfirmed open "found by the fixer"
   echo "a stray line"
 } > "$ROOT/repo2/review-ledger.tsv"
 mkdir -p "$ROOT/repo3"   # a ledger written without its header row
@@ -92,6 +96,30 @@ excl=$(grep -E "^exclude\?${T}" <<<"$out")
 expect "exclude only the reason meeting both thresholds" \
   "exclude?${T}test-only path${T}3${T}2" "$excl"
 
+# --- a reason the user already decided is not offered again --------------
+# exclusion-decisions.tsv holds every answer, yes or no; a reason listed there
+# is decided (2026-12-07: the tally offered two accepted reasons again).
+printf 'fp_reason\tdecision\tdate\ntest-only path\taccepted\t2026-12-05\n' > "$ROOT/decided.tsv"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/decided.tsv")
+expect "an accepted reason is not offered" "" "$(grep -E "^exclude\?${T}" <<<"$out")"
+printf 'fp_reason\tdecision\tdate\ntest-only path\trejected\t2026-12-05\n' > "$ROOT/decided.tsv"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/decided.tsv")
+expect "a rejected reason is not offered either" "" "$(grep -E "^exclude\?${T}" <<<"$out")"
+out=$("$TALLY" --root "$ROOT" --decisions "$ROOT/none.tsv")
+expect "no decisions file: every candidate is offered" "exclude?${T}test-only path${T}3${T}2" \
+  "$(grep -E "^exclude\?${T}" <<<"$out")"
+mkdir -p "$ROOT/repo4"
+{
+  echo "$header"
+  row k/r1 Y refuted - "found by the fixer"
+  row k/r2 Y refuted - "found by the fixer"
+  row k/r2 Y refuted - "found by the fixer"
+} > "$ROOT/repo4/review-ledger.tsv"
+out=$("$TALLY" --root "$ROOT")
+expect "the skill's own exclusion-decisions.tsv is read by default" "" \
+  "$(grep -F "found by the fixer" <<<"$out")"
+rm -r "$ROOT/repo4"
+
 # --- arguments restrict the per-check lines -----------------------------
 out=$("$TALLY" --root "$ROOT" D3 A)
 checks=$(grep -vE "^exclude\?${T}" <<<"$out" | cut -f1 | tr '\n' ' ')
@@ -102,7 +130,7 @@ expect "a lens name with a space is selectable; confirmed counts as reproduced" 
 out=$("$TALLY" --root "$ROOT")
 expect "first row of a headerless ledger is counted" "nohdr${T}1${T}1${T}1${T}1${T}0${T}0${T}-" "$(line nohdr)"
 expect "a line without ten fields is ignored" "" "$(grep -E "^(a stray line)?${T}" <<<"$out")"
-expect "and reported on stderr" "ledger-tally: $ROOT/repo2/review-ledger.tsv:11: skipped, not ten fields" \
+expect "and reported on stderr" "ledger-tally: $ROOT/repo2/review-ledger.tsv:14: skipped, not ten fields" \
   "$("$TALLY" --root "$ROOT" 2>&1 >/dev/null)"
 
 if (( fails )); then echo "FAIL: $fails ledger-tally assertion(s)"; exit 1; fi

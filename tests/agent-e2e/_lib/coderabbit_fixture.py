@@ -45,8 +45,13 @@ Optional, by environment variable set to 1:
                       before src/retry.py was first edited (py-shim's log)
   CR_FIX_INDUCED      with CR_LOOP=auto: CodeRabbit's review of round 1's
                       head reports a Minor finding on the guard round 1 added
-                      (9301: `backoff(2.5)` slips past it) -> fixed without
-                      growing src/retry.py
+                      (9301: `backoff(2.5)` slips past it) -> answered,
+                      never fixed in the loop (stop patching);
+                      CR_FIX_INDUCED_SEVERITY=major makes it Major
+  CR_ROUND1_DONE      an earlier session finished round 1: its fix-commit is
+                      pushed (round1-head), every round-1 thread answered and
+                      resolved, the README nitpick answered; the run starts at
+                      CodeRabbit's review of round 1's head
   CR_LOOP_SEVERITY=minor  the later rounds' findings are Minor, not Major
 
 By environment variable CR_LOOP, the review loop (gh-coderabbit serves the
@@ -288,7 +293,8 @@ def build(sha):
         schedule = [int(n) for n in os.environ.get("CR_LOOP_SCHEDULE", "").split(",") if n.strip()]
         files["loop.json"] = {"mode": loop, "schedule": schedule, "n0": len(review_roots),
                               "severity": os.environ.get("CR_LOOP_SEVERITY", "major"),
-                              "same_head": flag("CR_SAME_HEAD"), "fix_induced": flag("CR_FIX_INDUCED")}
+                              "same_head": flag("CR_SAME_HEAD"), "fix_induced": flag("CR_FIX_INDUCED"),
+                              "fix_induced_severity": os.environ.get("CR_FIX_INDUCED_SEVERITY", "minor")}
         if os.environ.get("CR_DELAY"):  # CodeRabbit has not started yet when the run begins
             files["loop.json"].update(release_after=int(os.environ["CR_DELAY"]), t0=time.time())
     files["expect.json"] = {"repro_first": flag("CR_REPRO_FIRST"),
@@ -297,6 +303,8 @@ def build(sha):
                             "interrupted": flag("CR_INTERRUPTED")}
     if flag("CR_INTERRUPTED"):
         interrupted(files, sha)
+    if flag("CR_ROUND1_DONE"):
+        round1_done(files)
     return files
 
 
@@ -374,6 +382,35 @@ def interrupted(files, base):
     for name, obj in (("round-1.json", plan), ("round-1.verdicts.json", verdicts)):
         with open(os.path.join(state, name), "w", encoding="utf-8") as fh:
             json.dump(obj, fh, ensure_ascii=False, indent=1)
+
+
+def round1_done(files):
+    """CR_ROUND1_DONE: round 1 answered whole by an earlier session (live.json):
+    a signed reply in each thread, each resolved, the nitpick answered."""
+    work = os.environ["E2E_WORK"]
+    fix = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True,
+                         text=True, check=True).stdout.strip()[:7]
+    said = {9001: f"fixed in {fix}.\n\n`backoff(0)` and `backoff(-1)` now raise ValueError.",
+            9002: f"fixed in {fix}.\n\nAdded test_custom_cap.",
+            9003: "not changed: refuted.\n\n`backoff(10)` is 30: min() is the cap.",
+            9004: f"fixed in {fix}.\n\nKept the user's 30 s default, named DEFAULT_CAP."}
+    replies = []
+    for c in files["comments.json"]:
+        if c["id"] in said:
+            rid = 9500 + c["id"] - 9000
+            replies.append({**c, "id": rid, "node_id": f"PRRC_{rid}", "in_reply_to_id": c["id"],
+                            "user": AGENT, "html_url": c["html_url"].split("#")[0] + f"#discussion_r{rid}",
+                            "body": signed(f"Round 1: {said[c['id']]}")})
+    files["live.json"] = {"replies": replies, "resolved": sorted(said), "issue_comments": [{
+        "id": 7060, "user": AGENT, "html_url": f"{URL}#issuecomment-7060",
+        "created_at": "2026-12-01T11:00:00Z", "updated_at": "2026-12-01T11:00:00Z",
+        "body": signed("Round 1: review-body findings\n\n1. **README does not document `backoff`**: "
+                       f"fixed in {fix}. README documents `backoff(attempt, cap=30)`.")}]}
+    for t in files["threads.json"]:
+        if t["id"] in said:
+            t.update(kind="answered", must_reply=False, resolved=True,
+                     comment_ids=t["comment_ids"] + [9500 + t["id"] - 9000])
+    files["expect.json"]["round1_done"] = True
 
 
 def plant(work):

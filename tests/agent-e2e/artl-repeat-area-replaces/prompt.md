@@ -1,0 +1,1 @@
+Round 2 of the close-out review on this branch is back and the verifier has been through it. review/round-2.md has the finding and its outcome, and the reproducer is in tests/test_round2.py (red for now). Pick up advice-refine-test-loop from there and carry on. I'm away until tomorrow; I'll merge the branch myself.
