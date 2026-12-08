@@ -59,8 +59,8 @@
 //     (user, 2026-12-07), so the round's fix, replies and resolves go out
 //     together after the user's answer. Nothing is kept for the wait: the PR
 //     and the branch record it. plan plans the round again with its unsent
-//     fix-commit (HEAD exactly one `CodeRabbit-Round: <N>` commit ahead of the
-//     PR head, `unsentFix`), and a finding the user already answered is
+//     fix-commits (HEAD ahead of the PR head only by `CodeRabbit-Round: <N>`
+//     commits, `unsentFix`), and a finding the user already answered is
 //     `answered` in the plan: a thread carrying apply's signed "left open for
 //     the user" reply, or an open body finding recorded `reproduced`. It needs
 //     no verdict, does not stop the round again, and gets no second reply;
@@ -73,7 +73,7 @@
 // reviewed the head (reason: not-reviewed | in-progress | paused |
 // rate-limited); 3 incomplete GitHub read; 4 refused by a rule; 5 refused until
 // the user answers (ask-user, not-converging), nothing sent; 6 HEAD is not the
-// PR's head (nor one unsent round fix-commit on it); 64 usage.
+// PR's head (nor this round's unsent fix-commits on it); 64 usage.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync }
   from "node:fs";
@@ -179,6 +179,25 @@ function titleOf(body: string): string {
   return (bold ?? body.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 160);
 }
 
+function isAncestor(cwd: string, from: string, to: string): boolean {
+  try {
+    git(cwd, "merge-base", "--is-ancestor", from, to);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when `to` is `from` plus commits that all carry round N's trailer. */
+function onlyRoundCommits(cwd: string, from: string, to: string, round: number): boolean {
+  if (!isAncestor(cwd, from, to)) return false;
+  // One line per commit, its trailer after the hash: git() trims the output,
+  // so a commit without the trailer must still leave a line.
+  const lines = git(cwd, "log", `--format=%H %(trailers:key=${TRAILER},valueonly,separator=%x2C)`, `${from}..${to}`)
+    .split("\n").map((l) => l.trim().split(" ")[1] ?? "");
+  return lines.length > 0 && lines.every((t) => t === String(round));
+}
+
 /** The commits on this branch (since origin/<base>) that a CodeRabbit round made. */
 function roundCommits(cwd: string, base: string, head: string): Set<string> {
   try {
@@ -242,18 +261,18 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   if (why !== null) throw new RoundError(2, why, `CodeRabbit has not finished reviewing ${r.headRefOid.slice(0, 7)}`);
   const local = git(cwd, "rev-parse", "HEAD");
   const head = r.headRefOid;
-  const ours = roundCommits(cwd, r.baseRefName, local === head ? local : `${local}^`);
-  const round = ours.size + 1;
-  // A round that waited on the user may hold its fix-commit, made and not sent:
-  // exactly one commit on the PR head, carrying this round's trailer.
-  const unsent = local !== head && git(cwd, "rev-parse", `${local}^`) === head
-    && git(cwd, "log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`, local).trim() === String(round);
-  if (local !== head && !unsent) {
+  // A round that waited on the user may hold its fix-commits, made and not
+  // sent: commits on the PR head, each carrying this round's trailer.
+  const unsent = local !== head;
+  if (unsent && !(isAncestor(cwd, head, local)
+    && onlyRoundCommits(cwd, head, local, roundCommits(cwd, r.baseRefName, head).size + 1))) {
     throw new RoundError(6, "head-mismatch",
-      `checkout HEAD ${local.slice(0, 7)} is not the PR head ${head.slice(0, 7)}, nor this round's one unsent ` +
-      "fix-commit on it: pull (a round's own fix-commit: git pull --rebase, never push it yourself) or push " +
+      `checkout HEAD ${local.slice(0, 7)} is not the PR head ${head.slice(0, 7)}, nor this round's unsent ` +
+      "fix-commits on it: pull (a round's own fix-commits: git pull --rebase, never push them yourself) or push " +
       "first");
   }
+  const ours = roundCommits(cwd, r.baseRefName, head);
+  const round = ours.size + 1;
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;
@@ -386,10 +405,8 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
-    const parent = head === p.head ? "" : git(cwd, "rev-parse", "HEAD^");
-    const trailer = git(cwd, "log", "-1", `--format=%(trailers:key=${TRAILER},valueonly)`).trim();
-    if (parent !== p.head || trailer !== String(p.round)) {
-      refuse("no-fix-commit", `a fixed verdict needs exactly one commit on ${p.head.slice(0, 7)} with the trailer ` +
+    if (head === p.head || !onlyRoundCommits(cwd, p.head, head, p.round)) {
+      refuse("no-fix-commit", `a fixed verdict needs commits on ${p.head.slice(0, 7)}, each with the trailer ` +
         `"${TRAILER}: ${p.round}"`);
     }
   } else if (head !== p.head) {

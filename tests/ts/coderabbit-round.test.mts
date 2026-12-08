@@ -724,7 +724,20 @@ test("plan: the waiting round's unsent fix-commit is planned over, and the answe
   assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
 });
 
-test("plan: HEAD ahead of the PR head by anything but one round fix-commit is refused", () => {
+test("plan: a fix the user's answer adds is a new commit on the waiting one; apply sends both", () => {
+  const { work, state, p, gh, v } = mixedRound();
+  refusal(() => applyRound(p, v, work, gh, state));
+  roundCommit(work, 1, { "notes.md": "the answer's fix\n" }, false);
+  const tip = git(work, "rev-parse", "HEAD");
+  const again = makePlan(gh.read(), work, state);
+  assert.deepEqual([again.round, again.head, again.unsentFix], [1, p.head, tip]);
+  const out = applyRound(again, { threads: { ...v.threads, T2: { verdict: "fixed", reply: "Fixed." } },
+    answered: ANSWER }, work, gh, state);
+  assert.equal(out.pushed, true);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), tip);
+});
+
+test("plan: HEAD ahead of the PR head by anything but this round's fix-commits is refused", () => {
   const { work, state } = fixture();
   const gh = new FakeGh(report(work, []), work);
   writeFileSync(join(work, "notes.md"), "local\n");
