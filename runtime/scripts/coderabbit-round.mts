@@ -198,8 +198,8 @@ function onlyRoundCommits(cwd: string, from: string, to: string, round: number):
   return lines.length > 0 && lines.every((t) => t === String(round));
 }
 
-/** The commits on this branch (since origin/<base>) that a CodeRabbit round made. */
-function roundCommits(cwd: string, base: string, head: string): Set<string> {
+/** The commits on this branch (since origin/<base>) that a CodeRabbit round made, each with its round. */
+function roundCommits(cwd: string, base: string, head: string): Map<string, string> {
   try {
     git(cwd, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`);
   } catch {
@@ -208,9 +208,12 @@ function roundCommits(cwd: string, base: string, head: string): Set<string> {
   }
   const out = git(cwd, "log", `--format=%H %(trailers:key=${TRAILER},valueonly,separator=%x2C)`,
     `origin/${base}..${head}`);
-  return new Set(out.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length > 1 && p[1] !== "")
-    .map((p) => p[0] ?? ""));
+  return new Map(out.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length > 1 && p[1] !== "")
+    .map((p) => [p[0] ?? "", p[1] ?? ""]));
 }
+
+// A round can send more than one fix-commit (the user's answer adds one): count rounds, not commits.
+const roundsDone = (ours: Map<string, string>): number => new Set(ours.values()).size;
 
 function blamedCommits(cwd: string, rev: string, path: string, start: number, end: number): Set<string> {
   let out: string;
@@ -265,14 +268,14 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   // sent: commits on the PR head, each carrying this round's trailer.
   const unsent = local !== head;
   if (unsent && !(isAncestor(cwd, head, local)
-    && onlyRoundCommits(cwd, head, local, roundCommits(cwd, r.baseRefName, head).size + 1))) {
+    && onlyRoundCommits(cwd, head, local, roundsDone(roundCommits(cwd, r.baseRefName, head)) + 1))) {
     throw new RoundError(6, "head-mismatch",
       `checkout HEAD ${local.slice(0, 7)} is not the PR head ${head.slice(0, 7)}, nor this round's unsent ` +
       "fix-commits on it: pull (a round's own fix-commits: git pull --rebase, never push them yourself) or push " +
       "first");
   }
   const ours = roundCommits(cwd, r.baseRefName, head);
-  const round = ours.size + 1;
+  const round = roundsDone(ours) + 1;
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;

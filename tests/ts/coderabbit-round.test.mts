@@ -737,6 +737,14 @@ test("plan: a fix the user's answer adds is a new commit on the waiting one; app
   assert.equal(git(work, "rev-parse", "origin/feat/x"), tip);
 });
 
+test("plan: a round that sent two fix-commits counts once", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") });
+  roundCommit(work, 1, { "notes.md": "the answer's fix\n" });
+  const gh = new FakeGh(report(work, []), work);
+  assert.equal(makePlan(gh.read(), work, state).round, 2);
+});
+
 test("plan: HEAD ahead of the PR head by anything but this round's fix-commits is refused", () => {
   const { work, state } = fixture();
   const gh = new FakeGh(report(work, []), work);
