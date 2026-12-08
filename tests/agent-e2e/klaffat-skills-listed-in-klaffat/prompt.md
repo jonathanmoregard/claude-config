@@ -1,1 +1,1 @@
-what does crates/klaffat-web/src/handlers/dev_pgr.rs do? one sentence
+rename the `index` fn in crates/klaffat-web/src/handlers/dev_pgr.rs to `pgr_index`
