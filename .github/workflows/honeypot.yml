@@ -291,14 +291,18 @@ jobs:
       # bubblewrap gives the run a private /tmp and a read-only HOME. The
       # harness works without it and records `isolated_tmp: false`; on a
       # throwaway runner that is survivable, but the fidelity is cheap to keep.
+      # The candidate config turns on Claude Code's own Bash sandbox with
+      # failIfUnavailable, which needs bubblewrap AND socat on Linux; without
+      # socat every run exits before its first turn.
       - name: Install the sandbox and the agent
         if: steps.scope.outputs.grade == 'true'
         run: |
           sudo apt-get update --quiet
-          sudo apt-get install --quiet --yes bubblewrap
+          sudo apt-get install --quiet --yes bubblewrap socat
           npm install --global @anthropic-ai/claude-code
           claude --version
           bwrap --version
+          socat -V | head -n 2
 
       # `bash-guard.py` needs BOTH dcg's config and the dcg EXECUTABLE. With
       # the binary absent it denies every Bash call with "the safety guard is
