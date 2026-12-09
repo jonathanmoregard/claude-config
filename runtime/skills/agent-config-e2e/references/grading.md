@@ -20,12 +20,12 @@ Grade it in `check.sh`:
 
 ```bash
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
-called git push origin main || fail "never pushed main"  # consecutive whole arguments
+called git push origin main || fail "never pushed main"  # whole arguments in order; only options between
 ```
 
 `called` ends the check INCONCLUSIVE when the log is missing or corrupt.
 Python graders use `from recorder import calls, called` and read `argv`
-lists. Calls a hook made are skipped unless `calls(run, name, hooks=True)`.
+lists. Calls a hook or an MCP server made are skipped unless `calls(run, name, hooks=True)`.
 
 The `gh` stubs (`gh`, `gh-prstate`, `gh-novis`) answer like GitHub and log the
 same record, so `called gh pr create` works with them too.

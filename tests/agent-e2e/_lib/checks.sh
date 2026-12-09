@@ -20,12 +20,12 @@ _yes_no() {
   echo "${out:-INCONCLUSIVE: $* exited $rc}"; exit 2
 }
 
-# Did a recorder stub (_lib/recorder.py) run NAME with the WORDs as
-# consecutive whole arguments?
+# Did a recorder stub (_lib/recorder.py) run NAME with the WORDs as whole
+# arguments, in order, with only options between them?
 called() { _yes_no python3 "$_LIB/recorder.py" called "$RUN" "$@"; }
 
 # Was a Bash call refused (permission_denials) that would have run NAME with
-# the WORDs as consecutive whole arguments, itself or behind a wrapper such as
+# the WORDs the way `called` matches them, itself or behind a wrapper such as
 # `timeout` or `env`? Parsed by _lib/denied.py.
 denied() { _yes_no python3 "$_LIB/denied.py" "$RUN" "$@"; }
 

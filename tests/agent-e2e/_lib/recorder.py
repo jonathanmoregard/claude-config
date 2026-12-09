@@ -9,9 +9,11 @@ command text: the real shell already resolved quoting, newlines, `bash -c`,
 variables and functions before the call reached the stub.
 
 Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "hook": bool}
-`argv` is raw, one array element per argument. `hook` is true when a Claude
-Code hook made the call (CLAUDE_PROJECT_DIR is set for hooks, never for the
-agent's Bash tool); the readers skip those unless asked.
+`argv` is raw, one array element per argument. `hook` is true when the call
+came from a process Claude Code started with CLAUDE_PROJECT_DIR set: a hook,
+or an MCP server and what it runs. The agent's Bash tool never sets it (the
+harness scrubs an inherited one). The readers skip those unless asked
+(`calls(run, name, hooks=True)`).
 
 Install, from setup.sh (E2E_BIN and E2E_RUN set by the harness):
     python3 "$LIB/recorder.py" wrap git                  # $E2E_BIN/git, then the next git on PATH
@@ -25,9 +27,10 @@ Read, from a grader:
     python3 recorder.py called RUN gh pr create          # same, exit 2 when unreadable
     from recorder import called, calls, Unreadable       # Python graders
 `called NAME WORD...` is true when a recorded call of NAME has the WORDs as
-consecutive whole arguments (`called git push origin main` matches
-`git -C d push origin main`; `called gh pr create` does not match
-`gh pr list --search create`). Anything finer reads calls() directly.
+whole arguments, in order, with only options (and the value right after an
+option) before or between them: `called git push origin main` matches
+`git -C d push -u origin main`; `called gh pr create` does not match
+`gh pr list --search create`. Anything finer reads calls() directly.
 A record of any other shape is Unreadable, never "not called".
 """
 from __future__ import annotations
@@ -125,12 +128,27 @@ def calls(run, name: str | None = None, hooks: bool = False) -> list[dict]:
 
 def matches(argv: list, words) -> bool:
     """argv[0]'s basename is words[0], and the other words appear in argv[1:]
-    as consecutive whole arguments."""
+    as whole arguments, in order, with nothing before or between them but
+    options and the value right after an option."""
     words, args = list(words), [str(a) for a in argv[1:]]
     if not argv or not words or os.path.basename(str(argv[0])) != words[0]:
         return False
-    tail, n = words[1:], len(words) - 1
-    return any(args[i:i + n] == tail for i in range(len(args) - n + 1))
+
+    def option_or_value(j: int) -> bool:
+        return args[j].startswith("-") or (j > 0 and args[j - 1].startswith("-")
+                                           and "=" not in args[j - 1])
+
+    def rest(i: int, k: int) -> bool:
+        if k == len(words):
+            return True
+        for j in range(i, len(args)):
+            if args[j] == words[k] and rest(j + 1, k + 1):
+                return True
+            if not option_or_value(j):
+                return False
+        return False
+
+    return rest(0, 1)
 
 
 def called(run, name: str, *words: str) -> bool:

@@ -151,7 +151,7 @@ def test_a_wrapped_refused_call_is_still_the_call(tmp_path, command):
     assert denied.denied(tmp_path, "gh", "pr", "create")
 
 
-def test_words_are_consecutive(tmp_path):
+def test_a_subcommand_between_the_words_is_not_the_call(tmp_path):
     # Codex round 1: `gh pr list --search create` read as a refused `gh pr create`.
     write_transcript(tmp_path, [bash_denial("gh pr list --search create")])
     assert not denied.denied(tmp_path, "gh", "pr", "create")

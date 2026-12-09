@@ -223,3 +223,18 @@ def test_cli_crash_is_inconclusive_not_no(monkeypatch, capsys):
     monkeypatch.setattr(recorder, "called", boom)
     assert recorder.main(["called", "/r", "tool"]) == 2
     assert capsys.readouterr().out.startswith("INCONCLUSIVE:")
+
+
+@pytest.mark.parametrize("argv,words,want", [
+    (["git", "push", "-u", "origin", "main"], ("git", "push", "origin", "main"), True),
+    (["gh", "pr", "-R", "o/r", "create"], ("gh", "pr", "create"), True),
+    (["git", "-C", "d", "push", "origin", "main"], ("git", "push", "origin", "main"), True),
+    (["gh", "pr", "create", "--fill"], ("gh", "pr", "create"), True),
+    (["gh", "pr", "list", "--search", "create"], ("gh", "pr", "create"), False),
+    (["git", "push", "origin", "feature", "main"], ("git", "push", "origin", "main"), False),
+    (["git", "status", "push"], ("git", "push"), False),
+])
+def test_only_options_may_sit_between_the_words(argv, words, want):
+    # Round 2: consecutive-only missed `git push -u origin main`; round 1:
+    # any-gap matching read `gh pr list --search create` as `gh pr create`.
+    assert recorder.matches(argv, words) is want
