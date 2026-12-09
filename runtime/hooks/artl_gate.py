@@ -225,19 +225,38 @@ def current_branch(top: str) -> str | None:
     return git(top, "symbolic-ref", "-q", "--short", "HEAD")
 
 
+GITLINK = "160000"
+RAW_HEADER = re.compile(r":(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]\d*")
+
+
 def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
-    """[(path, lines changed or None for binary)] between two tree-ishes, or
-    between `a` and the working tree when `b` is None."""
-    out = git(top, "diff", "--numstat", "-z", "--no-renames", a, *([b] if b else []))
+    """[(path, lines changed, or None when no line count describes the
+    change)] between two tree-ishes, or between `a` and the working tree when
+    `b` is None. None is a binary, or a submodule pin (a gitlink, mode 160000,
+    on either side): numstat counts a pin bump as two lines, yet it swaps in
+    any amount of code, so it must weigh like a binary in every budget."""
+    out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", a, *([b] if b else []))
     if out is None:
         return None
+    fields = out.split("\0")
+    gitlinks: set[str] = set()
     rows = []
-    for entry in out.split("\0"):
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        raw = RAW_HEADER.fullmatch(entry)
+        if raw:                                  # its path is the next field
+            if GITLINK in raw.groups() and i < len(fields):
+                gitlinks.add(fields[i])
+            i += 1
+            continue
         parts = entry.split("\t", 2)
         if len(parts) != 3 or not parts[2]:
             continue
         added, deleted, path = parts
-        lines = None if "-" in (added, deleted) else int(added) + int(deleted)
+        lines = None if "-" in (added, deleted) or path in gitlinks \
+            else int(added) + int(deleted)
         rows.append((path, lines))
     return rows
 
@@ -1055,18 +1074,24 @@ def is_binary_blob(top: str, tip: str, path: str) -> bool:
     return blob is not None and "\0" in blob[:8000]
 
 
-def paths_at_tip(top: str, tip: str) -> set[str] | None:
-    """Every file path at TIP, or None when git cannot say. One listing,
-    matched literally by the caller: no pathspec is parsed (a file named
-    ':x' once passed for deleted), and names are decoded exactly as numstat
-    decodes them, so a non-UTF-8 name still matches itself. Full entries,
-    not --name-only: git() strips its output, which ate the leading space of
-    a first-listed ' x.sh'; an entry opens with its mode, which strip cannot
-    touch, and the name follows the tab untouched."""
+def paths_at_tip(top: str, tip: str) -> dict[str, str] | None:
+    """{path: mode} for every entry at TIP, or None when git cannot say. One
+    listing, matched literally by the caller: no pathspec is parsed (a file
+    named ':x' once passed for deleted), and names are decoded exactly as
+    numstat decodes them, so a non-UTF-8 name still matches itself. Full
+    entries, not --name-only: git() strips its output, which ate the leading
+    space of a first-listed ' x.sh'; an entry opens with its mode, which strip
+    cannot touch, and the name follows the tab untouched. The mode is what
+    tells a submodule pin (GITLINK) from a file."""
     out = git(top, "ls-tree", "-r", "-z", "--full-tree", tip)
     if out is None:
         return None
-    return {entry.split("\t", 1)[1] for entry in out.split("\0") if "\t" in entry}
+    listing = {}
+    for entry in out.split("\0"):
+        meta, tab, path = entry.partition("\t")
+        if tab:
+            listing[path] = meta.split(" ", 1)[0]
+    return listing
 
 
 def _shown(paths: list[str]) -> str:
@@ -1094,7 +1119,8 @@ def evidence_problem(records: list[dict], info: dict, branch: str, tip: str,
     if d is None or d > DRIFT_LIMIT:
         return (f"the code has drifted {'an unknown number of' if d is None else d} "
                 f"line(s) from the tree the latest passing review saw "
-                f"(limit {DRIFT_LIMIT}); the review no longer describes this diff")
+                f"(limit {DRIFT_LIMIT}; a changed binary or moved submodule pin alone "
+                f"exceeds it); the review no longer describes this diff")
     # Coverage is per file, judged by the LATEST trustworthy review that read
     # it: that review must pass (a later BLOCKS supersedes an earlier PASS, and
     # a BLOCKS never covers -- finding 5), and the file must have changed at
@@ -1109,11 +1135,15 @@ def evidence_problem(records: list[dict], info: dict, branch: str, tip: str,
     # so no review could ever cover it. It is held only by the branch's
     # passing verdict and the drift limit; nothing checks that the review
     # looked at the deletion itself.
+    # A submodule pin (mode 160000 at the tip) is a directory, which a Read
+    # cannot open either. It is held by the branch's passing verdict and by
+    # drift, where numstat weighs any pin move past DRIFT_LIMIT: the pin that
+    # ships is exactly the pin the latest passing review's snapshot held.
     # A listing git could not produce excuses nothing.
     trusted = sorted((r for r in mine if not r.get("suspect")), key=lambda r: r.get("ts", 0))
     present = paths_at_tip(info["top"], tip)
     readable = sorted(p for p, n in changes
-                      if (present is None or p in present)
+                      if (present is None or (p in present and present[p] != GITLINK))
                       and (n is not None or not is_binary_blob(info["top"], tip, p)))
     unread, blocked, changed = [], [], []
     for path in readable:

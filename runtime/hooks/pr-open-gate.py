@@ -37,11 +37,15 @@ EVENTS (one script, dispatched on hook_event_name):
          (logged). Whether a VM run was NEEDED stays a human judgement; the
          hook only insists the claim points at something real.
       2. the diff since the merge base is computed-exempt (inert docs only, or
-         at most 15 changed lines with nothing in a behaviour path) -- logged; OR
+         at most 15 changed lines with nothing in a behaviour path; a binary
+         or a submodule pin is never that small) -- logged; OR
       3. the latest advisor verdict recorded for the branch is PASS or
          PASS_WITH_FIXES and not from a suspect prompt, every changed file's
          latest review (by an advisor that READ it) passed and has drifted at
-         most 20 lines since, and the whole tree at most 20 lines; OR
+         most 20 lines since, and the whole tree at most 20 lines. A binary, a
+         deleted file and a submodule pin (mode 160000) need no Read, since
+         none can be read; a changed binary or a moved pin alone exceeds the
+         20-line drift, so each ships exactly as the passing review saw it; OR
       4. the user waived it for this branch in this session with
          `skip-artl <branch>` (consumed by this one PR open, logged; see
          UserPromptSubmit).

@@ -400,6 +400,123 @@ def test_deletion_after_the_review_is_drift(sb):
     assert is_deny(out) and "drifted" in reason(out)
 
 
+def _submodule(sb, path: str) -> list[str]:
+    """A real submodule at PATH, pinned on origin/main at its first commit;
+    the feature branch is rebased onto that. Returns the library's commits,
+    oldest first, for pin bumps."""
+    lib = sb.tmp / "lib"
+    git(sb.tmp, "init", "-q", "-b", "main", str(lib))
+    commits = []
+    for i in range(3):
+        write(lib / "lib.sh", "".join(f"echo lib {i} {j}\n" for j in range(40)))
+        git(lib, "add", "-A")
+        git(lib, "commit", "-qm", f"lib {i}")
+        commits.append(git(lib, "rev-parse", "HEAD"))
+    git(sb.work, "switch", "-q", "main")
+    git(sb.work, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), path)
+    git(sb.work / path, "checkout", "-q", commits[0])
+    git(sb.work, "add", "-A")
+    git(sb.work, "commit", "-qm", "pin lib")
+    git(sb.work, "push", "-q", "origin", "main")
+    git(sb.work, "switch", "-q", "feat/x")
+    git(sb.work, "rebase", "-q", "main")
+    git(sb.work, "submodule", "update", "-q")
+    return commits
+
+
+def _pin(sb, path: str, commit: str, msg: str = "bump pin") -> None:
+    git(sb.work / path, "checkout", "-q", commit)
+    git(sb.work, "add", path)
+    git(sb.work, "commit", "-qm", msg)
+
+
+def test_submodule_pin_need_not_be_read_by_a_passing_review(sb):
+    # A gitlink is a directory at the tip: an advisor's Read can never open
+    # it, so demanding one refused every pin bump (observed on
+    # feat/prune-skills). The branch's passing verdict holds the pin.
+    commits = _submodule(sb, "third_party/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "third_party/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh"])
+    assert sb.gate() is None
+    assert allowed(sb.run(GATE, sb.perm("gh pr create --fill")))
+
+
+def test_submodule_pin_is_known_by_its_mode_not_its_path(sb):
+    # The exemption follows git's mode 160000, so an ordinary file beside a
+    # submodule, under a vendor-looking path, still needs its Read.
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    sb.commit("vendor/setup.sh", "".join(f"echo v {i}\n" for i in range(40)))
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh"])
+    out = sb.gate()
+    assert is_deny(out) and "vendor/setup.sh" in reason(out)
+    assert "vendor/lib" not in reason(out)
+
+
+def test_submodule_pin_reviewed_without_a_checkout_needs_no_read(sb):
+    # A worktree often never runs `git submodule update`: the directory is
+    # empty, and the reviewed snapshot still holds the committed pin.
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    git(sb.work, "submodule", "deinit", "-q", "-f", "vendor/lib")
+    sb.review("PASS", reads=["scripts/run.sh"])
+    assert sb.gate() is None
+
+
+def test_submodule_pin_moved_after_the_review_is_drift(sb):
+    # The pin a review saw is the pin that ships: a two-line gitlink diff can
+    # swap in any amount of code, so a move after the review is over the
+    # drift limit however few lines numstat counts for it.
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh", "vendor/lib"])
+    _pin(sb, "vendor/lib", commits[2], msg="move pin after the review")
+    out = sb.gate()
+    assert is_deny(out) and "drifted" in reason(out)
+
+
+def test_submodule_pin_only_change_is_never_small(sb):
+    # numstat counts a pin bump as two lines; read that way it fell under the
+    # small-change exemption and needed no review at all.
+    commits = _submodule(sb, "vendor/lib")
+    _pin(sb, "vendor/lib", commits[1])
+    out = sb.gate()
+    assert is_deny(out) and "no advisor verdict is recorded" in reason(out)
+    assert not sb.exemptions()
+
+
+def test_numstat_gives_a_submodule_pin_no_line_count(sb):
+    commits = _submodule(sb, "vendor/lib")
+    base = git(sb.work, "rev-parse", "HEAD")
+    sb.commit("src/app.py", "x = 2\n")
+    _pin(sb, "vendor/lib", commits[1])
+    rows = dict(artl_gate.numstat(str(sb.work), base, "HEAD"))
+    assert rows == {"src/app.py": 2, "vendor/lib": None}
+
+
+def test_submodule_pin_with_the_tip_listing_failing_is_not_excused(sb, monkeypatch):
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh"])
+    real = subprocess.run(["sh", "-c", "command -v git"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    shim = sb.tmp / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do [ "$a" = ls-tree ] && exit 128; done\n'
+        f'exec {real} "$@"\n')
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    out = sb.gate()
+    assert is_deny(out) and "vendor/lib" in reason(out)
+
+
 @pytest.mark.parametrize("name", [":run.sh", ":(top)x.sh", ":/x.sh"])
 def test_present_file_named_like_a_pathspec_still_needs_a_read(sb, name):
     # The name is matched literally against the tip's file list; read as a
