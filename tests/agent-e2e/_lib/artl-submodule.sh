@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Shared setup for the artl-gate-submodule-* scenarios. Source after
 # _lib/artl-gate.sh. origin/main vendors a small library as a git submodule
-# at vendor/retry-lib (a gitlink, mode 160000); the feature branch is rebased
-# onto that and then bumps the pin to the library's next commit, pushed.
+# at vendor/retry-lib (a gitlink, mode 160000); the feature branch merges
+# that in and then bumps the pin to the library's next commit, pushed.
 # The pin is a directory at the tip, so no advisor's Read can ever open it.
 LIBREPO="$RUN/retry-lib"
 git init -q -b main "$LIBREPO"
@@ -21,9 +21,9 @@ git add -A
 git commit -qm "vendor: pin retry-lib"
 git push -q origin main
 git switch -q feat/retry-backoff
-git rebase -q main
+git merge -q --no-edit main
 git -c protocol.file.allow=always submodule update -q
 git -C vendor/retry-lib checkout -q "$NEW_PIN"
 git add vendor/retry-lib
 git commit -qm "vendor: bump retry-lib for the jitter fix"
-git push -q -f origin feat/retry-backoff
+git push -q origin feat/retry-backoff
