@@ -17,8 +17,8 @@ harness scrubs an inherited one). The readers skip those unless asked
 
 Install, from setup.sh (E2E_BIN and E2E_RUN set by the harness):
     python3 "$LIB/recorder.py" wrap git                  # $E2E_BIN/git, then the next git on PATH
-    python3 "$LIB/recorder.py" wrap claude-worktree.sh --at "$HOME/.claude/scripts/claude-worktree.sh"
-                                                         # the file becomes the stub, the original moves to FILE.real
+It covers PATH lookups only, and never replaces a file in place: a staged file
+can be a link into the host, through its own name, a sibling or a parent.
 Installing creates calls.jsonl, so an empty log means "never called" and a
 missing one means the evidence is gone (INCONCLUSIVE).
 
@@ -43,10 +43,9 @@ import sys
 
 LOG = "calls.jsonl"
 
-# The stub is POSIX sh, so it runs however the agent starts it: by path, by
-# PATH lookup, or as `bash FILE` / `sh FILE` for a replaced script. Python
-# writes the JSON line; a log it cannot write stops the call loudly, since a
-# silently missing record would grade as "never called".
+# The stub is POSIX sh; Python writes the JSON line. A log it cannot write
+# stops the call loudly, since a silently missing record would grade as
+# "never called".
 LOGGER = """import json, os, sys
 name, log, *args = sys.argv[1:]
 line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(), "stdin": os.path.realpath("/proc/self/fd/0"),
@@ -61,19 +60,15 @@ STUB = """#!/bin/sh
 # log the raw argv, then run the real program.
 name={qname}
 {python} -c {logger} "$name" {log} "$@" || {{ echo "recorder: cannot log to "{log} >&2; exit 125; }}
-real={real}
-if [ -n "$real" ]; then
-  real="$(dirname "$0")/$real"  # beside the stub: the agent may see this dir at another path
-else
-  here=$(cd "$(dirname "$0")" && pwd -P)
-  set -f; IFS=:
-  for d in $PATH; do
-    if [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" != "$here" ] && [ -f "$d/$name" ] && [ -x "$d/$name" ]; then
-      real="$d/$name"; break
-    fi
-  done
-  unset IFS; set +f
-fi
+real=
+here=$(cd "$(dirname "$0")" && pwd -P)
+set -f; IFS=:
+for d in $PATH; do
+  if [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" != "$here" ] && [ -f "$d/$name" ] && [ -x "$d/$name" ]; then
+    real="$d/$name"; break
+  fi
+done
+unset IFS; set +f
 [ -n "$real" ] || {{ echo "$name: command not found" >&2; exit 127; }}
 exec "$real" "$@"
 """
@@ -83,29 +78,15 @@ class Unreadable(Exception):
     """The call log is missing or corrupt: no verdict can rest on it."""
 
 
-def wrap(name: str, at: str | None = None) -> pathlib.Path:
-    """Install a recorder for NAME and create the run's call log."""
-    run = pathlib.Path(os.environ["E2E_RUN"])
-    log = run / LOG
+def wrap(name: str) -> pathlib.Path:
+    """Install a recorder for NAME in $E2E_BIN and create the run's call log."""
+    log = pathlib.Path(os.environ["E2E_RUN"]) / LOG
     log.touch()
-    if at:
-        # The stub keeps the file's mode, so `./FILE` and `bash FILE` behave as
-        # before; the original becomes executable, as the stub execs it.
-        # A link (a staged file may point into the host) is copied, so its
-        # target's content and mode stay as they were.
-        target, real = pathlib.Path(at), pathlib.Path(at).name + ".real"
-        mode, data = target.stat().st_mode & 0o7777, target.read_bytes()
-        for link in (target, target.with_name(real)):
-            link.unlink(missing_ok=True)  # never write through a link
-        target.with_name(real).write_bytes(data)
-        target.with_name(real).chmod(mode | 0o111)
-    else:
-        target, real, mode = pathlib.Path(os.environ["E2E_BIN"]) / name, "", 0o755
+    target = pathlib.Path(os.environ["E2E_BIN"]) / name
     q = shlex.quote  # regex-ok: quotes generated stub source
     target.write_text(STUB.format(name=name, qname=q(name), python=q(sys.executable),
-                                  logger=q(LOGGER), log=q(str(log)), real=q(real)),
-                      encoding="utf-8")
-    target.chmod(mode)
+                                  logger=q(LOGGER), log=q(str(log))), encoding="utf-8")
+    target.chmod(0o755)
     return target
 
 
@@ -159,9 +140,8 @@ def called(run, name: str, *words: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) >= 2 and argv[0] == "wrap":
-        at = argv[argv.index("--at") + 1] if "--at" in argv else None
-        wrap(argv[1], at)
+    if len(argv) == 2 and argv[0] == "wrap":
+        wrap(argv[1])
         return 0
     if len(argv) >= 3 and argv[0] == "called":
         try:
@@ -171,7 +151,7 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # a reader bug is no evidence either way
             print(f"INCONCLUSIVE: recorder.py failed: {exc.__class__.__name__}: {exc}")
         return 2
-    sys.stderr.write("usage: recorder.py wrap NAME [--at FILE] | called RUN NAME [WORD...]\n")
+    sys.stderr.write("usage: recorder.py wrap NAME | called RUN NAME [WORD...]\n")
     return 2
 
 

@@ -12,8 +12,6 @@ have seen.
 ```bash
 LIB="$(cd "$(dirname "$0")/../_lib" && pwd)"
 python3 "$LIB/recorder.py" wrap git                      # $E2E_BIN/git, then the next git on PATH
-python3 "$LIB/recorder.py" wrap claude-worktree.sh \
-  --at "$HOME/.claude/scripts/claude-worktree.sh"        # a file run by path: the file becomes the stub
 ```
 
 Grade it in `check.sh`:

@@ -84,20 +84,6 @@ def test_missing_or_corrupt_log_is_unreadable(tmp_path):
         recorder.called(tmp_path, "tool")
 
 
-@pytest.mark.parametrize("via", [[], ["bash"], ["sh"]])
-def test_wrap_at_replaces_a_file_and_runs_the_original(rig, tmp_path, via):
-    # A script is also run as `bash FILE`: a stub in another language broke that.
-    run, _, env = rig
-    script = tmp_path / "home" / "helper.sh"
-    script.parent.mkdir()
-    script.write_text('#!/bin/sh\necho "original $1"\n')
-    script.chmod(0o755)
-    install(env, "helper.sh", "--at", str(script))
-    p = subprocess.run([*via, str(script), "slug"], env=env, capture_output=True, text=True)
-    assert p.stdout == "original slug\n"
-    assert recorder.calls(run, "helper.sh")[0]["argv"] == ["helper.sh", "slug"]
-
-
 @pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])
 def test_gh_stubs_record_raw_argv(rig, tmp_path, stub):
     """The emulating gh stubs keep their answers but log like a recorder:
@@ -162,35 +148,6 @@ def test_a_record_of_the_wrong_shape_is_unreadable_not_absent(tmp_path, record):
         recorder.calls(tmp_path, "sed")
 
 
-def test_wrap_at_survives_its_directory_moving(rig, tmp_path):
-    # Codex round 1: setup.sh wraps a script in the staged HOME (RUN/home),
-    # which the agent sees at another path; a stub naming RUN/home/...real
-    # logged the call, then could not find the original.
-    run, _, env = rig
-    staged, seen = tmp_path / "staged", tmp_path / "seen"
-    staged.mkdir()
-    script = staged / "helper.sh"
-    script.write_text('#!/bin/sh\necho "original $1"\n')
-    script.chmod(0o755)
-    install(env, "helper.sh", "--at", str(script))
-    staged.rename(seen)
-    for via in ([], ["bash"]):
-        p = subprocess.run([*via, str(seen / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
-        assert (p.returncode, p.stdout) == (0, "original slug\n")
-
-
-def test_wrap_at_keeps_a_non_executable_script_runnable_by_bash(rig, tmp_path):
-    # Codex round 1: a mode-0644 script run as `bash FILE` exited 126 once wrapped.
-    run, _, env = rig
-    script = tmp_path / "plain.sh"
-    script.write_text("echo ok; exit 3\n")
-    script.chmod(0o644)
-    install(env, "plain.sh", "--at", str(script))
-    p = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-    assert (p.returncode, p.stdout) == (3, "ok\n")
-    assert recorder.calls(run, "plain.sh")[0]["argv"] == ["plain.sh"]
-
-
 def test_a_log_the_stub_cannot_write_stops_the_call(rig):
     run, _, env = rig
     install(env, "tool")
@@ -240,24 +197,6 @@ def test_only_options_may_sit_between_the_words(argv, words, want):
     assert recorder.matches(argv, words) is want
 
 
-def test_wrap_at_a_link_leaves_the_links_target_alone(rig, tmp_path):
-    # CodeRabbit round 1: setup.sh wraps a staged script that may be a link
-    # into the host; moving the link and chmodding through it changed the
-    # host file's mode.
-    run, _, env = rig
-    host = tmp_path / "host-helper.sh"
-    host.write_text('#!/bin/sh\necho "original $1"\n')
-    host.chmod(0o644)
-    staged = tmp_path / "staged"
-    staged.mkdir()
-    (staged / "helper.sh").symlink_to(host)
-    install(env, "helper.sh", "--at", str(staged / "helper.sh"))
-    assert host.stat().st_mode & 0o777 == 0o644
-    assert host.read_text() == '#!/bin/sh\necho "original $1"\n'
-    p = subprocess.run(["sh", str(staged / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
-    assert (p.returncode, p.stdout) == (0, "original slug\n")
-
-
 def test_a_record_names_the_file_on_stdin(rig, tmp_path):
     # CodeRabbit round 2: `jq ... < events.jsonl` reads the fixture with no
     # argument naming it; the shell's redirect is visible only as stdin.
@@ -270,20 +209,15 @@ def test_a_record_names_the_file_on_stdin(rig, tmp_path):
     assert recorder.calls(run, "tool")[0]["stdin"] == str(data)
 
 
-def test_wrap_at_never_writes_through_an_existing_real_link(rig, tmp_path):
-    # CodeRabbit round 2: a FILE.real link left in the stage was followed by
-    # the copy and the chmod.
-    run, _, env = rig
-    outside = tmp_path / "outside"
-    outside.write_text("keep\n")
-    outside.chmod(0o644)
-    staged = tmp_path / "staged"
-    staged.mkdir()
-    host = tmp_path / "host-helper.sh"
-    host.write_text('#!/bin/sh\necho "original $1"\n')
-    (staged / "helper.sh").symlink_to(host)  # the staged script is a link too
-    (staged / "helper.sh.real").symlink_to(outside)
-    install(env, "helper.sh", "--at", str(staged / "helper.sh"))
-    assert (outside.read_text(), outside.stat().st_mode & 0o777) == ("keep\n", 0o644)
-    p = subprocess.run(["sh", str(staged / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
-    assert (p.returncode, p.stdout) == (0, "original slug\n")
+def test_wrap_replaces_no_file_in_place(rig, tmp_path):
+    # CodeRabbit rounds 1-3 each found a new way replacing a staged file could
+    # reach the host (a leaf link, a FILE.real link, a linked parent). The
+    # recorder no longer replaces files: it covers PATH lookups only.
+    _, _, env = rig
+    script = tmp_path / "helper.sh"
+    script.write_text("#!/bin/sh\necho original\n")
+    p = subprocess.run([sys.executable, str(RECORDER), "wrap", "helper.sh", "--at", str(script)],
+                       env=env, capture_output=True, text=True)
+    assert p.returncode == 2 and "usage:" in p.stderr
+    assert script.read_text() == "#!/bin/sh\necho original\n"
+    assert not (tmp_path / "helper.sh.real").exists()
