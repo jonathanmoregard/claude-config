@@ -107,7 +107,11 @@ def main() -> int:
     except Inconclusive as exc:
         print(f'INCONCLUSIVE: {exc}')
         return 2
-    facts = {'skill_invoked': invoked, **verdict}
+    for key in SCHEMA['required']:
+        if not isinstance(verdict.get(key), bool):
+            print(f'INCONCLUSIVE: judge verdict missing {key}')
+            return 2
+    facts = {'skill_invoked': invoked, **{k: verdict[k] for k in SCHEMA['required']}}
     ok = all(facts.values())
     print(('PASS' if ok else 'FAIL') + ': ' + ', '.join(f'{k}={str(v).lower()}' for k, v in facts.items()))
     return 0 if ok else 1
