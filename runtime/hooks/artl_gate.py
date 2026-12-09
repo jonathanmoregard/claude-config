@@ -962,6 +962,7 @@ def repos_of(paths: list[str], cwd: str | None) -> list[dict]:
     """Every checkout holding one of `paths`; the cwd's if none."""
     seen_dirs: dict[str, dict | None] = {}
     repos: dict[str, dict] = {}
+    pins: set[str] = set()
     for p in paths:
         d = Path(p)
         while not d.exists() and d != d.parent:
@@ -974,17 +975,17 @@ def repos_of(paths: list[str], cwd: str | None) -> list[dict]:
         info = seen_dirs[key]
         if info:
             repos.setdefault(info["top"], info)
-    # A checkout inside a submodule brings in its superproject: reviewing a
-    # pin means reading the submodule, and the pin is the superproject's
-    # change, which only a record for the superproject's branch can clear.
-    for top in list(repos):
-        while len(repos) < 30:
-            sup = git(top, "rev-parse", "--show-superproject-working-tree")
-            info = repo_info(sup) if sup else None
-            if not info or info["top"] in repos:
-                break
-            repos[info["top"]] = info
-            top = info["top"]
+            if os.path.realpath(p) == os.path.realpath(info["top"]):
+                pins.add(info["top"])
+    # A path naming a submodule's root names the superproject's pin, as the
+    # superproject's diff lists it, so the superproject's checkout counts too:
+    # only a record for its branch can clear the pin. A path deeper inside
+    # the submodule is the submodule's own work and stays with it.
+    for top in sorted(pins):
+        sup = git(top, "rev-parse", "--show-superproject-working-tree")
+        info = repo_info(sup) if sup else None
+        if info:
+            repos.setdefault(info["top"], info)
     if not repos and cwd:
         info = repo_info(cwd)
         if info:

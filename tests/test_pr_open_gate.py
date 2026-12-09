@@ -551,6 +551,35 @@ def test_a_review_of_a_pin_only_branch_counts_for_the_superproject(sb):
     assert sb.gate() is None
 
 
+def test_a_review_of_the_submodules_own_files_is_not_the_branchs_verdict(sb):
+    # Only a prompt that names the pin (the submodule's root) reviews the
+    # superproject's change. A BLOCKS on files deep inside the submodule is
+    # the submodule's own review and must not become the branch's latest.
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh"], agent="a1")
+    sb.review("BLOCKS", prompt=f"Review {sb.work / 'vendor/lib/lib.sh'}",
+              reads=["vendor/lib/lib.sh"], agent="a2")
+    assert sb.gate() is None
+
+
+def test_a_review_of_the_submodules_own_files_does_not_reset_drift(sb):
+    # A PASS on submodule files alone must not take a fresh superproject
+    # snapshot that makes 30 unreviewed lines look reviewed.
+    _submodule(sb, "vendor/lib")
+    sb.commit("scripts/a.sh", SCRIPT_BODY)
+    sb.commit("scripts/b.sh", SCRIPT_BODY)
+    sb.review("PASS", agent="a1")
+    sb.commit("scripts/a.sh", SCRIPT_BODY + "".join(f"echo a {i}\n" for i in range(15)))
+    sb.commit("scripts/b.sh", SCRIPT_BODY + "".join(f"echo b {i}\n" for i in range(15)))
+    assert is_deny(sb.gate())
+    sb.review("PASS", prompt=f"Review {sb.work / 'vendor/lib/lib.sh'}",
+              reads=["vendor/lib/lib.sh"], agent="a2")
+    out = sb.gate()
+    assert is_deny(out) and "drifted" in reason(out)
+
+
 def test_numstat_gives_a_submodule_pin_no_line_count(sb):
     commits = _submodule(sb, "vendor/lib")
     base = git(sb.work, "rev-parse", "HEAD")
