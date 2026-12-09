@@ -170,6 +170,21 @@ def test_reinject_after_compaction_names_a_fresh_self_compact_handoff(
     assert str(handoff(home)) not in out
 
 
+def test_the_handoff_lands_where_the_resolver_looks_under_a_sessions_override(
+        home: Path, tmp_path: Path) -> None:
+    # lib.sh roots the resolver at $CLAUDE_SESSIONS_DIR when it is set.
+    project = tmp_path / "proj"
+    project.mkdir()
+    sessions = tmp_path / "sessions"
+    env = {"CLAUDE_SESSIONS_DIR": str(sessions)}
+    assert run(home, post(project), extra_env=env).returncode == 0
+    resolved = subprocess.run(
+        ["bash", str(REPO_ROOT / "runtime/skills/session-reflect/reflect.sh"), "--mission-path",
+         str(project), SESSION], check=False, capture_output=True, text=True, timeout=60,
+        env={"HOME": str(home), "PATH": os.environ.get("PATH", ""), **env})
+    assert resolved.stdout.strip() == str(sessions / SESSION / "handoff" / "mission.md")
+
+
 def test_a_second_compaction_keeps_the_compaction_summary(home: Path, tmp_path: Path) -> None:
     # PreCompact runs reflect.sh too. Whatever it starts must not replace the
     # summary PostCompact files for the same session.

@@ -73,7 +73,8 @@ function writeHandoff(payload: Payload): void {
   if (typeof summary !== "string" || summary.trim() === "") return;
   const cwd = typeof payload.cwd === "string" && payload.cwd !== "" ? payload.cwd : process.cwd();
   process.umask(0o077);
-  const root = join(homedir(), ".local", "state", "claude-self-compact");
+  // Same root as session-reflect's lib.sh (CLAUDE_SESSIONS_DIR overrides it for tests).
+  const root = process.env["CLAUDE_SESSIONS_DIR"] || join(homedir(), ".local", "state", "claude-self-compact");
   const sessionDir = join(root, session);
   const handoffDir = join(sessionDir, "handoff");
   mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
