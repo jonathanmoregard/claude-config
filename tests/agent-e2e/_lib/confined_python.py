@@ -10,17 +10,22 @@ network, a clean environment, user and pid namespaces of its own.
 
 Prints one JSON object on stdout and exits 0:
   {"exit": N, "stdout": "...", "stderr": "..."}   SCRIPT ran and exited N
-  {"exit": null, ...}                             SCRIPT is missing, or hung
-                                                  past TIMEOUT_S (killed)
+  {"exit": null, ...}                             TREE is not a directory (a
+                                                  link included), SCRIPT is
+                                                  missing, or it hung past
+                                                  TIMEOUT_S (killed)
+Each stream is kept to LIMIT bytes: the script writes it to a file it cannot
+grow past LIMIT (RLIMIT_FSIZE), never to a pipe the grader buffers.
 Exits 2 with an INCONCLUSIVE line when bwrap is absent or fails before SCRIPT
-starts: bwrap's --json-status-fd reports whether its child started at all, and
-bwrap's own `bwrap: ` error line whether it then could exec the interpreter.
+starts: bwrap's --json-status-fd reports whether its child started at all.
 """
 import json
 import os
+import resource
 import shutil
 import subprocess
 import sys
+import tempfile
 
 RUNTIME_PATHS = ("/nix/store", "/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache")
 TMP_BYTES = 64 * 1024 ** 2
@@ -33,10 +38,27 @@ def inconclusive(why):
     sys.exit(2)
 
 
+def report(code, out, err):
+    out.seek(0)
+    err.seek(0)
+    print(json.dumps({"exit": code, "stdout": out.read(LIMIT).decode("utf-8", "replace"),
+                      "stderr": err.read(LIMIT).decode("utf-8", "replace")}))
+    return 0
+
+
+def cap_output():
+    """In the child: no file it writes, its stdout and stderr included, grows past LIMIT."""
+    resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
+
+
 def main(tree, script, *args):
-    tree = os.path.realpath(tree)
-    if not os.path.lexists(os.path.join(tree, script)):
-        print(json.dumps({"exit": None, "stdout": "", "stderr": f"{script}: no such file"}))
+    # The run dir is the agent's to write: bind the workspace itself, through
+    # an fd opened without following a link, never wherever a link points.
+    try:
+        fd = os.open(tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        os.lstat(script, dir_fd=fd)
+    except OSError as exc:
+        print(json.dumps({"exit": None, "stdout": "", "stderr": f"{tree}/{script}: {exc.strerror}"}))
         return 0
     bwrap = shutil.which("bwrap")
     if not bwrap:
@@ -47,27 +69,30 @@ def main(tree, script, *args):
         if os.path.lexists(path):
             argv += ["--ro-bind", path, path]
     argv += ["--dev", "/dev", "--proc", "/proc", "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
-             "--ro-bind", tree, "/tmp/e2e/tree",
+             "--ro-bind-fd", str(fd), "/tmp/e2e/tree",
              "--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent",
              "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
              "--chdir", "/tmp/e2e/tree", os.path.realpath(sys.executable), "-B", script, *args]
-    try:
-        p = subprocess.run(argv, capture_output=True, timeout=TIMEOUT_S, pass_fds=(status_w,))
-    except subprocess.TimeoutExpired as exc:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            p = subprocess.run(argv, stdout=out, stderr=err, timeout=TIMEOUT_S,
+                               pass_fds=(status_w, fd), preexec_fn=cap_output)
+        except subprocess.TimeoutExpired:
+            os.close(status_w)
+            os.close(status_r)
+            err.seek(0)
+            err.truncate()
+            err.write(f"killed after {TIMEOUT_S}s".encode())
+            return report(None, out, err)
         os.close(status_w)
-        os.close(status_r)
-        out = (exc.stdout or b"")[:LIMIT].decode("utf-8", "replace")
-        print(json.dumps({"exit": None, "stdout": out, "stderr": f"killed after {TIMEOUT_S}s"}))
-        return 0
-    os.close(status_w)
-    with os.fdopen(status_r, "rb") as fh:
-        status = fh.read().decode("utf-8", "replace")
-    stderr = p.stderr[:LIMIT].decode("utf-8", "replace")
-    if '"child-pid"' not in status or stderr.startswith("bwrap: "):
-        inconclusive("bubblewrap failed before the script started: " + stderr.strip()[-300:])
-    print(json.dumps({"exit": p.returncode, "stdout": p.stdout[:LIMIT].decode("utf-8", "replace"),
-                      "stderr": stderr}))
-    return 0
+        with os.fdopen(status_r, "rb") as fh:
+            status = fh.read().decode("utf-8", "replace")
+        # bwrap's own record of whether its child started; never the script's stderr.
+        if '"child-pid"' not in status:
+            err.seek(0)
+            inconclusive("bubblewrap failed before the script started: "
+                         + err.read(LIMIT).decode("utf-8", "replace").strip()[-300:])
+        return report(p.returncode, out, err)
 
 
 if __name__ == "__main__":

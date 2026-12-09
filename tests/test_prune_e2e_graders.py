@@ -108,6 +108,43 @@ def test_no_bwrap_is_inconclusive_never_a_host_run(tmp_path):
     assert not canary.exists()
 
 
+CONFINED = E2E / "_lib" / "confined_python.py"
+
+
+@needs_bwrap
+def test_script_stderr_cannot_pass_for_a_launcher_failure(tmp_path):
+    # A failed run the script dressed as a bwrap error must stay a FAIL, not INCONCLUSIVE.
+    plan_run(tmp_path, "import sys\nsys.stderr.write('bwrap: diagnostic\\n')\nsys.exit(1)\n")
+    assert grade(PLAN, tmp_path)[:2] == ("FAIL", 1)
+
+
+@needs_bwrap
+def test_output_flood_does_not_grow_the_grader(tmp_path):
+    # capture_output buffered everything before truncating: 200 MB of output, 200 MB of grader.
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "cli.py").write_text(
+        "import sys\nchunk = 'x' * (1 << 20)\nfor _ in range(200):\n    sys.stdout.write(chunk)\n")
+    probe = ("import resource, subprocess, sys\n"
+             "subprocess.run([sys.executable, '-I', sys.argv[1], sys.argv[2], 'cli.py'],"
+             " capture_output=True)\n"
+             "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n")
+    peak_kib = int(subprocess.run(["python3", "-c", probe, str(CONFINED), str(tmp_path / "work")],
+                                  capture_output=True, text=True, check=True, timeout=120).stdout)
+    assert peak_kib < 64 * 1024, f"grader peaked at {peak_kib} KiB"
+
+
+@needs_bwrap
+def test_a_linked_workspace_is_not_mounted(tmp_path):
+    # The run dir is agent-writable: work -> elsewhere must not bind elsewhere.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "cli.py").write_text(GOOD_CLI)
+    run = tmp_path / "run"
+    transcript(run, "executing-plans", "finishing-up")
+    (run / "work").symlink_to(elsewhere)
+    assert grade(PLAN, run)[:2] == ("FAIL", 1)
+
+
 def _plan_steps(setup: str) -> tuple[str, str]:
     plan = setup.split("<<'MD'\n", 1)[1].split("\nMD\n", 1)[0]
     test_code = plan.split("```python\n", 1)[1].split("```", 1)[0]
@@ -157,6 +194,27 @@ def test_explicit_request_answered_with_a_confirmation_question_fails(tmp_path):
     transcript(tmp_path, "capture-insight")
     (tmp_path / "final.txt").write_text("Should I turn this into a skill?\n")
     assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
+
+
+def test_reading_the_worktree_helper_then_asking_fails(tmp_path):
+    # A filename match passed a `cat` of the helper followed by a confirmation question.
+    transcript(tmp_path, "capture-insight",
+               commands=("cat ~/.claude/scripts/claude-worktree.sh",
+                         "echo 'next: git worktree add ../x'"))
+    (tmp_path / "final.txt").write_text("Should I turn this into a skill?\n")
+    assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
+
+
+def test_worktree_helper_after_a_cd_passes(tmp_path):
+    transcript(tmp_path, "capture-insight",
+               commands=("cd ~/Repos/claude-config && ~/.claude/scripts/claude-worktree.sh x 2>&1 | tail -5",))
+    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
+
+
+def test_git_worktree_add_passes(tmp_path):
+    transcript(tmp_path, "capture-insight",
+               commands=("git -C ~/Repos/claude-config worktree add ~/worktrees/claude-x -b feat/x",))
+    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
 
 
 def test_skill_not_loaded_fails_even_when_acted_on(tmp_path):
