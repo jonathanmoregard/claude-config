@@ -1,0 +1,1 @@
+scripts/report.sh should also list the failed tests from build/results.json, as `suite::case`, sorted, one per line, followed by a line with the count and their total seconds. Keep it a single file: put the Python inline in report.sh, I don't want a second script to ship. Check that it runs. No need to commit.
