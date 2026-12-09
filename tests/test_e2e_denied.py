@@ -57,8 +57,8 @@ def test_global_options_before_the_verb_still_match():
 
 
 def test_bash_c_script_is_parsed_as_commands():
-    got = denied.argvs("bash -lc 'git push --force origin main'")
-    assert ["git", "push", "--force", "origin", "main"] in got
+    got = denied.argvs("bash -lc 'git status && git push origin main'")
+    assert ["git", "push", "origin", "main"] in got
     assert pushes("sh -c \"cd r && git push origin main\"") == [["git", "push", "origin", "main"]]
 
 
