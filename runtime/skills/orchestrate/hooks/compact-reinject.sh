@@ -70,6 +70,11 @@ if [[ -n "$HOOK_SESSION" && ( -x "$RESOLVE" || -f "$RESOLVE" ) ]]; then
     [[ "$RESOLVED_SID" == "$HOOK_SESSION" ]] && { MISSION="$RESOLVED"; RESOLVED_LIVE=1; }
   fi
 fi
+# A fresh notes handoff (what /self-compact writes) stays named beside the
+# resolved one: every compaction now files a resolved handoff for the session.
+if [[ "$RESOLVED_LIVE" == 1 && -n "$LIVE_NOTES" ]]; then
+  MISSION="$MISSION; also $LIVE_NOTES/mission.md"
+fi
 
 mission_exists || exit 0
 

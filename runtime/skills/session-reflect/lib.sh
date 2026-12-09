@@ -79,8 +79,8 @@ REFLECT_REAP_MAX_PER_RUN_DEFAULT=200
 #
 #   * kill grace: `timeout -k 10` SIGKILLs 10s after SIGTERM, so worst-case
 #     wall time for the claude call is budget + grace, not budget.
-#   * reserve: dispatcher startup, jq/manifest writes, the async mission
-#     pre-fire hand-off, and the post-timeout write_manifest. Measured at
+#   * reserve: dispatcher startup, jq/manifest writes, and the post-timeout
+#     write_manifest. Measured at
 #     ~0.3-0.8s on this host; 5s is ~6x headroom for a loaded machine.
 #   * 5s of slack remains between 55s and the cap — enough that the internal
 #     timeout wins even under heavy I/O contention, small enough that we do
@@ -1024,8 +1024,8 @@ mission_handoff_cwd_path() { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/cwd"; }
 
 # mission_project_root <dir> — the project a handoff is filed under: the git
 # toplevel of <dir>, or <dir> itself outside git. Mission mode records it and
-# mission_resolve_handoff looks it up, so a session in repo/pkg, its PreCompact
-# pre-fire and the idle timer (which lifts to the toplevel) all name one project.
+# mission_resolve_handoff looks it up, so a session in repo/pkg, its PostCompact
+# handoff and the idle timer (which lifts to the toplevel) all name one project.
 mission_project_root() {
   local top
   top="$(timeout 5 git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || top=""

@@ -141,7 +141,7 @@ class Rig:
                 "REFLECT_ROOT": str(self.reflect_root), "CLAUDE_SESSIONS_DIR": str(self.sessions)}
 
     def session_side_mission(self, transcript, cwd):
-        """What the PreCompact hook's mission pre-fire writes, from the session's own cwd."""
+        """A mission-mode handoff written from the session's own cwd."""
         payload = json.dumps({"session_id": SID, "transcript_path": str(transcript),
                               "cwd": str(cwd), "hook_event_name": "PreCompact"})
         subprocess.run(["bash", str(SKILL / "reflect.sh"), "mission"], input=payload, text=True,
@@ -281,7 +281,7 @@ def test_a_dead_fork_is_retried_after_the_timer_rewrites_its_handoff(rig):
     assert rig.handoff_log().count("autofork skipped: no_progress ") == 1
 
 
-@pytest.mark.parametrize("writer", ["precompact_prefire", "live_session_write"])
+@pytest.mark.parametrize("writer", ["mission_mode", "live_session_write"])
 def test_a_dead_fork_is_retried_after_its_session_rewrites_the_handoff(rig, writer):
     proj = rig.project()
     t = rig.transcript([proj])
@@ -293,7 +293,7 @@ def test_a_dead_fork_is_retried_after_its_session_rewrites_the_handoff(rig, writ
                             "message": {"role": "user", "content": "resumed"}}) + "\n")
     when = int(time.time()) - 3000
     os.utime(t, (when, when))
-    if writer == "precompact_prefire":
+    if writer == "mission_mode":
         rig.session_side_mission(t, proj)
     else:
         with (rig.sessions / SID / "handoff" / "mission.md").open("a") as f:

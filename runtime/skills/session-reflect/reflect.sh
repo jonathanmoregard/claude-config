@@ -17,8 +17,7 @@
 #                    the AGENT transcript inline (an agent transcript is not a
 #                    resumable session)
 #   mission       -> writes the authoritative handoff out of repo; synchronous for
-#                    idle-handoff.sh, detached with REFLECT_ASYNC=1 for the
-#                    2nd-compact pre-fire
+#                    idle-handoff.sh, detached with REFLECT_ASYNC=1
 #
 # Env:
 #   REFLECT_MODEL    (default: haiku — alias resolves to latest Haiku tier)
@@ -156,9 +155,7 @@ Env:
   REFLECT_STALE_STARTED_SECONDS    Reap stuck status=started manifests older
                                    than this many seconds (default: 600).
   REFLECT_ASYNC                    mission mode only: detach the worker instead
-                                   of running it synchronously. Used by the
-                                   2nd-compact pre-fire so the mission model
-                                   call does not eat the 60s hook cap.
+                                   of running it synchronously.
   REFLECT_NO_SYSTEMD_RUN           1|true|yes|on -> never use systemd-run for
                                    detached workers; force the setsid fallback.
   REFLECT_BUDGET_<MODE>            Override a mode's timeout budget in seconds
@@ -2141,8 +2138,7 @@ fi
 
 # --- Detachment decision (must precede the `started` write) -------------------
 # sessionend/subagentstop always detach. mission detaches only when the caller
-# asks for it (REFLECT_ASYNC=1 — the 2nd-compact pre-fire does; idle-handoff.sh
-# deliberately does NOT, because it reads modes.mission.status straight after
+# asks for it (REFLECT_ASYNC=1; idle-handoff.sh deliberately does NOT, because it reads modes.mission.status straight after
 # the call and needs the write to have landed).
 IS_DETACHED=0
 case "$MODE" in
@@ -2224,51 +2220,6 @@ export REFLECT_MISSION_RETENTION_DAYS
 export session_dir final_path manifest_path checkpoint_dir
 export SCRIPT_DIR
 
-if [[ "$MODE" == "precompact" ]]; then
-  # 2nd-compact defence: if this session has already fired a PreCompact,
-  # write mission.md BEFORE this compact runs. Multiple compacts in one
-  # session is the fetching-water-in-a-sieve pathology
-  # (recursive-self-improvement/proposals/2026-08-02-repeat-compact-in-session.md);
-  # the second compact should at least leave durable handoff state on disk.
-  # Count file is per-session; cleaned up on SessionEnd.
-  compact_count_dir="$REFLECT_ROOT/compact-counts"
-  compact_count_file="$compact_count_dir/$SESSION_ID"
-  mkdir -p "$compact_count_dir" 2>/dev/null || true
-  # Atomic-enough for our purpose: PreCompact hooks are serialised per session
-  # by Claude Code (only one compaction runs at a time), so a plain read-then-
-  # write is fine.
-  compact_count=0
-  [[ -f "$compact_count_file" ]] && compact_count=$(cat "$compact_count_file" 2>/dev/null || echo 0)
-  compact_count=$((compact_count + 1))
-  printf '%d\n' "$compact_count" > "$compact_count_file" 2>/dev/null || true
-
-  if (( compact_count > 1 )); then
-    # Pre-fire mission mode with the same payload. Nested reflect.sh call runs
-    # its own dispatch (different MODE) and writes tasks/mission.md. Do not
-    # fail this dispatcher if mission mode errors — a stuck mission.md write
-    # must not block the actual precompact reflection, which is more important
-    # than the handoff artifact.
-    #
-    # D2: REFLECT_ASYNC=1. This pre-fire used to run the mission model call
-    # SYNCHRONOUSLY inside the PreCompact hook, ahead of the precompact
-    # worker's own budget — measured at 121s of in-hook wall time against
-    # Claude Code's HARD, unconfigurable 60s cap (cli.js:
-    # `timeout ? q.timeout*1000 : 60000`, schema `.max(60000)`), i.e. a
-    # guaranteed SIGKILL on every 2nd-and-later compaction of a session. With
-    # REFLECT_ASYNC=1 the nested dispatcher detaches its worker (same
-    # cgroup-immune spawn as sessionend) and returns in milliseconds, so the
-    # mission artifact is still produced but the hook clock only pays for the
-    # hand-off. Verify with `--budgets`.
-    #
-    # `env -u MODE`: parent already exported MODE=precompact for its own worker;
-    # without unsetting it the nested bash inherits precompact via
-    # `MODE="${MODE:-$ARG1}"` and silently re-runs precompact (getting flock-
-    # skipped as skipped_concurrent). Unset in child only; parent's MODE unchanged.
-    printf '%s' "$PAYLOAD" \
-      | env -u MODE REFLECT_ASYNC=1 bash "$SCRIPT_DIR/reflect.sh" mission || true
-  fi
-fi
-
 if (( IS_DETACHED == 0 )); then
   # Synchronous: precompact runs while the session is still alive; mission runs
   # this way for the idle-timer caller (scripts/idle-handoff.sh reads
@@ -2276,12 +2227,6 @@ if (( IS_DETACHED == 0 )); then
   # landed). Holds fd 9 through natural lock retention.
   run_worker
   exit 0
-fi
-
-# sessionend: also clean up the per-session compact counter (Phase C).
-# Session ended → the counter is no longer meaningful. Non-fatal if it fails.
-if [[ "$MODE" == "sessionend" ]]; then
-  rm -f -- "$REFLECT_ROOT/compact-counts/$SESSION_ID" 2>/dev/null || true
 fi
 
 # Detached modes (sessionend / subagentstop / async mission): fire-and-forget.

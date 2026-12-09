@@ -15,13 +15,23 @@ import { join } from "node:path";
 const SESSION_ID = /^(?!\.)[A-Za-z0-9._-]{1,128}$/;
 const RETENTION_MS = 30 * 86_400_000;
 
-const INSTRUCTIONS = `Write this summary as the handoff for whoever continues this session with nothing else in context. Use exactly these sections, as markdown headings, concrete enough to continue from this summary alone:
+// Bare heading lines: idle-handoff.sh reads `## Next` only as a whole line.
+const INSTRUCTIONS = `Write this summary as the handoff for whoever continues this session with nothing else in context, concrete enough to continue from this summary alone. Use exactly these five markdown headings, each alone on its line:
 
-## Done — what is finished, and the facts that were established
-## Next — the specific next actions, most important first
-## Blocked — anything stuck, and on what
-## Open questions — what is genuinely undecided, including questions put to the user that are still unanswered
-## State on disk — branch, commits with SHAs, files touched, what is verified, which PR waits on whom
+## Done
+What is finished, and the facts that were established.
+
+## Next
+The specific next actions, most important first.
+
+## Blocked
+Anything stuck, and on what.
+
+## Open questions
+What is genuinely undecided, including questions put to the user that are still unanswered.
+
+## State on disk
+Branch, commits with SHAs, files touched, what is verified, which PR waits on whom.
 
 Keep durable facts verbatim: paths, IDs, URLs, SHAs, and every decision or standing directive the user stated.
 `;

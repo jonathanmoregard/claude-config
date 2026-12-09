@@ -83,9 +83,10 @@ def written(home: Path) -> list[Path]:
 def test_precompact_prints_the_handoff_sections_under_the_cap(home: Path, trigger: str) -> None:
     r = run(home, pre(trigger))
     assert r.returncode == 0, r.stderr
-    lines = r.stdout.splitlines()
+    # Bare heading lines: idle-handoff.sh reads `## Next` only as a whole line.
+    lines = [line.strip() for line in r.stdout.splitlines()]
     for heading in SECTIONS:
-        assert any(line.lstrip().startswith(heading) for line in lines), heading
+        assert heading in lines, heading
     assert 0 < len(r.stdout) < 10_000
     assert written(home) == []
 
@@ -128,18 +129,78 @@ def test_a_later_compaction_replaces_the_handoff_and_leaves_no_temp_files(
     assert [p.name for p in written(home)] == ["cwd", "mission.md"]
 
 
-def test_reinject_names_the_written_handoff_after_compaction(home: Path, tmp_path: Path) -> None:
-    project = tmp_path / "proj"
-    project.mkdir()
-    assert run(home, post(project)).returncode == 0
+def link_skills(home: Path) -> None:
     skills = home / ".claude" / "skills"
-    skills.parent.mkdir()
+    skills.parent.mkdir(exist_ok=True)
     skills.symlink_to(REPO_ROOT / "runtime" / "skills")
+
+
+def reinject(home: Path, project: Path) -> str:
     r = subprocess.run(["bash", str(REINJECT)], input=json.dumps({"session_id": SESSION}),
                        capture_output=True, text=True, cwd=project, timeout=60,
                        env={"HOME": str(home), "PATH": os.environ.get("PATH", "")})
     assert r.returncode == 0, r.stderr
-    assert str(handoff(home)) in r.stdout
+    return r.stdout
+
+
+def test_reinject_names_the_written_handoff_after_compaction(home: Path, tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert run(home, post(project)).returncode == 0
+    link_skills(home)
+    assert str(handoff(home)) in reinject(home, project)
+
+
+def test_reinject_still_names_a_fresh_self_compact_handoff_after_compaction(
+        home: Path, tmp_path: Path) -> None:
+    # /self-compact writes <notes>/mission.md; the user then types /compact.
+    project = tmp_path / "proj"
+    project.mkdir()
+    notes = home / ".local" / "state" / "claude-tasks" / "proj"
+    notes.mkdir(parents=True)
+    (notes / "mission.md").write_text(SUMMARY)
+    assert run(home, post(project)).returncode == 0
+    link_skills(home)
+    out = reinject(home, project)
+    assert str(handoff(home)) in out
+    assert str(notes / "mission.md") in out
+
+
+def test_a_second_compaction_keeps_the_compaction_summary(home: Path, tmp_path: Path) -> None:
+    # PreCompact runs reflect.sh too. Whatever it starts must not replace the
+    # summary PostCompact files for the same session.
+    project = tmp_path / "proj"
+    project.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "claude-calls.log"
+    stub = bin_dir / "claude"
+    # The model is slow next to the hooks: the third call (the detached one the
+    # repeat PreCompact starts) is still running when compaction finishes.
+    stub.write_text("#!/usr/bin/env bash\ncat >/dev/null\n"
+                    f"printf 'call\\n' >> {calls}\n"
+                    f"[ \"$(wc -l < {calls})\" = 3 ] && sleep 4\n"
+                    "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+                    "\"result\":\"## Done\\\\n- written by reflect\\\\n## Next\\\\n- x\\\\n\"}'\n")
+    stub.chmod(0o755)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("".join(json.dumps({"type": "user", "cwd": str(project),
+                                              "message": {"role": "user", "content": f"m{i}"}}) + "\n"
+                                  for i in range(25)))
+    link_skills(home)
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+           "REFLECT_ROOT": str(tmp_path / "reflections"), "REFLECT_NO_SYSTEMD_RUN": "1"}
+    payload = json.dumps({"session_id": SESSION, "transcript_path": str(transcript),
+                          "cwd": str(project), "hook_event_name": "PreCompact", "trigger": "auto"})
+    for _ in range(2):
+        subprocess.run(["bash", str(REPO_ROOT / "runtime/skills/session-reflect/reflect.sh"),
+                        "precompact"], input=payload, text=True, env=env, cwd=project,
+                       capture_output=True, timeout=120)
+    assert run(home, post(project)).returncode == 0
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        assert "compact-handoff" in handoff(home).read_text().splitlines()[0]
 
 
 def test_postcompact_prunes_session_dirs_idle_past_retention(home: Path, tmp_path: Path) -> None:

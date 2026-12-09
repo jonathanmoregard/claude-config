@@ -1579,8 +1579,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   # fork ran at all: it must write back before it stops, so a handoff unchanged
   # since that fork means it died first (429, auth, a unit that never started) and
   # it is retried as on master, under the per-cwd budget. Our own rewrites rebase
-  # the recorded digest (above). The session's own rewrites (PreCompact pre-fire,
-  # PostCompact handoff) come with transcript activity, which already lifts this guard.
+  # the recorded digest (above). The session's own rewrites (the PostCompact
+  # handoff) come with transcript activity, which already lifts this guard.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))

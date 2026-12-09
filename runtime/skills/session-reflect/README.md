@@ -194,7 +194,7 @@ is documented inside `settings-patch.json` under `_comment`.
 | `REFLECT_FORCE` | (unset) | Truthy values (`1`, `true`, `yes`, `on`, case-insensitive) bypass the idempotency guard and re-run even if `modes.<mode>.final_complete: true`. Any other value = falsy. |
 | `REFLECT_LOG_DIR` | `$REFLECT_ROOT/logs` | Worker stdout / stderr logs. |
 | `REFLECT_STALE_STARTED_SECONDS` | `600` | If a manifest is stuck at `status=started` older than this many seconds, treat as a crashed prior run: permit re-run, and let the reaper demote it to a terminal `error`. |
-| `REFLECT_ASYNC` | (unset) | `mission` mode only. Truthy detaches the worker instead of running it synchronously. Set by the 2nd-compact pre-fire so the mission model call cannot eat the 60 s hook cap. `scripts/idle-handoff.sh` deliberately leaves it unset — it reads `modes.mission.status` right after the call. |
+| `REFLECT_ASYNC` | (unset) | `mission` mode only. Truthy detaches the worker instead of running it synchronously. `scripts/idle-handoff.sh` deliberately leaves it unset — it reads `modes.mission.status` right after the call. |
 | `REFLECT_NO_SYSTEMD_RUN` | (unset) | Truthy forces the `setsid` fallback spawn instead of `systemd-run --user`. Mostly for tests and hosts where you want the old behaviour. |
 | `REFLECT_BUDGET_PRECOMPACT` / `_SESSIONEND` / `_SUBAGENTSTOP` / `_MISSION` | `40` / `90` / `40` / `60` | Per-mode timeout budget in seconds. See "Budgets vs the hook cap". |
 | `REFLECT_KILL_GRACE_SECONDS` | `10` | `timeout -k` grace before SIGKILL. Counts against the hook cap. |
@@ -253,10 +253,8 @@ Codex `SessionEnd` gets one native copied resume with source model and low
 reasoning effort. Codex `PreCompact`, `mission`, and `SubagentStop` are bounded
 skips: no model call, no transcript sent to another provider.
 
-On the 2nd-and-later `PreCompact` of a session the dispatcher also pre-fires
-`mission` mode. That pre-fire is **detached** (`REFLECT_ASYNC=1`): it used to run
-synchronously ahead of the precompact worker, which measured 121 s of in-hook
-wall time against a 60 s cap.
+`PreCompact` writes no handoff: the PostCompact hook (`hooks/compact-handoff.mts`)
+files Claude Code's compaction summary as the session's handoff.
 
 ### Pipeline-internal sessions
 
@@ -730,7 +728,6 @@ from producing `final.json`.
 
 | caller | how | why that way |
 |---|---|---|
-| `reflect.sh precompact` (2nd+ compact) | `REFLECT_ASYNC=1` | the hook clock cannot afford a model call |
 | `scripts/idle-handoff.sh` | synchronous | it reads `modes.mission.status` immediately after |
 
 **What bounds the idle-handoff fork:**
