@@ -226,39 +226,59 @@ def current_branch(top: str) -> str | None:
 
 
 GITLINK = "160000"
-RAW_HEADER = re.compile(r":(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]\d*")
+RAW_HEADER = re.compile(r":(\d{6}) (\d{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [A-Z]\d*")
 
 
-def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
-    """[(path, lines changed, or None when no line count describes the
-    change)] between two tree-ishes, or between `a` and the working tree when
-    `b` is None. None is a binary, or a submodule pin (a gitlink, mode 160000,
-    on either side): numstat counts a pin bump as two lines, yet it swaps in
-    any amount of code, so it must weigh like a binary in every budget."""
-    out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", a, *([b] if b else []))
+def diff_rows(top: str, a: str, b: str | None
+              ) -> tuple[list[tuple[str, int | None]], dict[str, tuple[str, str]]] | None:
+    """(numstat rows, {pin path: (old commit, new commit)}) between two
+    tree-ishes, or between `a` and the working tree when `b` is None; None
+    when git fails or prints a raw record this cannot read.
+
+    One `git diff --raw --numstat` call gives each path's modes and its line
+    count together. Full object names (`--no-abbrev`), because an abbreviated
+    one may carry an ellipsis (GIT_PRINT_SHA1_ELLIPSIS). Every submodule
+    change is listed (`--ignore-submodules=none`), because `ignore = all` in
+    .gitmodules or the config otherwise drops a pin from the diff entirely.
+
+    A row's count is None when no line count describes the change: a binary,
+    or a submodule pin (a gitlink, mode 160000, on either side). numstat
+    counts a pin bump as two lines, yet it swaps in any amount of code, so it
+    must weigh like a binary in every budget."""
+    out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", "--no-abbrev",
+              "--ignore-submodules=none", a, *([b] if b else []))
     if out is None:
         return None
     fields = out.split("\0")
-    gitlinks: set[str] = set()
+    pins: dict[str, tuple[str, str]] = {}
     rows = []
     i = 0
     while i < len(fields):
         entry = fields[i]
         i += 1
-        raw = RAW_HEADER.fullmatch(entry)
-        if raw:                                  # its path is the next field
-            if GITLINK in raw.groups() and i < len(fields):
-                gitlinks.add(fields[i])
+        if entry.startswith(":"):                # a raw record; its path is next
+            raw = RAW_HEADER.fullmatch(entry)
+            if not raw or i >= len(fields):
+                return None
+            if GITLINK in raw.group(1, 2):
+                pins[fields[i]] = (raw.group(3), raw.group(4))
             i += 1
             continue
         parts = entry.split("\t", 2)
         if len(parts) != 3 or not parts[2]:
             continue
         added, deleted, path = parts
-        lines = None if "-" in (added, deleted) or path in gitlinks \
+        lines = None if "-" in (added, deleted) or path in pins \
             else int(added) + int(deleted)
         rows.append((path, lines))
-    return rows
+    return rows, pins
+
+
+def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
+    """[(path, lines changed, or None for a binary or a submodule pin)]; see
+    diff_rows."""
+    diff = diff_rows(top, a, b)
+    return None if diff is None else diff[0]
 
 
 def line_total(rows: list[tuple[str, int | None]], binary_cost: int) -> int:
@@ -954,6 +974,17 @@ def repos_of(paths: list[str], cwd: str | None) -> list[dict]:
         info = seen_dirs[key]
         if info:
             repos.setdefault(info["top"], info)
+    # A checkout inside a submodule brings in its superproject: reviewing a
+    # pin means reading the submodule, and the pin is the superproject's
+    # change, which only a record for the superproject's branch can clear.
+    for top in list(repos):
+        while len(repos) < 30:
+            sup = git(top, "rev-parse", "--show-superproject-working-tree")
+            info = repo_info(sup) if sup else None
+            if not info or info["top"] in repos:
+                break
+            repos[info["top"]] = info
+            top = info["top"]
     if not repos and cwd:
         info = repo_info(cwd)
         if info:
@@ -1094,6 +1125,26 @@ def paths_at_tip(top: str, tip: str) -> dict[str, str] | None:
     return listing
 
 
+def moved_pins_note(top: str, tree: object, tip: str, pr_paths: set[str]) -> str:
+    """The submodule pins that differ between a reviewed tree and the tip,
+    for a drift refusal; "" when there are none or git cannot say. Wording
+    only: the refusal stands either way. A review snapshots each submodule at
+    the commit checked out in it, so a checkout behind the committed pin is
+    the usual cause."""
+    if not isinstance(tree, str) or not SHA_RE.fullmatch(tree):
+        return ""
+    diff = diff_rows(top, tree, tip)
+    moved = sorted((p, old, new) for p, (old, new) in (diff[1] if diff else {}).items()
+                   if p in pr_paths)
+    if not moved:
+        return ""
+    shown = ", ".join(f"{p} ({old[:12]}..{new[:12]})" for p, old, new in moved[:15])
+    return (f". Submodule pin(s) the review saw at another commit (reviewed..tip): {shown}. "
+            f"A review sees each submodule at the commit checked out in it: run "
+            f"`git submodule update` so the checkout matches the committed pin, "
+            f"then review again")
+
+
 def _shown(paths: list[str]) -> str:
     return ", ".join(paths[:15]) + (" …" if len(paths) > 15 else "")
 
@@ -1120,7 +1171,8 @@ def evidence_problem(records: list[dict], info: dict, branch: str, tip: str,
         return (f"the code has drifted {'an unknown number of' if d is None else d} "
                 f"line(s) from the tree the latest passing review saw "
                 f"(limit {DRIFT_LIMIT}; a changed binary or moved submodule pin alone "
-                f"exceeds it); the review no longer describes this diff")
+                f"exceeds it); the review no longer describes this diff"
+                + moved_pins_note(info["top"], latest.get("tree"), tip, pr_paths))
     # Coverage is per file, judged by the LATEST trustworthy review that read
     # it: that review must pass (a later BLOCKS supersedes an earlier PASS, and
     # a BLOCKS never covers -- finding 5), and the file must have changed at

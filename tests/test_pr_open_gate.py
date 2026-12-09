@@ -489,6 +489,68 @@ def test_submodule_pin_only_change_is_never_small(sb):
     assert not sb.exemptions()
 
 
+@pytest.mark.parametrize("key", ["diff.ignoreSubmodules", "submodule.vendor/lib.ignore"])
+def test_submodule_ignore_config_does_not_hide_a_pin(sb, key):
+    # With ignore=all, `git diff` drops the gitlink row entirely: a pin-only
+    # branch read as an empty diff, exempt with no review (reproduced).
+    commits = _submodule(sb, "vendor/lib")
+    _pin(sb, "vendor/lib", commits[1])
+    git(sb.work, "config", key, "all")
+    out = sb.gate()
+    assert is_deny(out) and "no advisor verdict is recorded" in reason(out)
+
+
+def test_submodule_pin_seen_through_abbreviated_ids_with_an_ellipsis(sb, monkeypatch):
+    # GIT_PRINT_SHA1_ELLIPSIS=yes prints `5ac46a0...` in a raw header, which
+    # the header pattern missed, and the pin counted as two lines again.
+    monkeypatch.setenv("GIT_PRINT_SHA1_ELLIPSIS", "yes")
+    commits = _submodule(sb, "vendor/lib")
+    _pin(sb, "vendor/lib", commits[1])
+    out = sb.gate()
+    assert is_deny(out) and "no advisor verdict is recorded" in reason(out)
+
+
+def test_numstat_refuses_a_raw_header_it_cannot_parse(sb, monkeypatch):
+    # A raw record it cannot read must not pass for "no submodule here".
+    real = artl_gate.git
+
+    def garbled(top, *args, **kw):
+        out = real(top, *args, **kw)
+        return out.replace(":160000", ":16000x") if out and "--raw" in args else out
+
+    commits = _submodule(sb, "vendor/lib")
+    base = git(sb.work, "rev-parse", "HEAD")
+    _pin(sb, "vendor/lib", commits[1])
+    monkeypatch.setattr(artl_gate, "git", garbled)
+    assert artl_gate.numstat(str(sb.work), base, "HEAD") is None
+
+
+def test_stale_submodule_checkout_names_the_pin_and_the_remedy(sb):
+    # A review snapshots a submodule at its checked-out commit. A checkout
+    # behind the committed pin is refused as drift, and the refusal must say
+    # which pin and how to clear it, not just "21 lines".
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    git(sb.work / "vendor/lib", "checkout", "-q", commits[0])
+    sb.review("PASS", reads=["scripts/run.sh"])
+    out = sb.gate()
+    assert is_deny(out)
+    text = reason(out)
+    assert f"vendor/lib ({commits[0][:12]}..{commits[1][:12]})" in text
+    assert "git submodule update" in text
+
+
+def test_a_review_of_a_pin_only_branch_counts_for_the_superproject(sb):
+    # The usual capsule names the changed paths; for a pin-only branch that
+    # is <top>/vendor/lib, which resolves to the submodule's own repository,
+    # so the review was recorded there and the branch stayed unreviewed.
+    commits = _submodule(sb, "vendor/lib")
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["vendor/lib/lib.sh"])
+    assert sb.gate() is None
+
+
 def test_numstat_gives_a_submodule_pin_no_line_count(sb):
     commits = _submodule(sb, "vendor/lib")
     base = git(sb.work, "rev-parse", "HEAD")
