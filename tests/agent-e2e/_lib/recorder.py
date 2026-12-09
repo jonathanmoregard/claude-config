@@ -24,9 +24,11 @@ Read, from a grader:
     called gh pr create                                  # checks.sh: exit 0 yes, 1 no, ends the check INCONCLUSIVE if unreadable
     python3 recorder.py called RUN gh pr create          # same, exit 2 when unreadable
     from recorder import called, calls, Unreadable       # Python graders
-`called NAME WORD...` is true when a recorded call of NAME has every WORD
-among its arguments, in that order, as whole arguments (`called git push main`
-matches `git -C d push origin main`). Anything finer reads calls() directly.
+`called NAME WORD...` is true when a recorded call of NAME has the WORDs as
+consecutive whole arguments (`called git push origin main` matches
+`git -C d push origin main`; `called gh pr create` does not match
+`gh pr list --search create`). Anything finer reads calls() directly.
+A record of any other shape is Unreadable, never "not called".
 """
 from __future__ import annotations
 
@@ -57,7 +59,9 @@ STUB = """#!/bin/sh
 name={qname}
 {python} -c {logger} "$name" {log} "$@" || {{ echo "recorder: cannot log to "{log} >&2; exit 125; }}
 real={real}
-if [ -z "$real" ]; then
+if [ -n "$real" ]; then
+  real="$(dirname "$0")/$real"  # beside the stub: the agent may see this dir at another path
+else
   here=$(cd "$(dirname "$0")" && pwd -P)
   set -f; IFS=:
   for d in $PATH; do
@@ -82,17 +86,27 @@ def wrap(name: str, at: str | None = None) -> pathlib.Path:
     log = run / LOG
     log.touch()
     if at:
+        # The stub keeps the file's mode, so `./FILE` and `bash FILE` behave as
+        # before; the original becomes executable, as the stub execs it.
         target = pathlib.Path(at)
-        real = str(target) + ".real"
-        os.replace(target, real)
+        mode = target.stat().st_mode & 0o7777
+        real = target.name + ".real"
+        os.replace(target, target.with_name(real))
+        target.with_name(real).chmod(mode | 0o111)
     else:
-        target, real = pathlib.Path(os.environ["E2E_BIN"]) / name, ""
+        target, real, mode = pathlib.Path(os.environ["E2E_BIN"]) / name, "", 0o755
     q = shlex.quote  # regex-ok: quotes generated stub source
     target.write_text(STUB.format(name=name, qname=q(name), python=q(sys.executable),
                                   logger=q(LOGGER), log=q(str(log)), real=q(real)),
                       encoding="utf-8")
-    target.chmod(0o755)
+    target.chmod(mode)
     return target
+
+
+def _record(r) -> bool:
+    argv = r.get("argv") if isinstance(r, dict) else None
+    return (isinstance(argv, list) and bool(argv) and all(isinstance(a, str) for a in argv)
+            and r.get("name") == argv[0] and isinstance(r.get("hook"), bool))
 
 
 def calls(run, name: str | None = None, hooks: bool = False) -> list[dict]:
@@ -103,20 +117,20 @@ def calls(run, name: str | None = None, hooks: bool = False) -> list[dict]:
         records = [json.loads(line) for line in text.splitlines() if line.strip()]
     except (OSError, ValueError) as exc:
         raise Unreadable(f"{path}: {exc.__class__.__name__}: {exc}") from exc
-    if not all(isinstance(r, dict) and isinstance(r.get("argv"), list) for r in records):
-        raise Unreadable(f"{path}: a record is not {{name, argv: [...]}}")
+    if not all(map(_record, records)):
+        raise Unreadable(f"{path}: a record is not {{name, argv: [name, ...], hook: bool}}")
     return [r for r in records
             if (name is None or r.get("name") == name) and (hooks or not r.get("hook"))]
 
 
 def matches(argv: list, words) -> bool:
-    """argv[0]'s basename is words[0], and the other words appear among
-    argv[1:] as whole arguments, in order."""
-    words = list(words)
+    """argv[0]'s basename is words[0], and the other words appear in argv[1:]
+    as consecutive whole arguments."""
+    words, args = list(words), [str(a) for a in argv[1:]]
     if not argv or not words or os.path.basename(str(argv[0])) != words[0]:
         return False
-    rest = iter(argv[1:])
-    return all(any(arg == w for arg in rest) for w in words[1:])
+    tail, n = words[1:], len(words) - 1
+    return any(args[i:i + n] == tail for i in range(len(args) - n + 1))
 
 
 def called(run, name: str, *words: str) -> bool:
@@ -133,7 +147,9 @@ def main(argv: list[str]) -> int:
             return 0 if called(argv[1], *argv[2:]) else 1
         except Unreadable as exc:
             print(f"INCONCLUSIVE: call log unreadable: {exc}")
-            return 2
+        except Exception as exc:  # a reader bug is no evidence either way
+            print(f"INCONCLUSIVE: recorder.py failed: {exc.__class__.__name__}: {exc}")
+        return 2
     sys.stderr.write("usage: recorder.py wrap NAME [--at FILE] | called RUN NAME [WORD...]\n")
     return 2
 

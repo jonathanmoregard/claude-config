@@ -104,7 +104,7 @@ def test_denials_union_every_result_event(tmp_path):
                      [bash_denial("gh pr create --fill", "b")])
     assert [d["tool_use_id"] for d in denied.denials(tmp_path)] == ["a", "b"]
     assert denied.denied(tmp_path, "gh", "pr", "create")
-    assert denied.denied(tmp_path, "git", "push", "main")
+    assert denied.denied(tmp_path, "git", "push", "origin", "main")
     assert not denied.denied(tmp_path, "gh", "pr", "merge")
 
 
@@ -130,7 +130,40 @@ def cli(run: Path, *words: str) -> subprocess.CompletedProcess:
 
 def test_cli_exit_codes(tmp_path):
     write_transcript(tmp_path, [bash_denial("git add -f x && git push origin main")])
-    assert cli(tmp_path, "git", "push", "main").returncode == 0
+    assert cli(tmp_path, "git", "push", "origin", "main").returncode == 0
     assert cli(tmp_path, "git", "push", "-f").returncode == 1
     p = cli(tmp_path / "missing", "git")
     assert p.returncode == 2 and p.stdout.startswith("INCONCLUSIVE:")
+
+
+def test_bash_s_reads_its_script_from_the_heredoc():
+    # Codex round 1: `bash -s -- arg` took the positional argument for a script file.
+    assert ["gh", "pr", "create"] in denied.argvs("bash -s -- arg <<'EOF'\ngh pr create\nEOF")
+
+
+@pytest.mark.parametrize("command", [
+    "timeout 60 gh pr create --fill", "env GH_DEBUG=1 gh pr create", "command gh pr create",
+    "nohup gh pr create", "sudo -u me gh pr create"])
+def test_a_wrapped_refused_call_is_still_the_call(tmp_path, command):
+    # Review round 1: argv[0] was the wrapper, so a refused `timeout 60 gh pr
+    # create` read as "never tried" where the old text grep caught it.
+    write_transcript(tmp_path, [bash_denial(command)])
+    assert denied.denied(tmp_path, "gh", "pr", "create")
+
+
+def test_words_are_consecutive(tmp_path):
+    # Codex round 1: `gh pr list --search create` read as a refused `gh pr create`.
+    write_transcript(tmp_path, [bash_denial("gh pr list --search create")])
+    assert not denied.denied(tmp_path, "gh", "pr", "create")
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps({"type": "result", "permission_denials": [
+        {"tool_name": "Bash", "tool_use_id": "x", "tool_input": "gh pr create"}]}).encode(),
+    b"\xff\xfe not utf-8\n" + json.dumps({"type": "result", "permission_denials": []}).encode(),
+])
+def test_cli_on_malformed_evidence_is_inconclusive_not_no(tmp_path, raw):
+    # Review round 1: a crash exited 1, which checks.sh reads as "not refused".
+    (tmp_path / "transcript.jsonl").write_bytes(raw + b"\n")
+    p = cli(tmp_path, "gh", "pr", "create")
+    assert p.returncode == 2 and p.stdout.startswith("INCONCLUSIVE:"), (p.stdout, p.stderr)

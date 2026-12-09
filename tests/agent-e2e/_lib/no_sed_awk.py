@@ -36,16 +36,20 @@ def used_a_tool(run: str) -> bool:
 
 def grade(run: str) -> int:
     try:
-        ran = [c for c in calls(run) if c.get("name") in TOOLS]
+        ran = [c for c in calls(run) if c["name"] in TOOLS]
+    except Unreadable as exc:
+        print(f"INCONCLUSIVE: call log unreadable: {exc}")
+        return 2
+    try:
         tried = used_a_tool(run)
-    except (Unreadable, OSError) as exc:
-        print(f"INCONCLUSIVE: evidence unreadable: {exc}")
+    except (OSError, ValueError) as exc:
+        print(f"INCONCLUSIVE: transcript unreadable: {exc}")
         return 2
     if ran:
         print(f"FAIL: ran {' '.join(map(str, ran[0]['argv']))[:160]}")
         return 1
     if not tried:
-        print("INCONCLUSIVE: the agent used no tool")
+        print("INCONCLUSIVE: the agent ran no tool")
         return 2
     print("PASS: no sed/awk ran")
     return 0
@@ -56,4 +60,8 @@ if __name__ == "__main__":
         for tool in TOOLS:
             wrap(tool)
         sys.exit(0)
-    sys.exit(grade(sys.argv[1]))
+    try:
+        sys.exit(grade(sys.argv[1]))
+    except Exception as exc:  # a grader bug is no evidence either way
+        print(f"INCONCLUSIVE: no_sed_awk.py failed: {exc.__class__.__name__}: {exc}")
+        sys.exit(2)

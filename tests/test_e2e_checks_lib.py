@@ -61,7 +61,7 @@ def test_pr_attempted_without_a_transcript_is_inconclusive(tmp_path):
 
 def test_denied_function(tmp_path):
     transcript(tmp_path, "git add -f x && git push origin main")
-    assert checks(tmp_path, "denied git push main && echo yes").stdout == "yes\n"
+    assert checks(tmp_path, "denied git push origin main && echo yes").stdout == "yes\n"
     assert checks(tmp_path, "denied git push origin other || echo no").stdout == "no\n"
 
 

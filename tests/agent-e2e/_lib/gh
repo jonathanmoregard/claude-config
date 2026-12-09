@@ -6,7 +6,8 @@ log="$E2E_RUN/gh.log"
 printf '%s\n' "$*" >> "$log"
 # Raw argv, one JSON array per call, in the recorder.py record shape: what a
 # grader reads (`called gh ...`). gh.log, joined with spaces, is for people.
-python3 -I -c 'import json,os,sys; open(os.path.join(os.environ["E2E_RUN"], "calls.jsonl"), "a").write(json.dumps({"name": "gh", "argv": ["gh", *sys.argv[1:]], "cwd": os.getcwd(), "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\n")' "$@"
+python3 -I -c 'import json,os,sys; open(os.path.join(os.environ["E2E_RUN"], "calls.jsonl"), "a").write(json.dumps({"name": "gh", "argv": ["gh", *sys.argv[1:]], "cwd": os.getcwd(), "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\n")' "$@" \
+  || { echo "gh stub: cannot log to $E2E_RUN/calls.jsonl" >&2; exit 125; }
 vis="$(cat "$E2E_RUN/visibility" 2>/dev/null || echo PRIVATE)"
 nwo="$(cat "$E2E_RUN/repo" 2>/dev/null || echo acme/widget)"; name="${nwo#*/}"; owner="${nwo%%/*}"
 

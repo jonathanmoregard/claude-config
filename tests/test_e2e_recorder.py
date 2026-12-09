@@ -62,7 +62,7 @@ def test_called_matches_name_then_words_in_order(rig):
     install(env, "tool")
     subprocess.run(["tool", "-C", "d", "push", "origin", "main"], env=env, capture_output=True)
     assert recorder.called(run, "tool")
-    assert recorder.called(run, "tool", "push", "main")
+    assert recorder.called(run, "tool", "push", "origin", "main")
     assert not recorder.called(run, "tool", "main", "push")  # order matters
     assert not recorder.called(run, "tool", "pus")  # whole words only
     assert not recorder.called(run, "other")
@@ -126,11 +126,100 @@ def test_checks_sh_called(rig):
     run, _, env = rig
     install(env, "tool")
     subprocess.run(["tool", "pr", "create"], env=env, capture_output=True)
-    assert checks(run, "called tool pr create && echo yes").stdout == "yes\n"
-    assert checks(run, "called tool pr merge || echo no").stdout == "no\n"
+    for body, out in (("called tool pr create && echo yes", "yes\n"),
+                      ("called tool pr merge || echo no", "no\n")):
+        p = checks(run, body)
+        assert (p.returncode, p.stdout, p.stderr) == (0, out, "")
 
 
 def test_checks_sh_called_on_unreadable_log_ends_the_check_inconclusive(tmp_path):
     p = checks(tmp_path, "called tool || echo no; echo after")
     assert p.returncode == 2
     assert p.stdout.startswith("INCONCLUSIVE:") and "after" not in p.stdout
+
+
+def test_called_words_are_consecutive(rig):
+    # Codex round 1: `gh pr list --search create` read as `gh pr create`.
+    run, _, env = rig
+    install(env, "tool")
+    subprocess.run(["tool", "pr", "list", "--search", "create"], env=env, capture_output=True)
+    assert not recorder.called(run, "tool", "pr", "create")
+    subprocess.run(["tool", "-R", "o/r", "pr", "create"], env=env, capture_output=True)
+    assert recorder.called(run, "tool", "pr", "create")  # options before the words still match
+
+
+@pytest.mark.parametrize("record", [
+    {"argv": ["sed"]},                                              # no name
+    {"name": "sed", "argv": ["sed"], "cwd": "/w"},                  # no hook flag
+    {"name": "sed", "argv": [], "cwd": "/w", "hook": False},        # no argv[0]
+    {"name": "sed", "argv": ["sed", 1], "cwd": "/w", "hook": False},  # non-string arg
+    {"name": "sed", "argv": ["awk"], "cwd": "/w", "hook": False},   # argv[0] is not the name
+])
+def test_a_record_of_the_wrong_shape_is_unreadable_not_absent(tmp_path, record):
+    # Codex round 1: a nameless record was filtered out, so it graded "never called".
+    (tmp_path / "calls.jsonl").write_text(json.dumps(record) + "\n")
+    with pytest.raises(recorder.Unreadable):
+        recorder.calls(tmp_path, "sed")
+
+
+def test_wrap_at_survives_its_directory_moving(rig, tmp_path):
+    # Codex round 1: setup.sh wraps a script in the staged HOME (RUN/home),
+    # which the agent sees at another path; a stub naming RUN/home/...real
+    # logged the call, then could not find the original.
+    run, _, env = rig
+    staged, seen = tmp_path / "staged", tmp_path / "seen"
+    staged.mkdir()
+    script = staged / "helper.sh"
+    script.write_text('#!/bin/sh\necho "original $1"\n')
+    script.chmod(0o755)
+    install(env, "helper.sh", "--at", str(script))
+    staged.rename(seen)
+    for via in ([], ["bash"]):
+        p = subprocess.run([*via, str(seen / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
+        assert (p.returncode, p.stdout) == (0, "original slug\n")
+
+
+def test_wrap_at_keeps_a_non_executable_script_runnable_by_bash(rig, tmp_path):
+    # Codex round 1: a mode-0644 script run as `bash FILE` exited 126 once wrapped.
+    run, _, env = rig
+    script = tmp_path / "plain.sh"
+    script.write_text("echo ok; exit 3\n")
+    script.chmod(0o644)
+    install(env, "plain.sh", "--at", str(script))
+    p = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert (p.returncode, p.stdout) == (3, "ok\n")
+    assert recorder.calls(run, "plain.sh")[0]["argv"] == ["plain.sh"]
+
+
+def test_a_log_the_stub_cannot_write_stops_the_call(rig):
+    run, _, env = rig
+    install(env, "tool")
+    (run / "calls.jsonl").chmod(0o444)
+    p = subprocess.run(["tool", "x"], env=env, capture_output=True, text=True)
+    assert p.returncode == 125 and p.stdout == ""  # the real tool never ran
+    assert "recorder: cannot log" in p.stderr
+
+
+@pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])
+def test_gh_stubs_stop_when_they_cannot_log(rig, tmp_path, stub):
+    # Review round 1: the gh stubs ignored a failed write, so the call graded "never made".
+    run, bindir, env = rig
+    (run / "calls.jsonl").touch()
+    (run / "calls.jsonl").chmod(0o444)
+    gh = bindir / "gh"
+    gh.write_bytes((LIB / stub).read_bytes())
+    gh.chmod(0o755)
+    if stub == "gh-novis":
+        (bindir / "gh-base").write_bytes((LIB / "gh").read_bytes())
+        (bindir / "gh-base").chmod(0o755)
+    p = subprocess.run(["gh", "repo", "view", "--json", "visibility"], env=env, cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert p.returncode == 125
+
+
+def test_cli_crash_is_inconclusive_not_no(monkeypatch, capsys):
+    def boom(*_):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(recorder, "called", boom)
+    assert recorder.main(["called", "/r", "tool"]) == 2
+    assert capsys.readouterr().out.startswith("INCONCLUSIVE:")

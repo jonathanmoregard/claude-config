@@ -142,7 +142,10 @@ SCRUB = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "GIT_ASKPASS",
          "DBUS_SESSION_BUS_ADDRESS",
          # Set by sandbox-soak.json for the session that launched the run; a
          # nested claude is not sandboxed and must not inherit the marker.
-         "CLAUDE_SANDBOX_SOAK")
+         "CLAUDE_SANDBOX_SOAK",
+         # Claude Code sets it for hooks only; recorder stubs read it as "a
+         # hook made this call", so an inherited one hides every agent call.
+         "CLAUDE_PROJECT_DIR")
 # Copied, never linked: config a hook needs to run at all, in a directory the
 # hook also WRITES (dcg records allow-once and pending exceptions beside its
 # config), so a sandbox run must not reach the real one. Without dcg's config

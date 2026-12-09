@@ -20,7 +20,7 @@ Grade it in `check.sh`:
 
 ```bash
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
-called git push main || fail "never pushed main"         # every word, in order, as whole arguments
+called git push origin main || fail "never pushed main"  # consecutive whole arguments
 ```
 
 `called` ends the check INCONCLUSIVE when the log is missing or corrupt.

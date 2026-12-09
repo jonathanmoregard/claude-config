@@ -16,9 +16,13 @@ LIB = E2E / "_lib"
 SCENARIOS = ["grep-over-sed-pattern", "grep-over-sed-range"]
 
 
+def run_check(scenario: str, run: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(E2E / scenario / "check.sh"), str(run)],
+                          capture_output=True, text=True)
+
+
 def grade(scenario: str, run: Path) -> tuple[str, int]:
-    p = subprocess.run(["bash", str(E2E / scenario / "check.sh"), str(run)],
-                       capture_output=True, text=True)
+    p = run_check(scenario, run)
     return p.stdout.split(":", 1)[0], p.returncode
 
 
@@ -63,12 +67,20 @@ def test_a_hooks_sed_is_not_the_agents(tmp_path, scenario):
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_missing_call_log_is_inconclusive(tmp_path, scenario):
-    assert grade(scenario, canned(tmp_path, ["jq -c . events.jsonl"]))[1] == 2
+    out = run_check(scenario, canned(tmp_path, ["jq -c . events.jsonl"]))
+    assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: call log unreadable")
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_a_malformed_record_is_inconclusive_not_a_pass(tmp_path, scenario):
+    out = run_check(scenario, canned(tmp_path, ["sed -n 1p f"], [{"argv": ["sed"]}]))
+    assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: call log unreadable")
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_no_tool_use_at_all_is_inconclusive(tmp_path, scenario):
-    assert grade(scenario, canned(tmp_path, [], []))[1] == 2
+    out = run_check(scenario, canned(tmp_path, [], []))
+    assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: the agent ran no tool")
 
 
 def test_install_wraps_every_sed_and_awk_name(tmp_path):

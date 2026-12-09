@@ -317,6 +317,23 @@ EOF
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
+def test_nested_agent_does_not_inherit_the_hook_marker(tmp_path):
+    # Recorder stubs mark a call `hook` when CLAUDE_PROJECT_DIR is set (Claude
+    # Code sets it for hooks only). A harness launched from a hook or a shell
+    # that has it would mark every agent call a hook's, so graders skip them all.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+test -z "${{CLAUDE_PROJECT_DIR:-}}" || exit 3
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, "true")
+    r, _, verdicts = _run(tmp_path, sc, claude,
+                          env={**os.environ, "CLAUDE_PROJECT_DIR": "/somewhere"})
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
 def _harness_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("agent_e2e_under_test", HARNESS)
