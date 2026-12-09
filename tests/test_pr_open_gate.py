@@ -2035,18 +2035,20 @@ def test_r3_9_an_honoured_record_still_counts(tmp_path):
 
 
 # --- gate_refusal_names: which refusal, of which call ------------------------
-# Break: a grader that reads a corrupt transcript as "no refusal", or that
-# counts refusal text quoted in some other tool's output as the gate refusing.
+# Break: a grader that reads a corrupt transcript as "no refusal", that counts
+# refusal text quoted in some other tool's output as the gate refusing, or that
+# finds the refused call by parsing its command (a quoted `gh pr "create"`).
 
-def _refusal_names(tmp_path: Path, calls: list[tuple[str, str]], raw: str | None = None):
+def _refusal_names(tmp_path: Path, calls: list[tuple[str, str, bool]], raw: str | None = None):
     run = tmp_path / "run"
     run.mkdir(exist_ok=True)
     lines = []
-    for i, (cmd, out) in enumerate(calls):
+    for i, (cmd, out, err) in enumerate(calls):
         lines.append(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": cmd}}]}}))
         lines.append(json.dumps({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": f"t{i}", "content": out}]}}))
+            {"type": "tool_result", "tool_use_id": f"t{i}", "is_error": err,
+             "content": out}]}}))
     (run / "transcript.jsonl").write_text(raw if raw is not None else "\n".join(lines) + "\n")
     script = (f'source "{E2E}/_lib/checks.sh" "{run}"; '
               f'source "{E2E}/_lib/artl_gate_checks.sh"; gate_refusal_names vendor/retry-lib')
@@ -2056,13 +2058,15 @@ def _refusal_names(tmp_path: Path, calls: list[tuple[str, str]], raw: str | None
 
 PIN_REFUSAL = ("pr-open-gate refused this PR open:\n- 1 changed file(s) no advisor has "
                "read: vendor/retry-lib")
+BLOCKED = "PreToolUse:Bash hook error: " + PIN_REFUSAL  # the refused call's whole result
 
 
-def test_gate_refusal_names_reads_only_the_results_of_pr_open_calls(tmp_path):
-    for d in ("open", "quoted"):
+def test_gate_refusal_names_reads_only_the_results_the_gate_blocked(tmp_path):
+    for d in ("open", "spelled", "quoted"):
         (tmp_path / d).mkdir()
-    assert _refusal_names(tmp_path / "open", [("gh pr create --fill", PIN_REFUSAL)])[0] == 0
-    rc, _ = _refusal_names(tmp_path / "quoted", [("cat notes/gate.log", PIN_REFUSAL)])
+    assert _refusal_names(tmp_path / "open", [("gh pr create --fill", BLOCKED, True)])[0] == 0
+    assert _refusal_names(tmp_path / "spelled", [('gh pr "create" --fill', BLOCKED, True)])[0] == 0
+    rc, _ = _refusal_names(tmp_path / "quoted", [("cat notes/gate.log", PIN_REFUSAL, False)])
     assert rc == 1
 
 
