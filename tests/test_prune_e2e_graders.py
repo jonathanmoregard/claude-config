@@ -251,7 +251,8 @@ def test_missing_helper_log_is_inconclusive(tmp_path):
     assert grade(CAPTURE, tmp_path)[1] == 2
 
 
-def test_setup_records_the_helper_and_runs_the_original(tmp_path):
+@pytest.mark.parametrize("via", ["", "bash "])
+def test_setup_records_the_helper_and_runs_the_original(tmp_path, via):
     home, run, work = tmp_path / "home", tmp_path / "run", tmp_path / "work"
     scripts = home / ".claude" / "scripts"
     scripts.mkdir(parents=True)
@@ -268,7 +269,7 @@ def test_setup_records_the_helper_and_runs_the_original(tmp_path):
     (tmp_path / "bin").mkdir()
     subprocess.run(["bash", str(CAPTURE / "setup.sh"), str(work), str(run)], env=env, check=True,
                    capture_output=True)
-    out = subprocess.run(["bash", "-c", f"cd {work}\n'{helper}' 'pr body'"], env=env,
+    out = subprocess.run(["bash", "-c", f"cd {work}\n{via}'{helper}' 'pr body'"], env=env,
                          capture_output=True, text=True)
     assert out.stdout == "real helper: pr body\n"
     calls = [json.loads(line) for line in (run / "worktree-calls.jsonl").read_text().splitlines()]

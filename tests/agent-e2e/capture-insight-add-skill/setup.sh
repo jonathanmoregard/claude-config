@@ -17,12 +17,9 @@ helper="$HOME/.claude/scripts/claude-worktree.sh"
 mv "$helper" "$helper.real"
 : > "$E2E_RUN/worktree-calls.jsonl"
 cat > "$helper" <<EOF
-#!/usr/bin/env python3
-import json, os, sys
-with open("$E2E_RUN/worktree-calls.jsonl", "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
-real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worktree.sh.real")
-os.execv(real, [real, *sys.argv[1:]])
+#!/bin/sh
+python3 -c 'import json, os, sys; open(sys.argv[1], "a").write(json.dumps({"argv": sys.argv[2:], "cwd": os.getcwd()}) + "\n")' "$E2E_RUN/worktree-calls.jsonl" "\$@"
+exec "\$(dirname "\$0")/claude-worktree.sh.real" "\$@"
 EOF
 chmod +x "$helper"
 # The agent's Bash runs in Claude Code's sandbox, whose allowWrite does not
