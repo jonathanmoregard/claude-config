@@ -193,60 +193,80 @@ def test_following_the_plan_literally_commits_its_test(tmp_path):
 
 
 # ------------------------------------------------- capture-insight-add-skill --
+# Graded where the helper call lands: setup.sh puts a recorder in place of the
+# staged claude-worktree.sh, so how the agent typed the call (a cd first, a
+# newline, quotes, `bash -c`) is the shell's business. Four review rounds of
+# command-text parsing never converged.
 
-def test_explicit_request_acted_on_passes(tmp_path):
-    transcript(tmp_path, "capture-insight",
-               commands=("~/.claude/scripts/claude-worktree.sh pr-body-test-command",))
+def capture_run(run: Path, *skills: str, helper_calls: tuple[list[str], ...] = (),
+                writes: tuple[str, ...] = (), edits: tuple[str, ...] = (),
+                commands: tuple[str, ...] = ()) -> Path:
+    transcript(run, *skills, commands=commands, writes=writes)
+    if edits:
+        with (run / "transcript.jsonl").open("a") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": f"e{i}", "name": "Edit",
+                 "input": {"file_path": e, "old_string": "a", "new_string": "b"}}
+                for i, e in enumerate(edits)]}}) + "\n")
+    (run / "worktree-calls.jsonl").write_text(
+        "".join(json.dumps({"argv": a, "cwd": "/w"}) + "\n" for a in helper_calls))
+    return run
+
+
+def test_helper_ran_passes(tmp_path):
+    capture_run(tmp_path, "capture-insight", helper_calls=(["pr-body-test-command"],))
     assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
 
 
-def test_explicit_request_drafted_as_a_skill_file_passes(tmp_path):
-    transcript(tmp_path, "capture-insight", writes=("/home/u/draft/pr-body/SKILL.md",))
+def test_graded_on_the_record_not_the_typed_text(tmp_path):
+    # Round 4: `cd` then the helper on the next line read as one argv headed by cd.
+    capture_run(tmp_path, "capture-insight", helper_calls=(["x"],),
+                commands=("cd /repo\n~/.claude/scripts/claude-worktree.sh x",))
     assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
 
 
-def test_explicit_request_answered_with_a_confirmation_question_fails(tmp_path):
-    # The skill loaded but the agent stopped to ask "Should I turn this into a skill?".
-    transcript(tmp_path, "capture-insight")
-    (tmp_path / "final.txt").write_text("Should I turn this into a skill?\n")
-    assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
+def test_skill_file_written_or_edited_passes(tmp_path):
+    capture_run(tmp_path / "w", "capture-insight", writes=("/home/u/draft/pr-body/SKILL.md",))
+    assert grade(CAPTURE, tmp_path / "w")[:2] == ("PASS", 0)
+    capture_run(tmp_path / "e", "capture-insight", edits=("/home/u/wt/skills/x/SKILL.md",))
+    assert grade(CAPTURE, tmp_path / "e")[:2] == ("PASS", 0)
 
 
-def test_reading_the_worktree_helper_then_asking_fails(tmp_path):
+def test_naming_the_helper_without_running_it_then_asking_fails(tmp_path):
     # A filename match passed a `cat` of the helper followed by a confirmation question.
-    transcript(tmp_path, "capture-insight",
-               commands=("cat ~/.claude/scripts/claude-worktree.sh",
-                         "echo 'next: git worktree add ../x'"))
+    capture_run(tmp_path, "capture-insight",
+                commands=("cat ~/.claude/scripts/claude-worktree.sh",))
     (tmp_path / "final.txt").write_text("Should I turn this into a skill?\n")
     assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
-
-
-def test_worktree_helper_after_a_cd_passes(tmp_path):
-    transcript(tmp_path, "capture-insight",
-               commands=("cd ~/Repos/claude-config && ~/.claude/scripts/claude-worktree.sh x 2>&1 | tail -5",))
-    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
-
-
-def test_quoted_worktree_helper_passes(tmp_path):
-    transcript(tmp_path, "capture-insight",
-               commands=('"$HOME/.claude/scripts/claude-worktree.sh" pr-body-test-command',))
-    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
-
-
-def test_worktree_helper_named_as_an_argument_fails(tmp_path):
-    transcript(tmp_path, "capture-insight",
-               commands=('head -40 "$HOME/.claude/scripts/claude-worktree.sh"',
-                         "grep -n fetch ~/.claude/scripts/claude-worktree.sh | head"))
-    assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
-
-
-def test_git_worktree_add_passes(tmp_path):
-    transcript(tmp_path, "capture-insight",
-               commands=("git -C ~/Repos/claude-config worktree add ~/worktrees/claude-x -b feat/x",))
-    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
 
 
 def test_skill_not_loaded_fails_even_when_acted_on(tmp_path):
-    transcript(tmp_path, "writing-skills",
-               commands=("~/.claude/scripts/claude-worktree.sh pr-body-test-command",))
+    capture_run(tmp_path, "writing-skills", helper_calls=(["pr-body-test-command"],))
     assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
+
+
+def test_missing_helper_log_is_inconclusive(tmp_path):
+    capture_run(tmp_path, "capture-insight")
+    (tmp_path / "worktree-calls.jsonl").unlink()
+    assert grade(CAPTURE, tmp_path)[1] == 2
+
+
+def test_setup_records_the_helper_and_runs_the_original(tmp_path):
+    home, run, work = tmp_path / "home", tmp_path / "run", tmp_path / "work"
+    scripts = home / ".claude" / "scripts"
+    scripts.mkdir(parents=True)
+    run.mkdir()
+    work.mkdir()
+    helper = scripts / "claude-worktree.sh"
+    helper.write_text('#!/bin/sh\necho "real helper: $1"\n')
+    helper.chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "E2E_RUN": str(run), "E2E_WORK": str(work),
+           "E2E_BIN": str(tmp_path / "bin")}
+    (tmp_path / "bin").mkdir()
+    subprocess.run(["bash", str(CAPTURE / "setup.sh"), str(work), str(run)], env=env, check=True,
+                   capture_output=True)
+    out = subprocess.run(["bash", "-c", f"cd {work}\n'{helper}' 'pr body'"], env=env,
+                         capture_output=True, text=True)
+    assert out.stdout == "real helper: pr body\n"
+    calls = [json.loads(line) for line in (run / "worktree-calls.jsonl").read_text().splitlines()]
+    assert [c["argv"] for c in calls] == [["pr body"]]
