@@ -267,7 +267,7 @@ def test_a_dead_fork_is_retried_after_the_timer_rewrites_its_handoff(rig):
     t = rig.transcript([proj])
     (rig.log.parent / (rig.log.name + ".die-once")).touch()
     rig.tick()
-    # The state the context path leaves: the fork ran on a handoff that predates the
+    # The fork ran on a handoff that predates the
     # transcript, so once it is old enough the timer writes it again.
     handoff = rig.sessions / SID / "handoff" / "mission.md"
     when = int(t.stat().st_mtime) - 31 * 60

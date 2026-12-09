@@ -104,8 +104,8 @@ rm -r tasks
 # Case 10: the session-reflect resolver returns the NEWEST handoff whose cwd sidecar
 # matches this project — any session, any age. It is THIS session's live work only
 # when its <sid> is the SessionStart payload's session_id (a /compact keeps the id).
-# Any other session's handoff is history: a cross-session continuation (in-place
-# reset after /clear, idle-handoff fork) names its handoff in its own prompt.
+# Any other session's handoff is history: a cross-session continuation (the
+# idle-handoff fork) names its handoff in its own prompt.
 RES_HOME="$TMP/home-resolved"
 mkdir -p "$RES_HOME/.claude/skills/session-reflect"
 HANDOFF="$TMP/sessions/sid-owner-1111/handoff/mission.md"

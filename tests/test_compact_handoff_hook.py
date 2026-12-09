@@ -1,0 +1,182 @@
+"""`hooks/compact-handoff.mts`: Claude Code's own compaction writes the handoff.
+
+PreCompact: stdout of an exit-0 hook becomes the summary instructions (capped at
+10,000 characters), so the hook prints the handoff template there. PostCompact:
+the payload carries `compact_summary`; the hook files it where the SessionStart
+`compact` re-inject hook (skills/orchestrate/hooks/compact-reinject.sh, through
+`reflect.sh --mission-path`) finds this session's handoff:
+~/.local/state/claude-self-compact/<sid>/handoff/mission.md plus the `<sid>/cwd`
+sidecar naming the project.
+
+Invariants:
+  * PreCompact prints the five handoff sections, under the cap, whatever the trigger;
+  * PostCompact writes the summary, stamped with the sid and an ISO time, private;
+  * the re-inject hook names the written file after a compaction;
+  * bad or partial input writes nothing and never exits non-zero (exit 2 on
+    PreCompact would block the compaction).
+
+Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_compact_handoff_hook.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HOOK = REPO_ROOT / "runtime" / "hooks" / "compact-handoff.mts"
+REINJECT = REPO_ROOT / "runtime" / "skills" / "orchestrate" / "hooks" / "compact-reinject.sh"
+NODE = shutil.which("node")
+SESSION = "b7ab841b-6972-4ddc-bf56-2f34f87acac3"
+SECTIONS = ("## Done", "## Next", "## Blocked", "## Open questions", "## State on disk")
+SUMMARY = "## Done\n- landed X\n## Next\n- ship Y\n## Blocked\n- none\n" \
+          "## Open questions\n- none\n## State on disk\n- branch feat/x at abc1234\n"
+
+pytestmark = pytest.mark.skipif(NODE is None, reason="node not on PATH")
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    h = tmp_path / "home"
+    h.mkdir()
+    return h
+
+
+def run(home: Path, payload: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    stdin = payload if isinstance(payload, str) else json.dumps(payload)
+    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "")}
+    return subprocess.run([NODE, str(HOOK)], input=stdin, capture_output=True, text=True,
+                          env=env, cwd=cwd or home, timeout=20)
+
+
+def pre(trigger: str = "auto") -> dict[str, object]:
+    return {"session_id": SESSION, "transcript_path": "/nonexistent.jsonl", "cwd": "/tmp",
+            "hook_event_name": "PreCompact", "trigger": trigger,
+            "custom_instructions": None if trigger == "auto" else "focus on the tests"}
+
+
+def post(cwd: Path, **over: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "session_id": SESSION, "transcript_path": "/nonexistent.jsonl", "cwd": str(cwd),
+        "hook_event_name": "PostCompact", "trigger": "auto", "compact_summary": SUMMARY}
+    payload.update(over)
+    return {k: v for k, v in payload.items() if v is not None}
+
+
+def handoff(home: Path, sid: str = SESSION) -> Path:
+    return home / ".local" / "state" / "claude-self-compact" / sid / "handoff" / "mission.md"
+
+
+def written(home: Path) -> list[Path]:
+    root = home / ".local" / "state" / "claude-self-compact"
+    return sorted(p for p in root.rglob("*") if p.is_file()) if root.exists() else []
+
+
+@pytest.mark.parametrize("trigger", ["auto", "manual"])
+def test_precompact_prints_the_handoff_sections_under_the_cap(home: Path, trigger: str) -> None:
+    r = run(home, pre(trigger))
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    for heading in SECTIONS:
+        assert any(line.lstrip().startswith(heading) for line in lines), heading
+    assert 0 < len(r.stdout) < 10_000
+    assert written(home) == []
+
+
+def test_postcompact_writes_the_summary_stamped_and_private(home: Path, tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    before = datetime.now(timezone.utc)
+    r = run(home, post(project))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    f = handoff(home)
+    first, _, body = f.read_text().partition("\n")
+    assert first.startswith("<!--") and first.endswith("-->")
+    assert SESSION in first
+    stamp = next(tok for tok in first.split() if tok.startswith("ts="))[3:]
+    at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    assert before - timedelta(seconds=1) <= at <= datetime.now(timezone.utc) + timedelta(seconds=1)
+    assert body.rstrip("\n") == SUMMARY.rstrip("\n")
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert stat.S_IMODE(f.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(f.parent.parent.stat().st_mode) == 0o700
+
+
+def test_postcompact_files_the_handoff_under_the_git_toplevel(home: Path, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    sub = repo / "pkg"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert run(home, post(sub)).returncode == 0
+    sidecar = handoff(home).parent.parent / "cwd"
+    assert sidecar.read_text() == f"{repo}\n"
+
+
+def test_a_later_compaction_replaces_the_handoff_and_leaves_no_temp_files(
+        home: Path, tmp_path: Path) -> None:
+    assert run(home, post(tmp_path)).returncode == 0
+    assert run(home, post(tmp_path, compact_summary="## Done\n- second\n")).returncode == 0
+    assert handoff(home).read_text().endswith("## Done\n- second\n")
+    assert [p.name for p in written(home)] == ["cwd", "mission.md"]
+
+
+def test_reinject_names_the_written_handoff_after_compaction(home: Path, tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert run(home, post(project)).returncode == 0
+    skills = home / ".claude" / "skills"
+    skills.parent.mkdir()
+    skills.symlink_to(REPO_ROOT / "runtime" / "skills")
+    r = subprocess.run(["bash", str(REINJECT)], input=json.dumps({"session_id": SESSION}),
+                       capture_output=True, text=True, cwd=project, timeout=60,
+                       env={"HOME": str(home), "PATH": os.environ.get("PATH", "")})
+    assert r.returncode == 0, r.stderr
+    assert str(handoff(home)) in r.stdout
+
+
+def test_postcompact_prunes_session_dirs_idle_past_retention(home: Path, tmp_path: Path) -> None:
+    root = home / ".local" / "state" / "claude-self-compact"
+    old_at = time.time() - 31 * 86400
+    stale = root / "stale-sid"
+    (stale / "handoff").mkdir(parents=True)
+    (stale / "handoff" / "mission.md").write_text("old\n")
+    recent = root / "recent-sid"
+    (recent / "handoff").mkdir(parents=True)
+    (recent / "handoff" / "mission.md").write_text("touched today\n")
+    log = root / "inplace-reset.log"
+    log.write_text("not a session dir\n")
+    for p in (stale / "handoff" / "mission.md", stale / "handoff", stale, recent / "handoff",
+              recent, log):
+        os.utime(p, (old_at, old_at))
+    assert run(home, post(tmp_path)).returncode == 0
+    assert not stale.exists()
+    assert (recent / "handoff" / "mission.md").exists()
+    assert log.exists()
+    assert handoff(home).exists()
+
+
+@pytest.mark.parametrize("payload", [
+    "not json",
+    "[1, 2]",
+    json.dumps({"session_id": SESSION, "hook_event_name": "PostCompact", "cwd": "/tmp"}),
+    json.dumps({"session_id": SESSION, "hook_event_name": "PostCompact", "cwd": "/tmp",
+                "compact_summary": "   "}),
+    json.dumps({"hook_event_name": "PostCompact", "cwd": "/tmp", "compact_summary": SUMMARY}),
+    json.dumps({"session_id": "../escape", "hook_event_name": "PostCompact", "cwd": "/tmp",
+                "compact_summary": SUMMARY}),
+    json.dumps({"session_id": SESSION, "hook_event_name": "Stop", "compact_summary": SUMMARY}),
+])
+def test_bad_or_partial_input_writes_nothing_and_exits_zero(home: Path, payload: str) -> None:
+    r = run(home, payload)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    assert written(home) == []
+    assert not (home.parent / "escape").exists()

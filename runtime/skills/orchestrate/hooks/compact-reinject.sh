@@ -59,8 +59,8 @@ mission_exists() {
 # returns the newest handoff across all sessions, so a newer foreign one would
 # hide ours. The <sid> (…/<sid>/handoff/mission.md) is re-checked on the way out.
 # Another session's handoff is never named. A cross-session
-# continuation needs no reminder: the in-place reset's pickup message and the
-# idle-handoff fork's prompt both name their handoff explicitly.
+# continuation needs no reminder: the idle-handoff fork's prompt names its
+# handoff explicitly.
 RESOLVE="$HOME/.claude/skills/session-reflect/reflect.sh"
 MISSION="${LIVE_NOTES:-$NOTES_SHOWN}/mission.md"
 if [[ -n "$HOOK_SESSION" && ( -x "$RESOLVE" || -f "$RESOLVE" ) ]]; then

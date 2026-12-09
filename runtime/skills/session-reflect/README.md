@@ -26,8 +26,8 @@ keeps prompt-cache eligibility. Only auth plus that rollout are copied, ambient
 config/rules are ignored, tool-bearing features and hooks are disabled, and the
 scratch home is removed after the call.
 
-This does not disable Codex native compaction or the mirrored self-compact
-system. Their `PreCompact`, `PostCompact`, and `Stop` hooks remain registered;
+This does not disable Codex native compaction or the mirrored compaction
+hooks. Their `PreCompact` and `PostCompact` hooks remain registered;
 only session-reflect's extra model calls for non-SessionEnd modes are skipped.
 Hook/config generation remains owned by the Claude-to-Codex mirror—this feature
 does not edit `~/.codex` config directly.
@@ -207,7 +207,7 @@ is documented inside `settings-patch.json` under `_comment`.
 | `REFLECT_RESUME_MAX_TRANSCRIPT_BYTES` | window × ratio (`1200000`) | Transcript size above which SessionEnd skips the fork-resume as doomed and goes straight to the fallback. Set it directly to override the derivation. |
 | `REFLECT_AGENT_TRANSCRIPT_CAP_BYTES` | `24576` | Cap on the agent-transcript extract inlined into a SubagentStop prompt (~4 k tokens; one subagent run is one task's worth of text, on a 40 s budget with no cache to reuse). |
 | `REFLECT_FALLBACK_TAIL_CAP_BYTES` | `49152` | Cap on the transcript tail inlined into a SessionEnd fallback prompt (~8 k tokens — the fallback's only view of the session, on the longer budget). |
-| `REFLECT_HANDOFF_CAP_BYTES` | `8192` | Cap on the self-compact handoff inlined into a fallback prompt. A handoff is a page of markdown by construction; this admits a whole one and refuses a runaway one. |
+| `REFLECT_HANDOFF_CAP_BYTES` | `8192` | Cap on the session handoff inlined into a fallback prompt. A handoff is a page of markdown by construction; this admits a whole one and refuses a runaway one. |
 | `REFLECT_HANDOFF_MAX_AGE_SECONDS` | `86400` | Age past which that handoff is not offered to the model as this session's state. Long enough that no live session's own handoff is excluded. |
 | `REFLECT_EXCERPT_BYTES` | `200` | Length of every quoted excerpt: `tool_result` bodies in an inlined transcript, the envelope's `result` in an error manifest, and an unparseable reply's `raw_excerpt`. |
 | `CLAUDE_PIPELINE_INTERNAL` | (unset) | Truthy marks a machine session. Set by: the RSI daily review and permission-ledger evaluator, the proposal intake-gate scorer, `date-check.sh`, repo-autosync `sync-agent.sh` / `upstream-merge.sh`, and crontab-wide for every cron job (nixos-config). Every mode no-ops with a record under `skipped-pipeline/`. Sessions whose `cwd` is under `~/.claude/step-back` or `~/.claude/homunculus` are skipped the same way without it. See "Pipeline-internal sessions". |
@@ -322,17 +322,18 @@ sid 40fbb4a9: a 305 k-token session (1.86 MB of transcript JSONL) replayed into
 haiku's 200 k window made the fork auto-compact mid-reflection, blow the 90 s
 budget, and leave `status=timeout` with **no** `final.json`. PreCompact
 checkpoints do not mitigate it — a 1 M-window session never auto-compacts, so
-exactly the sessions that self-compact at 300 k have none.
+exactly the largest sessions have none.
 
 So `sessionend` has a second attempt with no `--resume`, which assembles the
 context as data instead:
 
 1. the **checkpoints** block it already built,
 2. the newest capped slice of the **transcript** (`REFLECT_FALLBACK_TAIL_CAP_BYTES`),
-3. the **self-compact handoff** at
+3. the **session handoff** at
    `$CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md`, when there is one and it is
-   fresh — optional by construction; self-compact is a separate subsystem and
-   nothing here requires it to have run.
+   fresh — optional by construction: the PostCompact hook
+   (`hooks/compact-handoff.mts`) and `mission` mode write it, and nothing here
+   requires either to have run.
 
 It runs on `REFLECT_BUDGET_SESSIONEND_FALLBACK` and its prompt is
 `prompts/sessionend-fallback.md`. On success the manifest carries
@@ -462,7 +463,7 @@ already guarantee.
 
 | what | where | bound | who runs it |
 |---|---|---|---|
-| self-compact state + requests | `~/.local/state/claude-self-compact/<sid>/` — its own root, not under `$REFLECT_ROOT` | `STATE_RETENTION_DAYS` = 30 | `self-compact-trigger.py`, on fire |
+| session handoff dirs | `~/.local/state/claude-self-compact/<sid>/` — its own root, not under `$REFLECT_ROOT` | 30 days since the newest entry | `hooks/compact-handoff.mts`, on PostCompact |
 | human mission copies | `<project>/tasks/mission.<sid>.md` | `REFLECT_MISSION_RETENTION_DAYS` = 30, or session dir gone | `mission_gc`, on each mission write |
 | recursion markers | `skipped-recursions/` | `REFLECT_ARTIFACT_RETENTION_DAYS` = 14 | `reflect_artifact_gc`, every detached worker |
 | pipeline-session skip records | `skipped-pipeline/` | same | same |
@@ -731,31 +732,11 @@ from producing `final.json`.
 |---|---|---|
 | `reflect.sh precompact` (2nd+ compact) | `REFLECT_ASYNC=1` | the hook clock cannot afford a model call |
 | `scripts/idle-handoff.sh` | synchronous | it reads `modes.mission.status` immediately after |
-| `~/.claude/self-compact-trigger.py` (`Stop` hook) | `REFLECT_ASYNC=1 REFLECT_FORCE=1` | same hook-cap reason, and a threshold crossing must produce a handoff describing the state *at* the crossing — an earlier `complete` mission for the session would otherwise leave the resume working from something stale |
 
-The self-compact trigger fires once per session per crossing of **300,000
-tokens** — an absolute count, not a fraction of a detected window. It only
-writes the handoff and records a request;
-`scripts/idle-handoff.sh` performs the reset+resume under its own guard chain.
-Nothing here auto-invokes `/compact` or `/clear` — neither is agent-triggerable,
-and "reset" means the *next* process is a fresh one seeded from the handoff.
-
-**There is no switch.** USER DECISION 2026-08-16: `components.self_compact` (which
-shipped `false`) and the `SELF_COMPACT_CONFIG` path override are both deleted, with
-no replacement key, env var or opt-in. The fire point (300,000 tokens) and the
-per-session fire cap (40) are hardcoded constants — `FIRE_AT_TOKENS` and
-`MAX_FIRES_PER_SESSION` in `self-compact-trigger.py`, and the same 300000 as
-`SELF_COMPACT_FIRE_AT_TOKENS` in `scripts/idle-handoff.sh`. They are
-values, not settings; changing one is a code change with a test run behind it. A
-flag shipping `false` protected nothing, and it left the feature untested in the
-only configuration that matters.
-
-**What now bounds it**, since a switch no longer does:
+**What bounds the idle-handoff fork:**
 
 | bound | value | where |
 |---|---|---|
-| once per threshold crossing, per session | re-arms below the threshold | `self-compact-trigger.py` state file |
-| fires per session | 40 — a loop bound, not a ration | `MAX_FIRES_PER_SESSION` |
 | forks per idle-handoff run | 3 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN` |
 | forks per cwd per 24h | 5 | `IDLE_HANDOFF_AUTOFORK_MAX_PER_CWD_24H` |
 | world moved since the transcript | DENY, incl. non-git | `is_stale_since_transcript` |
@@ -772,7 +753,7 @@ only configuration that matters.
 
 **The workspace and the control plane are disjoint, by construction.** A candidate cwd
 that IS, contains, or sits inside `$REFLECT_ROOT`, either idle-handoff state dir, the
-generated fork-settings dir, the self-compact state dir, or `~/.claude` is refused
+generated fork-settings dir, the session handoff dir, or `~/.claude` is refused
 outright — not written to, not forked into, and counted as `control_plane_cwd` in the
 run summary. `~/.claude` is a git repo that gets worked in, so this is an ordinary
 candidate rather than an exotic one, and an `acceptEdits` fork there could rewrite the
@@ -790,13 +771,10 @@ unidentifiable build fails closed. The human-runnable form of the same probe is 
 `tests/live.sh`; the offline suite's stub CLI emulates the contract so the fail-closed
 paths are testable, and is not evidence about the installed binary.
 
-The trigger never gated autofork itself, and still does not: a session idle for
-`IDLE_HANDOFF_MIN_SECONDS` (45 min) has been resumed by an unattended
-`--permission-mode acceptEdits` fork since before self-compact existed. What the
-context path changes is *when* a session becomes fork-eligible — at a threshold
-crossing rather than only after the 45-minute floor. That frequency change is why the
-fork's *ambient* authority mattered enough to fix: the leaf write grant was narrow
-while the inherited permission set was the whole machine.
+A session idle for `IDLE_HANDOFF_MIN_SECONDS` (45 min) is resumed by an unattended
+`--permission-mode acceptEdits` fork, which is why the fork's *ambient* authority
+mattered enough to fix: the leaf write grant was narrow while the inherited
+permission set was the whole machine.
 
 **A reading with an unknown context window cannot spend money.** `context_usage.py`
 reports `window_known: false` when the model family is in neither of its prefix

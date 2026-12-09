@@ -551,6 +551,26 @@
             "command": "bash ~/.claude/skills/session-reflect/reflect.sh precompact"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/compact-handoff.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/compact-handoff.mts\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/compact-handoff.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/compact-handoff.mts\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -855,15 +875,6 @@
             "type": "command",
             "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
             "timeout": 45
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/self-compact-trigger.py\" ] || exit 0; python3 \"$HOME/.claude/self-compact-trigger.py\"",
-            "timeout": 30
           }
         ]
       },

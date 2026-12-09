@@ -67,11 +67,8 @@ ARG3="${3:-}"
 # Check runs BEFORE the mode allow-list so an invalid mode still no-ops
 # (subprocess-triggered hooks must never fail loud into the caller).
 #
-# `reflect_truthy` (1|true|yes|on, case-insensitive), NOT `== "1"`, and the
-# same predicate self-compact-trigger.py uses. Previously this side accepted
-# only "1" while the Python side treated any non-empty value as truthy, so
-# `REFLECT_SUBPROCESS=0` disabled the self-compact trigger while telling this
-# dispatcher it was NOT in a subprocess — one env lever, opposite meanings.
+# `reflect_truthy` (1|true|yes|on, case-insensitive), NOT `== "1"`: one env
+# lever must mean the same thing to every reader.
 if reflect_truthy "${REFLECT_SUBPROCESS:-}"; then
   # Best-effort marker. Use REFLECT_ROOT (defaulted below via lib.sh source)
   # via the default if unset. Do NOT trust jq or the payload structure here
@@ -183,7 +180,7 @@ Env:
                                    a subagentstop prompt (default: ${REFLECT_AGENT_TRANSCRIPT_CAP_BYTES_DEFAULT}).
   REFLECT_FALLBACK_TAIL_CAP_BYTES  Cap on the transcript tail inlined into a
                                    sessionend fallback prompt (default: ${REFLECT_FALLBACK_TAIL_CAP_BYTES_DEFAULT}).
-  REFLECT_HANDOFF_CAP_BYTES        Cap on the self-compact handoff inlined into a
+  REFLECT_HANDOFF_CAP_BYTES        Cap on the session handoff inlined into a
                                    fallback prompt (default: ${REFLECT_HANDOFF_CAP_BYTES_DEFAULT}).
   REFLECT_HANDOFF_MAX_AGE_SECONDS  Age past which that handoff is not offered to the
                                    model as this session's state (default: ${REFLECT_HANDOFF_MAX_AGE_SECONDS_DEFAULT}).
@@ -659,8 +656,7 @@ fi
 #   * payload cwd under a machine-owned state dir — helpers that run claude from
 #     their own STATE_DIR precisely so the transcript lands outside the user's
 #     project (step-back-classifier.py, the homunculus observer).
-# Distinct from REFLECT_SUBPROCESS, which is the recursion break and also gates
-# the self-compact trigger. Applies to every mode: a pipeline session needs no
+# Distinct from REFLECT_SUBPROCESS, which is the recursion break. Applies to every mode: a pipeline session needs no
 # checkpoint, mission handoff or subagent reflection either. The skip leaves a
 # record under skipped-pipeline/ so it stays countable rather than silent.
 _pipeline_reason=""
@@ -1524,9 +1520,9 @@ run_worker() {
       #   tail slice   the NEWEST end of the transcript. Newest, not oldest: how a
       #                session finished is what a reflection is mostly about, and
       #                the head is the part checkpoints already cover.
-      #   handoff      the self-compact handoff for this sid, when there is one and
-      #                it is fresh. Optional by construction — self-compact is a
-      #                separate subsystem and nothing here may require it to have
+      #   handoff      the session handoff for this sid, when there is one and
+      #                it is fresh. Optional by construction — it is written by a
+      #                separate hook and nothing here may require it to have
       #                run.
       #
       # UNTRUSTED DATA, same as the subagent block above: prompt content for a
@@ -1544,7 +1540,7 @@ run_worker() {
         "$TRANSCRIPT_PATH" "$REFLECT_FALLBACK_TAIL_CAP_BYTES" tail)"
       [[ -n "$fb_tail" ]] || fb_tail="(the session transcript could not be read)"
       fb_handoff="$(reflect_handoff_block "$SESSION_ID")"
-      [[ -n "$fb_handoff" ]] || fb_handoff="(no self-compact handoff for this session)"
+      [[ -n "$fb_handoff" ]] || fb_handoff="(no session handoff for this session)"
       fb_cp="${cp_block:-}"
       [[ -n "$fb_cp" ]] || fb_cp="(no checkpoints)"
       # Quoted replacements — see the patsub_replacement note at the checkpoints

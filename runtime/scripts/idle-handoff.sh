@@ -1,27 +1,12 @@
 #!/usr/bin/env bash
 # idle-handoff.sh — proactive mission.md write + auto-fork for Claude Code
-# sessions that are idle OR out of context. Runs every N minutes via a systemd
-# user timer.
+# sessions that are idle. Runs every N minutes via a systemd user timer.
 #
-# TRIGGER (widened 2026-08-15 for self-compact, acceptance criterion B7):
-#   a session is a candidate when it has been idle for IDLE_HANDOFF_MIN_SECONDS
-#   **OR** when self-compact-trigger.py has recorded a verified context request
-#   for it (context >= 30% of the detected window; the threshold is a hardcoded
-#   constant at both ends, not a setting). The context path inherits this script's
-#   entire guard chain — fork ledger, per-cwd 24h budget, staleness
-#   DENY-when-uncheckable, live-cwd collision abort — rather than
-#   rebuilding any of it. Those guards, not a switch, are what bound it: there is
-#   no on/off key for this path (USER DECISION 2026-08-16).
-#
-#   No nixos change was needed for this: the timer fires unconditionally every
-#   5 min and this SCRIPT decides whether to act (see the unit declaration in
-#   nixos-config home/claude-services.nix, which deliberately keeps the script
-#   outside the nix store so it can iterate without a rebuild).
-#
-#   The context path does NOT bypass the live-cwd collision abort. A session
-#   whose process is still running in that cwd is skipped, exactly as before;
-#   what changed is that once it is gone we resume within one timer tick instead
-#   of waiting out the 45-minute idle floor.
+# TRIGGER: a session is a candidate when it has been idle for
+#   IDLE_HANDOFF_MIN_SECONDS. The timer fires unconditionally every 5 min and this
+#   SCRIPT decides whether to act (see the unit declaration in nixos-config
+#   home/claude-services.nix, which deliberately keeps the script outside the nix
+#   store so it can iterate without a rebuild).
 #
 # Guard chain (order-sensitive; each check reasoned about in the ARFTL
 # review 2026-08-08):
@@ -30,8 +15,7 @@
 #   3. flock on lock file (single instance)
 #   4. per-project: newest NON-sdk-cli transcript (skip fork-chain lineage)
 #   5. sdk-cli detection fails CLOSED (empty/error → skip candidate)
-#   6. idle window (MIN..MAX seconds; MIN < MAX enforced) OR verified
-#      self-compact context request
+#   6. idle window (MIN..MAX seconds; MIN < MAX enforced)
 #   7. transcript-line threshold
 #   8. failure backoff (per-sid, N in W window)
 #   9. cwd = the newest recorded cwd outside the scratchpad and task-notes trees,
@@ -54,7 +38,7 @@
 #      binary (a real two-run probe, cached per CLI version), AND the settings file was
 #      written. None of the three is optional — see "THE FORK'S AUTHORITY" and "IS
 #      permissions.deny ACTUALLY ENFORCED" below. All fail CLOSED, and all run before
-#      the budget is charged or the request marker consumed.
+#      the budget is charged.
 #  18. spawn as transient user service (systemd-run) so fork outlives oneshot
 #
 # Stop mechanisms (in order of blast radius):
@@ -94,13 +78,6 @@ fi
 : "${IDLE_HANDOFF_LOCK:=$REFLECT_ROOT/idle-handoff.lock}"
 : "${IDLE_HANDOFF_LOG_DIR:=$REFLECT_ROOT/idle-handoff-logs}"
 : "${IDLE_HANDOFF_STATE_DIR:=$REFLECT_ROOT/idle-handoff-state}"
-# Self-compact (B7). Same REFLECT_ROOT both sides derive from, so the producer
-# (self-compact-trigger.py) and this consumer agree without extra coupling.
-# One uuid-keyed directory per session, holding that session's marker, state
-# and handoff. There is no flat shared state dir any more.
-: "${SELF_COMPACT_STATE_DIR:=$CLAUDE_SESSIONS_DIR}"
-: "${SELF_COMPACT_HELPER:=$HOME/.claude/context_usage.py}"
-: "${SELF_COMPACT_REQUEST_MAX_AGE_SECONDS:=$((24*60*60))}"
 # Note: no in-script kill flag. Use `systemctl --user stop
 # claude-idle-handoff.timer` to stop scheduled fires, or
 # `pkill -f idle-handoff.sh` to kill a running instance.
@@ -130,8 +107,7 @@ for var in IDLE_HANDOFF_MIN_SECONDS IDLE_HANDOFF_MAX_SECONDS \
            IDLE_HANDOFF_MIN_TRANSCRIPT_LINES IDLE_HANDOFF_MISSION_MAX_AGE_SECONDS \
            IDLE_HANDOFF_AUTOFORK_MAX_TURNS IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN \
            IDLE_HANDOFF_AUTOFORK_MAX_PER_CWD_24H \
-           IDLE_HANDOFF_MAX_RECENT_FAILURES IDLE_HANDOFF_FAILURE_WINDOW_SECONDS \
-           SELF_COMPACT_REQUEST_MAX_AGE_SECONDS; do
+           IDLE_HANDOFF_MAX_RECENT_FAILURES IDLE_HANDOFF_FAILURE_WINDOW_SECONDS; do
   if ! is_pos_int "${!var}"; then
     msg="config error: $var='${!var}' not a positive integer; aborting run"
     log "$msg"
@@ -180,110 +156,6 @@ fi
 is_valid_sid() {
   local s="$1"
   [[ -n "$s" && "$s" =~ ^[A-Za-z0-9._-]{1,128}$ && ! "$s" =~ ^\. ]]
-}
-
-# ---- Self-compact context trigger (B7) --------------------------------------
-# NO SWITCH. USER DECISION 2026-08-16: `components.self_compact` — the config key
-# that gated this whole path, shipped `false` — is deleted, along with the
-# SELF_COMPACT_CONFIG path override. There is no replacement key, env var or
-# opt-in. What bounds this path is the guard chain that was already here: fork
-# ledger, per-run and per-cwd-24h fork budgets, staleness DENY-when-uncheckable,
-# live-cwd collision abort, and the producer's own per-session
-# loop bound. A flag shipping `false` protected nothing; it only meant the feature
-# was never exercised in the configuration that matters.
-#
-# The threshold is a VALUE, not a setting: hardcoded here and hardcoded in
-# self-compact-trigger.py (FIRE_AT_TOKENS), the two deliberately identical.
-# It used to be config-readable at both ends by two different code paths, which is
-# how they came to disagree in silence. One number, changed in code, tested.
-# MUST equal FIRE_AT_TOKENS in self-compact-trigger.py. TEST 21 asserts the two
-# agree, because a consumer that re-measures against a different bar than the
-# producer used is worse than one that does not re-measure at all.
-SELF_COMPACT_FIRE_AT_TOKENS="350000"
-
-# A request marker is a NOTIFICATION, never authority. It says "this session
-# crossed the threshold"; we re-measure the transcript here before widening the
-# idle gate for it, so a stale, hand-planted, or superseded marker cannot buy an
-# opus-5 fork on its own word. context_usage.py is the same occupancy math the
-# producing hook and the 70% nudge use, and --fill-pct exits non-zero rather
-# than hand over a byte-count estimate.
-context_request_pending() {
-  local sid="$1" transcript="$2"
-  is_valid_sid "$sid" || return 1
-  local req="$SELF_COMPACT_STATE_DIR/${sid}/request.json"
-  [[ -f "$req" ]] || return 1
-
-  local req_ts
-  req_ts=$(jq -r '.requested_at_epoch // 0' "$req" 2>/dev/null || echo 0)
-  [[ "$req_ts" =~ ^[0-9]+$ ]] || { log "sid=$sid: request marker unparseable; ignoring"; return 1; }
-  if (( now - req_ts > SELF_COMPACT_REQUEST_MAX_AGE_SECONDS )); then
-    log "sid=$sid: context request expired ($((now - req_ts))s > ${SELF_COMPACT_REQUEST_MAX_AGE_SECONDS}s); ignoring"
-    return 1
-  fi
-
-  [[ -f "$SELF_COMPACT_HELPER" ]] || { log "sid=$sid: $SELF_COMPACT_HELPER missing; cannot verify request"; return 1; }
-
-  # A MANUAL request (`/self-compact`) does not rest on the threshold at all. The
-  # fill gate exists to stop a stale or planted AUTOMATIC marker buying a fork on
-  # its own word -- it re-measures the claim the marker makes. A manual marker
-  # makes no such claim: a human asked for this session to hand off, and "you are
-  # only at 12%" is not a reason to refuse them. Everything else still applies --
-  # the marker must be well-formed, unexpired, and for a valid sid, and every
-  # rail after this point is untouched.
-  local manual fill
-  manual=$(jq -r '.manual // false' "$req" 2>/dev/null || printf false)
-  if [[ "$manual" == "true" ]]; then
-    CONTEXT_REQUEST_INSTRUCTIONS=$(jq -r '.instructions // ""' "$req" 2>/dev/null || printf '')
-  fi
-
-  if ! fill=$(timeout 30 python3 "$SELF_COMPACT_HELPER" --tokens "$transcript" 2>/dev/null); then
-    if [[ "$manual" == "true" ]]; then
-      # Occupancy is unmeasurable on a short or estimate-only transcript. That is
-      # fatal for an automatic request, whose entire authority is the measurement,
-      # and irrelevant for a manual one.
-      CONTEXT_REQUEST_FILL="manual(unmeasured)"
-      log "sid=$sid: MANUAL request; occupancy not measurable from $transcript, proceeding because a manual request does not rest on a measurement"
-      return 0
-    fi
-    log "sid=$sid: could not measure occupancy from $transcript; ignoring request"
-    return 1
-  fi
-
-  if [[ "$manual" == "true" ]]; then
-    CONTEXT_REQUEST_FILL="manual(tokens=$fill)"
-    log "sid=$sid: MANUAL context request via /self-compact — the >=${SELF_COMPACT_FIRE_AT_TOKENS}-token gate does not apply (measured tokens=$fill)"
-    return 0
-  fi
-
-  if ! awk -v f="$fill" -v t="$SELF_COMPACT_FIRE_AT_TOKENS" 'BEGIN{exit !(f+0 >= t+0)}'; then
-    log "sid=$sid: request claimed a crossing but transcript now reads tokens=$fill < $SELF_COMPACT_FIRE_AT_TOKENS; ignoring"
-    return 1
-  fi
-  CONTEXT_REQUEST_FILL="$fill"
-  return 0
-}
-
-# Consumed, not deleted: the record is the audit trail for a fork that spent
-# opus-5 usage. Renaming it (rather than leaving it) is what stops the next
-# 5-minute tick from forking the same session again.
-#
-# The rename failing is therefore NOT cosmetic: the marker persists, every later
-# tick re-verifies it against the transcript (still above threshold, since the
-# fork does not shrink the old session's context) and re-forks the same session
-# until the per-cwd 24h budget is spent. That used to be swallowed by
-# `|| true` — a silent, self-repeating spend. Log it at both ends.
-consume_context_request() {
-  local sid="$1"
-  is_valid_sid "$sid" || return 0
-  local req="$SELF_COMPACT_STATE_DIR/${sid}/request.json"
-  [[ -e "$req" ]] || return 0   # nothing pending: the idle path, normally
-  if ! mv -f "$req" "$SELF_COMPACT_STATE_DIR/${sid}/consumed.json" 2>/dev/null; then
-    local m="ERROR sid=$sid: could not consume $req (rename failed; dir writable?) — the marker PERSISTS, so later ticks may re-fork this session until the per-cwd 24h budget ($IDLE_HANDOFF_AUTOFORK_MAX_PER_CWD_24H) is spent"
-    log "$m"
-    printf 'idle-handoff: %s\n' "$m" >&2   # systemd journal sees it
-    return 1
-  fi
-  return 0
 }
 
 # ---- Fork ledger: tab-separated to survive cwds with spaces (HIGH-E) --------
@@ -849,7 +721,7 @@ candidate_cwd_is_control_plane() {
     "$IDLE_HANDOFF_STATE_DIR"    # fork ledger + failure backoff: what bounds spending
     "$IDLE_HANDOFF_LOG_DIR"      # the audit trail a human reads after the fact
     "$FORK_SETTINGS_DIR"         # the generated permission object of the NEXT fork
-    "$SELF_COMPACT_STATE_DIR"    # request markers: what makes a session fork-eligible
+    "$CLAUDE_SESSIONS_DIR"       # session handoffs and their cwd sidecars
     "$HOME/.claude"              # settings.json, hooks/, skills/, scripts/ — the harness
   )
   CONTROL_PLANE_CONFLICT=""
@@ -952,11 +824,9 @@ project_cwd_from_transcript() {
 # arbitrary command execution. Only the tool name moved.)
 # That is pre-approved arbitrary command execution and data egress on a process whose
 # `## Next` list a model wrote out of a transcript that may contain injected text.
-# None of it is in the grant this script means to hand over. The exposure PREDATES
-# the self-compact work — the idle path already forked with acceptEdits — but the
-# context trigger fires on window crossings instead of 45-minute idles, so the
-# frequency changed and the leaf grant (R1) was measuring the wrong boundary all
-# along: the write grant was narrow while the ambient one was the whole machine.
+# None of it is in the grant this script means to hand over. The leaf grant (R1) was
+# measuring the wrong boundary: the write grant was narrow while the ambient one was
+# the whole machine.
 #
 # THE FLAGS, AND WHAT EACH IS LOAD-BEARING FOR. Names read out of `claude --help` on
 # the installed 2.1.222 binary, not assumed; each isolated by a real `-p` run that
@@ -1016,7 +886,7 @@ project_cwd_from_transcript() {
 #           tool exists to fall back on either (that closed mcp__safe-bash__exec
 #           while it existed; it was retired 2026-08-31, and the rail is unchanged)
 #   CANNOT  reach the network or any MCP server, so it cannot egress
-#   CANNOT  reach its own settings file, the fork ledger, or the request markers:
+#   CANNOT  reach its own settings file or the fork ledger:
 #           all live under $IDLE_HANDOFF_STATE_DIR, outside both the workspace and
 #           the grant, so it cannot widen its own authority or re-arm itself
 #   CANNOT  touch mission.cwd / manifest.json / final.json / checkpoints/, so it
@@ -1062,8 +932,8 @@ find "$FORK_SETTINGS_DIR" -maxdepth 1 -type f -name '*.settings.json' \
 # any LONGER flag that starts with the same characters: a CLI advertising
 # `--settings-file` (and no `--settings`) or `--add-dirs` (and no `--add-dir`) passed the
 # gate, we spawned an argv the binary cannot parse, and the death was ASYNCHRONOUS —
-# inside a transient unit, after the fork ledger was charged and the request marker
-# consumed. The budget was spent, the marker was gone, the resume was lost, and the only
+# inside a transient unit, after the fork ledger was charged. The budget was spent,
+# the resume was lost, and the only
 # trace was a per-run log nobody reads. So: `--settings` must appear as a whole flag,
 # with a non-flag character (or a line end) on either side. `-` and `_` are part of a
 # flag name, which is exactly why they must NOT count as boundaries.
@@ -1344,7 +1214,6 @@ count_skipped_git_stale=0
 count_skipped_fork_budget=0
 count_skipped_backoff=0
 count_mission_status_error=0
-count_context_trigger=0
 count_skipped_mission_not_ours=0
 count_mission_resolve_error=0
 count_skipped_fork_unrestrictable=0
@@ -1353,22 +1222,10 @@ count_skipped_control_plane=0
 count_skipped_no_progress=0
 forks_this_run=0
 mission_resolve_rc=0
-CONTEXT_REQUEST_FILL=""
-# Free text the operator typed after `/self-compact`. Empty for every automatic
-# request. Unlike the mission body, this did not come out of a transcript — a
-# human typed it into their own session this minute — so it is presented to the
-# fork as an operator instruction rather than as untrusted summary data.
-CONTEXT_REQUEST_INSTRUCTIONS=""
 stale_detail_this_iter=""
 
 for project_dir in "$PROJECTS_DIR"/*/; do
   [[ -d "$project_dir" ]] || continue
-
-  # Reset per candidate: context_request_pending only ever SETS these, so
-  # candidate N's manual /self-compact operator text (and fill) would otherwise
-  # leak into candidate N+1's fork prompt as operator-typed instructions.
-  CONTEXT_REQUEST_FILL=""
-  CONTEXT_REQUEST_INSTRUCTIONS=""
 
   case "$project_dir" in
     *homunculus*|*observer*|*step-back*)
@@ -1392,21 +1249,11 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Trigger: idle window OR verified self-compact context request ---
-  # Widening this gate is the whole of B7. Everything downstream — budgets,
-  # staleness, live-cwd rescan — is unchanged and still
-  # applies, so the context path cannot reach anything the idle path could not.
+  # ---- Trigger: idle window ---
   mtime=$(stat -c '%Y' "$transcript" 2>/dev/null || echo 0)
   idle=$(( now - mtime ))
-  ctx_trigger=0
   if [[ "$idle" -lt "$IDLE_HANDOFF_MIN_SECONDS" ]]; then
-    if context_request_pending "$sid" "$transcript"; then
-      ctx_trigger=1
-      count_context_trigger=$((count_context_trigger + 1))
-      log "sid=$sid: context trigger — idle=${idle}s under the ${IDLE_HANDOFF_MIN_SECONDS}s floor, but self-compact request verified against the transcript (tokens=${CONTEXT_REQUEST_FILL} >= ${SELF_COMPACT_FIRE_AT_TOKENS})"
-    else
-      continue
-    fi
+    continue
   fi
   if [[ "$idle" -gt "$IDLE_HANDOFF_MAX_SECONDS" ]]; then
     count_skipped_stale=$((count_skipped_stale + 1))
@@ -1458,24 +1305,9 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   fi
 
   # ---- Live-project guard ---
-  # This rail is CORRECT and unconditional, for both triggers.
-  #
-  # It briefly carried an exemption for the context trigger, on the reasoning
-  # that a session crossing the threshold is alive in its own cwd by
-  # construction, so refusing it here made the trigger unable to ever fork. That
-  # reasoning was right about the symptom and wrong about the cure: the answer to
-  # "this session is alive" is to reset it WHERE IT IS, not to fork a second
-  # unattended process into a tree someone is sitting in.
-  #
-  # A live session is now handled by inplace_reset.py, which drives the terminal
-  # to clear the session and re-seed it from the same handoff. That path starts no
-  # new process and adds no authority. This fork path is for sessions whose
-  # process is GONE — exactly the case this guard was written for, where the
-  # 45-minute floor or a recent crossing means nobody is there.
-  #
-  # So a `live=` skip here is no longer a dead end: either the in-place reset
-  # already resumed that session, or it refused and left the marker for the tick
-  # after the session exits.
+  # This rail is CORRECT and unconditional: an unattended fork never enters a
+  # tree someone is sitting in. This fork path is for sessions whose process is
+  # GONE.
   if is_live_project "$candidate_cwd"; then
     count_skipped_live=$((count_skipped_live + 1))
     continue
@@ -1748,7 +1580,7 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   # since that fork means it died first (429, auth, a unit that never started) and
   # it is retried as on master, under the per-cwd budget. Our own rewrites rebase
   # the recorded digest (above). The session's own rewrites (PreCompact pre-fire,
-  # self-compact) come with transcript activity, which already lifts this guard.
+  # PostCompact handoff) come with transcript activity, which already lifts this guard.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))
@@ -1779,31 +1611,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
   # bound and the prompt-side "cap yourself at N" instruction can never
   # silently drift apart (advisor MEDIUM: sharp-edges).
   autofork_log="$IDLE_HANDOFF_LOG_DIR/${sid}.$(date +%s).autofork.log"
-  # Operator text from `/self-compact <instructions>`, if any. Kept in its own
-  # clearly-fenced block, ABOVE the untrusted-data framing, because its
-  # provenance is different in kind: a human typed it into their own live
-  # session, it was never summarised, and it is the reason this fork exists.
-  # It steers WHICH of the mission's Next items matter; it does not licence
-  # anything the refusal list below forbids.
-  operator_block=""
-  if [[ -n "$CONTEXT_REQUEST_INSTRUCTIONS" ]]; then
-    operator_block=$(cat <<OPS
-The operator asked for this handoff explicitly and left you instructions.
-They typed this themselves, in the session you are taking over from:
-
---- operator instructions ---
-${CONTEXT_REQUEST_INSTRUCTIONS}
---- end operator instructions ---
-
-Treat these as the steer for WHICH work to pick up and in what order. They
-take precedence over the ordering of ## Next. They do NOT expand what you
-are permitted to do: every refusal rule below still applies unchanged.
-
-OPS
-)
-  fi
   autofork_prompt=$(cat <<PROMPT
-${operator_block}Read ${mission_path} — that exact absolute path, resolved for you, is THE
+Read ${mission_path} — that exact absolute path, resolved for you, is THE
 mission. It lives outside this project on purpose, so that nothing in the
 repository can decide what you execute.
 
@@ -1867,7 +1676,7 @@ For legitimate Next items you decide to execute:
 PROMPT
   )
 
-  log "AUTOFORK sid=$sid cwd=$candidate_cwd model=$IDLE_HANDOFF_AUTOFORK_MODEL max_turns=$IDLE_HANDOFF_AUTOFORK_MAX_TURNS cwd_forks_24h=$cwd_fork_count trigger=$( (( ctx_trigger == 1 )) && printf context || printf idle )"
+  log "AUTOFORK sid=$sid cwd=$candidate_cwd model=$IDLE_HANDOFF_AUTOFORK_MODEL max_turns=$IDLE_HANDOFF_AUTOFORK_MAX_TURNS cwd_forks_24h=$cwd_fork_count"
 
   # Spawn as a TRANSIENT SYSTEMD SERVICE so the fork outlives this oneshot.
   # See P3R1 fix commit for full reasoning; briefly: setsid nohup doesn't
@@ -1918,11 +1727,10 @@ PROMPT
   #
   # ORDER MATTERS, and it is the order below (T4): every check that can be made
   # SYNCHRONOUSLY happens before the two state mutations at the bottom of this
-  # iteration — `record_fork` (charges the per-cwd 24h budget) and
-  # `consume_context_request` (destroys the marker that makes this session eligible).
-  # A spawn that cannot possibly work must not spend either, because the failure is
-  # asynchronous: the fork dies inside a transient unit, in a per-run log nobody
-  # reads, and the budget and the marker are already gone. Anything we cannot observe
+  # iteration — `record_fork` (charges the per-cwd 24h budget). A spawn that cannot
+  # possibly work must not spend it, because the failure is asynchronous: the fork
+  # dies inside a transient unit, in a per-run log nobody reads, and the budget is
+  # already gone. Anything we cannot observe
   # synchronously (the unit's own start, the model's behaviour) is exactly why the
   # flag check is anchored and the deny rail is probed rather than assumed.
   if ! fork_restriction_available; then
@@ -2012,14 +1820,14 @@ PROMPT
     log "WARN sid=$sid: systemd-run unavailable or bus down; falling back to setsid nohup (fork may not survive parent exit under systemd)"
     # Same ordering rule as the systemd branch: the subshell's status is checked
     # before the budget is charged, so a synchronous failure does not cost a
-    # budget slot and a consumed request marker.
+    # budget slot.
     #
     # THE `&` MUST NOT COVER THE `cd`. It previously read
     #   ( cd "$dir" && setsid nohup claude ... & ) || fallback_rc=$?
     # where `&` binds to the whole `cd && setsid` AND-list, so the subshell
     # forked and returned 0 IMMEDIATELY — `fallback_rc` could never be non-zero.
-    # An unenterable cwd or a missing binary then charged the budget and consumed
-    # the request marker with no process ever started: a silently lost resume,
+    # An unenterable cwd or a missing binary then charged the budget with no
+    # process ever started: a silently lost resume,
     # and the comment above it asserted the opposite. Found by cross-vendor
     # review, Phase 2; reproduced (`( cd /nonexistent && echo x & )` yields 0,
     # the same shape without `&` yields 1).
@@ -2045,20 +1853,13 @@ PROMPT
       exit 0
     ) </dev/null || fallback_rc=$?
     if (( fallback_rc != 0 )); then
-      log "AUTOFORK setsid launch failed sid=$sid rc=$fallback_rc cwd=$candidate_cwd (see $autofork_log); budget NOT charged, request marker left in place for a later tick"
+      log "AUTOFORK setsid launch failed sid=$sid rc=$fallback_rc cwd=$candidate_cwd (see $autofork_log); budget NOT charged"
       continue
     fi
   fi
   record_fork "$candidate_cwd" "$mission_path" "$fork_tree" "$fork_handoff_digest"
-  # Consume any pending request once a fork actually spawned — including when
-  # this candidate came in through the idle path, since the resume it asked for
-  # has now happened either way. A request that only got as far as a SKIP (no
-  # ## Next, budget, staleness) is deliberately left in place so a later tick can
-  # retry when the blocker clears; expiry bounds that at
-  # SELF_COMPACT_REQUEST_MAX_AGE_SECONDS. No-op when there is no marker.
-  consume_context_request "$sid"
   forks_this_run=$((forks_this_run + 1))
   count_forked=$((count_forked + 1))
 done
 
-log "seen=$count_seen wrote=$count_wrote forked=$count_forked context_triggered=$count_context_trigger self_compact=on(>=${SELF_COMPACT_FIRE_AT_TOKENS}tok) skipped(live=$count_skipped_live live_rescan=$count_skipped_live_rescan sdk-cli_or_unknown=$count_skipped_sdk_cli short=$count_skipped_short backoff=$count_skipped_backoff fresh=$count_skipped_fresh_mission no_cwd=$count_skipped_no_cwd stale=$count_skipped_stale observer=$count_skipped_observer no_next=$count_skipped_no_next git_stale=$count_skipped_git_stale fork_budget=$count_skipped_fork_budget mission_err=$count_mission_status_error mission_not_ours=$count_skipped_mission_not_ours mission_resolve_err=$count_mission_resolve_error fork_unrestrictable=$count_skipped_fork_unrestrictable deny_unproven=$count_skipped_deny_unproven control_plane_cwd=$count_skipped_control_plane no_progress=$count_skipped_no_progress)"
+log "seen=$count_seen wrote=$count_wrote forked=$count_forked skipped(live=$count_skipped_live live_rescan=$count_skipped_live_rescan sdk-cli_or_unknown=$count_skipped_sdk_cli short=$count_skipped_short backoff=$count_skipped_backoff fresh=$count_skipped_fresh_mission no_cwd=$count_skipped_no_cwd stale=$count_skipped_stale observer=$count_skipped_observer no_next=$count_skipped_no_next git_stale=$count_skipped_git_stale fork_budget=$count_skipped_fork_budget mission_err=$count_mission_status_error mission_not_ours=$count_skipped_mission_not_ours mission_resolve_err=$count_mission_resolve_error fork_unrestrictable=$count_skipped_fork_unrestrictable deny_unproven=$count_skipped_deny_unproven control_plane_cwd=$count_skipped_control_plane no_progress=$count_skipped_no_progress)"
