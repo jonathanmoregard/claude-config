@@ -46,16 +46,6 @@ interface Payload {
 }
 
 function main(): void {
-  // reflect.sh's recursion break and its pipeline-session marker (truthy set of
-  // lib.sh reflect_truthy): a reflection worker resumes the parent at the
-  // compaction threshold, and neither its summary nor a pipeline session's may
-  // become the project's newest handoff.
-  for (const flag of ["REFLECT_SUBPROCESS", "CLAUDE_PIPELINE_INTERNAL"]) {
-    if (/^(1|true|yes|on)$/i.test((process.env[flag] ?? "").trim())) return;
-  }
-  // Interactive sessions only, as every `${CLAUDE_CODE_ENTRYPOINT:-cli}` hook gate:
-  // idle-handoff.sh forks on the project's newest handoff from any session.
-  if ((process.env["CLAUDE_CODE_ENTRYPOINT"] ?? "cli") !== "cli") return;
   let payload: Payload;
   try {
     const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));
@@ -75,6 +65,16 @@ function main(): void {
 }
 
 function writeHandoff(payload: Payload): void {
+  // reflect.sh's recursion break and its pipeline-session marker (truthy set of
+  // lib.sh reflect_truthy): a reflection worker resumes the parent at the
+  // compaction threshold, and neither its summary nor a pipeline session's may
+  // become the project's newest handoff.
+  for (const flag of ["REFLECT_SUBPROCESS", "CLAUDE_PIPELINE_INTERNAL"]) {
+    if (/^(1|true|yes|on)$/i.test((process.env[flag] ?? "").trim())) return;
+  }
+  // Interactive sessions only, as every `${CLAUDE_CODE_ENTRYPOINT:-cli}` hook gate:
+  // idle-handoff.sh forks on the project's newest handoff from any session.
+  if ((process.env["CLAUDE_CODE_ENTRYPOINT"] ?? "cli") !== "cli") return;
   const session = payload.session_id;
   const summary = payload.compact_summary;
   if (typeof session !== "string" || !SESSION_ID.test(session)) return;

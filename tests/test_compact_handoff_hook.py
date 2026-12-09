@@ -91,6 +91,15 @@ def test_precompact_prints_the_handoff_sections_under_the_cap(home: Path, trigge
     assert written(home) == []
 
 
+@pytest.mark.parametrize("env", [{"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {"REFLECT_SUBPROCESS": "1"},
+                                 {"CLAUDE_PIPELINE_INTERNAL": "1"}])
+def test_precompact_shapes_every_session_s_summary(home: Path, env: dict[str, str]) -> None:
+    # Only the PostCompact file write is for interactive sessions; the summary
+    # instructions cost nothing elsewhere and keep the e2e's headless run graded.
+    r = run(home, pre(), extra_env=env)
+    assert "## State on disk" in r.stdout.splitlines()
+
+
 def test_precompact_asks_for_the_none_sentinel_idle_handoff_reads(home: Path) -> None:
     # idle-handoff.sh skips the autofork only for an empty `## Next` or exactly
     # `(none)` (bare or bulleted); "Nothing left" would be forked on.
