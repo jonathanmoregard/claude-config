@@ -44,6 +44,10 @@ interface Payload {
 }
 
 function main(): void {
+  // reflect.sh's recursion break (truthy set of lib.sh reflect_truthy): its worker
+  // resumes the parent at the compaction threshold, and that fork's summary must
+  // not become the project's newest handoff.
+  if (/^(1|true|yes|on)$/i.test((process.env["REFLECT_SUBPROCESS"] ?? "").trim())) return;
   let payload: Payload;
   try {
     const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));

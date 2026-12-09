@@ -48,9 +48,10 @@ def home(tmp_path: Path) -> Path:
     return h
 
 
-def run(home: Path, payload: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run(home: Path, payload: object, cwd: Path | None = None,
+        extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     stdin = payload if isinstance(payload, str) else json.dumps(payload)
-    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "")}
+    env = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), **(extra_env or {})}
     return subprocess.run([NODE, str(HOOK)], input=stdin, check=False, capture_output=True, text=True,
                           env=env, cwd=cwd or home, timeout=20)
 
@@ -224,6 +225,21 @@ def test_postcompact_prunes_session_dirs_idle_past_retention(home: Path, tmp_pat
     assert not stale.exists()
     assert (recent / "handoff" / "mission.md").exists()
     assert log.exists()
+    assert handoff(home).exists()
+
+
+@pytest.mark.parametrize("flag", ["1", "true", "YES", "on"])
+def test_a_reflection_fork_files_no_handoff(home: Path, tmp_path: Path, flag: str) -> None:
+    # reflect.sh's worker resumes the parent session at its compaction threshold
+    # with REFLECT_SUBPROCESS set; its compaction must not become the project's
+    # newest handoff, which idle-handoff.sh would fork on.
+    r = run(home, post(tmp_path), extra_env={"REFLECT_SUBPROCESS": flag})
+    assert r.returncode == 0, r.stderr
+    assert written(home) == []
+
+
+def test_a_falsy_reflect_flag_still_files_the_handoff(home: Path, tmp_path: Path) -> None:
+    assert run(home, post(tmp_path), extra_env={"REFLECT_SUBPROCESS": "0"}).returncode == 0
     assert handoff(home).exists()
 
 
