@@ -2,16 +2,15 @@
 
 PreCompact: stdout of an exit-0 hook becomes the summary instructions (capped at
 10,000 characters), so the hook prints the handoff template there. PostCompact:
-the payload carries `compact_summary`; the hook files it where the SessionStart
-`compact` re-inject hook (skills/orchestrate/hooks/compact-reinject.sh, through
-`reflect.sh --mission-path`) finds this session's handoff:
+the payload carries `compact_summary`; the hook files it where idle-handoff.sh
+(through `reflect.sh --mission-path`) finds this session's handoff:
 ~/.local/state/claude-self-compact/<sid>/handoff/mission.md plus the `<sid>/cwd`
 sidecar naming the project.
 
 Invariants:
   * PreCompact prints the five handoff sections, under the cap, whatever the trigger;
   * PostCompact writes the summary, stamped with the sid and an ISO time, private;
-  * the re-inject hook names the written file after a compaction;
+  * the re-inject hook never points a compacted session at an older handoff;
   * bad or partial input writes nothing and never exits non-zero (exit 2 on
     PreCompact would block the compaction).
 
@@ -25,7 +24,7 @@ import shutil
 import stat
 import subprocess
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -52,7 +51,7 @@ def home(tmp_path: Path) -> Path:
 def run(home: Path, payload: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     stdin = payload if isinstance(payload, str) else json.dumps(payload)
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", "")}
-    return subprocess.run([NODE, str(HOOK)], input=stdin, capture_output=True, text=True,
+    return subprocess.run([NODE, str(HOOK)], input=stdin, check=False, capture_output=True, text=True,
                           env=env, cwd=cwd or home, timeout=20)
 
 
@@ -94,7 +93,7 @@ def test_precompact_prints_the_handoff_sections_under_the_cap(home: Path, trigge
 def test_postcompact_writes_the_summary_stamped_and_private(home: Path, tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
     r = run(home, post(project))
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
@@ -103,8 +102,8 @@ def test_postcompact_writes_the_summary_stamped_and_private(home: Path, tmp_path
     assert first.startswith("<!--") and first.endswith("-->")
     assert SESSION in first
     stamp = next(tok for tok in first.split() if tok.startswith("ts="))[3:]
-    at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    assert before - timedelta(seconds=1) <= at <= datetime.now(timezone.utc) + timedelta(seconds=1)
+    at = datetime.fromisoformat(stamp)
+    assert before - timedelta(seconds=1) <= at <= datetime.now(UTC) + timedelta(seconds=1)
     assert body.rstrip("\n") == SUMMARY.rstrip("\n")
     assert stat.S_IMODE(f.stat().st_mode) == 0o600
     assert stat.S_IMODE(f.parent.stat().st_mode) == 0o700
@@ -136,22 +135,26 @@ def link_skills(home: Path) -> None:
 
 
 def reinject(home: Path, project: Path) -> str:
-    r = subprocess.run(["bash", str(REINJECT)], input=json.dumps({"session_id": SESSION}),
+    payload = {"session_id": SESSION, "hook_event_name": "SessionStart", "source": "compact"}
+    r = subprocess.run(["bash", str(REINJECT)], input=json.dumps(payload), check=False,
                        capture_output=True, text=True, cwd=project, timeout=60,
                        env={"HOME": str(home), "PATH": os.environ.get("PATH", "")})
     assert r.returncode == 0, r.stderr
     return r.stdout
 
 
-def test_reinject_names_the_written_handoff_after_compaction(home: Path, tmp_path: Path) -> None:
+def test_reinject_after_compaction_does_not_point_at_the_filed_handoff(
+        home: Path, tmp_path: Path) -> None:
+    # SessionStart(compact) runs before PostCompact: the file on disk then is the
+    # previous compaction's summary, older than the one just put in context.
     project = tmp_path / "proj"
     project.mkdir()
-    assert run(home, post(project)).returncode == 0
+    assert run(home, post(project, compact_summary="## Done\n- previous compaction\n")).returncode == 0
     link_skills(home)
-    assert str(handoff(home)) in reinject(home, project)
+    assert str(handoff(home)) not in reinject(home, project)
 
 
-def test_reinject_still_names_a_fresh_self_compact_handoff_after_compaction(
+def test_reinject_after_compaction_names_a_fresh_self_compact_handoff(
         home: Path, tmp_path: Path) -> None:
     # /self-compact writes <notes>/mission.md; the user then types /compact.
     project = tmp_path / "proj"
@@ -162,8 +165,8 @@ def test_reinject_still_names_a_fresh_self_compact_handoff_after_compaction(
     assert run(home, post(project)).returncode == 0
     link_skills(home)
     out = reinject(home, project)
-    assert str(handoff(home)) in out
     assert str(notes / "mission.md") in out
+    assert str(handoff(home)) not in out
 
 
 def test_a_second_compaction_keeps_the_compaction_summary(home: Path, tmp_path: Path) -> None:
@@ -195,7 +198,7 @@ def test_a_second_compaction_keeps_the_compaction_summary(home: Path, tmp_path: 
     for _ in range(2):
         subprocess.run(["bash", str(REPO_ROOT / "runtime/skills/session-reflect/reflect.sh"),
                         "precompact"], input=payload, text=True, env=env, cwd=project,
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=120, check=False)
     assert run(home, post(project)).returncode == 0
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:

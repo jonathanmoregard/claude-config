@@ -1,7 +1,7 @@
 // PreCompact and PostCompact. Claude Code's own compaction carries the handoff:
 // PreCompact prints the handoff template, which Claude Code adds to the summary
-// instructions; PostCompact files the summary where the SessionStart `compact`
-// re-inject hook finds this session's handoff (reflect.sh --mission-path):
+// instructions; PostCompact files the summary where idle-handoff.sh finds this
+// session's handoff (reflect.sh --mission-path):
 //   ~/.local/state/claude-self-compact/<sid>/handoff/mission.md
 //   ~/.local/state/claude-self-compact/<sid>/cwd   (the project it belongs to)
 // Never blocks a compaction: every path exits 0.

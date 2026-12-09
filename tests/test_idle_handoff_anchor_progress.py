@@ -17,7 +17,6 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "runtime" / "scripts" / "idle-handoff.sh"
 SKILL = REPO / "runtime" / "skills" / "session-reflect"
-HOOK = REPO / "runtime" / "skills" / "orchestrate" / "hooks" / "compact-reinject.sh"
 
 _MISSING = [t for t in ("bash", "git", "jq", "setsid", "flock") if shutil.which(t) is None]
 pytestmark = pytest.mark.skipif(bool(_MISSING), reason=f"needs {', '.join(_MISSING)} on PATH")
@@ -152,11 +151,6 @@ class Rig:
         self.session_side_mission(transcript, proj)
         (proj / "tasks").rename(proj / "pkg" / "tasks")
         (self.sessions / SID / "cwd").write_text(str(proj / "pkg"))
-
-    def reinject_hook(self, cwd):
-        return subprocess.run(["bash", str(HOOK)], cwd=cwd, env=self.env(), text=True,
-                              input=json.dumps({"session_id": SID}), capture_output=True,
-                              timeout=60).stdout
 
     def tick(self):
         subprocess.run(["bash", str(SCRIPT)], env=self.env(), cwd=self.root, timeout=120,
@@ -321,12 +315,14 @@ def test_an_unanswered_head_lookup_denies_the_fork(rig):
     assert "tree digest could not be computed" in rig.handoff_log()
 
 
-def test_the_post_compact_reminder_finds_a_handoff_lifted_from_a_subdir(rig):
+def test_a_handoff_lifted_from_a_subdir_resolves_from_the_subdir(rig):
     proj = rig.project()
     rig.transcript([proj / "pkg"])
     rig.tick()
     assert rig.anchored_cwd() == str(proj)
-    assert "[context-lifecycle]" in rig.reinject_hook(proj / "pkg")
+    resolved = subprocess.run(["bash", str(SKILL / "reflect.sh"), "--mission-path", str(proj / "pkg"),
+                               SID], env=rig.env(), capture_output=True, text=True, timeout=60)
+    assert resolved.stdout.strip() == str(rig.sessions / SID / "handoff" / "mission.md")
 
 
 def test_a_subdir_copy_filed_before_the_lift_does_not_block_the_root(rig):
