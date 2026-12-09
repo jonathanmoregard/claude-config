@@ -22,21 +22,21 @@ MISSION_FRESH_MINUTES=1440
 # to any more is worse than no reminder at all.
 NOTES_USERSPACE="$HOME/.local/state/claude-tasks/${PWD##*/}"
 NOTES=""
-LIVE_NOTES=""  # first dir holding a RECENT mission*.md (see MISSION_FRESH_MINUTES)
+LIVE_MISSION=""  # first RECENT mission*.md found (see MISSION_FRESH_MINUTES)
 for _d in "tasks" "$NOTES_USERSPACE"; do
   # EXISTENCE CHECK ONLY, and deliberately a GLOB: "does this project use the
   # mission convention at all". This must never be read as content, only counted.
   if [[ -z "$NOTES" ]] && compgen -G "$_d/mission*.md" >/dev/null 2>&1; then NOTES="$_d"; fi
-  if [[ -z "$LIVE_NOTES" && -n "$(find -H "$_d" -maxdepth 1 -name 'mission*.md' -mmin "-$MISSION_FRESH_MINUTES" -print -quit 2>/dev/null)" ]]; then
-    LIVE_NOTES="$_d"
+  if [[ -z "$LIVE_MISSION" ]]; then
+    LIVE_MISSION="$(find -H "$_d" -maxdepth 1 -name 'mission*.md' -mmin "-$MISSION_FRESH_MINUTES" -print -quit 2>/dev/null || true)"
   fi
 done
 # What the reminders NAME. With no notes anywhere yet, name userspace: that is where
 # this project's notes are supposed to go.
 NOTES_SHOWN="${NOTES:-$NOTES_USERSPACE}"
 
-[[ -n "$LIVE_NOTES" ]] || exit 0
-MISSION="$LIVE_NOTES/mission.md"
+[[ -n "$LIVE_MISSION" ]] || exit 0
+MISSION="$LIVE_MISSION"
 
 # Any project with a live mission artifact gets a re-read nudge after
 # compact/clear. Compaction is documented to invalidate the cached prefix that

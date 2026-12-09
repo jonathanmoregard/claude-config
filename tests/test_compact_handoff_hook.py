@@ -91,6 +91,13 @@ def test_precompact_prints_the_handoff_sections_under_the_cap(home: Path, trigge
     assert written(home) == []
 
 
+def test_precompact_asks_for_the_none_sentinel_idle_handoff_reads(home: Path) -> None:
+    # idle-handoff.sh skips the autofork only for an empty `## Next` or exactly
+    # `(none)` (bare or bulleted); "Nothing left" would be forked on.
+    r = run(home, pre())
+    assert "`(none)`" in r.stdout
+
+
 def test_postcompact_writes_the_summary_stamped_and_private(home: Path, tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
@@ -243,12 +250,15 @@ def test_postcompact_prunes_session_dirs_idle_past_retention(home: Path, tmp_pat
     assert handoff(home).exists()
 
 
+@pytest.mark.parametrize("var", ["REFLECT_SUBPROCESS", "CLAUDE_PIPELINE_INTERNAL"])
 @pytest.mark.parametrize("flag", ["1", "true", "YES", "on"])
-def test_a_reflection_fork_files_no_handoff(home: Path, tmp_path: Path, flag: str) -> None:
+def test_a_reflection_fork_or_pipeline_session_files_no_handoff(
+        home: Path, tmp_path: Path, var: str, flag: str) -> None:
     # reflect.sh's worker resumes the parent session at its compaction threshold
-    # with REFLECT_SUBPROCESS set; its compaction must not become the project's
+    # with REFLECT_SUBPROCESS set, and session-reflect skips sessions marked
+    # CLAUDE_PIPELINE_INTERNAL; neither compaction may become the project's
     # newest handoff, which idle-handoff.sh would fork on.
-    r = run(home, post(tmp_path), extra_env={"REFLECT_SUBPROCESS": flag})
+    r = run(home, post(tmp_path), extra_env={var: flag})
     assert r.returncode == 0, r.stderr
     assert written(home) == []
 

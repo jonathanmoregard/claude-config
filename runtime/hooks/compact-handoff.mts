@@ -33,6 +33,8 @@ What is genuinely undecided, including questions put to the user that are still 
 ## State on disk
 Branch, commits with SHAs, files touched, what is verified, which PR waits on whom.
 
+Under a heading with nothing to report, write exactly \`(none)\`.
+
 Keep durable facts verbatim: paths, IDs, URLs, SHAs, and every decision or standing directive the user stated.
 `;
 
@@ -44,10 +46,13 @@ interface Payload {
 }
 
 function main(): void {
-  // reflect.sh's recursion break (truthy set of lib.sh reflect_truthy): its worker
-  // resumes the parent at the compaction threshold, and that fork's summary must
-  // not become the project's newest handoff.
-  if (/^(1|true|yes|on)$/i.test((process.env["REFLECT_SUBPROCESS"] ?? "").trim())) return;
+  // reflect.sh's recursion break and its pipeline-session marker (truthy set of
+  // lib.sh reflect_truthy): a reflection worker resumes the parent at the
+  // compaction threshold, and neither its summary nor a pipeline session's may
+  // become the project's newest handoff.
+  for (const flag of ["REFLECT_SUBPROCESS", "CLAUDE_PIPELINE_INTERNAL"]) {
+    if (/^(1|true|yes|on)$/i.test((process.env[flag] ?? "").trim())) return;
+  }
   let payload: Payload;
   try {
     const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));

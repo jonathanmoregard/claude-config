@@ -139,4 +139,15 @@ OUT=$(HOME="$LINK_HOME" bash "$SCRIPT")
 echo "$OUT" | grep -q 'context-lifecycle' || { echo "FAIL: fresh mission behind symlinked tasks/ gave no reminder; got: $OUT"; exit 1; }
 rm tasks
 
+# Case 13: the reminder names the fresh mission file it found, never a stale or
+# missing mission.md beside it.
+NAMED_HOME="$TMP/home-named"
+NAMED_DIR="$NAMED_HOME/.local/state/claude-tasks/${TMP##*/}"
+mkdir -p "$NAMED_DIR"
+touch -d '3 days ago' "$NAMED_DIR/mission.md"
+: > "$NAMED_DIR/mission-topic.md"
+OUT=$(HOME="$NAMED_HOME" bash "$SCRIPT")
+echo "$OUT" | grep -qF "$NAMED_DIR/mission-topic.md" || { echo "FAIL: reminder did not name the fresh mission file; got: $OUT"; exit 1; }
+echo "$OUT" | grep -qF "$NAMED_DIR/mission.md" && { echo "FAIL: reminder named the stale mission.md; got: $OUT"; exit 1; }
+
 echo "PASS"
