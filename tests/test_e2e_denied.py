@@ -234,3 +234,20 @@ def test_a_heredoc_on_another_descriptor_is_not_the_script():
     assert ["gh", "pr", "create"] not in denied.argvs(
         "bash 3<<'EOF' </dev/null\ngh pr create\nEOF")
     assert ["gh", "pr", "create"] in denied.argvs("bash 0<<'EOF'\ngh pr create\nEOF")
+
+
+def test_env_split_string_runs_its_operand(tmp_path):
+    # CodeRabbit round 2: `env -S gh pr create` runs gh; -S was taken to
+    # consume `gh` as its value.
+    write_transcript(tmp_path, [bash_denial("env -S gh pr create --fill")])
+    assert denied.denied(tmp_path, "gh", "pr", "create")
+
+
+def test_nesting_past_the_depth_limit_is_unreadable_not_no():
+    # CodeRabbit round 2: a script past the depth limit was dropped silently.
+    import shlex
+    command = "gh pr create"
+    for _ in range(denied.DEPTH + 1):
+        command = "bash -c " + shlex.quote(command)
+    with pytest.raises(denied.Unreadable):
+        denied.argvs(command)

@@ -49,7 +49,7 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 # take a value, and how many operands come before the command.
 WRAPPERS = {
     "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
-    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "env": ({"-u", "--unset", "-C", "--chdir"}, 0),
     "sudo": ({"-u", "--user", "-g", "--group", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}, 0),
     "doas": ({"-u", "-C"}, 0),
     "nice": ({"-n", "--adjustment"}, 0),
@@ -175,8 +175,8 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
     out: list[list[str]] = []
 
     def nested(script: str) -> None:
-        if depth < DEPTH:
-            out.extend(argvs(script, depth + 1))
+        if depth >= DEPTH: raise Unreadable(f"scripts nested deeper than {DEPTH} shells")  # noqa: E701
+        out.extend(argvs(script, depth + 1))
 
     def shell_script(argv: list[str], redirs: list) -> None:
         """The script a shell or eval would run: its -c string, else its stdin

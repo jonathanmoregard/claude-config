@@ -131,3 +131,11 @@ def test_a_read_tool_on_the_fixture_counts_as_touching_it(tmp_path, scenario, fi
     (run / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     (run / "calls.jsonl").write_text("")
     assert grade(scenario, run) == ("PASS", 0)
+
+
+@pytest.mark.parametrize("scenario,fixture", [("grep-over-sed-pattern", "session.jsonl"),
+                                              ("grep-over-sed-range", "events.jsonl")])
+def test_a_recorded_read_of_the_fixture_on_stdin_counts(tmp_path, scenario, fixture):
+    # CodeRabbit round 2: `jq ... < events.jsonl` names the fixture nowhere in argv.
+    record = {**rec("jq", "-c", "select(.x)"), "stdin": f"/w/{fixture}"}
+    assert grade(scenario, canned(tmp_path, ["x"], [record])) == ("PASS", 0)

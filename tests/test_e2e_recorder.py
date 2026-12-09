@@ -256,3 +256,34 @@ def test_wrap_at_a_link_leaves_the_links_target_alone(rig, tmp_path):
     assert host.read_text() == '#!/bin/sh\necho "original $1"\n'
     p = subprocess.run(["sh", str(staged / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
     assert (p.returncode, p.stdout) == (0, "original slug\n")
+
+
+def test_a_record_names_the_file_on_stdin(rig, tmp_path):
+    # CodeRabbit round 2: `jq ... < events.jsonl` reads the fixture with no
+    # argument naming it; the shell's redirect is visible only as stdin.
+    run, _, env = rig
+    install(env, "tool")
+    data = tmp_path / "events.jsonl"
+    data.write_text("{}\n")
+    with open(data) as fh:
+        subprocess.run(["tool", "."], env=env, stdin=fh, capture_output=True)
+    assert recorder.calls(run, "tool")[0]["stdin"] == str(data)
+
+
+def test_wrap_at_never_writes_through_an_existing_real_link(rig, tmp_path):
+    # CodeRabbit round 2: a FILE.real link left in the stage was followed by
+    # the copy and the chmod.
+    run, _, env = rig
+    outside = tmp_path / "outside"
+    outside.write_text("keep\n")
+    outside.chmod(0o644)
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    host = tmp_path / "host-helper.sh"
+    host.write_text('#!/bin/sh\necho "original $1"\n')
+    (staged / "helper.sh").symlink_to(host)  # the staged script is a link too
+    (staged / "helper.sh.real").symlink_to(outside)
+    install(env, "helper.sh", "--at", str(staged / "helper.sh"))
+    assert (outside.read_text(), outside.stat().st_mode & 0o777) == ("keep\n", 0o644)
+    p = subprocess.run(["sh", str(staged / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
+    assert (p.returncode, p.stdout) == (0, "original slug\n")

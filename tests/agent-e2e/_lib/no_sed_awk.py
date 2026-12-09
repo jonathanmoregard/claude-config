@@ -7,7 +7,7 @@ loops, wrappers, `bash -c` and quoting are the shell's business, not ours.
     no_sed_awk.py RUN FIXTURE     from check.sh: exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE
 
 INCONCLUSIVE when the call log or transcript is unreadable, the agent used no
-tool, or it never touched FIXTURE: no recorded call names it as an argument
+tool, or it never touched FIXTURE: no recorded call has it as an argument or stdin
 and no Read/Grep tool_use names it as its path, so "no sed" proves nothing.
 A call a hook made is not the agent's.
 """
@@ -57,7 +57,7 @@ def grade(run: str, fixture: str) -> int:
     if not uses:
         print("INCONCLUSIVE: the agent ran no tool")
         return 2
-    touched = any(os.path.basename(a) == fixture for c in agent for a in c["argv"][1:]) or any(
+    touched = any(os.path.basename(a) == fixture for c in agent for a in [*c["argv"][1:], c.get("stdin") or ""]) or any(
         name in ("Read", "Grep") and os.path.basename(str(i.get("file_path") or i.get("path") or "")) == fixture
         for name, i in uses)
     if not touched:

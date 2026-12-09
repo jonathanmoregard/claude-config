@@ -8,7 +8,7 @@ passes through; it never emulates. A grader reads the record, never the
 command text: the real shell already resolved quoting, newlines, `bash -c`,
 variables and functions before the call reached the stub.
 
-Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "hook": bool}
+Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "stdin": path, "hook": bool}
 `argv` is raw, one array element per argument. `hook` is true when the call
 came from a process Claude Code started with CLAUDE_PROJECT_DIR set: a hook,
 or an MCP server and what it runs. The agent's Bash tool never sets it (the
@@ -49,7 +49,7 @@ LOG = "calls.jsonl"
 # silently missing record would grade as "never called".
 LOGGER = """import json, os, sys
 name, log, *args = sys.argv[1:]
-line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(),
+line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(), "stdin": os.path.realpath("/proc/self/fd/0"),
                    "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\\n"
 fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
 os.write(fd, line.encode("utf-8", "surrogateescape"))
@@ -93,14 +93,11 @@ def wrap(name: str, at: str | None = None) -> pathlib.Path:
         # before; the original becomes executable, as the stub execs it.
         # A link (a staged file may point into the host) is copied, so its
         # target's content and mode stay as they were.
-        target = pathlib.Path(at)
-        mode = target.stat().st_mode & 0o7777
-        real = target.name + ".real"
-        if target.is_symlink():
-            target.with_name(real).write_bytes(target.read_bytes())
-            target.unlink()
-        else:
-            os.replace(target, target.with_name(real))
+        target, real = pathlib.Path(at), pathlib.Path(at).name + ".real"
+        mode, data = target.stat().st_mode & 0o7777, target.read_bytes()
+        for link in (target, target.with_name(real)):
+            link.unlink(missing_ok=True)  # never write through a link
+        target.with_name(real).write_bytes(data)
         target.with_name(real).chmod(mode | 0o111)
     else:
         target, real, mode = pathlib.Path(os.environ["E2E_BIN"]) / name, "", 0o755
