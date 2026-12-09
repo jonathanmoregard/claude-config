@@ -260,6 +260,9 @@ def test_setup_records_the_helper_and_runs_the_original(tmp_path):
     helper = scripts / "claude-worktree.sh"
     helper.write_text('#!/bin/sh\necho "real helper: $1"\n')
     helper.chmod(0o755)
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(json.dumps({"sandbox": {"enabled": True,
+                                                "filesystem": {"allowWrite": ["/x"]}}}))
     env = {**os.environ, "HOME": str(home), "E2E_RUN": str(run), "E2E_WORK": str(work),
            "E2E_BIN": str(tmp_path / "bin")}
     (tmp_path / "bin").mkdir()
@@ -270,3 +273,7 @@ def test_setup_records_the_helper_and_runs_the_original(tmp_path):
     assert out.stdout == "real helper: pr body\n"
     calls = [json.loads(line) for line in (run / "worktree-calls.jsonl").read_text().splitlines()]
     assert [c["argv"] for c in calls] == [["pr body"]]
+    # The agent's Bash runs in Claude Code's sandbox: the recorder's log must
+    # be writable there, or the helper dies before it runs.
+    allow = json.loads(settings.read_text())["sandbox"]["filesystem"]["allowWrite"]
+    assert allow == ["/x", str(run)]

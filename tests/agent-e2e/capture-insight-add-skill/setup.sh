@@ -25,3 +25,14 @@ real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-worktree
 os.execv(real, [real, *sys.argv[1:]])
 EOF
 chmod +x "$helper"
+# The agent's Bash runs in Claude Code's sandbox, whose allowWrite does not
+# hold the run dir: without this the recorder cannot log and the helper dies
+# before it runs. Adds only this run's own path; no host path's rule changes.
+python3 - "$HOME/.claude/settings.json" "$E2E_RUN" <<'PY'
+import json, sys
+path, run = sys.argv[1:]
+settings = json.load(open(path, encoding="utf-8"))
+allow = settings.setdefault("sandbox", {}).setdefault("filesystem", {}).setdefault("allowWrite", [])
+allow.append(run)
+open(path, "w", encoding="utf-8").write(json.dumps(settings, indent=2) + "\n")
+PY
