@@ -15,7 +15,9 @@ Prints one JSON object on stdout and exits 0:
                                                   missing, or it hung past
                                                   TIMEOUT_S (killed)
 Each stream is kept to LIMIT bytes: the script writes it to a file it cannot
-grow past LIMIT (RLIMIT_FSIZE), never to a pipe the grader buffers.
+grow past LIMIT (RLIMIT_FSIZE), never to a pipe the grader buffers. Each
+process in the sandbox maps at most MEMORY_BYTES (RLIMIT_AS); the pid
+namespace dies with bwrap at TIMEOUT_S.
 Exits 2 with an INCONCLUSIVE line when bwrap is absent or fails before SCRIPT
 starts: bwrap's --json-status-fd reports whether its child started at all.
 """
@@ -31,6 +33,7 @@ RUNTIME_PATHS = ("/nix/store", "/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cac
 TMP_BYTES = 64 * 1024 ** 2
 TIMEOUT_S = 60
 LIMIT = 64 * 1024
+MEMORY_BYTES = 1024 ** 3  # address space, per process
 
 
 def inconclusive(why):
@@ -47,8 +50,10 @@ def report(code, out, err):
 
 
 def cap_output():
-    """In the child: no file it writes, its stdout and stderr included, grows past LIMIT."""
+    """In the child: no file it writes, its stdout and stderr included, grows past
+    LIMIT, and no process maps more than MEMORY_BYTES: the run is on the grading host."""
     resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT, LIMIT))
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
 
 
 def main(tree, script, *args):

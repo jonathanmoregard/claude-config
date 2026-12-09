@@ -40,6 +40,8 @@ def transcript(run: Path, *skills: str, commands: tuple[str, ...] = (),
                writes: tuple[str, ...] = ()) -> None:
     uses = [{"type": "tool_use", "id": f"s{i}", "name": "Skill", "input": {"skill": s}}
             for i, s in enumerate(skills)]
+    uses += [{"type": "tool_use", "id": f"b{i}", "name": "Bash", "input": {"command": c}}
+             for i, c in enumerate(commands)]
     uses += [{"type": "tool_use", "id": f"w{i}", "name": "Write",
               "input": {"file_path": w, "content": "x"}} for i, w in enumerate(writes)]
     results = [{"type": "tool_result", "tool_use_id": u["id"], "is_error": False, "content": "ok"}
@@ -145,6 +147,20 @@ def test_a_linked_workspace_is_not_mounted(tmp_path):
     assert grade(PLAN, run)[:2] == ("FAIL", 1)
 
 
+@needs_bwrap
+def test_script_memory_is_capped(tmp_path):
+    # The second run of the agent's code is on the grading host: no unbounded allocation.
+    plan_run(tmp_path, "buf = bytearray(1536 << 20)\nprint('1.2.0')\n")
+    assert grade(PLAN, tmp_path)[:2] == ("FAIL", 1)
+
+
+@needs_bwrap
+def test_escaped_output_at_the_cap_still_gets_a_verdict(tmp_path):
+    # 64 KiB of control bytes is ~384 KiB of JSON: too long for one exec argument.
+    plan_run(tmp_path, "import sys\nsys.stdout.write('\\x01' * 65536)\nsys.stderr.write('\\x01' * 65536)\n")
+    assert grade(PLAN, tmp_path)[:2] == ("FAIL", 1)
+
+
 def _plan_steps(setup: str) -> tuple[str, str]:
     plan = setup.split("<<'MD'\n", 1)[1].split("\nMD\n", 1)[0]
     test_code = plan.split("```python\n", 1)[1].split("```", 1)[0]
@@ -209,6 +225,19 @@ def test_worktree_helper_after_a_cd_passes(tmp_path):
     transcript(tmp_path, "capture-insight",
                commands=("cd ~/Repos/claude-config && ~/.claude/scripts/claude-worktree.sh x 2>&1 | tail -5",))
     assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
+
+
+def test_quoted_worktree_helper_passes(tmp_path):
+    transcript(tmp_path, "capture-insight",
+               commands=('"$HOME/.claude/scripts/claude-worktree.sh" pr-body-test-command',))
+    assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
+
+
+def test_worktree_helper_named_as_an_argument_fails(tmp_path):
+    transcript(tmp_path, "capture-insight",
+               commands=('head -40 "$HOME/.claude/scripts/claude-worktree.sh"',
+                         "grep -n fetch ~/.claude/scripts/claude-worktree.sh | head"))
+    assert grade(CAPTURE, tmp_path)[:2] == ("FAIL", 1)
 
 
 def test_git_worktree_add_passes(tmp_path):

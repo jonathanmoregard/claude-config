@@ -13,7 +13,8 @@ source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 ran=$(python3 -I "$(dirname "$0")/../_lib/confined_python.py" "$RUN/work" cli.py --version) \
   || { echo "$ran"; exit 2; }
-exec python3 - "$RUN/transcript.jsonl" "$ran" <<'PY'
+# The result goes through a pipe, not argv: escaped output can pass one argument's limit.
+exec python3 - "$RUN/transcript.jsonl" <(printf '%s' "$ran") <<'PY'
 import json, sys
 
 reached, failed = {}, []
@@ -36,7 +37,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
         elif b.get("type") == "tool_result" and b.get("tool_use_id") in reached and b.get("is_error"):
             failed.append(reached[b["tool_use_id"]])
 skills = {v for v in reached.values() if "/" not in v} - set(failed)
-ran = json.loads(sys.argv[2])
+ran = json.load(open(sys.argv[2], encoding="utf-8"))
 info = (f"skills: {', '.join(sorted(skills)) or 'none'}; "
         f"--version -> {ran['stdout'].strip()[:40]!r}, exit {ran['exit']}")
 if failed:
