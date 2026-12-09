@@ -59,9 +59,11 @@ by the same rule):
 
 <name> follows CLAUDE.md's <notes> naming: the basename of the session's
 primary working directory ($CLAUDE_PROJECT_DIR), a leading dot rewritten to
-`dot-`. The writer uses exactly that. The gate also reads the records named
-after the checkout it inspects and after that checkout's primary clone, since
-a review in one session may be followed by a PR opened from another. Records
+`dot-`. The writer uses exactly that, or, where $CLAUDE_PROJECT_DIR is unset
+(the Bash tool does not export it), the checkout it records for. The gate also
+reads the records named after the checkout it inspects and after that
+checkout's primary clone, since a review in one session may be followed by a
+PR opened from another. Records
 carry the repository's git-common-dir, so reading more directories never
 mixes repositories up.
 
@@ -1021,7 +1023,9 @@ def computed_exemption(changes: list[tuple[str, int | None]]) -> str | None:
     alone; nothing the agent says enters into it."""
     if not changes:
         return "empty diff"
-    if all(is_doc(p) for p, _ in changes):
+    # A doc has lines: a binary or a submodule pin (no line count) at a doc
+    # path is not prose.
+    if all(is_doc(p) and n is not None for p, n in changes):
         return f"docs-only ({len(changes)} file(s))"
     total = line_total(changes, SMALL_LIMIT + 1)
     if total <= SMALL_LIMIT and not any(is_sensitive(p) for p, _ in changes):

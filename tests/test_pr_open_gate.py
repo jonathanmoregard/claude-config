@@ -134,7 +134,7 @@ class Sandbox:
         return git(self.work, "diff", "--name-only", "origin/main...HEAD").split()
 
     def advise(self, prompt: str, run: dict, *extra: str, check: bool = True,
-               cwd: Path | None = None) -> subprocess.CompletedProcess:
+               cwd: Path | None = None, unset: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
         """Run the launcher from the checkout against the fake claude."""
         bindir = self.tmp / "bin"
         if not bindir.exists():
@@ -149,6 +149,8 @@ class Sandbox:
         pf.write_text(prompt)
         env = {**self.env(), "PATH": f"{bindir}:{os.environ['PATH']}",
                "FAKE_CLAUDE_PLAN": str(plan), "HOME": str(self.tmp / "home")}
+        for name in unset:
+            env.pop(name, None)
         proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
                                "--out", str(self.tmp / f"verdict-{n}.json"), *extra],
                               cwd=cwd or self.work, env=env, capture_output=True, text=True,
@@ -525,6 +527,14 @@ def test_numstat_refuses_a_raw_header_it_cannot_parse(sb, monkeypatch):
     assert artl_gate.numstat(str(sb.work), base, "HEAD") is None
 
 
+def test_submodule_pin_at_a_doc_path_is_not_docs_only(sb):
+    # The docs-only exemption is for prose. A pin has no lines to read as
+    # prose, whatever its path ends in.
+    commits = _submodule(sb, "vendor/editor.md")
+    _pin(sb, "vendor/editor.md", commits[1])
+    assert is_deny(sb.gate())
+
+
 def test_stale_submodule_checkout_names_the_pin_and_the_remedy(sb):
     # A review snapshots a submodule at its checked-out commit. A checkout
     # behind the committed pin is refused as drift, and the refusal must say
@@ -571,21 +581,46 @@ def test_a_review_from_the_submodule_writes_no_superproject_record(sb, verdict):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     _pin(sb, "vendor/lib", commits[1])
     sb.review("PASS", reads=["scripts/run.sh"], agent="a1")
+    grown = SCRIPT_BODY + "".join(f"echo more {i}\n" for i in range(12))
+    if verdict == "PASS":
+        sb.commit("scripts/run.sh", grown)
     sb.review(verdict, prompt=f"Repository checkout: {sb.work / 'vendor/lib'}\nReview lib.sh",
               reads=["vendor/lib/lib.sh"], agent="sub", cwd=sb.work / "vendor/lib")
     assert [r["agent_id"] for r in _records_for(sb, sb.work)] == ["a1"]
-    assert sb.gate() is None
+    if verdict == "BLOCKS":
+        assert sb.gate() is None
+        return
+    # 12 lines before the submodule's PASS and 12 after: 24 since a1's review.
+    sb.commit("scripts/run.sh", grown + "".join(f"echo again {i}\n" for i in range(12)))
+    out = sb.gate()
+    assert is_deny(out) and "drifted" in reason(out)
 
 
 def test_a_resumed_round_records_only_for_the_checkout_it_runs_from(sb):
+    # Round 1 ran from the superproject; round 2 is resumed from the
+    # submodule. Its BLOCKS counts for the submodule only, never for the
+    # checkout round 1 recorded for.
     commits = _submodule(sb, "vendor/lib")
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     _pin(sb, "vendor/lib", commits[1])
     sb.review("PASS", reads=["scripts/run.sh"], agent="a1")
     sub = sb.work / "vendor/lib"
-    sb.review("PASS", prompt="Review lib.sh", reads=["vendor/lib/lib.sh"], agent="sub", cwd=sub)
-    sb.resume("BLOCKS", "Round 2: look again.", agent="sub", cwd=sub)
-    assert [r["agent_id"] for r in _records_for(sb, sb.work)] == ["a1"]
+    sb.resume("BLOCKS", "Round 2: look again.", agent="a1", cwd=sub)
+    assert [r["round"] for r in _records_for(sb, sb.work)] == [1]
+    assert [r["round"] for r in _records_for(sb, sub)] == [2]
+    assert sb.gate() is None
+
+
+def test_a_review_from_a_subdirectory_is_filed_where_the_gate_reads(sb):
+    # Outside a hook CLAUDE_PROJECT_DIR is unset (the Bash tool does not
+    # export it), so the record must be filed by the checkout, not by the
+    # directory the launcher happened to run in.
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    assert is_deny(sb.gate())
+    sb.advise(f"Review this.\nRe-read fresh: {sb.work / 'scripts/run.sh'}",
+              {"session_id": "a1", "structured": verdict_body("PASS"),
+               "reads": [str(sb.work / "scripts/run.sh")]},
+              cwd=sb.work / "scripts", unset=("CLAUDE_PROJECT_DIR",))
     assert sb.gate() is None
 
 

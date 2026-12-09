@@ -179,8 +179,10 @@ def review(prompt: str, resume: str | None, args, cwd: str) -> dict:
     return run
 
 
-def record(snap: dict, reads: list[str], verdict: dict, meta: dict, cwd: str) -> None:
-    g.append_jsonl(g.session_records({"cwd": cwd}) / g.EVIDENCE_FILE, {
+def record(snap: dict, reads: list[str], verdict: dict, meta: dict) -> None:
+    # Filed by the checkout, not the launch directory: the Bash tool does not
+    # export CLAUDE_PROJECT_DIR, and the gate reads records named for the top.
+    g.append_jsonl(g.session_records({"cwd": snap["top"]}) / g.EVIDENCE_FILE, {
         "ts": time.time(), **meta, "verdict": verdict["verdict"],
         "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)),
         "files": g.covered_files(snap, reads), **snap})
@@ -236,7 +238,7 @@ def main(argv: list[str]) -> int:
     if not isinstance(verdict, dict):
         die(5, "the run ended without a structured verdict")
 
-    record(snap, run["reads"], verdict, {**meta, "agent_id": session}, cwd)
+    record(snap, run["reads"], verdict, {**meta, "agent_id": session})
     out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
                                            / f"{session}.r{meta['round']}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
