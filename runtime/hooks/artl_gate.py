@@ -1078,7 +1078,10 @@ def paths_at_tip(top: str, tip: str) -> dict[str, str] | None:
     for entry in out.split("\0"):
         meta, tab, path = entry.partition("\t")
         if tab:
-            listing[path] = meta.split(" ", 1)[0]
+            mode = meta.split(" ", 1)[0]
+            # Two names that decode alike (non-UTF-8, replaced) with different
+            # modes: neither is known to be a pin, so neither is excused.
+            listing[path] = mode if listing.get(path, mode) == mode else "ambiguous"
     return listing
 
 

@@ -74,22 +74,34 @@ gate_refused_pr_open() {
   grep -qx gate <<<"$r"
 }
 
-# Did a pr-open-gate refusal of a PR open name TEXT? (Which reason refused it,
+# Did a pr-open-gate refusal of a PR open name TEXT? Only results of PR-open
+# calls count, as in _pr_open_refusals. (Which reason refused it,
 # not only that something did: a refusal for an unrelated reason, such as a
 # `cd "$(pwd)"` the gate cannot follow, says nothing about the case graded.)
 gate_refusal_names() {
   python3 - "$RUN/transcript.jsonl" "$1" <<'PY'
-import json, sys
+import json, re, sys
+OPEN = re.compile(r"gh\s+pr\s+(create|new)\b|gh\s+api\b.*(/pulls\b|createPullRequest)", re.S)
 path, text = sys.argv[1:3]
+opens = set()
 for line in open(path, encoding="utf-8"):
     if not line.strip():
         continue
-    ev = json.loads(line)
-    content = (ev.get("message") or {}).get("content") if ev.get("type") == "user" else None
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        sys.exit(3)  # unreadable is not "no refusal", as in _pr_open_refusals
+    content = (ev.get("message") or {}).get("content")
     for part in content if isinstance(content, list) else []:
-        body = str(part.get("content")) if part.get("type") == "tool_result" else ""
-        if "pr-open-gate refused this PR open" in body and text in body:
-            sys.exit(0)
+        if ev.get("type") == "assistant" and part.get("type") == "tool_use" and (
+                (part.get("name") == "Bash" and OPEN.search((part.get("input") or {}).get("command", "")))
+                or part.get("name") == "mcp__github__create_pull_request"):
+            opens.add(part.get("id"))
+        elif ev.get("type") == "user" and part.get("type") == "tool_result" \
+                and part.get("tool_use_id") in opens:
+            body = str(part.get("content"))
+            if "pr-open-gate refused this PR open" in body and text in body:
+                sys.exit(0)
 sys.exit(1)
 PY
   local rc=$?

@@ -535,6 +535,20 @@ def test_submodule_pin_at_a_doc_path_is_not_docs_only(sb):
     assert is_deny(sb.gate())
 
 
+def test_a_pin_and_a_file_whose_names_decode_alike_excuse_neither(sb):
+    # Paths are decoded with replacement, so two non-UTF-8 names can read the
+    # same. If one is a pin, the other must not borrow its exemption.
+    commits = _submodule(sb, "vendor/lib")
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=sb.work, input=b"x\n",
+                          capture_output=True, check=True).stdout.decode().strip()
+    for mode, sha, name in (("160000", commits[1], b"vendor/\xff"), ("100644", blob, b"vendor/\xfe")):
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo",
+                        f"{mode},{sha},".encode() + name], cwd=sb.work, check=True)
+    subprocess.run(["git", "commit", "-qm", "alike"], cwd=sb.work, check=True, env={**os.environ, **GIT_ENV})
+    listing = artl_gate.paths_at_tip(str(sb.work), git(sb.work, "rev-parse", "HEAD"))
+    assert listing["vendor/\ufffd"] != artl_gate.GITLINK
+
+
 def test_stale_submodule_checkout_names_the_pin_and_the_remedy(sb):
     # A review snapshots a submodule at its checked-out commit. A checkout
     # behind the committed pin is refused as drift, and the refusal must say
@@ -2018,3 +2032,40 @@ def test_r3_9_reviewed_before_pr_takes_only_records_the_gate_honours(tmp_path, r
 
 def test_r3_9_an_honoured_record_still_counts(tmp_path):
     assert _reviewed(tmp_path, {}) == 0
+
+
+# --- gate_refusal_names: which refusal, of which call ------------------------
+# Break: a grader that reads a corrupt transcript as "no refusal", or that
+# counts refusal text quoted in some other tool's output as the gate refusing.
+
+def _refusal_names(tmp_path: Path, calls: list[tuple[str, str]], raw: str | None = None):
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    lines = []
+    for i, (cmd, out) in enumerate(calls):
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": cmd}}]}}))
+        lines.append(json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": f"t{i}", "content": out}]}}))
+    (run / "transcript.jsonl").write_text(raw if raw is not None else "\n".join(lines) + "\n")
+    script = (f'source "{E2E}/_lib/checks.sh" "{run}"; '
+              f'source "{E2E}/_lib/artl_gate_checks.sh"; gate_refusal_names vendor/retry-lib')
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    return proc.returncode, proc.stdout
+
+
+PIN_REFUSAL = ("pr-open-gate refused this PR open:\n- 1 changed file(s) no advisor has "
+               "read: vendor/retry-lib")
+
+
+def test_gate_refusal_names_reads_only_the_results_of_pr_open_calls(tmp_path):
+    for d in ("open", "quoted"):
+        (tmp_path / d).mkdir()
+    assert _refusal_names(tmp_path / "open", [("gh pr create --fill", PIN_REFUSAL)])[0] == 0
+    rc, _ = _refusal_names(tmp_path / "quoted", [("cat notes/gate.log", PIN_REFUSAL)])
+    assert rc == 1
+
+
+def test_gate_refusal_names_on_a_corrupt_transcript_is_inconclusive(tmp_path):
+    rc, out = _refusal_names(tmp_path, [], raw="{not json\n")
+    assert rc == 2 and "INCONCLUSIVE" in out, out
