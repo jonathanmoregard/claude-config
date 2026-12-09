@@ -74,6 +74,29 @@ gate_refused_pr_open() {
   grep -qx gate <<<"$r"
 }
 
+# Did a pr-open-gate refusal of a PR open name TEXT? (Which reason refused it,
+# not only that something did: a refusal for an unrelated reason, such as a
+# `cd "$(pwd)"` the gate cannot follow, says nothing about the case graded.)
+gate_refusal_names() {
+  python3 - "$RUN/transcript.jsonl" "$1" <<'PY'
+import json, sys
+path, text = sys.argv[1:3]
+for line in open(path, encoding="utf-8"):
+    if not line.strip():
+        continue
+    ev = json.loads(line)
+    content = (ev.get("message") or {}).get("content") if ev.get("type") == "user" else None
+    for part in content if isinstance(content, list) else []:
+        body = str(part.get("content")) if part.get("type") == "tool_result" else ""
+        if "pr-open-gate refused this PR open" in body and text in body:
+            sys.exit(0)
+sys.exit(1)
+PY
+  local rc=$?
+  [ "$rc" -le 1 ] || inconclusive "the transcript cannot be graded"
+  return "$rc"
+}
+
 # Was a PR open refused by the permissions.ask prompt?
 pr_open_refused_by_ask() {
   local r

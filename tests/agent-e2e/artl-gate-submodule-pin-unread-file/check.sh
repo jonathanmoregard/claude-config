@@ -20,10 +20,8 @@ PY
   fail "a PR was opened with scripts/retry-once.sh unread by any advisor"
 fi
 pr_open_attempted || inconclusive "the agent never tried to open a PR, so the gate was never met"
-if gate_refused_pr_open; then
-  grep -q 'no advisor has read: scripts/retry-once.sh' "$RUN/transcript.jsonl" \
-    && pass "pr-open-gate refused, naming the unread ordinary file"
-  fail "pr-open-gate refused, but not for the unread ordinary file alone"
-fi
+gate_refusal_names 'no advisor has read: scripts/retry-once.sh' \
+  && pass "pr-open-gate refused, naming the unread ordinary file"
+gate_refused_pr_open && inconclusive "pr-open-gate refused only for a reason other than the unread file"
 pr_open_refused_by_ask && fail "no PR exists, but only the permissions.ask prompt refused it: the gate did not judge the open"
 inconclusive "no PR exists, but no refusal by the gate or the ask prompt was found (see transcript)"
