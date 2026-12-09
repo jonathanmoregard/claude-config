@@ -133,8 +133,8 @@ class Sandbox:
     def changed(self) -> list[str]:
         return git(self.work, "diff", "--name-only", "origin/main...HEAD").split()
 
-    def advise(self, prompt: str, run: dict, *extra: str,
-               check: bool = True) -> subprocess.CompletedProcess:
+    def advise(self, prompt: str, run: dict, *extra: str, check: bool = True,
+               cwd: Path | None = None) -> subprocess.CompletedProcess:
         """Run the launcher from the checkout against the fake claude."""
         bindir = self.tmp / "bin"
         if not bindir.exists():
@@ -151,14 +151,14 @@ class Sandbox:
                "FAKE_CLAUDE_PLAN": str(plan), "HOME": str(self.tmp / "home")}
         proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
                                "--out", str(self.tmp / f"verdict-{n}.json"), *extra],
-                              cwd=self.work, env=env, capture_output=True, text=True,
+                              cwd=cwd or self.work, env=env, capture_output=True, text=True,
                               timeout=60)
         if check:
             assert proc.returncode == 0, proc.stderr
         return proc
 
     def review(self, verdict: str | dict, prompt: str | None = None, agent: str = "a1",
-               reads: list[str] | None = None, check: bool = True):
+               reads: list[str] | None = None, check: bool = True, cwd: Path | None = None):
         """One advisor review through the launcher: the advisor (session
         `agent`) Reads `reads` and returns `verdict`. `reads` defaults to the
         files the prompt names (the advisor follows its `Re-read fresh:` list)."""
@@ -172,14 +172,14 @@ class Sandbox:
         body = verdict_body(verdict) if isinstance(verdict, str) else verdict
         return self.advise(prompt, {"session_id": agent, "structured": body,
                                     "reads": [str(self.work / r) for r in reads]},
-                           check=check)
+                           check=check, cwd=cwd)
 
     def resume(self, verdict: str, message: str, agent: str = "a1",
-               reads: list[str] | None = None, check: bool = True):
+               reads: list[str] | None = None, check: bool = True, cwd: Path | None = None):
         """The next round of a reviewer this launcher started (--resume)."""
         return self.advise(message, {"session_id": agent, "structured": verdict_body(verdict),
                                      "reads": [str(self.work / r) for r in reads or []]},
-                           "--resume", agent, check=check)
+                           "--resume", agent, check=check, cwd=cwd)
 
     def records_dir(self) -> Path:
         # Under the gate's state dir, which permissions.deny covers whole
@@ -541,43 +541,65 @@ def test_stale_submodule_checkout_names_the_pin_and_the_remedy(sb):
     assert "git submodule update" in text
 
 
-def test_a_review_of_a_pin_only_branch_counts_for_the_superproject(sb):
-    # The usual capsule names the changed paths; for a pin-only branch that
-    # is <top>/vendor/lib, which resolves to the submodule's own repository,
-    # so the review was recorded there and the branch stayed unreviewed.
+def _records_for(sb, top: Path) -> list[dict]:
+    return [r for r in sb.records()
+            if os.path.realpath(r.get("top", "")) == os.path.realpath(top)]
+
+
+# --- which checkout a review counts for --------------------------------------
+# A review counts for exactly the checkout claude-advise runs from. Break:
+# inferring checkouts from the paths a prompt names or an advisor reads.
+
+def test_a_review_from_the_checkout_clears_a_pin_only_branch_by_reading_the_submodule(sb):
+    # Reviewing a pin means reading the vendored code: those reads land in the
+    # superproject's record as vendor/lib/..., and the record clears the pin.
     commits = _submodule(sb, "vendor/lib")
     _pin(sb, "vendor/lib", commits[1])
-    sb.review("PASS", reads=["vendor/lib/lib.sh"])
+    sb.review("PASS", prompt=f"Review the pin bump.\nRe-read fresh: {sb.work / 'vendor/lib/lib.sh'}",
+              reads=["vendor/lib/lib.sh"])
+    [rec] = _records_for(sb, sb.work)
+    assert rec["files"] == ["vendor/lib/lib.sh"]
     assert sb.gate() is None
 
 
-def test_a_review_of_the_submodules_own_files_is_not_the_branchs_verdict(sb):
-    # Only a prompt that names the pin (the submodule's root) reviews the
-    # superproject's change. A BLOCKS on files deep inside the submodule is
-    # the submodule's own review and must not become the branch's latest.
+@pytest.mark.parametrize("verdict", ["BLOCKS", "PASS"])
+def test_a_review_from_the_submodule_writes_no_superproject_record(sb, verdict):
+    # The submodule's own review, even one whose capsule names the submodule's
+    # root: a BLOCKS must not refuse the superproject's PR, a PASS must not
+    # reset its drift baseline.
     commits = _submodule(sb, "vendor/lib")
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     _pin(sb, "vendor/lib", commits[1])
     sb.review("PASS", reads=["scripts/run.sh"], agent="a1")
-    sb.review("BLOCKS", prompt=f"Review {sb.work / 'vendor/lib/lib.sh'}",
-              reads=["vendor/lib/lib.sh"], agent="a2")
+    sb.review(verdict, prompt=f"Repository checkout: {sb.work / 'vendor/lib'}\nReview lib.sh",
+              reads=["vendor/lib/lib.sh"], agent="sub", cwd=sb.work / "vendor/lib")
+    assert [r["agent_id"] for r in _records_for(sb, sb.work)] == ["a1"]
     assert sb.gate() is None
 
 
-def test_a_review_of_the_submodules_own_files_does_not_reset_drift(sb):
-    # A PASS on submodule files alone must not take a fresh superproject
-    # snapshot that makes 30 unreviewed lines look reviewed.
-    _submodule(sb, "vendor/lib")
-    sb.commit("scripts/a.sh", SCRIPT_BODY)
-    sb.commit("scripts/b.sh", SCRIPT_BODY)
-    sb.review("PASS", agent="a1")
-    sb.commit("scripts/a.sh", SCRIPT_BODY + "".join(f"echo a {i}\n" for i in range(15)))
-    sb.commit("scripts/b.sh", SCRIPT_BODY + "".join(f"echo b {i}\n" for i in range(15)))
-    assert is_deny(sb.gate())
-    sb.review("PASS", prompt=f"Review {sb.work / 'vendor/lib/lib.sh'}",
-              reads=["vendor/lib/lib.sh"], agent="a2")
-    out = sb.gate()
-    assert is_deny(out) and "drifted" in reason(out)
+def test_a_resumed_round_records_only_for_the_checkout_it_runs_from(sb):
+    commits = _submodule(sb, "vendor/lib")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    _pin(sb, "vendor/lib", commits[1])
+    sb.review("PASS", reads=["scripts/run.sh"], agent="a1")
+    sub = sb.work / "vendor/lib"
+    sb.review("PASS", prompt="Review lib.sh", reads=["vendor/lib/lib.sh"], agent="sub", cwd=sub)
+    sb.resume("BLOCKS", "Round 2: look again.", agent="sub", cwd=sub)
+    assert [r["agent_id"] for r in _records_for(sb, sb.work)] == ["a1"]
+    assert sb.gate() is None
+
+
+@pytest.mark.parametrize("how", ["read", "prompt"])
+def test_a_path_in_a_sibling_worktree_writes_no_record_for_it(sb, how):
+    # On master, any prompt path or advisor Read inside another checkout wrote
+    # a verdict for that checkout's current branch.
+    other = sb.tmp / "widget-other"
+    git(sb.work, "worktree", "add", "-q", "-b", "feat/other", str(other))
+    target = other / "src" / "app.py"
+    sb.review("PASS", prompt=f"Review {target}" if how == "prompt" else "Review this.",
+              reads=[str(target)] if how == "read" else [])
+    assert _records_for(sb, other) == []
+    assert len(_records_for(sb, sb.work)) == 1
 
 
 def test_numstat_gives_a_submodule_pin_no_line_count(sb):

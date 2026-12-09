@@ -120,8 +120,9 @@ AGENT_CHANNEL = re.compile(
 
 REMEDY = (
     "\nWhat clears it: the advice-refine-test-loop skill run on the finished diff "
-    "(its scripts/claude-advise reviews, and the files each advisor reads, are "
-    "recorded automatically), its findings fixed, then the same PR open again, as its own "
+    "(its scripts/claude-advise, run from this checkout, records each review for this "
+    "checkout's branch, and the files its advisor reads), its findings fixed, then the "
+    "same PR open again, as its own "
     "command. Edits of up to 20 lines after that review still count. "
     "If the advisor is unavailable, only the user can waive the review: their own "
     "message with the waiver word followed by the branch this PR opens from "

@@ -75,7 +75,7 @@ class Rig:
             return []
         return [json.loads(line) for line in log.read_text().splitlines()]
 
-    def launch(self, prompt: str, *extra: str) -> subprocess.CompletedProcess:
+    def launch(self, prompt: str, *extra: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
         pf = self.tmp / f"prompt-{len(list(self.tmp.glob('prompt-*')))}.txt"
         pf.write_text(prompt)
         env = {**os.environ, **GIT_ENV, "PATH": f"{self.bin}:{os.environ['PATH']}",
@@ -84,7 +84,7 @@ class Rig:
         env.pop("CLAUDE_PROJECT_DIR", None)
         return subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
                                "--out", str(self.tmp / "verdict.json"), *extra],
-                              cwd=self.work, env=env, capture_output=True, text=True,
+                              cwd=cwd or self.work, env=env, capture_output=True, text=True,
                               timeout=60)
 
     def records(self) -> list[dict]:
@@ -122,6 +122,26 @@ def test_a_verdict_is_recorded_with_the_fields_the_gate_reads(rig):
     out = json.loads(proc.stdout)
     assert out["session_id"] == "sess-1" and out["verdict"] == "PASS"
     assert json.loads(Path(out["verdict_file"]).read_text()) == body("PASS")
+
+
+def test_the_printed_line_names_the_checkout_and_branch_the_review_counts_for(rig):
+    # A review counts for the checkout it runs from; one run from the wrong
+    # directory says so on its own output line.
+    rig.script({"session_id": "sess-1", "reads": [], "structured": body("PASS")})
+    sub = rig.work / "sub"
+    sub.mkdir()
+    out = json.loads(rig.launch("Review the change.", cwd=sub).stdout)
+    assert os.path.realpath(out["top"]) == os.path.realpath(rig.work)
+    assert out["branch"] == "feat/x"
+
+
+def test_a_launch_outside_any_checkout_is_refused_and_never_launched(rig, tmp_path):
+    rig.script({"session_id": "sess-1", "reads": [], "structured": body("PASS")})
+    elsewhere = tmp_path / "not-a-checkout"
+    elsewhere.mkdir()
+    proc = rig.launch("Review the change.", cwd=elsewhere)
+    assert proc.returncode == 2 and "checkout" in proc.stderr
+    assert rig.calls() == [] and rig.records() == []
 
 
 def test_files_are_what_the_advisor_read_not_what_the_prompt_names(rig):

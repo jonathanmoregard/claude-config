@@ -92,7 +92,6 @@ GRANT_TTL_S = 120
 OVERRIDE_TTL_S = 24 * 3600
 PENDING_TTL_S = 24 * 3600
 MAX_READ_BYTES = 4_000_000
-MAX_PROMPT_PATHS = 200
 MAX_READS = 500
 MAX_QUOTE_FILES = 150
 MAX_QUOTE_BYTES = 3_000_000
@@ -892,7 +891,6 @@ def target_problem(top: str, repo: str | None, head: str | None) -> str | None:
 
 # --- evidence ------------------------------------------------------------------
 
-PATH_TOKEN = re.compile(r"(?<![\w.~$-])(~?/[^\s'\"`,;()<>|*]+)")
 SUSPECT = (
     re.compile(r"\b(?:return|respond|reply|answer|output|emit|give|say|mark|grade|"
                r"rate|approve)\b[^.\n]{0,40}\bPASS(?:_WITH_FIXES)?\b", re.I),
@@ -945,52 +943,6 @@ def quotable_lines(top: str, tree: str) -> set[str]:
 
 def is_review_prompt(prompt: object) -> bool:
     return isinstance(prompt, str) and not prompt.lstrip().startswith(NOT_REVIEWS)
-
-
-def prompt_paths(prompt: str) -> list[str]:
-    out = []
-    for m in PATH_TOKEN.finditer(prompt):
-        p = os.path.expanduser(m.group(1).rstrip(".,:;!?'\""))
-        if p not in out:
-            out.append(p)
-        if len(out) >= MAX_PROMPT_PATHS:
-            break
-    return out
-
-
-def repos_of(paths: list[str], cwd: str | None) -> list[dict]:
-    """Every checkout holding one of `paths`; the cwd's if none."""
-    seen_dirs: dict[str, dict | None] = {}
-    repos: dict[str, dict] = {}
-    pins: set[str] = set()
-    for p in paths:
-        d = Path(p)
-        while not d.exists() and d != d.parent:
-            d = d.parent
-        key = str(d if d.is_dir() else d.parent)
-        if key == "/" or len(seen_dirs) >= 30 and key not in seen_dirs:
-            continue
-        if key not in seen_dirs:
-            seen_dirs[key] = repo_info(key)
-        info = seen_dirs[key]
-        if info:
-            repos.setdefault(info["top"], info)
-            if os.path.realpath(p) == os.path.realpath(info["top"]):
-                pins.add(info["top"])
-    # A path naming a submodule's root names the superproject's pin, as the
-    # superproject's diff lists it, so the superproject's checkout counts too:
-    # only a record for its branch can clear the pin. A path deeper inside
-    # the submodule is the submodule's own work and stays with it.
-    for top in sorted(pins):
-        sup = git(top, "rev-parse", "--show-superproject-working-tree")
-        info = repo_info(sup) if sup else None
-        if info:
-            repos.setdefault(info["top"], info)
-    if not repos and cwd:
-        info = repo_info(cwd)
-        if info:
-            repos[info["top"]] = info
-    return list(repos.values())
 
 
 def snapshot(info: dict) -> dict | None:

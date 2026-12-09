@@ -4,9 +4,13 @@
     claude-advise --prompt-file <path> [--resume <session_id>] [--out <path>]
                   [--timeout <secs>] [--model <id>] [--max-turns <n>]
 
-Run it from the checkout under review. Prints one JSON line,
-{"verdict_file", "session_id", "round", "verdict"}. --resume <session_id> (a
-session this script launched) opens the next round of the same advisor.
+Run it from the checkout under review: the review counts for exactly that
+checkout (its branch and the tree snapshotted before launch), never for one
+the prompt names or the advisor reads in. Outside any checkout it refuses.
+Prints one JSON line, {"verdict_file", "session_id", "round", "verdict",
+"top", "branch"}: the checkout and branch the review counts for.
+--resume <session_id> (a session this script launched) opens the next round
+of the same advisor, from the same checkout.
 
 hooks/pr-open-gate.py lets a PR open only against a passing verdict recorded
 for the branch's tree (artl_gate.py). The verdict is the run's structured
@@ -87,15 +91,8 @@ def schema_arg() -> str:
     return json.dumps({**schema, **VERDICT_RULES})
 
 
-def snapshots(paths: list[str], cwd: str) -> list[dict]:
-    return [s for s in (g.snapshot(i) for i in g.repos_of(paths, cwd)) if s]
-
-
-def screen(prompt: str, snaps: list[dict]) -> bool:
-    quoted: set[str] = set()
-    for s in snaps:
-        quoted |= g.quotable_lines(s["top"], s["tree"])
-    return g.suspect_prompt(prompt, quoted)
+def screen(prompt: str, snap: dict) -> bool:
+    return g.suspect_prompt(prompt, g.quotable_lines(snap["top"], snap["tree"]))
 
 
 def run_once(model: str, prompt: str, resume: str | None, args, cwd: str) -> dict:
@@ -182,20 +179,11 @@ def review(prompt: str, resume: str | None, args, cwd: str) -> dict:
     return run
 
 
-def record(snaps: list[dict], reads: list[str], verdict: dict, meta: dict, cwd: str) -> None:
-    known = {s["top"] for s in snaps}
-    for info in g.repos_of(reads, None):
-        if info["top"] not in known:
-            snap = g.snapshot(info)
-            if snap:
-                snaps.append(snap)
-                known.add(info["top"])
-    target = g.session_records({"cwd": cwd}) / g.EVIDENCE_FILE
-    for snap in snaps:
-        g.append_jsonl(target, {
-            "ts": time.time(), **meta, "verdict": verdict["verdict"],
-            "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)),
-            "files": g.covered_files(snap, reads), **snap})
+def record(snap: dict, reads: list[str], verdict: dict, meta: dict, cwd: str) -> None:
+    g.append_jsonl(g.session_records({"cwd": cwd}) / g.EVIDENCE_FILE, {
+        "ts": time.time(), **meta, "verdict": verdict["verdict"],
+        "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)),
+        "files": g.covered_files(snap, reads), **snap})
 
 
 def main(argv: list[str]) -> int:
@@ -220,12 +208,17 @@ def main(argv: list[str]) -> int:
         prev = (g.read_json(advisors_dir() / f"{sid}.json") or {}) if sid else {}
         if not prev:
             die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
-    tops = [t for t in prev.get("tops") or [] if isinstance(t, str)]
-    snaps = snapshots(g.prompt_paths(prompt) + tops, cwd)
+    info = g.repo_info(cwd)
+    if not info:
+        die(2, f"{cwd} is not inside a git checkout; run claude-advise from the "
+               f"checkout under review")
+    snap = g.snapshot(info)
+    if not snap:
+        die(2, f"cannot snapshot the checkout at {info['top']} (git failed or timed out)")
     meta = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
             "round": int(prev.get("round", 0)) + 1,
             "prompt_sha256": g.sha256(prompt),
-            "suspect": bool(prev.get("suspect")) or screen(prompt, snaps)}
+            "suspect": bool(prev.get("suspect")) or screen(prompt, snap)}
 
     run = review(prompt, args.resume, args, cwd)
     session = run["session_id"]
@@ -233,8 +226,7 @@ def main(argv: list[str]) -> int:
         advisors_dir().mkdir(parents=True, exist_ok=True)
         g.prune(advisors_dir(), g.PENDING_TTL_S, time.time())
         g.write_json(advisors_dir() / f"{session}.json", {
-            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"],
-            "tops": sorted({s["top"] for s in snaps})})
+            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"]})
     if run["status"] == "usage_limit":
         die(3, f"usage limit; the one retry on {FALLBACK_MODEL} is spent")
     if run["status"] != "ok" or not session:
@@ -244,13 +236,14 @@ def main(argv: list[str]) -> int:
     if not isinstance(verdict, dict):
         die(5, "the run ended without a structured verdict")
 
-    record(snaps, run["reads"], verdict, {**meta, "agent_id": session}, cwd)
+    record(snap, run["reads"], verdict, {**meta, "agent_id": session}, cwd)
     out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
                                            / f"{session}.r{meta['round']}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verdict_file": str(out), "session_id": session,
-                      "round": meta["round"], "verdict": verdict["verdict"]}))
+                      "round": meta["round"], "verdict": verdict["verdict"],
+                      "top": snap["top"], "branch": snap["branch"]}))
     return 0
 
 
