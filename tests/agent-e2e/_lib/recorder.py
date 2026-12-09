@@ -33,35 +33,43 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shlex  # regex-ok: quotes generated stub source; parses no command text
 import sys
 
 LOG = "calls.jsonl"
 
-STUB = '''#!{python}
+# The stub is POSIX sh, so it runs however the agent starts it: by path, by
+# PATH lookup, or as `bash FILE` / `sh FILE` for a replaced script. Python
+# writes the JSON line; a log it cannot write stops the call loudly, since a
+# silently missing record would grade as "never called".
+LOGGER = """import json, os, sys
+name, log, *args = sys.argv[1:]
+line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(),
+                   "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\\n"
+fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+os.write(fd, line.encode("utf-8", "surrogateescape"))
+os.close(fd)
+"""
+
+STUB = """#!/bin/sh
 # Recorder stub for {name}, written by tests/agent-e2e/_lib/recorder.py:
-# log the raw argv to {log}, then run the real {name}.
-import json, os, sys
-NAME, REAL, LOG = {name!r}, {real!r}, {log!r}
-line = json.dumps({{"name": NAME, "argv": [NAME, *sys.argv[1:]], "cwd": os.getcwd(),
-                    "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}}) + "\\n"
-fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-try:
-    os.write(fd, line.encode("utf-8", "surrogateescape"))
-finally:
-    os.close(fd)
-real = REAL
-if not real:
-    here = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
-    for d in os.environ.get("PATH", "").split(os.pathsep):
-        cand = os.path.join(d, NAME)
-        if d and os.path.realpath(d) != here and os.path.isfile(cand) and os.access(cand, os.X_OK):
-            real = cand
-            break
-if not real:
-    sys.stderr.write(NAME + ": command not found\\n")
-    sys.exit(127)
-os.execv(real, [real, *sys.argv[1:]])
-'''
+# log the raw argv, then run the real program.
+name={qname}
+{python} -c {logger} "$name" {log} "$@" || {{ echo "recorder: cannot log to "{log} >&2; exit 125; }}
+real={real}
+if [ -z "$real" ]; then
+  here=$(cd "$(dirname "$0")" && pwd -P)
+  set -f; IFS=:
+  for d in $PATH; do
+    if [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" != "$here" ] && [ -f "$d/$name" ] && [ -x "$d/$name" ]; then
+      real="$d/$name"; break
+    fi
+  done
+  unset IFS; set +f
+fi
+[ -n "$real" ] || {{ echo "$name: command not found" >&2; exit 127; }}
+exec "$real" "$@"
+"""
 
 
 class Unreadable(Exception):
@@ -79,7 +87,9 @@ def wrap(name: str, at: str | None = None) -> pathlib.Path:
         os.replace(target, real)
     else:
         target, real = pathlib.Path(os.environ["E2E_BIN"]) / name, ""
-    target.write_text(STUB.format(python=sys.executable, name=name, real=real, log=str(log)),
+    q = shlex.quote  # regex-ok: quotes generated stub source
+    target.write_text(STUB.format(name=name, qname=q(name), python=q(sys.executable),
+                                  logger=q(LOGGER), log=q(str(log)), real=q(real)),
                       encoding="utf-8")
     target.chmod(0o755)
     return target

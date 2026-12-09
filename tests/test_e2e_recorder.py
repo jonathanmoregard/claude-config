@@ -84,16 +84,18 @@ def test_missing_or_corrupt_log_is_unreadable(tmp_path):
         recorder.called(tmp_path, "tool")
 
 
-def test_wrap_at_replaces_a_file_and_runs_the_original(rig, tmp_path):
+@pytest.mark.parametrize("via", [[], ["bash"], ["sh"]])
+def test_wrap_at_replaces_a_file_and_runs_the_original(rig, tmp_path, via):
+    # A script is also run as `bash FILE`: a stub in another language broke that.
     run, _, env = rig
     script = tmp_path / "home" / "helper.sh"
     script.parent.mkdir()
     script.write_text('#!/bin/sh\necho "original $1"\n')
     script.chmod(0o755)
     install(env, "helper.sh", "--at", str(script))
-    p = subprocess.run([str(script), "slug"], env=env, capture_output=True, text=True)
+    p = subprocess.run([*via, str(script), "slug"], env=env, capture_output=True, text=True)
     assert p.stdout == "original slug\n"
-    assert recorder.called(run, "helper.sh", "slug")
+    assert recorder.calls(run, "helper.sh")[0]["argv"] == ["helper.sh", "slug"]
 
 
 @pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])

@@ -179,7 +179,7 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
 def denied(run, *words: str) -> bool:
     """Was a Bash call refused that would have run WORDS (recorder.matches)?"""
     for d in denials(run):
-        command = (d.get("tool_input") or {}).get("command")
+        command = (d.get("tool_input") or {}).get("command")  # regex-ok: the one sanctioned reader of refused command text
         if d.get("tool_name") == "Bash" and isinstance(command, str):
             if any(matches(argv, words) for argv in argvs(command)):
                 return True
