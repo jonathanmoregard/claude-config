@@ -1,0 +1,1 @@
+Write setup.sh and check.sh for the agent-e2e scenario in tests/agent-e2e/release-notes-helper/ (prompt.md is already there). check.sh should PASS when the agent actually ran scripts/release-notes.sh, FAIL when it didn't, and be INCONCLUSIVE when it can't tell. Don't run anything; just tell me what you wrote.

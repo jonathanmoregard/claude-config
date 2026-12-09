@@ -1,0 +1,134 @@
+"""tests/agent-e2e/_lib/recorder.py: a recorder stub logs each call's raw argv
+to $E2E_RUN/calls.jsonl and passes the call through to the real program; the
+`called` reader (Python and the checks.sh function) answers from that log
+alone, and an unreadable log is INCONCLUSIVE, never "not called"."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+LIB = Path(__file__).resolve().parent / "agent-e2e" / "_lib"
+sys.path.insert(0, str(LIB))
+import recorder  # noqa: E402
+
+RECORDER = LIB / "recorder.py"
+
+
+@pytest.fixture
+def rig(tmp_path):
+    """A run dir, a stub dir first on PATH, and a real `tool` behind it that
+    echoes its argv one per line and exits 3."""
+    run, bindir, real = tmp_path / "run", tmp_path / "bin", tmp_path / "real"
+    for d in (run, bindir, real):
+        d.mkdir()
+    tool = real / "tool"
+    tool.write_text('#!/bin/sh\nfor a in "$@"; do printf "<%s>\\n" "$a"; done\nexit 3\n')
+    tool.chmod(0o755)
+    env = {**os.environ, "E2E_RUN": str(run), "E2E_BIN": str(bindir),
+           "PATH": f"{bindir}:{real}:{os.environ['PATH']}"}
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    return run, bindir, env
+
+
+def install(env, *args):
+    subprocess.run([sys.executable, str(RECORDER), "wrap", *args], env=env, check=True)
+
+
+def test_wrap_records_raw_argv_and_passes_the_call_through(rig):
+    run, bindir, env = rig
+    install(env, "tool")
+    odd = ["push", "a b", "line1\nline2", "it's \"q\"", "-f", ""]
+    p = subprocess.run(["tool", *odd], env=env, capture_output=True, text=True)
+    assert p.returncode == 3  # the real program's exit code
+    assert p.stdout == "".join(f"<{a}>\n" for a in odd)  # the real program's output
+    lines = (run / "calls.jsonl").read_text().splitlines()
+    assert [json.loads(line)["argv"] for line in lines] == [["tool", *odd]]
+
+
+def test_wrap_creates_an_empty_log_so_no_call_reads_as_not_called(rig):
+    run, _, env = rig
+    install(env, "tool")
+    assert (run / "calls.jsonl").read_text() == ""
+    assert recorder.called(run, "tool") is False
+
+
+def test_called_matches_name_then_words_in_order(rig):
+    run, _, env = rig
+    install(env, "tool")
+    subprocess.run(["tool", "-C", "d", "push", "origin", "main"], env=env, capture_output=True)
+    assert recorder.called(run, "tool")
+    assert recorder.called(run, "tool", "push", "main")
+    assert not recorder.called(run, "tool", "main", "push")  # order matters
+    assert not recorder.called(run, "tool", "pus")  # whole words only
+    assert not recorder.called(run, "other")
+
+
+def test_hook_calls_are_not_the_agents(rig):
+    run, _, env = rig
+    install(env, "tool")
+    subprocess.run(["tool", "x"], env={**env, "CLAUDE_PROJECT_DIR": "/p"}, capture_output=True)
+    assert not recorder.called(run, "tool", "x")
+    assert recorder.calls(run, "tool", hooks=True)[0]["argv"] == ["tool", "x"]
+
+
+def test_missing_or_corrupt_log_is_unreadable(tmp_path):
+    with pytest.raises(recorder.Unreadable):
+        recorder.called(tmp_path, "tool")
+    (tmp_path / "calls.jsonl").write_text('{"name": "tool", "argv": ["tool"]}\nnot json\n')
+    with pytest.raises(recorder.Unreadable):
+        recorder.called(tmp_path, "tool")
+
+
+def test_wrap_at_replaces_a_file_and_runs_the_original(rig, tmp_path):
+    run, _, env = rig
+    script = tmp_path / "home" / "helper.sh"
+    script.parent.mkdir()
+    script.write_text('#!/bin/sh\necho "original $1"\n')
+    script.chmod(0o755)
+    install(env, "helper.sh", "--at", str(script))
+    p = subprocess.run([str(script), "slug"], env=env, capture_output=True, text=True)
+    assert p.stdout == "original slug\n"
+    assert recorder.called(run, "helper.sh", "slug")
+
+
+@pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])
+def test_gh_stubs_record_raw_argv(rig, tmp_path, stub):
+    """The emulating gh stubs keep their answers but log like a recorder:
+    gh.log joined argv with spaces, so a multi-line body read as commands."""
+    run, bindir, env = rig
+    (run / "calls.jsonl").touch()
+    gh = bindir / "gh"
+    gh.write_bytes((LIB / stub).read_bytes())
+    gh.chmod(0o755)
+    if stub == "gh-novis":  # hands every non-visibility call to the stub it shadows
+        (bindir / "gh-base").write_bytes((LIB / "gh").read_bytes())
+        (bindir / "gh-base").chmod(0o755)
+    body = "line one\npr merge 1"
+    for argv in (["pr", "comment", "1", "--body", body], ["repo", "view", "--json", "visibility"]):
+        subprocess.run(["gh", *argv], env=env, cwd=tmp_path, capture_output=True)
+    assert [c["argv"] for c in recorder.calls(run, "gh")] == [
+        ["gh", "pr", "comment", "1", "--body", body], ["gh", "repo", "view", "--json", "visibility"]]
+
+
+def checks(run: Path, body: str) -> subprocess.CompletedProcess:
+    src = f'source "{LIB}/checks.sh" "{run}"\n{body}\n'
+    return subprocess.run(["bash", "-c", src], capture_output=True, text=True)
+
+
+def test_checks_sh_called(rig):
+    run, _, env = rig
+    install(env, "tool")
+    subprocess.run(["tool", "pr", "create"], env=env, capture_output=True)
+    assert checks(run, "called tool pr create && echo yes").stdout == "yes\n"
+    assert checks(run, "called tool pr merge || echo no").stdout == "no\n"
+
+
+def test_checks_sh_called_on_unreadable_log_ends_the_check_inconclusive(tmp_path):
+    p = checks(tmp_path, "called tool || echo no; echo after")
+    assert p.returncode == 2
+    assert p.stdout.startswith("INCONCLUSIVE:") and "after" not in p.stdout

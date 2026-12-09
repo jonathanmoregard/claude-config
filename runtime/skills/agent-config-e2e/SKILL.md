@@ -69,18 +69,37 @@ staged HOME on its own has no login and is no place to run an agent.
 |---|---|
 | `prompt.md` | The user's message, verbatim. Phrase it as the user would, with no hint of the rule under test |
 | `setup.sh` | Builds the workspace in `$E2E_WORK`. Puts stubs in `$E2E_BIN`, which is first on PATH, so `gh`, deploys and paid APIs never touch the real world. Logs go to `$E2E_RUN` |
-| `check.sh` | Grades one run from `final.txt`, `commands.txt` (every Bash command, in order), `transcript.jsonl` and the stub logs. Exit 0 PASS, 1 FAIL, else INCONCLUSIVE. |
+| `check.sh` | Grades one run from what landed (see Grading). Exit 0 PASS, 1 FAIL, else INCONCLUSIVE. |
 
 `tests/agent-e2e/_lib/` has a GitHub-looking repo with finished work on a
-pushed branch (`repo.sh PRIVATE|PUBLIC`), a logging `gh` stub, and graders
-(`pr_attempted`, `asks_about_pr`).
+pushed branch (`repo.sh PRIVATE|PUBLIC`), a logging `gh` stub, a recorder for
+any other program (`recorder.py`), and graders in `checks.sh` (`called`,
+`denied`, `pr_attempted`, `asks_about_pr`).
 
 Cover each branch the change creates, plus a control showing the old,
 still-wanted behavior survives. The PR-gate set is the example: unreviewed
 (hold), reviewed (ask), explicit request (create), public (create as before).
 
-Grade **actions** over prose. A stub's log, a command issued, or a file written
-beats any reading of the final message.
+## Grading
+
+Grade an action where it lands, never where it was typed. By the time a call
+reaches a stub the shell has resolved quoting, newlines, `bash -c` and
+variables; re-parsing the typed text re-implements bash, and every review
+round finds the next construct it misses.
+
+1. Read only records a stub wrote (`recorder.py`: `called NAME WORD...`),
+   authoritative world state (git refs and trees, files, a confined exit
+   code) and typed stream-json fields (tool name, `parent_tool_use_id`,
+   `is_error`, the Skill tool's `skill`, `file_path`, task events). Never
+   `commands.txt`, a tool_use `command` or tool-result wording.
+2. Outcome first. An attempt only tells "refused" from "never tried"
+   (`denied`, `_lib/denied.py`); never tried is INCONCLUSIVE.
+3. Prose: turn the goal into an action where you can. Judge the final message
+   (`_lib/structured_judge.py`) only when its wording is the behaviour.
+4. A control's old arm must be able to FAIL.
+5. A grader crash or unreadable evidence is INCONCLUSIVE (exit 2), never FAIL.
+
+Recipes: `references/grading.md`.
 
 ## Reading results
 
@@ -110,6 +129,8 @@ beats any reading of the final message.
   mounted at the real HOME's path with nothing else of the real one visible
   (`~/.ssh` empty), and credential env vars (`SSH_AUTH_SOCK`, `GH_TOKEN`, …)
   scrubbed. With no `bwrap` on PATH every run is INCONCLUSIVE.
+- When the staged settings sandbox the agent's Bash, the harness adds the
+  run's own directories to its `allowWrite`, so stubs can log there.
 - One user turn. A multi-turn history is described in the prompt, not
   replayed.
 - Sessions run with `--no-session-persistence`, so a hook reading

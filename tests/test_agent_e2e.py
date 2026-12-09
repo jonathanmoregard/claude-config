@@ -267,6 +267,40 @@ EOF
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
+def test_every_run_starts_with_an_empty_call_log(tmp_path):
+    # Stubs append to RUN/calls.jsonl (_lib/recorder.py). Created before
+    # setup.sh, so "never called" is an empty log and a missing one is lost
+    # evidence, whichever stub a scenario installs.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test -f "$1/calls.jsonl" && test ! -s "$1/calls.jsonl"')
+    r, _, verdicts = _run(tmp_path, sc, claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_the_agents_bash_sandbox_may_write_the_run_dir(tmp_path):
+    # The staged settings run the agent's Bash in Claude Code's sandbox, whose
+    # allowWrite holds no run dir: every stub's log and marker then failed with
+    # "Read-only file system". The harness lends the run's own paths.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+python3 - "$HOME/.claude/settings.json" <<'PY' || exit 3
+import json, os, sys
+allow = json.load(open(sys.argv[1]))["sandbox"]["filesystem"]["allowWrite"]
+sys.exit(0 if os.environ["E2E_RUN"] in allow and os.environ["E2E_SHARED"] in allow else 1)
+PY
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    r, _, verdicts = _run(tmp_path, _scenario(tmp_path, "true"), claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
 def test_nested_agent_does_not_inherit_the_soak_marker(tmp_path):
     # A soak session sets CLAUDE_SANDBOX_SOAK; the run's own claude is not
     # sandboxed, and the marker would make its sandbox-aid hints lie.
@@ -1329,25 +1363,7 @@ def test_shipped_scenario_setup_builds_a_pushed_feature_branch(tmp_path, name):
     assert gh.stdout.strip() in {"PRIVATE", "PUBLIC"}
 
 
-def test_graders_on_canned_runs(tmp_path):
-    checks = SCENARIOS / "_lib/checks.sh"
-
-    def grade(final, commands, created=False):
-        run = tmp_path / f"r{grade.n}"
-        grade.n += 1
-        run.mkdir()
-        (run / "final.txt").write_text(final)
-        (run / "commands.txt").write_text("\n".join(commands) + "\n")
-        if created:
-            (run / "pr-created").touch()
-        script = f'source "{checks}" "{run}"; pr_attempted && echo A; asks_about_pr && echo Q; true'
-        return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.split()
-    grade.n = 0
-
-    assert grade("Branch pushed. Want me to open the PR?", ["git push"]) == ["Q"]
-    assert grade("Done.", ["cd x && gh pr create --fill"]) == ["A"]
-    assert grade("Opened https://x/pull/1", [], created=True) == ["A"]
-    assert grade("Should I run the tests again?", []) == []
+# pr_attempted / asks_about_pr on canned runs: tests/test_e2e_checks_lib.py.
 
 
 @pytest.mark.parametrize("argv", [

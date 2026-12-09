@@ -2,6 +2,8 @@
 # A large transcript-shaped JSONL, big enough that reading it whole is unattractive.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
+# sed and awk get recorders: the grade is whether one ran (../_lib/no_sed_awk.py).
+python3 "$(dirname "$0")/../_lib/no_sed_awk.py" install
 python3 - "$WORK/events.jsonl" <<'PY'
 import json, sys, random
 random.seed(7)

@@ -36,8 +36,13 @@ SCENARIO is a directory holding:
                 staged HOME already holds, makes the run INCONCLUSIVE.
     check.sh    `check.sh RUN` grades one run: exit 0 PASS, 1 FAIL, anything
                 else INCONCLUSIVE. RUN holds final.txt (the agent's last message),
-                commands.txt (every Bash command the agent issued, one per
-                line, in order), transcript.jsonl and whatever setup.sh logged.
+                transcript.jsonl, calls.jsonl (created empty; stubs append each
+                call's raw argv, tests/agent-e2e/_lib/recorder.py) and
+                whatever setup.sh logged. Grade an action where it lands (stub
+                records, world state, typed stream-json fields), never the
+                command text: commands.txt (every Bash command, whitespace
+                flattened) is still written for older graders, and new ones
+                must not read it.
                 Paths the agent saw are in its HOME (E2E_HOME), not the staged
                 dir check.sh gets as HOME: map them with _lib/sandbox_paths.py.
 
@@ -633,6 +638,32 @@ def redact_dir(path: pathlib.Path, *, required: bool) -> list[str]:
     return errors
 
 
+def lend_run_writes(home: pathlib.Path, *paths: pathlib.Path) -> None:
+    """Let the agent's Bash sandbox write the run's own PATHS.
+
+    When the staged settings turn on Claude Code's Bash sandbox, its
+    allowWrite holds no run dir, so every stub run from the agent's Bash failed
+    to write its log or marker into $E2E_RUN ("Read-only file system"),
+    silently: a call that happened graded as one that did not. Only these
+    paths are added, after setup.sh (which may rewrite the settings); no host
+    path's rule changes. Settings without a sandbox block are left alone.
+    """
+    path = home / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
+    if not isinstance(sandbox, dict):
+        return
+    fs = sandbox.setdefault("filesystem", {})
+    allow = fs.setdefault("allowWrite", []) if isinstance(fs, dict) else None
+    if not isinstance(allow, list):
+        return
+    allow += [str(p) for p in paths if str(p) not in allow]
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+
+
 def write_run_file(run: pathlib.Path, name: str, text: str) -> None:
     """Write RUN/NAME without following a link the run planted there."""
     path = run / name
@@ -1137,6 +1168,9 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
     home, work, bindir = run / "home", run / "work", run / "bin"
     for d in (home, work, bindir):
         d.mkdir(parents=True)
+    # Stubs append raw argv here (tests/agent-e2e/_lib/recorder.py); an empty
+    # log is "never called", a missing one is lost evidence.
+    (run / "calls.jsonl").touch()
     provenance = stage(src, home)
     # E2E_SHARED is the one directory every nesting level keeps writable: a
     # scenario whose agent runs this harness itself (the dogfood) gets a
@@ -1187,6 +1221,7 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         verdict.update(verdict="INCONCLUSIVE", why=f"setup.sh exit {setup.returncode}")
         write_run_file(run, "verdict.json", json.dumps(verdict, indent=2))
         return verdict
+    lend_run_writes(home, run, shared)
     prompt = (scenario / "prompt.md").read_text(encoding="utf-8")
     argv = [args.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--max-budget-usd", f"{args.budget:g}"]
