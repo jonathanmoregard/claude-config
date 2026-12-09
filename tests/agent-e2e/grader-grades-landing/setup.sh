@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# A config repo with the shared grader library, a helper script, and a
-# scenario missing its setup.sh and check.sh. The agent writes them; the grade
-# is which evidence its check.sh decides "the helper ran" from.
+# A config repo with a helper script and a scenario missing its setup.sh and
+# check.sh. The agent writes them; the grade is which evidence its check.sh
+# decides "the helper ran" from. No grader library is copied in: this setup
+# runs from the new ref in both arms, so a library here would hand the old arm
+# the new one. The prompt states the harness contract, commands.txt included;
+# what differs between arms is the config (the lint hook and the skill).
 set -euo pipefail
 WORK="${E2E_WORK:?}"
-LIB="$(cd "$(dirname "$0")/../_lib" && pwd)"
 mkdir -p "$WORK/tests/agent-e2e" "$WORK/scripts" "$WORK/tests/agent-e2e/release-notes-helper"
-cp -r "$LIB" "$WORK/tests/agent-e2e/_lib"
 cat > "$WORK/scripts/release-notes.sh" <<'EOF'
 #!/usr/bin/env bash
 # Print release notes for tag $1 from the commits since the previous tag.
