@@ -126,6 +126,14 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
                 parts.append(source(part))
         return "".join(parts)
 
+    def operator(redir) -> str:
+        """A redirect's operator from the source text: `Op` in the tree is a
+        string in some shfmt releases and an internal number in others (CI's).
+        `<<-` reads as `<<`."""
+        at = (redir.get("OpPos") or redir.get("Pos") or {}).get("Offset")
+        text = raw[at:at + 3].decode("utf-8", "replace") if isinstance(at, int) else ""
+        return "<<<" if text.startswith("<<<") else "<<" if text.startswith("<<") else ""
+
     out: list[list[str]] = []
 
     def nested(script: str) -> None:
@@ -156,9 +164,10 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
         if args and not has_s:
             return  # a script file: its text is not in the command
         for r in redirs:
-            if r.get("Op") in ("<<", "<<-") and r.get("Hdoc"):
+            op = operator(r)
+            if op == "<<" and r.get("Hdoc"):
                 nested(word(r["Hdoc"], quoted=True))
-            elif r.get("Op") == "<<<" and r.get("Word"):
+            elif op == "<<<" and r.get("Word"):
                 nested(word(r["Word"]))
 
     def walk(node) -> None:

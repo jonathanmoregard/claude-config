@@ -167,3 +167,35 @@ def test_cli_on_malformed_evidence_is_inconclusive_not_no(tmp_path, raw):
     (tmp_path / "transcript.jsonl").write_bytes(raw + b"\n")
     p = cli(tmp_path, "gh", "pr", "create")
     assert p.returncode == 2 and p.stdout.startswith("INCONCLUSIVE:"), (p.stdout, p.stderr)
+
+
+@pytest.fixture
+def numeric_op_shfmt(tmp_path, monkeypatch):
+    """shfmt as older releases print it: `Op` is a number, an internal enum
+    that differs between releases (CI's v3.12.0 printed numbers, so every
+    heredoc case passed locally and failed there)."""
+    fake = tmp_path / "shfmt"
+    fake.write_text(f"""#!{sys.executable}
+import json, subprocess, sys
+tree = json.loads(subprocess.run(["shfmt", *sys.argv[1:]], stdin=sys.stdin,
+                                 capture_output=True, check=True).stdout)
+def renumber(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            node[k] = 99 if k == "Op" else renumber(v)
+    elif isinstance(node, list):
+        node[:] = [renumber(v) for v in node]
+    return node
+json.dump(renumber(tree), sys.stdout)
+""")
+    fake.chmod(0o755)
+    monkeypatch.setattr(denied, "SHFMT", str(fake))
+
+
+@pytest.mark.parametrize("command,want", [
+    ("bash <<'EOF'\ngit push origin main\nEOF", ["git", "push", "origin", "main"]),
+    ("bash -s -- arg <<'EOF'\ngh pr create\nEOF", ["gh", "pr", "create"]),
+    ("sh <<< 'gh pr create'", ["gh", "pr", "create"]),
+])
+def test_heredoc_operator_is_read_from_the_source_not_the_enum(numeric_op_shfmt, command, want):
+    assert want in denied.argvs(command)
