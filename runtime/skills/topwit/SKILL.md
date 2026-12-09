@@ -1,6 +1,6 @@
 ---
 name: topwit
-description: Use when the user says "topwit this", "topwit it", asks "what's the topwit move", or asks for the simplest, cleanest, most straightforward, least-machinery or less over-engineered solution to a problem or a proposed design — "is there a cleaner / simpler / better way to do this?" about a plan that adds a scheduled job, daemon, hook, heuristic, sync or cleanup pass. Not for implementing a change the user has already specified.
+description: Use when the user says "topwit this" or "topwit it", asks "what's the topwit move", or asks whether there is a cleaner, simpler, more straightforward or less over-engineered way to solve a problem or handle a proposed design — "is there a cleaner way to do this?", "is there a simpler way?", "this feels like overkill", "do we really need a daemon / cron job / hook / sync pass for this?", "what's the simplest thing that still covers everything?". Not for implementing a change the user has already specified.
 ---
 
 # Topwit
