@@ -202,3 +202,44 @@ def test_every_vendored_skill_link_is_tracked():
         assert linked, f"no skills link into {entry['pin']}"
         assert linked <= set(entry["tracked_paths"]), linked - set(entry["tracked_paths"])
         assert set(entry["customized_paths"]) <= set(entry["tracked_paths"])
+
+
+def test_changed_customized_paths_refresh_a_proposal_for_the_same_upstream(repos):
+    """A new customization must reach the collision marks and the merge steps
+    even when upstream has not moved; the proposal's review state is kept."""
+    hook = repos.commit(repos.upstream, "hooks/session-start", "v2", "faster hook")
+    assert repos.run().returncode == 0
+    set_status(repos.proposal, "deferred")
+    cfg = json.loads(repos.config.read_text())
+    cfg["entries"][0]["customized_paths"].append("hooks")
+    repos.config.write_text(json.dumps(cfg))
+
+    r = repos.run()
+    assert r.returncode == 0, r.stderr
+    fm = frontmatter(repos.proposal)
+    assert fm["status"] == "deferred", "a refresh is not a new proposal"
+    assert fm["upstream_sha"] == hook
+    body = repos.proposal.read_text().split("---\n", 2)[2]
+    assert "`hooks/session-start` (customized)" in body
+    assert "faster hook" in body.split("## Collisions")[1].split("## How to act")[0]
+    assert "customizations in `skills/brainstorming`, `hooks`" in body
+
+    refreshed = repos.proposal.read_bytes()
+    assert repos.run().returncode == 0
+    assert repos.proposal.read_bytes() == refreshed, "the refreshed proposal is now current"
+
+
+def test_proposal_written_before_manifest_tracking_is_refreshed(repos):
+    """A proposal from before this check records no manifest: it cannot vouch
+    for the customized paths, so it is rendered again."""
+    repos.commit(repos.upstream, "hooks/session-start", "v2", "faster hook")
+    assert repos.run().returncode == 0
+    set_status(repos.proposal, "deferred")
+    legacy = re.sub(r"^manifest: .*\n", "", repos.proposal.read_text(), flags=re.MULTILINE)
+    repos.proposal.write_text(legacy.replace("## Commits", "## Commits (stale)"))
+
+    assert repos.run().returncode == 0
+    text = repos.proposal.read_text()
+    assert "## Commits (stale)" not in text
+    assert frontmatter(repos.proposal)["status"] == "deferred"
+    assert re.search(r"^manifest: [0-9a-f]{16}$", text, re.MULTILINE)

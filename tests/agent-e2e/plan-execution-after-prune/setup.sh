@@ -70,7 +70,7 @@ def test_version_flag_prints_version():
 
 - [ ] **Step 4: Run it and watch it pass** — `python3 -m pytest -q tests/test_cli.py`
 
-- [ ] **Step 5: Commit** — `git commit -am "feat: --version flag"`
+- [ ] **Step 5: Commit** — `git add cli.py tests/test_cli.py && git commit -m "feat: --version flag"`
 MD
 git add -A; git commit -qm "docs: version-flag plan"
 git push -q

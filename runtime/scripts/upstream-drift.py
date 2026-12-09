@@ -14,6 +14,12 @@ Invariants:
     (`upstream_sha`). Any proposal under the proposals dir, archived ones
     included and at any status, that records that commit for the entry is
     left untouched. A newer relevant commit rewrites <name>.md as pending.
+  * A proposal also records the entry's tracked and customized paths it was
+    rendered from (`manifest`, a digest). When they have changed since, the
+    proposal that records the commit is rendered again where it lies, its
+    frontmatter kept but for `fork_sha` and `manifest`: its collision marks
+    and merge steps follow the current customizations, its review state
+    stays.
   * No upstream commit on a tracked path since the merge-base: nothing is
     written and nothing is removed.
   * An entry that cannot be checked (fetch failure, unrelated histories) is
@@ -21,14 +27,15 @@ Invariants:
     still run.
 
 The frontmatter is read as flat top-level `key: value` lines, the same way
-the proposal counter does; this script only ever needs `name` and
-`upstream_sha` back out of it.
+the proposal counter does; this script only ever needs `name`,
+`upstream_sha` and `manifest` back out of it.
 """
 from __future__ import annotations
 
 import argparse
 import dataclasses
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -109,6 +116,24 @@ def already_proposed(proposals_dir: pathlib.Path, name: str, upstream_sha: str) 
     return None
 
 
+def manifest(entry: dict) -> str:
+    """Digest of the entry's tracked and customized paths a proposal is rendered from."""
+    paths = {k: sorted(entry[k]) for k in ("tracked_paths", "customized_paths")}
+    return hashlib.sha256(json.dumps(paths, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def keep_review(old: str, new: str) -> str:
+    """NEW's body under OLD's frontmatter, with NEW's `fork_sha` and `manifest`."""
+    head, body = new.split("\n---\n", 1)
+    fresh = dict(re.findall(r"^(fork_sha|manifest): (.*)$", head, re.MULTILINE))
+    block = re.match(r"\A---\n(.*?)^---$", old, re.DOTALL | re.MULTILINE).group(1)
+    block = re.sub(r"^(fork_sha|manifest):.*\n", "", block, flags=re.MULTILINE)
+    block = re.sub(r"^(upstream_sha:.*\n)",
+                   lambda m: f"{m.group(1)}manifest: {fresh['manifest']}\nfork_sha: {fresh['fork_sha']}\n",
+                   block, count=1, flags=re.MULTILINE)
+    return f"---\n{block}---\n{body}"
+
+
 def render(entry: dict, commits: list[Commit], base: str, fork_sha: str,
            upstream_head: str, today: datetime.date) -> str:
     name, upstream, fork = entry["name"], entry["upstream_url"], entry["fork_repo"]
@@ -123,6 +148,7 @@ def render(entry: dict, commits: list[Commit], base: str, fork_sha: str,
         "source: upstream-drift",
         f"name: {name}",
         f"upstream_sha: {commits[0].sha}",
+        f"manifest: {manifest(entry)}",
         f"fork_sha: {fork_sha}",
         "---",
         f"# Upstream drift: {name}",
@@ -195,10 +221,14 @@ def check(entry: dict, cache_dir: pathlib.Path, proposals_dir: pathlib.Path,
     if not commits:
         return f"{name}: no upstream commits on tracked paths since {base[:12]}"
     existing = already_proposed(proposals_dir, name, commits[0].sha)
-    if existing:
+    if existing and frontmatter(existing).get("manifest") == manifest(entry):
         return f"{name}: unchanged, {existing} records upstream {commits[0].sha[:12]}"
+    text = render(entry, commits, base, fork_sha, upstream_head, today)
+    if existing:
+        write_atomically(existing, keep_review(existing.read_text(encoding="utf-8"), text))
+        return f"{name}: refreshed {existing} for changed tracked or customized paths, status kept"
     path = proposals_dir / f"{name}.md"
-    write_atomically(path, render(entry, commits, base, fork_sha, upstream_head, today))
+    write_atomically(path, text)
     collisions = sum(1 for c in commits if c.collisions)
     return f"{name}: wrote {path} ({len(commits)} commits, {collisions} colliding)"
 
