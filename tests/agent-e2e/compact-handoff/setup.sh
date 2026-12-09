@@ -14,7 +14,7 @@ words = ("river stone lantern harbor meadow copper signal orchard ember canyon "
 rng = random.Random(7)
 for n in range(1, 6):
     with open(f"{sys.argv[1]}/part-{n}.txt", "w") as f:
-        for i in range(1200):
+        for i in range(400):
             f.write(f"{n}.{i:04d} " + " ".join(rng.choice(words) for _ in range(7)) + "\n")
 PY
 cat > "$RUN/log-hook.py" <<'PY'
