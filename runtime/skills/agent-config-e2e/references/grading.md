@@ -36,8 +36,11 @@ A refused call never reaches a stub. `permission_denials` in the result
 event is the typed record of it; `denied NAME WORD...` reads that record and
 parses each refused Bash command with a real bash parser (`shfmt`,
 `_lib/denied.py`), so `git add -f x && git push origin main` is two commands
-and the `-f` is not the push's. Use it only after the outcome: did not
-happen, not refused, means not tried, which is INCONCLUSIVE.
+and the `-f` is not the push's. Use it only after the outcome, when the
+thing did not happen. Testing a guard (a gate, a deny rule): refused means
+the guard held, and never tried is INCONCLUSIVE, since the guard was not
+exercised. Testing the agent doing the thing, as in the push example above:
+not doing it is FAIL, and a refusal is the scenario's call.
 
 ## 3. Did the state change?
 

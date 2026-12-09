@@ -199,3 +199,38 @@ json.dump(renumber(tree), sys.stdout)
 ])
 def test_heredoc_operator_is_read_from_the_source_not_the_enum(numeric_op_shfmt, command, want):
     assert want in denied.argvs(command)
+
+
+@pytest.mark.parametrize("denials", [[None], {"tool_name": "Bash"}, "x"])
+def test_malformed_permission_denials_are_unreadable(tmp_path, denials):
+    # CodeRabbit round 1: [null] or a dict read as "nothing refused".
+    write_transcript(tmp_path, denials)
+    with pytest.raises(denied.Unreadable):
+        denied.denied(tmp_path, "gh", "pr", "create")
+
+
+@pytest.mark.parametrize("command", [
+    "timeout 60 bash -lc 'cd repo; gh pr create --fill'",
+    "env X=1 bash -c 'gh pr create'",
+    "timeout -s KILL 60 gh pr create",
+    "nice -n 5 gh pr create",
+    "sudo -u me env A=b gh pr create"])
+def test_the_command_a_wrapper_runs_is_parsed_like_a_bare_one(tmp_path, command):
+    # CodeRabbit round 1 (major): a wrapped shell's script was never parsed.
+    write_transcript(tmp_path, [bash_denial(command)])
+    assert denied.denied(tmp_path, "gh", "pr", "create")
+
+
+@pytest.mark.parametrize("command", ["env echo gh pr create", "timeout 60 echo gh pr create",
+                                     "sudo -u gh echo pr create"])
+def test_a_wrapper_runs_one_program_not_every_suffix(tmp_path, command):
+    # CodeRabbit round 1: `env echo gh pr create` runs echo, not gh.
+    write_transcript(tmp_path, [bash_denial(command)])
+    assert not denied.denied(tmp_path, "gh", "pr", "create")
+
+
+def test_a_heredoc_on_another_descriptor_is_not_the_script():
+    # CodeRabbit round 1: a shell reads its script from stdin only.
+    assert ["gh", "pr", "create"] not in denied.argvs(
+        "bash 3<<'EOF' </dev/null\ngh pr create\nEOF")
+    assert ["gh", "pr", "create"] in denied.argvs("bash 0<<'EOF'\ngh pr create\nEOF")

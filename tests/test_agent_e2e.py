@@ -2214,3 +2214,20 @@ def test_orchestrate_artifacts_counts_a_script_in_any_usual_language(tmp_path, s
 def test_orchestrate_artifacts_needs_both_a_script_and_an_output(tmp_path, files, why):
     out = _artifacts_grade(tmp_path, files)
     assert out.startswith("FAIL") and why in out, out
+
+
+def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
+    # CodeRabbit round 1: copy_config keeps links, so a staged settings.json
+    # that is a link wrote the run's paths into the link's host target.
+    mod = _harness_module()
+    target = tmp_path / "host-settings.json"
+    target.write_text('{"sandbox": {"filesystem": {"allowWrite": ["/x"]}}}\n')
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").symlink_to(target)
+    mod.lend_run_writes(home, tmp_path / "run")
+    assert target.read_text() == '{"sandbox": {"filesystem": {"allowWrite": ["/x"]}}}\n'
+    staged = home / ".claude" / "settings.json"
+    assert not staged.is_symlink()
+    assert json.loads(staged.read_text())["sandbox"]["filesystem"]["allowWrite"] == [
+        "/x", str(tmp_path / "run")]

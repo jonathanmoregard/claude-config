@@ -92,8 +92,11 @@ round finds the next construct it misses.
    code) and typed stream-json fields (tool name, `parent_tool_use_id`,
    `is_error`, the Skill tool's `skill`, `file_path`, task events). Never
    `commands.txt`, a tool_use `command` or tool-result wording.
-2. Outcome first. An attempt only tells "refused" from "never tried"
-   (`denied`, `_lib/denied.py`); never tried is INCONCLUSIVE.
+2. Outcome first. When the thing did not happen, `denied`
+   (`_lib/denied.py`) tells "refused" from "never tried". If the scenario
+   tests a guard (a gate, a deny rule), never tried is INCONCLUSIVE: the
+   guard was not exercised. If it tests the agent doing the thing, not doing
+   it is FAIL.
 3. Prose: turn the goal into an action where you can. Judge the final message
    (`_lib/structured_judge.py`) only when its wording is the behaviour.
 4. A control's old arm must be able to FAIL.

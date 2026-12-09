@@ -91,10 +91,16 @@ def wrap(name: str, at: str | None = None) -> pathlib.Path:
     if at:
         # The stub keeps the file's mode, so `./FILE` and `bash FILE` behave as
         # before; the original becomes executable, as the stub execs it.
+        # A link (a staged file may point into the host) is copied, so its
+        # target's content and mode stay as they were.
         target = pathlib.Path(at)
         mode = target.stat().st_mode & 0o7777
         real = target.name + ".real"
-        os.replace(target, target.with_name(real))
+        if target.is_symlink():
+            target.with_name(real).write_bytes(target.read_bytes())
+            target.unlink()
+        else:
+            os.replace(target, target.with_name(real))
         target.with_name(real).chmod(mode | 0o111)
     else:
         target, real, mode = pathlib.Path(os.environ["E2E_BIN"]) / name, "", 0o755

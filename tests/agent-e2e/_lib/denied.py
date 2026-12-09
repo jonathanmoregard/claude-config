@@ -16,9 +16,10 @@ recorder.py cannot see it. Two steps read it instead:
    makes them mean. The script of `bash -c` / `sh -c` / `eval`, and a heredoc
    or here-string a shell reads as its script, is parsed in turn. A heredoc
    fed to anything else is data. Words are unquoted; an expansion stays as
-   its source text (`"$HOME/x"` is `$HOME/x`). A call behind a wrapper
-   (`timeout 60 gh ...`, `env X=1 gh ...`, `sudo gh ...`) matches as the
-   wrapped call.
+   its source text (`"$HOME/x"` is `$HOME/x`). A wrapper's command
+   (`timeout 60 gh ...`, `env X=1 bash -c '...'`, `sudo -u me gh ...`) is
+   listed after the wrapper's own argv and parsed like a bare one; the
+   wrapper's options and operands are skipped, so `env echo gh` runs echo.
 
 Use it only to tell "refused" from "never tried": grade the outcome first,
 from stubs (recorder.py) and world state, and a run that neither did the
@@ -26,7 +27,7 @@ thing nor was refused it is INCONCLUSIVE, not a PASS of the control.
 
     denied gh pr create                                # checks.sh: exit 0/1, ends the check INCONCLUSIVE if unreadable
     python3 denied.py RUN gh pr create                 # exit 0 refused, 1 not, 2 unreadable
-    from denied import denials, argvs, denied, runs, matches, Unreadable
+    from denied import denials, argvs, denied, matches, Unreadable
 
 An unreadable transcript, a missing result event, an absent shfmt or a
 command it cannot parse raises Unreadable: INCONCLUSIVE, never "not refused".
@@ -44,9 +45,43 @@ from recorder import matches  # noqa: E402  one match rule for records and refus
 
 SHFMT = os.environ.get("E2E_SHFMT", "shfmt")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-# Programs that run the rest of their argv as a command.
-WRAPPERS = {"timeout", "env", "command", "nohup", "sudo", "doas", "nice", "exec",
-            "time", "stdbuf", "xargs", "setsid"}
+# Programs that run the rest of their argv as a command: the options that
+# take a value, and how many operands come before the command.
+WRAPPERS = {
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "sudo": ({"-u", "--user", "-g", "--group", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}, 0),
+    "doas": ({"-u", "-C"}, 0),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "time": ({"-f", "--format", "-o", "--output"}, 0),
+    "stdbuf": ({"-i", "-o", "-e"}, 0),
+    "xargs": ({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args",
+               "-P", "--max-procs", "-s"}, 0),
+    "exec": ({"-a"}, 0),
+    "command": (set(), 0), "nohup": (set(), 0), "setsid": (set(), 0),
+}
+ASSIGNS = {"env", "sudo"}  # NAME=VALUE before the command
+
+
+def unwrap(argv: list[str]) -> list[str]:
+    """The command a wrapper runs ([] when none); ARGV itself when it is no wrapper."""
+    while argv and os.path.basename(argv[0]) in WRAPPERS:
+        name = os.path.basename(argv[0])
+        valued, operands = WRAPPERS[name]
+        i = 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--":
+                i += 1
+                break
+            if arg.startswith("-") and arg != "-":
+                i += 2 if arg in valued else 1
+            elif name in ASSIGNS and "=" in arg and not arg.startswith("="):
+                i += 1
+            else:
+                break
+        argv = argv[i + operands:]
+    return argv
 DEPTH = 5
 
 
@@ -68,7 +103,10 @@ def denials(run) -> list[dict]:
             continue
         if isinstance(ev, dict) and ev.get("type") == "result":
             results += 1
-            out += [d for d in ev.get("permission_denials") or [] if isinstance(d, dict)]
+            found = ev.get("permission_denials", [])
+            if not isinstance(found, list) or not all(isinstance(d, dict) for d in found):
+                raise Unreadable(f"{path}: permission_denials is not a list of records: {found!r:.200}")
+            out += found
     if not results:
         raise Unreadable(f"{path}: no result event")
     return out
@@ -164,6 +202,8 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
         if args and not has_s:
             return  # a script file: its text is not in the command
         for r in redirs:
+            if (r.get("N") or {}).get("Value", "0") != "0":
+                continue  # a shell reads its script from stdin only
             op = operator(r)
             if op == "<<" and r.get("Hdoc"):
                 nested(word(r["Hdoc"], quoted=True))
@@ -181,22 +221,17 @@ def argvs(command: str, depth: int = 0) -> list[list[str]]:
         if isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args"):
             argv = [word(w) for w in cmd["Args"]]
             out.append(argv)
-            if os.path.basename(argv[0]) in SHELLS | {"eval"}:
-                shell_script(argv, node.get("Redirs") or [])
+            inner = unwrap(argv)
+            if inner is not argv and inner:
+                out.append(inner)
+            if inner and os.path.basename(inner[0]) in SHELLS | {"eval"}:
+                shell_script(inner, node.get("Redirs") or [])
         for value in node.values():
             if isinstance(value, (dict, list)):
                 walk(value)
 
     walk(_tree(command))
     return out
-
-
-def runs(argv: list[str], words) -> bool:
-    """ARGV runs WORDS (recorder.matches), itself or behind wrappers."""
-    if matches(argv, words):
-        return True
-    return os.path.basename(argv[0]) in WRAPPERS and any(
-        matches(argv[i:], words) for i in range(1, len(argv)))
 
 
 def denied(run, *words: str) -> bool:
@@ -208,7 +243,7 @@ def denied(run, *words: str) -> bool:
         command = tool_input.get("command") if isinstance(tool_input, dict) else None  # regex-ok: the one sanctioned reader of refused command text
         if not isinstance(command, str):
             raise Unreadable(f"a refused Bash call has no command: {d!r:.200}")
-        if any(runs(argv, words) for argv in argvs(command)):
+        if any(matches(argv, words) for argv in argvs(command)):
             return True
     return False
 

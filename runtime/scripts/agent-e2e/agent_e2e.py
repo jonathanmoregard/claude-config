@@ -664,6 +664,8 @@ def lend_run_writes(home: pathlib.Path, *paths: pathlib.Path) -> None:
     if not isinstance(allow, list):
         return
     allow += [str(p) for p in paths if str(p) not in allow]
+    if path.is_symlink():  # staged copies keep links: write the stage, not the target
+        path.unlink()
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
 

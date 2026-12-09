@@ -238,3 +238,21 @@ def test_only_options_may_sit_between_the_words(argv, words, want):
     # Round 2: consecutive-only missed `git push -u origin main`; round 1:
     # any-gap matching read `gh pr list --search create` as `gh pr create`.
     assert recorder.matches(argv, words) is want
+
+
+def test_wrap_at_a_link_leaves_the_links_target_alone(rig, tmp_path):
+    # CodeRabbit round 1: setup.sh wraps a staged script that may be a link
+    # into the host; moving the link and chmodding through it changed the
+    # host file's mode.
+    run, _, env = rig
+    host = tmp_path / "host-helper.sh"
+    host.write_text('#!/bin/sh\necho "original $1"\n')
+    host.chmod(0o644)
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "helper.sh").symlink_to(host)
+    install(env, "helper.sh", "--at", str(staged / "helper.sh"))
+    assert host.stat().st_mode & 0o777 == 0o644
+    assert host.read_text() == '#!/bin/sh\necho "original $1"\n'
+    p = subprocess.run(["sh", str(staged / "helper.sh"), "slug"], env=env, capture_output=True, text=True)
+    assert (p.returncode, p.stdout) == (0, "original slug\n")

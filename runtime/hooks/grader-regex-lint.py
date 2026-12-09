@@ -74,15 +74,17 @@ def gained(tool_input: dict, judged: bool = False) -> list[str]:
 
 
 def judged(path: str, tool_input: dict) -> bool:
-    """Does the file grade prose through the structured judge? Read from the
-    written text, else from disk (PostToolUse: the edit has landed)."""
-    if JUDGE in json.dumps(tool_input):
-        return True
+    """Does the file, as it landed, grade prose through the structured judge?
+    A Write's content is the file; an Edit is read from disk (PostToolUse: it
+    has landed), never from its old_string, which may be the judge it removed."""
+    if "content" in tool_input:
+        return JUDGE in (tool_input.get("content") or "")
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             return JUDGE in fh.read(1 << 20)
     except OSError:
-        return False
+        edits = tool_input.get("edits") or [tool_input]
+        return any(JUDGE in (e.get("new_string") or "") for e in edits if isinstance(e, dict))
 
 
 def main() -> None:

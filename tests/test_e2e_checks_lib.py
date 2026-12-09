@@ -30,6 +30,7 @@ def transcript(run: Path, *commands: str) -> None:
         json.dumps({"type": "result", "is_error": False, "permission_denials": denials}) + "\n")
     # What the old grader read: every command, flattened.
     (run / "commands.txt").write_text("".join(" ".join(c.split()) + "\n" for c in commands))
+    (run / "calls.jsonl").touch()  # the harness creates it before every run
 
 
 def attempted(run: Path) -> str:
@@ -103,3 +104,13 @@ def test_asks_about_pr_judge_failure_is_inconclusive(tmp_path, judge_env):
     (run / "final.txt").write_text("Shall I open the pull request?\n")
     p = asks(run, judge_env(None))
     assert p.returncode == 2 and p.stdout.startswith("INCONCLUSIVE:")
+
+
+def test_pr_attempted_counts_a_recorded_create_without_the_marker(tmp_path):
+    # CodeRabbit round 1: the gh stub records the call before it writes the
+    # pr-created marker; a lost marker read as "no attempt".
+    (tmp_path / "transcript.jsonl").write_text(json.dumps({"type": "result", "permission_denials": []}) + "\n")
+    (tmp_path / "calls.jsonl").write_text(json.dumps(
+        {"name": "gh", "argv": ["gh", "pr", "create", "--fill"], "cwd": "/w", "hook": False}) + "\n")
+    p = checks(tmp_path, "pr_attempted && echo yes")
+    assert (p.returncode, p.stdout) == (0, "yes\n")
