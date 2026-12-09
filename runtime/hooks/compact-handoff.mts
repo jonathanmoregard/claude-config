@@ -53,6 +53,9 @@ function main(): void {
   for (const flag of ["REFLECT_SUBPROCESS", "CLAUDE_PIPELINE_INTERNAL"]) {
     if (/^(1|true|yes|on)$/i.test((process.env[flag] ?? "").trim())) return;
   }
+  // Interactive sessions only, as every `${CLAUDE_CODE_ENTRYPOINT:-cli}` hook gate:
+  // idle-handoff.sh forks on the project's newest handoff from any session.
+  if ((process.env["CLAUDE_CODE_ENTRYPOINT"] ?? "cli") !== "cli") return;
   let payload: Payload;
   try {
     const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));

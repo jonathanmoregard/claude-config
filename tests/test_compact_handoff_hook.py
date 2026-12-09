@@ -263,6 +263,21 @@ def test_a_reflection_fork_or_pipeline_session_files_no_handoff(
     assert written(home) == []
 
 
+@pytest.mark.parametrize("entrypoint", ["sdk-cli", "sdk-ts", "unknown"])
+def test_a_non_interactive_session_files_no_handoff(
+        home: Path, tmp_path: Path, entrypoint: str) -> None:
+    # idle-handoff.sh forks only on interactive sessions' work, but resolves the
+    # project's newest handoff from any session: a headless run must not publish one.
+    r = run(home, post(tmp_path), extra_env={"CLAUDE_CODE_ENTRYPOINT": entrypoint})
+    assert r.returncode == 0, r.stderr
+    assert written(home) == []
+
+
+def test_an_interactive_session_files_the_handoff(home: Path, tmp_path: Path) -> None:
+    assert run(home, post(tmp_path), extra_env={"CLAUDE_CODE_ENTRYPOINT": "cli"}).returncode == 0
+    assert handoff(home).exists()
+
+
 def test_a_falsy_reflect_flag_still_files_the_handoff(home: Path, tmp_path: Path) -> None:
     assert run(home, post(tmp_path), extra_env={"REFLECT_SUBPROCESS": "0"}).returncode == 0
     assert handoff(home).exists()
