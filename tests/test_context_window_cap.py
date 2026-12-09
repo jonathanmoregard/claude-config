@@ -3,7 +3,7 @@
 settings.json `autoCompactWindow` caps when Claude Code auto-compacts a session:
 it compacts at min(model window, cap) - output reserve - buffer. A 1M Opus
 session with a 400k cap never reaches 700k, so a nudge at "70% of 1M" would
-never fire, and self-compact must hand off before Claude's own compaction does.
+never fire.
 
 Claude Code 2.1.310 facts these tests mirror (binary + headless `--debug-file`
 runs, 2026-10-24):
@@ -19,8 +19,6 @@ runs, 2026-10-24):
 """
 from __future__ import annotations
 
-import importlib.util
-import io
 import json
 import os
 import subprocess
@@ -36,15 +34,6 @@ RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 sys.path.insert(0, str(RUNTIME))
 import context_usage  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location(
-    "self_compact_trigger", RUNTIME / "self-compact-trigger.py")
-sct = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(sct)
-
-CB_SPEC = importlib.util.spec_from_file_location(
-    "context_baggage", RUNTIME / "context-baggage.py")
-cb = importlib.util.module_from_spec(CB_SPEC)
-CB_SPEC.loader.exec_module(cb)
 
 def claude_auto_compact_point(window: int) -> int:
     # Claude Code's reserves have one home (context_usage); the arithmetic here
@@ -204,49 +193,7 @@ def test_cli_reports_the_capped_window(tmp_path):
     assert json.loads(out.stdout)["window"] == 400_000
 
 
-def test_self_compact_request_records_the_capped_window(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    write_settings(home, {"autoCompactWindow": 400_000})
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
-    monkeypatch.delenv("CLAUDE_CONTEXT_MAX", raising=False)
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("REFLECT_SUBPROCESS", raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
-    monkeypatch.setenv("CLAUDE_SESSIONS_DIR", str(tmp_path / "sessions"))
-    monkeypatch.setattr(sct, "spawn_inplace_reset", lambda sid, instructions="": "stubbed")
-    t = write_transcript(tmp_path / "t.jsonl", "claude-opus-5[1m]", sct.FIRE_AT_TOKENS + 1)
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-    monkeypatch.setattr(sct.sys, "stdin", io.StringIO(json.dumps(
-        {"session_id": sid, "transcript_path": str(t), "cwd": str(cwd)})))
-    assert sct.main() == 0
-    request = json.loads((tmp_path / "sessions" / sid / "request.json").read_text())
-    assert request["window"] == 400_000
-
-
 # --- the ordering invariant ---------------------------------------------------
-
-def test_self_compact_fires_before_claude_code_auto_compacts():
-    """Self-compact hands off from a warm cache; auto-compact is the backstop.
-
-    If the configured cap is retuned so low that Claude Code compacts first,
-    self-compact never fires on a capped session. Read from the repo's own
-    settings.json, so retuning the cap and FIRE_AT_TOKENS stay one decision.
-    """
-    cap = context_usage.auto_compact_window(RUNTIME / "settings.json", {})
-    assert cap is not None, "settings.json must set autoCompactWindow (the backstop)"
-    assert sct.FIRE_AT_TOKENS < claude_auto_compact_point(cap)
-
-
-def test_nudge_falls_between_self_compact_and_auto_compact():
-    """Self-compact hands off unattended first; the human nudge is the fallback
-    for when it did not, and must still land before Claude Code compacts."""
-    cap = context_usage.auto_compact_window(RUNTIME / "settings.json", {})
-    nudge_at = cb.THRESHOLD * context_usage.usable_capacity(cap)
-    assert sct.FIRE_AT_TOKENS < nudge_at < claude_auto_compact_point(cap)
-
 
 # Each shape: (model, settings cap, env cap, the window Claude Code compacts against).
 WINDOW_SHAPES = {
@@ -275,11 +222,3 @@ def test_nudge_fires_before_claude_code_auto_compacts(tmp_path, shape):
     window = WINDOW_SHAPES[shape][3]
     assert "Context is" in nudge_output(tmp_path, shape, claude_auto_compact_point(window) - 1)
 
-
-def test_repo_config_nudge_is_silent_where_self_compact_fires(tmp_path):
-    """With the repo's cap, self-compact (FIRE_AT_TOKENS) hands off before the
-    human nudge appears; together with the test above, self-compact < nudge <
-    auto-compact holds for the configuration this repo ships."""
-    cap = context_usage.auto_compact_window(RUNTIME / "settings.json", {})
-    assert cap == WINDOW_SHAPES["420k settings cap"][1], "update WINDOW_SHAPES to the repo cap"
-    assert nudge_output(tmp_path, "420k settings cap", sct.FIRE_AT_TOKENS) == ""

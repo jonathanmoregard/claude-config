@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 """Shared context-occupancy math for Claude Code transcripts.
 
-ONE implementation of "how full is this session's context window?", because
-there are now three consumers and a fourth copy of the window-detection table
-is how this stopped working the last time (the prefix list went stale and the
-nudge reported 89% full during a session at 18% of a 1M window):
-
-  * ``context-baggage.py``       UserPromptSubmit nudge near auto-compact — advisory, human-facing.
-  * ``self-compact-trigger.py``  Stop-hook self-compact trigger at 30% — autonomous.
-  * ``scripts/idle-handoff.sh``  re-measures a self-compact request against the
-                                 transcript before it widens its idle gate, via
-                                 the CLI below (the marker is a notification,
-                                 the transcript is the truth).
+ONE implementation of "how full is this session's context window?": a second
+copy of the window-detection table is how this stopped working the last time
+(the prefix list went stale and the nudge reported 89% full during a session at
+18% of a 1M window). Consumer: ``context-baggage.py``, the UserPromptSubmit
+notice near auto-compact.
 
 Underscored module name (the rest of ~/.claude uses hyphens) because this file
 is *imported*: ``import context-baggage`` is not expressible in Python.
@@ -201,8 +195,8 @@ def detect_window(model: str | None, observed_max: int,
     ``known`` is False only for that assumption: a model family in neither prefix
     table, whose observed usage has not yet exceeded 200k. The size is then a
     lower bound, not a fact — a 1M session reads 5x high against it. Consumers
-    that spend money on the reading must refuse it (self-compact-trigger.py
-    does); advisory consumers may use it and say so. A cap BELOW that lower
+    that spend money on the reading must refuse it; advisory consumers may use
+    it and say so. A cap BELOW that lower
     bound is known regardless: the real window is at least the bound, so the
     cap is what binds.
     """
@@ -387,35 +381,11 @@ def occupancy(path: str, auto_compact_window: int | None = None) -> Occupancy | 
 
 def main(argv: list[str]) -> int:
     fill_only = "--fill-pct" in argv[1:]
-    tokens_only = "--tokens" in argv[1:]
-    args = [a for a in argv[1:] if a not in ("--fill-pct", "--tokens")]
-    if len(args) != 1 or (fill_only and tokens_only):
-        print(f"usage: {os.path.basename(argv[0])} [--fill-pct|--tokens] <transcript.jsonl>",
+    args = [a for a in argv[1:] if a != "--fill-pct"]
+    if len(args) != 1:
+        print(f"usage: {os.path.basename(argv[0])} [--fill-pct] <transcript.jsonl>",
               file=sys.stderr)
         return 2
-
-    if tokens_only:
-        # The ABSOLUTE occupancy, with no denominator involved.
-        #
-        # self-compact fires on this rather than on a percentage. A percentage
-        # needs a window to divide by, and the window is the least trustworthy
-        # number here: it comes from a model-name prefix table that goes stale,
-        # or from CLAUDE_CONTEXT_MAX, which is a display override that had no
-        # business deciding when a session resets itself. Tokens are measured
-        # from the transcript's own recorded usage and cannot be talked into
-        # being something else.
-        occ = occupancy(args[0])
-        if occ is None:
-            print(f"context_usage: cannot read transcript {args[0]}", file=sys.stderr)
-            return 1
-        if occ.estimated:
-            # The NUMERATOR is a guess: no recorded usage, only a byte count.
-            # Still refused, because spending on a guess is the thing to avoid.
-            print("context_usage: refusing --tokens for an estimated reading "
-                  "(transcript records no token usage)", file=sys.stderr)
-            return 1
-        print(occ.total_tokens)
-        return 0
 
     occ = occupancy(args[0], auto_compact_window(user_settings_path(os.environ), os.environ))
     if occ is None:
