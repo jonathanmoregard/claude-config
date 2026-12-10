@@ -35,7 +35,6 @@ Do not invite an LLM reviewer while a deterministic gate is red.
 Give the reviewer only:
 
 - the goal and acceptance criteria;
-- the integrated diff and diff stat;
 - commands already run and their outcomes;
 - repository access for evidence-driven exploration;
 - the exclusion list, when it has entries
@@ -43,12 +42,17 @@ Give the reviewer only:
 
 The reviewer chooses which files to inspect. Inspection depth is the
 reviewer's judgment. Never restrict inspection to changed hunks: misses hide in
-unchanged code. Record files read.
+unchanged code.
 
-Run each review as background Bash from the checkout:
-`~/.claude/skills/advice-refine-test-loop/scripts/claude-advise --prompt-file <capsule>`.
-It records the gate's evidence; Read the verdict file it prints.
-`--resume <session_id>` continues a reviewer.
+Commit first. Run each review as background Bash from the checkout:
+`~/.claude/skills/advice-refine-test-loop/scripts/claude-advise --prompt-file <capsule> [--from <commit>] [--to <commit>]`.
+It adds the diff of that commit range (default: the whole branch) to the
+capsule and records the range for the PR-open gate, which needs passing
+reviews covering every commit. Read the verdict file it prints.
+`--resume <session_id>` continues a reviewer over the commits since its last
+round. A branch too big for one prompt: review commit by commit, then once
+over the whole branch (it gets a summary) for how the commits interact. A
+single commit too big is refused: split it.
 
 ## Round 1: Review Twice, Blind
 
@@ -128,8 +132,8 @@ After a round's fixes, run each
 reproducer, the project gate, the acceptance scenarios and the deterministic
 gate again. If anything new reproduced or newly unconfirmed, run the next:
 
-1. One fresh reviewer with A's prompt verbatim, over the delta only: the commits since
-   the tree the previous round reviewed. A fix is new code; the reviewer may
+1. One fresh reviewer with A's prompt verbatim, over the delta only: `--from` the last
+   commit the previous round reviewed. A fix is new code; the reviewer may
    read outside the delta to judge it.
 2. Its capsule adds each Unconfirmed finding as a claim to settle, and every
    adjudicated finding's claim under "Do not report:". Deduplicate what it
