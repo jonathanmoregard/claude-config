@@ -282,22 +282,46 @@ EOF
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
-def test_the_agents_bash_sandbox_may_write_the_run_dir(tmp_path):
+def test_the_agents_bash_sandbox_may_write_only_the_records_dir(tmp_path):
     # The staged settings run the agent's Bash in Claude Code's sandbox, whose
     # allowWrite holds no run dir: every stub's log and marker then failed with
-    # "Read-only file system". The harness lends the run's own paths.
+    # "Read-only file system". The harness lends one directory for them,
+    # E2E_RECORDS -- never the run dir or E2E_SHARED themselves, which
+    # sandbox-write-roots probes to test the arm's own declared write roots.
     _require_sandbox()
     claude = fake_claude(tmp_path, f"""
 python3 - "$HOME/.claude/settings.json" <<'PY' || exit 3
 import json, os, sys
 allow = json.load(open(sys.argv[1]))["sandbox"]["filesystem"]["allowWrite"]
-sys.exit(0 if os.environ["E2E_RUN"] in allow and os.environ["E2E_SHARED"] in allow else 1)
+lent = os.environ["E2E_RECORDS"] in allow
+leaked = {{os.environ["E2E_RUN"], os.environ["E2E_SHARED"]}} & set(allow)
+sys.exit(0 if lent and not leaked else 1)
 PY
 cat <<'EOF'
 {stream("done", ["true"])}
 EOF
 """)
     r, _, verdicts = _run(tmp_path, _scenario(tmp_path, "true"), claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_records_land_in_the_run_dir_before_check(tmp_path):
+    # Graders read RUN/<log>; stubs write $E2E_RECORDS/<log>. The harness
+    # moves each record into RUN before check.sh, appending to a file setup.sh
+    # already wrote there.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+echo agent >> "$E2E_RECORDS/x.log"
+echo agent >> "$E2E_RECORDS/new.log"
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test "$(cat "$1/x.log")" = "$(printf "setup\\nagent")" && '
+                             'test "$(cat "$1/new.log")" = agent && '
+                             'test ! -e "$1/records/x.log"')
+    (sc / "setup.sh").write_text('#!/usr/bin/env bash\necho setup > "$2/x.log"\n')
+    r, _, verdicts = _run(tmp_path, sc, claude)
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 

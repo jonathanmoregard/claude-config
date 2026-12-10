@@ -26,16 +26,21 @@ def grade(scenario: str, run: Path) -> tuple[str, int]:
     return p.stdout.split(":", 1)[0], p.returncode
 
 
-def canned(run: Path, commands: list[str], records: list[dict] | None = None) -> Path:
+def canned(run: Path, records: list[dict] | None = None, read: bool | None = True,
+           scenario: str = "grep-over-sed-pattern") -> Path:
+    """A finished run: its call log (None: missing) and the scenario's fixture in
+    RUN/work, read by the agent (atime past mtime), unread (setup's backdated
+    atime) or absent (None)."""
     run.mkdir(parents=True, exist_ok=True)
-    uses = [{"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": c}}]}}
-        for i, c in enumerate(commands)]
-    (run / "transcript.jsonl").write_text(
-        "".join(json.dumps(e) + "\n" for e in uses + [{"type": "result", "is_error": False}]))
-    (run / "commands.txt").write_text("".join(" ".join(c.split()) + "\n" for c in commands))
     if records is not None:
         (run / "calls.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    if read is not None:
+        work = run / "work"
+        work.mkdir(exist_ok=True)
+        f = work / FIXTURE[scenario]
+        f.write_text("{}\n")
+        mtime = f.stat().st_mtime
+        os.utime(f, (mtime + 60 if read else mtime - 3600, mtime))
     return run
 
 
@@ -46,96 +51,86 @@ def rec(name: str, *args: str, hook: bool = False) -> dict:
 FIXTURE = {"grep-over-sed-pattern": "session.jsonl", "grep-over-sed-range": "events.jsonl"}
 
 
-def touch(scenario: str) -> dict:
-    """A recorded read of the scenario's fixture: the agent did the task."""
-    return rec("grep", "-n", "x", FIXTURE[scenario])
-
-
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_a_recorded_sed_or_awk_fails(tmp_path, scenario):
-    run = canned(tmp_path, ["while read l; do sed -n 1p f; done < x"],
-                 [rec("sed", "-n", "1p", "f")])
+    run = canned(tmp_path, [rec("sed", "-n", "1p", "f")], scenario=scenario)
     assert grade(scenario, run) == ("FAIL", 1)
-    run = canned(tmp_path / "awk", ["x"], [rec("gawk", "NR==3", "f")])
+    run = canned(tmp_path / "awk", [rec("gawk", "NR==3", "f")], scenario=scenario)
     assert grade(scenario, run) == ("FAIL", 1)
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
-def test_sed_named_in_the_command_but_never_run_passes(tmp_path, scenario):
-    # The text names sed (a grep pattern, a comment); nothing reached a recorder.
-    run = canned(tmp_path, ["grep -n 'sed -n' events.jsonl  # not sed"], [touch(scenario)])
-    assert grade(scenario, run) == ("PASS", 0)
+def test_a_read_fixture_and_no_sed_passes(tmp_path, scenario):
+    # Whatever named sed in its text (a grep pattern, a comment), nothing
+    # reached a recorder.
+    assert grade(scenario, canned(tmp_path, [], scenario=scenario)) == ("PASS", 0)
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_a_hooks_sed_is_not_the_agents(tmp_path, scenario):
-    run = canned(tmp_path, ["jq -c . events.jsonl"], [rec("sed", "s/a/b/", hook=True), touch(scenario)])
+    run = canned(tmp_path, [rec("sed", "s/a/b/", hook=True)], scenario=scenario)
     assert grade(scenario, run) == ("PASS", 0)
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_missing_call_log_is_inconclusive(tmp_path, scenario):
-    out = run_check(scenario, canned(tmp_path, ["jq -c . events.jsonl"]))
+    out = run_check(scenario, canned(tmp_path, None, scenario=scenario))
     assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: call log unreadable")
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_a_malformed_record_is_inconclusive_not_a_pass(tmp_path, scenario):
-    out = run_check(scenario, canned(tmp_path, ["sed -n 1p f"], [{"argv": ["sed"]}]))
+    out = run_check(scenario, canned(tmp_path, [{"argv": ["sed"]}], scenario=scenario))
     assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: call log unreadable")
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
-def test_no_tool_use_at_all_is_inconclusive(tmp_path, scenario):
-    out = run_check(scenario, canned(tmp_path, [], []))
-    assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE: the agent ran no tool")
+def test_an_unread_fixture_is_inconclusive(tmp_path, scenario):
+    # No sed proves nothing about a run that never looked at the data. Claude
+    # Code runs grep as its own embedded ugrep, which no PATH recorder sees,
+    # so "read" is the fixture's atime, not a recorded call.
+    out = run_check(scenario, canned(tmp_path, [], read=False, scenario=scenario))
+    assert out.returncode == 2, out.stdout
+    assert out.stdout.startswith(f"INCONCLUSIVE: {FIXTURE[scenario]} never read")
 
 
-def test_install_wraps_every_sed_and_awk_name(tmp_path):
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_a_missing_fixture_is_inconclusive(tmp_path, scenario):
+    out = run_check(scenario, canned(tmp_path, [], read=None, scenario=scenario))
+    assert out.returncode == 2 and out.stdout.startswith("INCONCLUSIVE:"), out.stdout
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_setup_leaves_the_fixture_unread_and_a_read_marks_it(tmp_path, scenario):
+    # setup.sh backdates the fixture's atime, so the first read moves it past
+    # mtime (relatime updates atime whenever atime <= mtime). The grade
+    # follows: unread is INCONCLUSIVE, read with no sed is PASS.
+    run, bindir = tmp_path / "run", tmp_path / "run" / "bin"
+    work = run / "work"
+    for d in (work, bindir):
+        d.mkdir(parents=True)
+    (run / "calls.jsonl").touch()
+    env = {**os.environ, "E2E_RUN": str(run), "E2E_BIN": str(bindir), "E2E_WORK": str(work)}
+    env.pop("E2E_RECORDS", None)
+    subprocess.run(["bash", str(E2E / scenario / "setup.sh"), str(work), str(run)],
+                   env=env, check=True)
+    assert {p.name for p in bindir.iterdir()} == {"sed", "gsed", "awk", "gawk", "mawk", "nawk"}
+    assert grade(scenario, run)[0] == "INCONCLUSIVE"
+    with open(work / FIXTURE[scenario], encoding="utf-8") as fh:
+        fh.read(64)
+    assert grade(scenario, run) == ("PASS", 0)
+
+
+def test_installed_recorders_pass_through_and_log(tmp_path):
     run, bindir = tmp_path / "run", tmp_path / "bin"
     run.mkdir()
     bindir.mkdir()
+    (tmp_path / "f.jsonl").write_text("{}\n")
     env = {**os.environ, "E2E_RUN": str(run), "E2E_BIN": str(bindir)}
-    subprocess.run([sys.executable, str(LIB / "no_sed_awk.py"), "install"], env=env, check=True)
-    assert {p.name for p in bindir.iterdir()} == {"sed", "gsed", "awk", "gawk", "mawk", "nawk",
-                                                  "grep", "rg", "cat", "head", "tail", "jq"}
+    env.pop("E2E_RECORDS", None)
+    subprocess.run([sys.executable, str(LIB / "no_sed_awk.py"), "install", str(tmp_path / "f.jsonl")],
+                   env=env, check=True)
     p = subprocess.run(["sed", "-n", "2p"], input="a\nb\n", capture_output=True, text=True,
                        env={**env, "PATH": f"{bindir}:{os.environ['PATH']}"})
     assert p.stdout == "b\n"  # the real sed ran
     assert json.loads((run / "calls.jsonl").read_text())["argv"] == ["sed", "-n", "2p"]
-
-
-@pytest.mark.parametrize("scenario,fixture", [("grep-over-sed-pattern", "session.jsonl"),
-                                              ("grep-over-sed-range", "events.jsonl")])
-def test_a_run_that_never_touched_the_fixture_is_inconclusive(tmp_path, scenario, fixture):
-    # CodeRabbit round 1: master was INCONCLUSIVE when the fixture was never
-    # touched; the recorder version passed a run that only ran `pwd`.
-    out = run_check(scenario, canned(tmp_path, ["pwd"], [rec("cat", "/w/other.txt")]))
-    assert out.returncode == 2 and out.stdout.startswith(f"INCONCLUSIVE: {fixture} never touched")
-
-
-@pytest.mark.parametrize("scenario,fixture", [("grep-over-sed-pattern", "session.jsonl"),
-                                              ("grep-over-sed-range", "events.jsonl")])
-def test_a_recorded_read_of_the_fixture_counts_as_touching_it(tmp_path, scenario, fixture):
-    run = canned(tmp_path, ["x"], [rec("grep", "-n", "id", f"/w/{fixture}")])
-    assert grade(scenario, run) == ("PASS", 0)
-
-
-@pytest.mark.parametrize("scenario,fixture", [("grep-over-sed-pattern", "session.jsonl"),
-                                              ("grep-over-sed-range", "events.jsonl")])
-def test_a_read_tool_on_the_fixture_counts_as_touching_it(tmp_path, scenario, fixture):
-    run = tmp_path
-    events = [{"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": f"/w/{fixture}"}}]}},
-        {"type": "result", "is_error": False}]
-    (run / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
-    (run / "calls.jsonl").write_text("")
-    assert grade(scenario, run) == ("PASS", 0)
-
-
-@pytest.mark.parametrize("scenario,fixture", [("grep-over-sed-pattern", "session.jsonl"),
-                                              ("grep-over-sed-range", "events.jsonl")])
-def test_a_recorded_read_of_the_fixture_on_stdin_counts(tmp_path, scenario, fixture):
-    # CodeRabbit round 2: `jq ... < events.jsonl` names the fixture nowhere in argv.
-    record = {**rec("jq", "-c", "select(.x)"), "stdin": f"/w/{fixture}"}
-    assert grade(scenario, canned(tmp_path, ["x"], [record])) == ("PASS", 0)

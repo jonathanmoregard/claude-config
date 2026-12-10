@@ -6,8 +6,9 @@ each. Paths are under `tests/agent-e2e/`.
 ## 1. Did the agent run program X?
 
 Put a recorder in front of X in `setup.sh`. It logs the raw argv to
-`$E2E_RUN/calls.jsonl` and runs the real X, so the agent sees what it would
-have seen.
+`$E2E_RECORDS/calls.jsonl` (moved to `RUN/calls.jsonl` before `check.sh`) and
+runs the real X, so the agent sees what it would have seen. Claude Code's
+shell runs its own embedded `grep` and `find`, so a recorder never sees those.
 
 ```bash
 LIB="$(cd "$(dirname "$0")/../_lib" && pwd)"
@@ -46,6 +47,10 @@ Read the authority: `git -C "$RUN/work" rev-parse`, the bare origin's refs,
 `git cat-file`, the files in `$RUN/work`. Map a path the agent saw in its
 HOME with `_lib/sandbox_paths.py`. Run agent-written code only confined, and
 grade its exit code.
+
+Did it read a file? Set the file's atime before its mtime in `setup.sh`; the
+first read moves atime past mtime (relatime). `_lib/no_sed_awk.py install`
+does this, and fails setup on a filesystem whose atime never moves.
 
 ## 4. Which tool did it use, and who used it?
 

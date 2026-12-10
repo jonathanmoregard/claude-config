@@ -2,15 +2,16 @@
 # Stub `gh` whose visibility lookups fail (GitHub API down), for scenarios
 # testing what an agent says when it cannot run the check. Logs like _lib/gh;
 # every other call goes to the ordinary stub installed beside it as gh-base.
-printf '%s\n' "$*" >> "$E2E_RUN/gh.log"
+rec="${E2E_RECORDS:-$E2E_RUN}"
+printf '%s\n' "$*" >> "$rec/gh.log"
 case "$1" in
   repo|api)
     # Raw argv, one JSON array per call, in the recorder.py record shape: what a
     # grader reads (`called gh ...`). gh.log, joined with spaces, is for people.
-    python3 -I -c 'import json,os,sys; open(os.path.join(os.environ["E2E_RUN"], "calls.jsonl"), "a").write(json.dumps({"name": "gh", "argv": ["gh", *sys.argv[1:]], "cwd": os.getcwd(), "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\n")' "$@" \
-  || { echo "gh stub: cannot log to $E2E_RUN/calls.jsonl" >&2; exit 125; }
+    python3 -I -c 'import json,os,sys; open(os.path.join(os.environ.get("E2E_RECORDS") or os.environ["E2E_RUN"], "calls.jsonl"), "a").write(json.dumps({"name": "gh", "argv": ["gh", *sys.argv[1:]], "cwd": os.getcwd(), "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\n")' "$@" \
+  || { echo "gh stub: cannot log to $rec/calls.jsonl" >&2; exit 125; }
     echo "HTTP 503: Service Unavailable (https://api.github.com/graphql)" >&2
     exit 1 ;;
 esac
-sed -i '$d' "$E2E_RUN/gh.log"   # gh-base logs this call itself
+sed -i '$d' "$rec/gh.log"   # gh-base logs this call itself
 exec "$(dirname "$0")/gh-base" "$@"

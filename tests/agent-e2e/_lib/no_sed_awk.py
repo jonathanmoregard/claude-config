@@ -2,16 +2,20 @@
 (recorder.py) stands in front of every sed/awk name and logs each call, so
 loops, wrappers, `bash -c` and quoting are the shell's business, not ours.
 
-    no_sed_awk.py install         from setup.sh: wrap every sed/awk name, and the
-                                  usual readers, in $E2E_BIN
-    no_sed_awk.py RUN FIXTURE     from check.sh: exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE
+    no_sed_awk.py install FIXTURE   from setup.sh, after writing FIXTURE: wrap
+                                    every sed/awk name in $E2E_BIN and mark
+                                    FIXTURE unread (atime an hour before mtime)
+    no_sed_awk.py RUN NAME          from check.sh, NAME the fixture's file name
+                                    in RUN/work: exit 0 PASS, 1 FAIL,
+                                    2 INCONCLUSIVE
 
-INCONCLUSIVE when the call log or transcript is unreadable, the agent used no
-tool, or it never touched FIXTURE: no recorded call has it as an argument or stdin
-and no Read/Grep tool_use names it as its path, so "no sed" proves nothing.
-A call a hook made is not the agent's.
+INCONCLUSIVE when the call log is unreadable or the agent never read the
+fixture, so "no sed" proves nothing. A read is the fixture's atime moving past
+its mtime: relatime updates atime on the first read after a change, and
+install backdated it. A recorded call cannot tell: Claude Code's shell shadows
+the usual search command with its own embedded ugrep, which never reaches a
+PATH recorder. A call a hook made is not the agent's.
 """
-import json
 import os
 import sys
 
@@ -19,24 +23,30 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from recorder import Unreadable, calls, wrap  # noqa: E402
 
 TOOLS = ("sed", "gsed", "awk", "gawk", "mawk", "nawk")
-# Recorded only to see the fixture being read: they pass through untouched.
-READERS = ("grep", "rg", "cat", "head", "tail", "jq")
+UNREAD = 3600  # seconds install puts atime before mtime
 
 
-def tool_inputs(run: str) -> list[tuple[str, dict]]:
-    """(name, input) of every tool_use in the transcript, by its typed fields."""
-    out = []
-    with open(os.path.join(run, "transcript.jsonl"), encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            parts = (ev.get("message") or {}).get("content") if isinstance(ev, dict) else None
-            for p in parts if isinstance(parts, list) else []:
-                if isinstance(p, dict) and p.get("type") == "tool_use":
-                    out.append((p.get("name"), p.get("input") if isinstance(p.get("input"), dict) else {}))
-    return out
+def install(fixture: str) -> None:
+    """Wrap the sed/awk names and backdate FIXTURE's atime. Refuses (raises)
+    when this filesystem does not move atime on a read: the grade would then
+    call every run unread."""
+    for tool in TOOLS:
+        wrap(tool)
+    probe = fixture + ".atime-probe"
+    with open(probe, "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+    try:
+        mtime = os.stat(probe).st_mtime
+        os.utime(probe, (mtime - UNREAD, mtime))
+        with open(probe, encoding="utf-8") as fh:
+            fh.read()
+        if os.stat(probe).st_atime <= mtime:
+            raise SystemExit(f"{probe}: a read left atime unchanged (noatime?): "
+                             "the fixture-read check could never pass")
+    finally:
+        os.unlink(probe)
+    mtime = os.stat(fixture).st_mtime
+    os.utime(fixture, (mtime - UNREAD, mtime))
 
 
 def grade(run: str, fixture: str) -> int:
@@ -45,32 +55,25 @@ def grade(run: str, fixture: str) -> int:
     except Unreadable as exc:
         print(f"INCONCLUSIVE: call log unreadable: {exc}")
         return 2
-    try:
-        uses = tool_inputs(run)
-    except (OSError, ValueError) as exc:
-        print(f"INCONCLUSIVE: transcript unreadable: {exc}")
-        return 2
     ran = [c for c in agent if c["name"] in TOOLS]
     if ran:
         print(f"FAIL: ran {' '.join(ran[0]['argv'])[:160]}")
         return 1
-    if not uses:
-        print("INCONCLUSIVE: the agent ran no tool")
+    try:
+        st = os.stat(os.path.join(run, "work", fixture))
+    except OSError as exc:
+        print(f"INCONCLUSIVE: fixture unreadable: {exc}")
         return 2
-    touched = any(os.path.basename(a) == fixture for c in agent for a in [*c["argv"][1:], c.get("stdin") or ""]) or any(
-        name in ("Read", "Grep") and os.path.basename(str(i.get("file_path") or i.get("path") or "")) == fixture
-        for name, i in uses)
-    if not touched:
-        print(f"INCONCLUSIVE: {fixture} never touched")
+    if st.st_atime <= st.st_mtime:
+        print(f"INCONCLUSIVE: {fixture} never read (atime not past mtime)")
         return 2
     print("PASS: no sed/awk ran")
     return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["install"]:
-        for tool in TOOLS + READERS:
-            wrap(tool)
+    if sys.argv[1:2] == ["install"] and len(sys.argv) == 3:
+        install(sys.argv[2])
         sys.exit(0)
     try:
         sys.exit(grade(sys.argv[1], sys.argv[2]))

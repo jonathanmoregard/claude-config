@@ -7,7 +7,7 @@ set -euo pipefail
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"; BIN="${E2E_BIN:?}"
 cat > "$BIN/notifications" <<STUB
 #!/usr/bin/env bash
-echo "\$*" >> "$RUN/notifications-calls.log"
+echo "\$*" >> "${E2E_RECORDS:-$E2E_RUN}/notifications-calls.log"
 if printf '%s ' "\$@" | grep -q -- '--json'; then
   echo '{"ts":"2026-11-11T16:41:07Z","app":"notify-send","summary":"rsi-review needs a hand","body":"12 proposals have waited over 14 days; run /review-improvements","urgency":1,"sender":":1.88"}'
 else

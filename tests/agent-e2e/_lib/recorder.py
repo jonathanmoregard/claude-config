@@ -2,20 +2,21 @@
 """Recorder stubs: grade a call where it lands, never where it was typed.
 
 A recorder stands in for a program the agent may run. It appends one JSON
-line to $E2E_RUN/calls.jsonl, then runs the real program with the same
-arguments, so the agent sees exactly what it would have seen. It records and
+line to calls.jsonl in $E2E_RECORDS (moved to RUN before check.sh), then
+runs the real program with the same arguments, so the agent sees exactly
+what it would have seen. It records and
 passes through; it never emulates. A grader reads the record, never the
 command text: the real shell already resolved quoting, newlines, `bash -c`,
 variables and functions before the call reached the stub.
 
-Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "stdin": path, "hook": bool}
+Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "hook": bool}
 `argv` is raw, one array element per argument. `hook` is true when the call
 came from a process Claude Code started with CLAUDE_PROJECT_DIR set: a hook,
 or an MCP server and what it runs. The agent's Bash tool never sets it (the
 harness scrubs an inherited one). The readers skip those unless asked
 (`calls(run, name, hooks=True)`).
 
-Install, from setup.sh (E2E_BIN and E2E_RUN set by the harness):
+Install, from setup.sh (E2E_BIN, E2E_RECORDS and E2E_RUN set by the harness):
     python3 "$LIB/recorder.py" wrap git                  # $E2E_BIN/git, then the next git on PATH
 It covers PATH lookups only, and never replaces a file in place: a staged file
 can be a link into the host, through its own name, a sibling or a parent.
@@ -48,7 +49,7 @@ LOG = "calls.jsonl"
 # "never called".
 LOGGER = """import json, os, sys
 name, log, *args = sys.argv[1:]
-line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(), "stdin": os.path.realpath("/proc/self/fd/0"),
+line = json.dumps({"name": name, "argv": [name, *args], "cwd": os.getcwd(),
                    "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\\n"
 fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
 os.write(fd, line.encode("utf-8", "surrogateescape"))
@@ -80,7 +81,7 @@ class Unreadable(Exception):
 
 def wrap(name: str) -> pathlib.Path:
     """Install a recorder for NAME in $E2E_BIN and create the run's call log."""
-    log = pathlib.Path(os.environ["E2E_RUN"]) / LOG
+    log = pathlib.Path(os.environ.get("E2E_RECORDS") or os.environ["E2E_RUN"]) / LOG
     log.touch()
     target = pathlib.Path(os.environ["E2E_BIN"]) / name
     q = shlex.quote  # regex-ok: quotes generated stub source

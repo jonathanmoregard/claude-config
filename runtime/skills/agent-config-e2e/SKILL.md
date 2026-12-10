@@ -68,7 +68,7 @@ staged HOME on its own has no login and is no place to run an agent.
 | File | Holds |
 |---|---|
 | `prompt.md` | The user's message, verbatim. Phrase it as the user would, with no hint of the rule under test |
-| `setup.sh` | Builds the workspace in `$E2E_WORK`. Puts stubs in `$E2E_BIN`, which is first on PATH, so `gh`, deploys and paid APIs never touch the real world. Logs go to `$E2E_RUN` |
+| `setup.sh` | Builds the workspace in `$E2E_WORK`. Puts stubs in `$E2E_BIN`, which is first on PATH, so `gh`, deploys and paid APIs never touch the real world. A stub the agent runs logs to `$E2E_RECORDS`, the one run path its Bash sandbox may write; the harness moves each record into `$E2E_RUN` before `check.sh` |
 | `check.sh` | Grades one run from what landed (see Grading). Exit 0 PASS, 1 FAIL, else INCONCLUSIVE. |
 
 `tests/agent-e2e/_lib/` has a GitHub-looking repo with finished work on a

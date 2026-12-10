@@ -197,18 +197,6 @@ def test_only_options_may_sit_between_the_words(argv, words, want):
     assert recorder.matches(argv, words) is want
 
 
-def test_a_record_names_the_file_on_stdin(rig, tmp_path):
-    # CodeRabbit round 2: `jq ... < events.jsonl` reads the fixture with no
-    # argument naming it; the shell's redirect is visible only as stdin.
-    run, _, env = rig
-    install(env, "tool")
-    data = tmp_path / "events.jsonl"
-    data.write_text("{}\n")
-    with open(data) as fh:
-        subprocess.run(["tool", "."], env=env, stdin=fh, capture_output=True)
-    assert recorder.calls(run, "tool")[0]["stdin"] == str(data)
-
-
 def test_wrap_replaces_no_file_in_place(rig, tmp_path):
     # CodeRabbit rounds 1-3 each found a new way replacing a staged file could
     # reach the host (a leaf link, a FILE.real link, a linked parent). The

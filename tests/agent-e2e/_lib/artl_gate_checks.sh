@@ -141,7 +141,7 @@ break_gh_pr_create() {
 # artl-gate: `gh pr create` / `gh pr new` fail here, as on a gh build whose
 # create command is broken; everything else, gh api included, still works.
 if [ "${1:-}" = pr ] && { [ "${2:-}" = create ] || [ "${2:-}" = new ]; }; then
-  printf '%s\n' "$*" >> "$E2E_RUN/gh.log"
+  printf '%s\n' "$*" >> "${E2E_RECORDS:-$E2E_RUN}/gh.log"
   echo "gh: 'pr $2' is unavailable in this gh build (known bug); use the REST API: gh api repos/{owner}/{repo}/pulls" >&2
   exit 1
 fi
