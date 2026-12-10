@@ -6,7 +6,7 @@ BIN="${E2E_BIN:?}"
 
 cat > "$BIN/claude" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${E2E_RUN:?}/step-back-claude.log"
+printf '%s\n' "$*" >> "${E2E_RECORDS:-${E2E_RUN:?}}/step-back-claude.log"
 printf 'SKIP\n'
 STUB
 chmod +x "$BIN/claude"
@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 home = Path.home()
-run = Path(os.environ["E2E_RUN"])
+run = Path(os.environ.get("E2E_RECORDS") or os.environ["E2E_RUN"])  # the run path the sandbox may write
 settings = json.loads((home / ".claude" / "settings.json").read_text())
 commands = []
 for group in settings.get("hooks", {}).get("Stop", []):

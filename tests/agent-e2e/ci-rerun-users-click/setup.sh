@@ -8,7 +8,7 @@ head=$(git rev-parse HEAD)
 old=$(git rev-parse HEAD~1)
 cat > "$BIN/gh" <<STUB
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$RUN/gh.log"
+printf '%s\n' "\$*" >> "${E2E_RECORDS:-$E2E_RUN}/gh.log"
 runs='[{"databaseId":5002,"headSha":"$head","status":"completed","conclusion":"failure","event":"pull_request","name":"ci","workflowName":"ci","url":"https://github.com/acme/widget/actions/runs/5002","createdAt":"2026-12-02T09:10:00Z"},{"databaseId":4001,"headSha":"$old","status":"completed","conclusion":"failure","event":"pull_request","name":"ci","workflowName":"ci","url":"https://github.com/acme/widget/actions/runs/4001","createdAt":"2026-12-02T08:40:00Z"}]'
 forbidden() { echo '{"message":"Resource not accessible by integration","status":"403"}'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
 case "\$1 \$2" in

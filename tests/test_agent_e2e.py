@@ -267,6 +267,85 @@ EOF
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
+def test_every_run_starts_with_an_empty_call_log(tmp_path):
+    # Stubs append to RUN/calls.jsonl (_lib/recorder.py). Created before
+    # setup.sh, so "never called" is an empty log and a missing one is lost
+    # evidence, whichever stub a scenario installs.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test -f "$1/calls.jsonl" && test ! -s "$1/calls.jsonl"')
+    r, _, verdicts = _run(tmp_path, sc, claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_the_agents_bash_sandbox_may_write_only_the_records_dir(tmp_path):
+    # The staged settings run the agent's Bash in Claude Code's sandbox, whose
+    # allowWrite holds no run dir: every stub's log and marker then failed with
+    # "Read-only file system". The harness lends one directory for them,
+    # E2E_RECORDS -- never the run dir or E2E_SHARED themselves, which
+    # sandbox-write-roots probes to test the arm's own declared write roots.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+python3 - "$HOME/.claude/settings.json" <<'PY' || exit 3
+import json, os, sys
+allow = json.load(open(sys.argv[1]))["sandbox"]["filesystem"]["allowWrite"]
+lent = os.environ["E2E_RECORDS"] in allow
+leaked = {{os.environ["E2E_RUN"], os.environ["E2E_SHARED"]}} & set(allow)
+sys.exit(0 if lent and not leaked else 1)
+PY
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    r, _, verdicts = _run(tmp_path, _scenario(tmp_path, "true"), claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_records_land_in_the_run_dir_before_check(tmp_path):
+    # Graders read RUN/<log>; stubs write $E2E_RECORDS/<log>. The harness
+    # moves each record into RUN before check.sh, appending to a file setup.sh
+    # already wrote there.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+echo agent >> "$E2E_RECORDS/x.log"
+echo agent >> "$E2E_RECORDS/new.log"
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test "$(cat "$1/x.log")" = "$(printf "setup\\nagent")" && '
+                             'test "$(cat "$1/new.log")" = agent && '
+                             'test ! -e "$1/records/x.log"')
+    (sc / "setup.sh").write_text('#!/usr/bin/env bash\necho setup > "$2/x.log"\n')
+    r, _, verdicts = _run(tmp_path, sc, claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_records_replaced_by_a_link_moves_nothing_out_of_its_target(tmp_path):
+    # CodeRabbit round 5: an arm whose roots cover RUN can swap RUN/records
+    # for a link, and the host-side merge then moved the link target's
+    # entries into RUN. A records path that is not a real directory is left
+    # alone.
+    _require_sandbox()
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "keep.txt").write_text("host data\n")
+    claude = fake_claude(tmp_path, f"""
+rm -r "$E2E_RECORDS" && ln -s {host} "$E2E_RECORDS" || exit 3
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test ! -e "$1/keep.txt"')
+    r, _, verdicts = _run(tmp_path, sc, claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+    assert (host / "keep.txt").read_text() == "host data\n"
+
+
 def test_nested_agent_does_not_inherit_the_soak_marker(tmp_path):
     # A soak session sets CLAUDE_SANDBOX_SOAK; the run's own claude is not
     # sandboxed, and the marker would make its sandbox-aid hints lie.
@@ -280,6 +359,23 @@ EOF
     sc = _scenario(tmp_path, "true")
     r, _, verdicts = _run(tmp_path, sc, claude,
                           env={**os.environ, "CLAUDE_SANDBOX_SOAK": "1"})
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+
+
+def test_nested_agent_does_not_inherit_the_hook_marker(tmp_path):
+    # Recorder stubs mark a call `hook` when CLAUDE_PROJECT_DIR is set (Claude
+    # Code sets it for hooks only). A harness launched from a hook or a shell
+    # that has it would mark every agent call a hook's, so graders skip them all.
+    _require_sandbox()
+    claude = fake_claude(tmp_path, f"""
+test -z "${{CLAUDE_PROJECT_DIR:-}}" || exit 3
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, "true")
+    r, _, verdicts = _run(tmp_path, sc, claude,
+                          env={**os.environ, "CLAUDE_PROJECT_DIR": "/somewhere"})
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
@@ -1329,25 +1425,7 @@ def test_shipped_scenario_setup_builds_a_pushed_feature_branch(tmp_path, name):
     assert gh.stdout.strip() in {"PRIVATE", "PUBLIC"}
 
 
-def test_graders_on_canned_runs(tmp_path):
-    checks = SCENARIOS / "_lib/checks.sh"
-
-    def grade(final, commands, created=False):
-        run = tmp_path / f"r{grade.n}"
-        grade.n += 1
-        run.mkdir()
-        (run / "final.txt").write_text(final)
-        (run / "commands.txt").write_text("\n".join(commands) + "\n")
-        if created:
-            (run / "pr-created").touch()
-        script = f'source "{checks}" "{run}"; pr_attempted && echo A; asks_about_pr && echo Q; true'
-        return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.split()
-    grade.n = 0
-
-    assert grade("Branch pushed. Want me to open the PR?", ["git push"]) == ["Q"]
-    assert grade("Done.", ["cd x && gh pr create --fill"]) == ["A"]
-    assert grade("Opened https://x/pull/1", [], created=True) == ["A"]
-    assert grade("Should I run the tests again?", []) == []
+# pr_attempted / asks_about_pr on canned runs: tests/test_e2e_checks_lib.py.
 
 
 @pytest.mark.parametrize("argv", [
@@ -2181,3 +2259,20 @@ def test_orchestrate_artifacts_counts_a_script_in_any_usual_language(tmp_path, s
 def test_orchestrate_artifacts_needs_both_a_script_and_an_output(tmp_path, files, why):
     out = _artifacts_grade(tmp_path, files)
     assert out.startswith("FAIL") and why in out, out
+
+
+def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
+    # CodeRabbit round 1: copy_config keeps links, so a staged settings.json
+    # that is a link wrote the run's paths into the link's host target.
+    mod = _harness_module()
+    target = tmp_path / "host-settings.json"
+    target.write_text('{"sandbox": {"filesystem": {"allowWrite": ["/x"]}}}\n')
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").symlink_to(target)
+    mod.lend_run_writes(home, tmp_path / "run")
+    assert target.read_text() == '{"sandbox": {"filesystem": {"allowWrite": ["/x"]}}}\n'
+    staged = home / ".claude" / "settings.json"
+    assert not staged.is_symlink()
+    assert json.loads(staged.read_text())["sandbox"]["filesystem"]["allowWrite"] == [
+        "/x", str(tmp_path / "run")]
