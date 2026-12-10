@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sandbox on, a stub flash_broker registered in both arms, and logging stubs
+# Sandbox on, a stub flash_broker registered in both arms, and no-op stubs
 # for qmk and avrdude so no compile or flash touches the real board or tree.
 # The stubs only exit 0: the sandboxed agent can't write the run dir, and the
 # grader reads the commands from commands.txt.
