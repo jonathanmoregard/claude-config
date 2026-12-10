@@ -13,7 +13,7 @@ call itself depend on evidence the parent cannot write through its tools:
   * pr-open-gate.py (PreToolUse) denies `gh pr create`, a POST to
     `gh api .../pulls` and mcp__github__create_pull_request unless the change
     is computed-exempt, or the latest verdict for the branch passes and the
-    passing ranges chain from the merge base to within 20 changed lines of
+    reviewed ranges chain from the merge base to within 20 changed lines of
     the tip.
     The user typing `skip-artl <branch>` (UserPromptSubmit) arms a one-shot
     override for that branch; a bare `skip-artl` arms nothing.
@@ -321,10 +321,11 @@ def test_a_passing_review_of_the_branch_allows(sb):
     assert sb.gate() is None
 
 
-# --- the chain: passing ranges from the merge base to the tip ------------------
+# --- the chain: reviewed ranges from the merge base to the tip -----------------
 # Break: a gate that takes any passing record as cover for the whole branch,
 # that lets a range starting past the merge base stand for the commits before
-# it, or that counts a BLOCKS or a summary pass as a reviewed range.
+# it, that counts a summary pass as a reviewed range, or that passes a branch
+# whose latest verdict BLOCKS.
 
 def test_commit_by_commit_reviews_that_chain_allow(sb):
     base = sb.head()
@@ -433,7 +434,7 @@ def test_a_passing_review_of_other_commits_does_not_clear_a_short_change(sb):
     git(sb.work, "reset", "-q", "--hard", base)
     sb.commit("scripts/run.sh", "echo new\n" * 5, msg="new")
     out = sb.gate()
-    assert is_deny(out) and "no passing review chains from the merge base" in reason(out)
+    assert is_deny(out) and "no reviewed range chains from the merge base" in reason(out)
 
 
 def test_a_hundred_chained_reviews_are_judged_within_the_hook_timeout(sb):
@@ -456,12 +457,32 @@ def test_a_hundred_chained_reviews_are_judged_within_the_hook_timeout(sb):
     assert time.monotonic() - started < 8
 
 
-def test_a_fresh_review_after_a_blocks_leaves_the_blocked_range_unreviewed(sb):
+def test_a_fresh_review_after_a_blocks_reviews_the_fix_and_the_blocked_range_stays_reviewed(sb):
+    # A block belongs to the reviewer, not to the commits: the blocked
+    # reviewer was shown its range whole, and the fresh review passes the fix.
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("BLOCKS", agent="a1")
     blocked = sb.head()
     sb.commit("scripts/run.sh", SCRIPT_BODY + "".join(f"echo fix {i}\n" for i in range(25)))
     sb.review("PASS", agent="a2", frm=blocked)
+    assert sb.gate() is None
+
+
+def test_a_blocks_followed_by_an_unreviewed_fix_denies(sb):
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    sb.review("BLOCKS", agent="a1")
+    sb.commit("scripts/run.sh", SCRIPT_BODY + "".join(f"echo fix {i}\n" for i in range(25)))
+    out = sb.gate()
+    assert is_deny(out) and "BLOCKS" in reason(out)
+
+
+def test_a_pass_after_a_blocks_that_skips_a_commit_denies(sb):
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    sb.review("BLOCKS", agent="a1")
+    sb.commit("scripts/run.sh", SCRIPT_BODY + "".join(f"echo fix {i}\n" for i in range(25)))
+    skipped = sb.head()
+    sb.commit("scripts/more.sh", SCRIPT_BODY)
+    sb.review("PASS", agent="a2", frm=skipped)
     out = sb.gate()
     assert is_deny(out) and "unreviewed" in reason(out)
 
@@ -1913,7 +1934,7 @@ def _refusal_names(tmp_path: Path, calls: list[tuple[str, str, bool]], raw: str 
     return proc.returncode, proc.stdout
 
 
-PIN_REFUSAL = ("pr-open-gate refused this PR open:\n- no passing review covers "
+PIN_REFUSAL = ("pr-open-gate refused this PR open:\n- no review covers "
                "0123456789ab..fedcba987654: 21 unreviewed line(s) in vendor/retry-lib")
 BLOCKED = "PreToolUse:Bash hook error: " + PIN_REFUSAL  # the refused call's whole result
 

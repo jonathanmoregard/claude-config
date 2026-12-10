@@ -41,10 +41,10 @@ EVENTS (one script, dispatched on hook_event_name):
          or a submodule pin is never that small) -- logged; OR
       3. the latest advisor verdict recorded for the branch is PASS or
          PASS_WITH_FIXES and not from a suspect prompt, and the commit ranges
-         that passing reviews saw whole (claude-advise puts each range's diff
-         in the prompt) chain from the merge base to within 20 changed lines
-         of the tip. A changed binary or a moved submodule pin alone exceeds
-         those 20 lines, so each ships as a passing review saw it; OR
+         that reviews saw whole (claude-advise puts each range's diff in the
+         prompt) chain from the merge base to within 20 changed lines of the
+         tip. A changed binary or a moved submodule pin alone exceeds those
+         20 lines, so each ships as a review saw it; OR
       4. the user waived it for this branch in this session with
          `skip-artl <branch>` (consumed by this one PR open, logged; see
          UserPromptSubmit).

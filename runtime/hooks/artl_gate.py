@@ -8,8 +8,10 @@ every git call is bounded.
 REVIEWED RANGES
   claude-advise puts the diff of a commit range (from..to) into the
   reviewer's prompt itself and records {from, to, verdict} for the checkout
-  it runs from. The gate passes a branch whose passing ranges chain from the
-  merge base to within DRIFT_LIMIT changed lines of the tip. A diff shows a
+  it runs from. The gate passes a branch whose latest verdict passes and whose
+  reviewed ranges chain from the merge base to within DRIFT_LIMIT changed
+  lines of the tip; a block belongs to its reviewer, not to the commits it
+  was shown. A diff shows a
   deletion, a binary and a submodule pin move (as the commits it brings in)
   like any other change, so none needs an exemption.
 
@@ -1068,11 +1070,12 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
         return (f"the latest advisor verdict for this branch is {latest.get('verdict')}"
                 f" ({str(latest.get('agent_id'))}); a BLOCKS verdict needs its fixes "
                 f"and a fresh review")
-    # Only a passing, unsuspected review that was shown its range's whole
-    # diff is a link; a summary pass (claude-advise, a range too big for one
-    # prompt) looks at how commits interact, not at each line.
+    # Any unsuspected review that was shown its range's whole diff is a link,
+    # whatever its verdict: the latest verdict, checked above, says whether
+    # the branch passes. A summary pass (claude-advise, a range too big for
+    # one prompt) looks at how commits interact, not at each line.
     ranges = [(r["from"], r["to"]) for r in sorted(mine, key=lambda r: r.get("ts", 0))[-MAX_LINKS:]
-              if r.get("verdict") in PASSING and not r.get("suspect")
+              if not r.get("suspect")
               and r.get("diff") == "full" and isinstance(r.get("from"), str)
               and isinstance(r.get("to"), str)
               and SHA_RE.fullmatch(r["from"]) and SHA_RE.fullmatch(r["to"])]
@@ -1089,15 +1092,15 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
         left = [(p, n) for p, n in rows if p in pr_paths]
         total = line_total(left, DRIFT_LIMIT + 1)
         # The allowance follows a reviewed commit: with no range reached,
-        # the passing verdict reviewed none of what ships.
+        # the verdict reviewed none of what ships.
         if total <= DRIFT_LIMIT and len(ends) > 1:
             return None
         if best is None or total < best[0]:
             best = (total, end, left)
     total, end, left = best
-    reach = ("no passing review chains from the merge base" if end == mb else
-             f"the passing reviews chain from the merge base {mb[:12]} only to {end[:12]}")
-    return (f"no passing review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "
+    reach = ("no reviewed range chains from the merge base" if end == mb else
+             f"the reviewed ranges chain from the merge base {mb[:12]} only to {end[:12]}")
+    return (f"no review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "
             f"{_shown(sorted(p for p, _ in left))} ({reach}; up to {DRIFT_LIMIT} unreviewed "
             f"lines may follow the last reviewed commit, and a changed binary or moved "
             f"submodule pin alone exceeds that). Review it: run claude-advise from this "

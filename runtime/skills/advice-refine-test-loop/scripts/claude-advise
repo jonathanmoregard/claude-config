@@ -25,8 +25,8 @@ repository) opens the next round of the same advisor, shown the commits since
 its last round. The range it records starts where its first round's did: the
 session has every round's diff in its context.
 
-hooks/pr-open-gate.py lets a PR open only when passing reviewed ranges chain
-from the merge base to the tip (artl_gate.py). The verdict is the run's
+hooks/pr-open-gate.py lets a PR open only when the latest verdict passes and
+reviewed ranges chain from the merge base to the tip (artl_gate.py). The verdict is the run's
 structured output: `--json-schema` makes the CLI reject a non-conforming
 verdict and the advisor retry, so nothing here re-validates it. The schema
 sent is verdict-schema.json plus VERDICT_RULES (verdict/findings agreement),
