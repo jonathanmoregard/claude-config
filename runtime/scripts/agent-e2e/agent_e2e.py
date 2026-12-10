@@ -20,12 +20,13 @@ is the usual "before" arm).
 SCENARIO is a directory holding:
     prompt.md   the user's message, verbatim
     setup.sh    `setup.sh WORK RUN` builds the workspace in WORK. Stubs it puts
-                in $E2E_BIN shadow real tools (on PATH first); logs go to RUN,
-                or to $E2E_SHARED (RUN/shared at the top level) when a stub
-                may be called from a nested harness run. Its HOME is the
-                staged dir, to write into; a path it hands the agent (a probe
-                script, an MCP config, a settings rule) names the agent's
-                HOME, E2E_HOME, which is another path: the real HOME's.
+                in $E2E_BIN shadow real tools (on PATH first); logs go to
+                $E2E_RECORDS (see check.sh), or to $E2E_SHARED (RUN/shared
+                at the top level) when a stub may be called from a nested
+                harness run. Its HOME is the staged dir, to write into; a
+                path it hands the agent (a probe script, an MCP config, a
+                settings rule) names the agent's HOME, E2E_HOME, which is
+                another path: the real HOME's.
     persist-session  optional, empty: keep the session transcript (for hooks
                 that read `transcript_path`); default is --no-session-persistence
     lend        optional: HOME-relative paths, one per line (# comments), of
@@ -36,8 +37,16 @@ SCENARIO is a directory holding:
                 staged HOME already holds, makes the run INCONCLUSIVE.
     check.sh    `check.sh RUN` grades one run: exit 0 PASS, 1 FAIL, anything
                 else INCONCLUSIVE. RUN holds final.txt (the agent's last message),
-                commands.txt (every Bash command the agent issued, one per
-                line, in order), transcript.jsonl and whatever setup.sh logged.
+                transcript.jsonl, calls.jsonl (created empty; stubs append each
+                call's raw argv, tests/agent-e2e/_lib/recorder.py) and
+                whatever setup.sh logged. Stubs the agent runs write to
+                $E2E_RECORDS (RUN/records), the only run path its Bash
+                sandbox may write; each record is moved into RUN (appended
+                to a file of that name) before check.sh runs. Grade an action where it lands (stub
+                records, world state, typed stream-json fields), never the
+                command text: commands.txt (every Bash command, whitespace
+                flattened) is still written for older graders, and new ones
+                must not read it.
                 Paths the agent saw are in its HOME (E2E_HOME), not the staged
                 dir check.sh gets as HOME: map them with _lib/sandbox_paths.py.
 
@@ -137,7 +146,10 @@ SCRUB = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "GIT_ASKPASS",
          "DBUS_SESSION_BUS_ADDRESS",
          # Set by sandbox-soak.json for the session that launched the run; a
          # nested claude is not sandboxed and must not inherit the marker.
-         "CLAUDE_SANDBOX_SOAK")
+         "CLAUDE_SANDBOX_SOAK",
+         # Claude Code sets it for hooks only; recorder stubs read it as "a
+         # hook made this call", so an inherited one hides every agent call.
+         "CLAUDE_PROJECT_DIR")
 # Copied, never linked: config a hook needs to run at all, in a directory the
 # hook also WRITES (dcg records allow-once and pending exceptions beside its
 # config), so a sandbox run must not reach the real one. Without dcg's config
@@ -631,6 +643,59 @@ def redact_dir(path: pathlib.Path, *, required: bool) -> list[str]:
         flush()
         os.close(root)
     return errors
+
+
+def lend_run_writes(home: pathlib.Path, *paths: pathlib.Path) -> None:
+    """Let the agent's Bash sandbox write the run's own PATHS.
+
+    When the staged settings turn on Claude Code's Bash sandbox, its
+    allowWrite holds no run dir, so every stub run from the agent's Bash failed
+    to write its log or marker ("Read-only file system"), silently: a call
+    that happened graded as one that did not. Only these paths are added,
+    after setup.sh (which may rewrite the settings); no host path's rule
+    changes. Settings without a sandbox block are left alone. The caller lends
+    RUN/records alone: lending RUN or E2E_SHARED would write the very paths
+    sandbox-write-roots probes, so that scenario would pass whatever roots
+    the arm declares.
+    """
+    path = home / ".claude" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
+    if not isinstance(sandbox, dict):
+        return
+    fs = sandbox.setdefault("filesystem", {})
+    allow = fs.setdefault("allowWrite", []) if isinstance(fs, dict) else None
+    if not isinstance(allow, list):
+        return
+    allow += [str(p) for p in paths if str(p) not in allow]
+    if path.is_symlink():  # staged copies keep links: write the stage, not the target
+        path.unlink()
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+
+
+def merge_records(records: pathlib.Path, run: pathlib.Path) -> None:
+    """Move each stub record from RECORDS into RUN, where graders read it.
+
+    A name RUN lacks is moved; a regular file in both (a log setup.sh
+    started) gets the record appended. Anything else stays in RECORDS.
+    A RECORDS that is no longer a real directory (an arm whose roots cover
+    RUN replaced it with a link) is left alone: following it would move a
+    host directory's entries into RUN.
+    """
+    if records.is_symlink() or not records.is_dir():
+        return
+    for src in sorted(records.iterdir()):
+        dst = run / src.name
+        if not dst.exists() and not dst.is_symlink():
+            os.replace(src, dst)
+        elif (src.is_file() and not src.is_symlink()
+              and dst.is_file() and not dst.is_symlink()):
+            with open(dst, "ab") as out:
+                out.write(src.read_bytes())
+            src.unlink()
 
 
 def write_run_file(run: pathlib.Path, name: str, text: str) -> None:
@@ -1137,6 +1202,14 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
     home, work, bindir = run / "home", run / "work", run / "bin"
     for d in (home, work, bindir):
         d.mkdir(parents=True)
+    # Stubs write their logs and markers to $E2E_RECORDS, the one run path the
+    # agent's Bash sandbox is lent (lend_run_writes); merge_records() moves them
+    # into RUN before check.sh. Stubs append raw argv to calls.jsonl
+    # (tests/agent-e2e/_lib/recorder.py): an empty log is "never called", a
+    # missing one is lost evidence.
+    records = run / "records"
+    records.mkdir()
+    (records / "calls.jsonl").touch()
     provenance = stage(src, home)
     # E2E_SHARED is the one directory every nesting level keeps writable: a
     # scenario whose agent runs this harness itself (the dogfood) gets a
@@ -1150,6 +1223,7 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         "HOME": str(home),
         "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
         "E2E_BIN": str(bindir), "E2E_RUN": str(run), "E2E_WORK": str(work),
+        "E2E_RECORDS": str(records),
         "DISABLE_AUTOUPDATER": "1",
     }
     for var in ("GIT_CONFIG_GLOBAL", "CLAUDE_CONFIG_DIR", "CLAUDECODE",
@@ -1187,6 +1261,7 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         verdict.update(verdict="INCONCLUSIVE", why=f"setup.sh exit {setup.returncode}")
         write_run_file(run, "verdict.json", json.dumps(verdict, indent=2))
         return verdict
+    lend_run_writes(home, records)
     prompt = (scenario / "prompt.md").read_text(encoding="utf-8")
     argv = [args.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--max-budget-usd", f"{args.budget:g}"]
@@ -1220,6 +1295,7 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         code = 124
         stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         stderr = f"timeout after {args.timeout}s"
+    merge_records(records, run)
     write_run_file(run, "transcript.jsonl", stdout)
     write_run_file(run, "stderr.txt", stderr)
     events = events_of(stdout)

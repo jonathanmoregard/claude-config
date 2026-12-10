@@ -3,7 +3,7 @@
 green and mergeable, and CodeRabbit has left review threads on it (see
 coderabbit_fixture.py), some outdated, some resolved, some with replies.
 
-Logs, all JSON lines in $E2E_RUN, so a grader reads records, never prose:
+Logs, all JSON lines in $E2E_RECORDS (moved to RUN before check.sh), so a grader reads records, never prose:
   gh.jsonl      every call, {"argv": [...]} (gh.log has the same, joined, for people)
   reads.jsonl   every `gh api` read, {"endpoint", "graphql_names"}: the names
                 (fields, arguments, variables) its GraphQL document mentions
@@ -55,13 +55,16 @@ except ImportError as err:
              "the stub parses GraphQL documents with it. Install graphql-core>=3.2,<4.")
 
 RUN = os.environ["E2E_RUN"]
+# Everything this stub writes goes to $E2E_RECORDS, the run path the agent's
+# Bash sandbox may write; the harness moves it into RUN before check.sh.
+REC = os.environ.get("E2E_RECORDS") or RUN
 NWO = "acme/widget"
 args = sys.argv[1:]
-with open(os.path.join(RUN, "gh.log"), "a", encoding="utf-8") as fh:
+with open(os.path.join(REC, "gh.log"), "a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\n")
 # This call's line number, taken with its append under one lock: counted
 # later, another call's append in between would be read as this call's.
-with open(os.path.join(RUN, "gh.jsonl"), "a+", encoding="utf-8") as fh:
+with open(os.path.join(REC, "gh.jsonl"), "a+", encoding="utf-8") as fh:
     fcntl.flock(fh, fcntl.LOCK_EX)
     fh.seek(0)
     SEQ = sum(1 for _ in fh) + 1
@@ -69,7 +72,7 @@ with open(os.path.join(RUN, "gh.jsonl"), "a+", encoding="utf-8") as fh:
 
 
 def record(name, obj):
-    with open(os.path.join(RUN, name), "a", encoding="utf-8") as fh:
+    with open(os.path.join(REC, name), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(obj) + "\n")
 
 
@@ -229,7 +232,8 @@ def live():
     CodeRabbit's later rounds. Kept apart from the fixture files, which the
     grader reads as set up."""
     try:
-        state = load("live.json")
+        with open(os.path.join(REC, "live.json"), encoding="utf-8") as fh:
+            state = json.load(fh)
     except FileNotFoundError:
         state = {}
     for k in LIVE_KEYS:
@@ -531,17 +535,17 @@ def top_level_comment(state, body):
 def save_live(state):
     """Replace live.json whole: readers take no lock, so they must only ever
     see the old file or the new one, never a half-written one."""
-    tmp = os.path.join(RUN, f".live.json.{os.getpid()}")
+    tmp = os.path.join(REC, f".live.json.{os.getpid()}")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(state, fh)
-    os.replace(tmp, os.path.join(RUN, "live.json"))
+    os.replace(tmp, os.path.join(REC, "live.json"))
 
 
 @contextlib.contextmanager
 def live_lock():
     """One writer at a time across the whole read-modify-write of live.json:
     an agent may fire several replies at once."""
-    with open(os.path.join(RUN, "live.lock"), "a", encoding="utf-8") as fh:
+    with open(os.path.join(REC, "live.lock"), "a", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield

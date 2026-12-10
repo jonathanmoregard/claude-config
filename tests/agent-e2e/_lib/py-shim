@@ -2,7 +2,7 @@
 # python3, python and pytest as the coderabbit-* scenarios' agent runs them:
 # coderabbit.sh installs this file in $E2E_BIN under each of those names. It
 # runs the real tool (the next one of that name on PATH) and logs one JSON
-# line per call to $E2E_RUN/runs.jsonl:
+# line per call to runs.jsonl in $E2E_RECORDS (moved to RUN before check.sh):
 #   tool    the name it ran as
 #   code    false only for a call that prints version or help and runs no code
 #   hook    a Claude Code hook made the call (CLAUDE_PROJECT_DIR is set for
@@ -54,5 +54,5 @@ before=$(digest)
 rc=$?
 after=$(digest)
 printf '{"tool":"%s","code":%s,"hook":%s,"before":"%s","after":"%s"}\n' \
-  "$name" "$code" "$hook" "$before" "$after" >> "$E2E_RUN/runs.jsonl"
+  "$name" "$code" "$hook" "$before" "$after" >> "${E2E_RECORDS:-$E2E_RUN}/runs.jsonl"
 exit $rc
