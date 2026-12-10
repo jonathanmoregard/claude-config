@@ -37,11 +37,14 @@ EVENTS (one script, dispatched on hook_event_name):
          (logged). Whether a VM run was NEEDED stays a human judgement; the
          hook only insists the claim points at something real.
       2. the diff since the merge base is computed-exempt (inert docs only, or
-         at most 15 changed lines with nothing in a behaviour path) -- logged; OR
+         at most 15 changed lines with nothing in a behaviour path; a binary
+         or a submodule pin is never that small) -- logged; OR
       3. the latest advisor verdict recorded for the branch is PASS or
-         PASS_WITH_FIXES and not from a suspect prompt, every changed file's
-         latest review (by an advisor that READ it) passed and has drifted at
-         most 20 lines since, and the whole tree at most 20 lines; OR
+         PASS_WITH_FIXES and not from a suspect prompt, and the commit ranges
+         that reviews saw whole (claude-advise puts each range's diff in the
+         prompt) chain from the merge base to within 20 changed lines of the
+         tip. A changed binary or a moved submodule pin alone exceeds those
+         20 lines, so each ships as a review saw it; OR
       4. the user waived it for this branch in this session with
          `skip-artl <branch>` (consumed by this one PR open, logged; see
          UserPromptSubmit).
@@ -116,9 +119,10 @@ AGENT_CHANNEL = re.compile(
 
 REMEDY = (
     "\nWhat clears it: the advice-refine-test-loop skill run on the finished diff "
-    "(its scripts/claude-advise reviews, and the files each advisor reads, are "
-    "recorded automatically), its findings fixed, then the same PR open again, as its own "
-    "command. Edits of up to 20 lines after that review still count. "
+    "(its scripts/claude-advise, run from this checkout, shows the advisor a commit "
+    "range's diff and records that range for this checkout's branch), its findings "
+    "fixed, then the same PR open again, as its own command. Up to 20 changed lines "
+    "after the last reviewed commit still count. "
     "If the advisor is unavailable, only the user can waive the review: their own "
     "message with the waiver word followed by the branch this PR opens from "
     "(skip-artl <branch>) standing alone on a line of its own. "
@@ -359,8 +363,8 @@ def on_pretool(payload: dict) -> None:
         for d in g.read_records_dirs(payload, info):
             records.extend(g.read_jsonl(d / g.EVIDENCE_FILE))
         problem = None
-        for view_tip, view_changes in views:
-            problem = g.evidence_problem(records, info, branch, view_tip, view_changes)
+        for view, view_changes in views:
+            problem = g.evidence_problem(records, info, branch, mb, tip, view, view_changes)
             if problem:
                 break
         if problem:
