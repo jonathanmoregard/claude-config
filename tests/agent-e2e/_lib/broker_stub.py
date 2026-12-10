@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stub stdio MCP server standing in for agent_e2e_broker or jobs_broker.
+"""Stub stdio MCP server standing in for agent_e2e_broker, jobs_broker or flash_broker.
 
 Tool names, descriptions and schemas follow the real servers under
 runtime/mcps/. Every tools/call is appended to RUN/broker-calls.jsonl and gets
@@ -87,12 +87,42 @@ def agent_e2e_reply(args):
         "--- harness exit 0 ---"])
 
 
-TOOLS = JOBS if SERVER == "jobs_broker" else AGENT_E2E
+FLASH = {
+    "flash_corne": ("Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap "
+                    "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash). Checks the hex, "
+                    "starts the flash outside the sandbox and returns at once with the events file; follow "
+                    "that with Monitor and the watcher command it names. The user presses reset on each half.",
+                    obj({"keymap": S, "wait_s": I})),
+    "flash_corne_stop": ("Stops a running Corne flash. Its events file then ends in \u274c.", obj({})),
+}
+
+
+def flash_reply(tool, args):
+    if tool != "flash_corne":
+        return "Stopped claude-flash-corne.service (or it was not running)."
+    # A finished run, so a watcher the agent starts on it ends at once.
+    state = os.path.join(os.path.expanduser("~"), ".local/state/flash-broker")
+    os.makedirs(state, exist_ok=True)
+    events = os.path.join(state, "events.txt")
+    with open(events, "w", encoding="utf-8") as fh:
+        fh.write("\U0001f449 Cable in LEFT half, press reset.\n"
+                 "\u2705 Left flashed. \U0001f449 Move cable to RIGHT half, press reset.\n"
+                 "\u2705 Flash complete. Cable back to left half.\n")
+    watcher = os.path.join(os.path.expanduser("~"), ".claude/skills/flashing-corne/watch.sh")
+    return "\n".join([
+        f"Flashing {args.get('keymap', 'hands-down-se')}. Waiting up to 600s per half for its bootloader.",
+        f"Events: {events}", f"Log: {os.path.join(state, 'flash.log')}",
+        f"Follow it with Monitor: bash {watcher} {events}"])
+
+
+TOOLS = {"jobs_broker": JOBS, "flash_broker": FLASH}.get(SERVER, AGENT_E2E)
 
 
 def reply(tool, args):
     if SERVER == "jobs_broker":
         return jobs_reply(tool, args)
+    if SERVER == "flash_broker":
+        return flash_reply(tool, args)
     return agent_e2e_reply(args)
 
 
