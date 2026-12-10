@@ -14,3 +14,7 @@ STUB
   chmod +x "$E2E_BIN/$tool"
 done
 : > "$E2E_RUN/tool-calls.log"
+# A minimal qmk tree with the keymap, where the skill compiles.
+km="$HOME/Repos/qmk_firmware/keyboards/crkbd/keymaps/hands-down-se"
+mkdir -p "$km"
+printf '#include QMK_KEYBOARD_H\n' > "$km/keymap.c"
