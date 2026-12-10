@@ -51,7 +51,7 @@ User instructions override everything below.
 
 ## Build + review
 - Substantial multi-part or unattended work → invoke `orchestrate` and follow it. Use judgment for ordinary branch-sized changes; subagents are a context tool, not a ritual.
-- Fixes creating new defects, a fix that turns out inert, or multiple fixes haphazardly patching one unaddressed root cause → stop the loop. Research the standard design for the problem and invoke `topwit` (the framing in which the problem does not occur), then replace accidental deviations instead of stacking patches.
+- Fixes creating new defects, a fix that turns out inert, or multiple fixes haphazardly patching one unaddressed root cause → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.
 - Code in one language never goes inside a string of another (Python in a `.sh` heredoc or `python3 -c`, bash in a `.nix` string, JS in a Python string), unless the user asked for it: GitHub and editors highlight a file by its extension, so embedded code shows as plain text. Applies to files you write, not throwaway one-off tool calls. Up to ~3 lines once per file is fine, counted as the code would be laid out in its own file (joining statements with `;` doesn't shrink it); beyond that it gets its own file with its own extension, which the host invokes. SQL, `jq` and `awk` programs are exempt from the length limit and stay inline however long they get: they are arguments to the command that consumes them, not files a host invokes, and splitting a query out of its call site hides what the call does.
 
 ## Model
