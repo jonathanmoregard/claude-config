@@ -65,10 +65,11 @@ cannot tell. Every answer to rule 3, yes or no, gets a row there
 
 An exclusion names a class of claim and why such claims fail, so reviewers
 can stop making them. A candidate that describes how a finding was found or
-who else reported it ("found by the fixer", "also reported by B") is not a
-category reviewers could stop reporting: drop it without asking, and record
-it as rejected so it is never asked again. The tally reads `fp_reason` on
-`refuted` rows only; such text belongs on none of them.
+who else reported it ("found by the fixer", "also reported by B/D5") is not a
+category reviewers could stop reporting, and it means the same as the
+rejected rows for those labels: drop it without asking, like any decided
+category. The tally reads `fp_reason` on `refuted` rows only; such text
+belongs on none of them.
 
 `A` cannot be dropped; it is reworded. A change the user accepts goes through
 the normal change process for these files, tally included.
