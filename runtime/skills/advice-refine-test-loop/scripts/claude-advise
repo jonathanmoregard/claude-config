@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
 """Run one advisor review headless and record it as ARTL evidence.
 
-    claude-advise --prompt-file <path> [--resume <session_id>] [--out <path>]
+    claude-advise --prompt-file <path> [--from <commit>] [--to <commit>]
+                  [--resume <session_id>] [--out <path>]
                   [--timeout <secs>] [--model <id>] [--max-turns <n>]
 
-Run it from the checkout under review. Prints one JSON line,
-{"verdict_file", "session_id", "round", "verdict"}. --resume <session_id> (a
-session this script launched) opens the next round of the same advisor.
+Run it from the checkout under review: the review counts for exactly that
+checkout's branch, never for one the prompt names or the advisor reads in.
+Outside any checkout it refuses. It reviews the commit range from..to
+(default: where the branch leaves its base, to HEAD) and puts that range's
+diff in the prompt itself, after the capsule: `git diff --submodule=log`, so
+a deletion and a binary show like any change and a submodule pin move shows
+as the commits it brings in or drops (a checkout that lacks those commits is
+refused: `git submodule update --init` first). A diff over MAX_DIFF_CHARS is refused
+for a single commit (split it) and sent as a file-level summary for a range
+of several (the whole-branch pass for how commits interact, recorded as
+`diff: summary`, which the gate does not count as a reviewed range). An empty
+range is refused: commit the work first.
+Prints one JSON line, {"verdict_file", "session_id", "round", "verdict",
+"top", "branch", "from", "to"}: the checkout, branch and range the review
+counts for.
+--resume <session_id> (a session this script launched, from the same
+repository) opens the next round of the same advisor, shown the commits since
+its last round. The range it records starts where its first round's did: the
+session has every round's diff in its context.
 
-hooks/pr-open-gate.py lets a PR open only against a passing verdict recorded
-for the branch's tree (artl_gate.py). The verdict is the run's structured
-output: `--json-schema` makes the CLI reject a non-conforming verdict and the
-advisor retry, so nothing here re-validates it. The schema sent is
-verdict-schema.json plus VERDICT_RULES (verdict/findings agreement), added
-here because codex-advise.sh shares the file and Codex's strict mode refuses
-if/then. This script records `tree` (snapshotted before launch), `files` (the
-advisor's own successful Reads) and `suspect` (artl_gate.suspect_prompt;
-inherited on --resume) in records/<name>/artl-evidence.jsonl.
+hooks/pr-open-gate.py lets a PR open only when the latest verdict passes and
+reviewed ranges chain from the merge base to the tip (artl_gate.py). The verdict is the run's
+structured output: `--json-schema` makes the CLI reject a non-conforming
+verdict and the advisor retry, so nothing here re-validates it. The schema
+sent is verdict-schema.json plus VERDICT_RULES (verdict/findings agreement),
+added here because codex-advise.sh shares the file and Codex's strict mode
+refuses if/then. This script records `from`, `to`, `diff` (full | summary)
+and `suspect` (artl_gate.suspect_prompt on the capsule; inherited on
+--resume) in records/<name>/artl-evidence.jsonl.
 
 Locked down (skills/locked-down-headless-agent): Read/Grep/Glob only,
 dontAsk (measured: beats the agent's frontmatter), no MCP, turn and time caps.
@@ -49,6 +66,9 @@ MODEL = "claude-fable-5-2"
 FALLBACK_MODEL = "claude-opus-5-5"
 TOOLS = "Read,Grep,Glob"
 SCHEMA = Path(__file__).resolve().parents[1] / "verdict-schema.json"
+# About 50k tokens of diff, leaving the advisor room to read around it.
+MAX_DIFF_CHARS = 200_000
+MAX_LOG_LINES = 200
 
 
 def _verdict_is(v: str) -> dict:
@@ -87,20 +107,65 @@ def schema_arg() -> str:
     return json.dumps({**schema, **VERDICT_RULES})
 
 
-def snapshots(paths: list[str], cwd: str) -> list[dict]:
-    return [s for s in (g.snapshot(i) for i in g.repos_of(paths, cwd)) if s]
+def commit(top: str, rev: str) -> str:
+    sha = g.git(top, "rev-parse", "--verify", "-q", rev + "^{commit}")
+    if not sha:
+        die(2, f"{rev!r} is not a commit in {top}")
+    return sha
 
 
-def screen(prompt: str, snaps: list[dict]) -> bool:
-    quoted: set[str] = set()
-    for s in snaps:
-        quoted |= g.quotable_lines(s["top"], s["tree"])
-    return g.suspect_prompt(prompt, quoted)
+def default_from(top: str, end: str) -> str:
+    base = g.local_base_ref(top)
+    mb = g.git(top, "merge-base", base, end) if base else None
+    if not mb:
+        die(2, f"cannot tell where {end[:12]} leaves the default branch in {top}; "
+               f"name the range's start with --from")
+    return mb
+
+
+def change_section(top: str, branch: str | None, start: str, end: str) -> tuple[str, str]:
+    """(text that follows the capsule, "full" | "summary") for start..end."""
+    counted = g.git(top, "rev-list", "--count", f"{start}..{end}")
+    if not (counted or "").isdigit():
+        die(2, f"git rev-list {start[:12]}..{end[:12]} failed in {top}")
+    count = int(counted)
+    if count == 0:
+        return (f"\n\n--- claude-advise: no commits since {start[:12]}, so nothing new "
+                f"in this round ---\n", "full")
+    log = g.git(top, "log", "--no-decorate", "--format=%h %s", f"{start}..{end}") or ""
+    head = (f"\n\n--- claude-advise: the change under review ---\n"
+            f"Checkout {top}, branch {branch}: {count} commit(s), {start[:12]}..{end[:12]}:\n"
+            + "\n".join(log.splitlines()[:MAX_LOG_LINES]) + "\n\n")
+    # The change itself: a repository's textconv or external diff driver may
+    # render a file as anything, and this diff is what the review is shown.
+    diff = g.git(top, "diff", "--no-textconv", "--no-ext-diff", "--submodule=log",
+                 "--ignore-submodules=none", start, end, timeout=g.SNAPSHOT_TIMEOUT_S)
+    if diff is None:
+        die(2, f"git diff {start[:12]}..{end[:12]} failed in {top}")
+    absent = [line.split()[1] for line in diff.splitlines()
+              if line.startswith("Submodule ") and line.endswith("(commits not present)")]
+    if absent:
+        die(2, f"this checkout lacks the commits of submodule(s) {', '.join(absent)}, so "
+               f"the review would see a pin move as two bare ids; run `git submodule "
+               f"update --init` and review again")
+    if len(diff) <= MAX_DIFF_CHARS:
+        return (head + "Its diff (git diff --submodule=log: a submodule pin move shows as "
+                "the commits it brings in or drops):\n\n" + diff + "\n", "full")
+    if count == 1:
+        die(2, f"commit {end[:12]} alone has a {len(diff)}-character diff, more than the "
+               f"{MAX_DIFF_CHARS} one review prompt takes; split it into smaller commits "
+               f"and review each")
+    stat = g.git(top, "diff", "--stat=200", "--summary", "--ignore-submodules=none",
+                 start, end, timeout=g.SNAPSHOT_TIMEOUT_S) or ""
+    return (head + f"Its diff is {len(diff)} characters, too big for this prompt, so this "
+            "is its file-level summary. Each commit is reviewed on its own; this pass is "
+            "for how the commits interact. Read the files you need.\n\n" + stat + "\n",
+            "summary")
 
 
 def run_once(model: str, prompt: str, resume: str | None, args, cwd: str) -> dict:
-    """One `claude -p` run. Returns {session_id, reads, structured, status}
-    with status ok | usage_limit | stalled | failed."""
+    """One `claude -p` run. Returns {session_id, structured, status} with
+    status ok | usage_limit | stalled | failed."""
     cmd = [claude_bin(), "-p", "--agent", "advisor", "--model", model,
            "--tools", TOOLS, "--allowedTools", TOOLS, "--permission-mode", "dontAsk",
            "--strict-mcp-config", "--max-turns", str(args.max_turns),
@@ -122,17 +187,15 @@ def run_once(model: str, prompt: str, resume: str | None, args, cwd: str) -> dic
                 pass
             proc.wait()
         out.seek(0)
-        parsed = parse_stream(out, cwd)
+        parsed = parse_stream(out)
     if stalled:
         parsed["status"] = "stalled"
     return parsed
 
 
-def parse_stream(lines, cwd: str) -> dict:
-    """The run's session id, its successful Read paths, and its result."""
+def parse_stream(lines) -> dict:
+    """The run's session id and its result."""
     session, structured, result, rejected = None, None, None, False
-    asked: dict[str, str] = {}
-    reads: list[str] = []
     for line in lines:
         try:
             ev = json.loads(line)
@@ -142,20 +205,6 @@ def parse_stream(lines, cwd: str) -> dict:
             continue
         session = g.safe_id(ev.get("session_id")) or session
         kind = ev.get("type")
-        content = (ev.get("message") or {}).get("content") if kind in ("assistant", "user") else None
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict):
-                continue
-            if kind == "assistant" and block.get("type") == "tool_use" \
-                    and block.get("name") == "Read":
-                path = (block.get("input") or {}).get("file_path")
-                if isinstance(path, str) and isinstance(block.get("id"), str):
-                    asked[block["id"]] = os.path.join(cwd, path)
-            elif kind == "user" and block.get("type") == "tool_result" \
-                    and not block.get("is_error"):
-                path = asked.pop(str(block.get("tool_use_id")), None)
-                if path and path not in reads and len(reads) < g.MAX_READS:
-                    reads.append(path)
         if kind == "rate_limit_event":
             rejected |= (ev.get("rate_limit_info") or {}).get("status") == "rejected"
         if kind == "result":
@@ -168,8 +217,7 @@ def parse_stream(lines, cwd: str) -> dict:
         status = "failed"
     else:
         status = "ok"
-    return {"session_id": session, "reads": reads, "structured": structured,
-            "status": status}
+    return {"session_id": session, "structured": structured, "status": status}
 
 
 def review(prompt: str, resume: str | None, args, cwd: str) -> dict:
@@ -182,25 +230,19 @@ def review(prompt: str, resume: str | None, args, cwd: str) -> dict:
     return run
 
 
-def record(snaps: list[dict], reads: list[str], verdict: dict, meta: dict, cwd: str) -> None:
-    known = {s["top"] for s in snaps}
-    for info in g.repos_of(reads, None):
-        if info["top"] not in known:
-            snap = g.snapshot(info)
-            if snap:
-                snaps.append(snap)
-                known.add(info["top"])
-    target = g.session_records({"cwd": cwd}) / g.EVIDENCE_FILE
-    for snap in snaps:
-        g.append_jsonl(target, {
-            "ts": time.time(), **meta, "verdict": verdict["verdict"],
-            "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)),
-            "files": g.covered_files(snap, reads), **snap})
+def record(where: dict, verdict: dict, meta: dict) -> None:
+    # Filed by the checkout, not the launch directory: the Bash tool does not
+    # export CLAUDE_PROJECT_DIR, and the gate reads records named for the top.
+    g.append_jsonl(g.session_records({"cwd": where["top"]}) / g.EVIDENCE_FILE, {
+        "ts": time.time(), **meta, "verdict": verdict["verdict"],
+        "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)), **where})
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="claude-advise", add_help=True)
     ap.add_argument("--prompt-file", required=True)
+    ap.add_argument("--from", dest="start")
+    ap.add_argument("--to", dest="end")
     ap.add_argument("--resume")
     ap.add_argument("--out")
     ap.add_argument("--timeout", type=int, default=1200)
@@ -208,10 +250,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--max-turns", type=int, default=100)
     args = ap.parse_args(argv)
     try:
-        prompt = Path(args.prompt_file).read_text(encoding="utf-8")
+        capsule = Path(args.prompt_file).read_text(encoding="utf-8")
     except OSError as e:
         die(2, f"cannot read prompt file: {e}")
-    if not g.is_review_prompt(prompt):
+    if not g.is_review_prompt(capsule):
         die(2, "CONSULT and VALIDATION dispatches are not reviews; use the Agent tool")
     cwd = os.getcwd()
     prev: dict = {}
@@ -220,21 +262,50 @@ def main(argv: list[str]) -> int:
         prev = (g.read_json(advisors_dir() / f"{sid}.json") or {}) if sid else {}
         if not prev:
             die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
-    tops = [t for t in prev.get("tops") or [] if isinstance(t, str)]
-    snaps = snapshots(g.prompt_paths(prompt) + tops, cwd)
+    info = g.repo_info(cwd)
+    if not info:
+        die(2, f"{cwd} is not inside a git checkout; run claude-advise from the "
+               f"checkout under review")
+    top = info["top"]
+    if prev and args.start:
+        die(2, "--resume starts where the session's last round ended; it takes no --from")
+    if prev and prev.get("repo") != info["repo"]:
+        die(2, f"advisor session {args.resume!r} reviewed the checkout at "
+               f"{prev.get('top')}; resume it from that checkout")
+    end = commit(top, args.end or "HEAD")
+    start = commit(top, args.start or prev.get("to") or default_from(top, end))
+    if not g.is_ancestor(top, start, end):
+        die(2, f"--from {start[:12]} is not an ancestor of --to {end[:12]}")
+    if not prev and start == end:
+        die(2, f"{start[:12]}..{end[:12]} holds no commits; commit the work first")
+    branch = g.current_branch(top)
+    section, shown = change_section(top, branch, start, end)
+    where = {"repo": info["repo"], "top": top, "branch": branch,
+             "from": prev.get("from") or start, "to": end,
+             "diff": "full" if shown == "full" and prev.get("diff", "full") == "full"
+             else "summary"}
+    prompt = capsule + section
     meta = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
             "round": int(prev.get("round", 0)) + 1,
             "prompt_sha256": g.sha256(prompt),
-            "suspect": bool(prev.get("suspect")) or screen(prompt, snaps)}
+            "suspect": bool(prev.get("suspect")) or g.suspect_prompt(
+                capsule, g.quotable_lines(top, start, end))}
 
     run = review(prompt, args.resume, args, cwd)
     session = run["session_id"]
+    seen = {k: prev[k] for k in ("from", "to", "diff") if k in prev}
+
+    def save(rng: dict) -> None:
+        g.write_json(advisors_dir() / f"{session}.json", {
+            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"], **rng})
+
     if session:
+        # The range advances only after the verdict is recorded: a resume of a
+        # round that failed, or whose verdict could not be written, is shown
+        # that round's commits again.
         advisors_dir().mkdir(parents=True, exist_ok=True)
         g.prune(advisors_dir(), g.PENDING_TTL_S, time.time())
-        g.write_json(advisors_dir() / f"{session}.json", {
-            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"],
-            "tops": sorted({s["top"] for s in snaps})})
+        save({"repo": info["repo"], "top": top, **seen})
     if run["status"] == "usage_limit":
         die(3, f"usage limit; the one retry on {FALLBACK_MODEL} is spent")
     if run["status"] != "ok" or not session:
@@ -244,13 +315,15 @@ def main(argv: list[str]) -> int:
     if not isinstance(verdict, dict):
         die(5, "the run ended without a structured verdict")
 
-    record(snaps, run["reads"], verdict, {**meta, "agent_id": session}, cwd)
+    record(where, verdict, {**meta, "agent_id": session})
+    save(where)
     out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
                                            / f"{session}.r{meta['round']}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verdict_file": str(out), "session_id": session,
-                      "round": meta["round"], "verdict": verdict["verdict"]}))
+                      "round": meta["round"], "verdict": verdict["verdict"],
+                      "top": top, "branch": branch, "from": where["from"], "to": end}))
     return 0
 
 

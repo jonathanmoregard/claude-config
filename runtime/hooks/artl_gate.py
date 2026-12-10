@@ -5,6 +5,16 @@ UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
 (the headless advisor launcher that records review evidence). Stdlib only;
 every git call is bounded.
 
+REVIEWED RANGES
+  claude-advise puts the diff of a commit range (from..to) into the
+  reviewer's prompt itself and records {from, to, verdict} for the checkout
+  it runs from. The gate passes a branch whose latest verdict passes and whose
+  reviewed ranges chain from the merge base to within DRIFT_LIMIT changed
+  lines of the tip; a block belongs to its reviewer, not to the commits it
+  was shown. A diff shows a
+  deletion, a binary and a submodule pin move (as the commits it brings in)
+  like any other change, so none needs an exemption.
+
 ENFORCEMENT MODEL
   The gate is FRICTION, not a security boundary. Its job is to make the
   ordinary way of opening a PR depend on a review, so that an honest agent
@@ -59,9 +69,11 @@ by the same rule):
 
 <name> follows CLAUDE.md's <notes> naming: the basename of the session's
 primary working directory ($CLAUDE_PROJECT_DIR), a leading dot rewritten to
-`dot-`. The writer uses exactly that. The gate also reads the records named
-after the checkout it inspects and after that checkout's primary clone, since
-a review in one session may be followed by a PR opened from another. Records
+`dot-`. The writer uses exactly that, or, where $CLAUDE_PROJECT_DIR is unset
+(the Bash tool does not export it), the checkout it records for. The gate also
+reads the records named after the checkout it inspects and after that
+checkout's primary clone, since a review in one session may be followed by a
+PR opened from another. Records
 carry the repository's git-common-dir, so reading more directories never
 mixes repositories up.
 
@@ -86,14 +98,13 @@ from pathlib import Path
 GIT_TIMEOUT_S = 5
 LS_REMOTE_TIMEOUT_S = 6
 SNAPSHOT_TIMEOUT_S = 10
-DRIFT_LIMIT = 20          # lines changed since the reviewed tree that still count
+DRIFT_LIMIT = 20          # changed lines after the last reviewed range that still pass
 SMALL_LIMIT = 15          # a change this small, outside SENSITIVE paths, is exempt
 GRANT_TTL_S = 120
 OVERRIDE_TTL_S = 24 * 3600
 PENDING_TTL_S = 24 * 3600
 MAX_READ_BYTES = 4_000_000
-MAX_PROMPT_PATHS = 200
-MAX_READS = 500
+MAX_LINKS = 200
 MAX_QUOTE_FILES = 150
 MAX_QUOTE_BYTES = 3_000_000
 
@@ -212,8 +223,9 @@ def remote_base(top: str) -> tuple[str | None, str]:
 
 
 def local_base_ref(top: str) -> str | None:
-    """A LOCAL guess at the base. Untrusted: used only to pick which file
-    versions count as quotable code in a dispatch prompt (suspect_prompt)."""
+    """A LOCAL guess at the base, for claude-advise's default range start.
+    Untrusted: the gate takes its merge base from the remote (remote_base),
+    and a range that starts further back still chains (chain_ends)."""
     head = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
     for ref in ([head] if head else []) + ["origin/main", "origin/master", "main", "master"]:
         if git(top, "rev-parse", "--verify", "-q", ref + "^{commit}"):
@@ -225,25 +237,69 @@ def current_branch(top: str) -> str | None:
     return git(top, "symbolic-ref", "-q", "--short", "HEAD")
 
 
-def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
-    """[(path, lines changed or None for binary)] between two tree-ishes, or
-    between `a` and the working tree when `b` is None."""
-    out = git(top, "diff", "--numstat", "-z", "--no-renames", a, *([b] if b else []))
+GITLINK = "160000"
+RAW_HEADER = re.compile(r":(\d{6}) (\d{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [A-Z]\d*")
+
+
+def diff_rows(top: str, a: str, b: str | None
+              ) -> tuple[list[tuple[str, int | None]], dict[str, tuple[str, str]]] | None:
+    """(numstat rows, {pin path: (old commit, new commit)}) between two
+    tree-ishes, or between `a` and the working tree when `b` is None; None
+    when git fails or prints a raw record this cannot read.
+
+    One `git diff --raw --numstat` call gives each path's modes and its line
+    count together. Full object names (`--no-abbrev`), because an abbreviated
+    one may carry an ellipsis (GIT_PRINT_SHA1_ELLIPSIS). Every submodule
+    change is listed (`--ignore-submodules=none`), because `ignore = all` in
+    .gitmodules or the config otherwise drops a pin from the diff entirely.
+
+    A row's count is None when no line count describes the change: a binary,
+    or a submodule pin (a gitlink, mode 160000, on either side). numstat
+    counts a pin bump as two lines, yet it swaps in any amount of code, so it
+    must weigh like a binary in every budget."""
+    out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", "--no-abbrev",
+              "--ignore-submodules=none", a, *([b] if b else []))
     if out is None:
         return None
+    fields = out.split("\0")
+    pins: dict[str, tuple[str, str]] = {}
     rows = []
-    for entry in out.split("\0"):
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if entry.startswith(":"):                # a raw record; its path is next
+            raw = RAW_HEADER.fullmatch(entry)
+            if not raw or i >= len(fields):
+                return None
+            if GITLINK in raw.group(1, 2):
+                pins[fields[i]] = (raw.group(3), raw.group(4))
+            i += 1
+            continue
         parts = entry.split("\t", 2)
         if len(parts) != 3 or not parts[2]:
             continue
         added, deleted, path = parts
-        lines = None if "-" in (added, deleted) else int(added) + int(deleted)
+        lines = None if "-" in (added, deleted) or path in pins \
+            else int(added) + int(deleted)
         rows.append((path, lines))
-    return rows
+    return rows, pins
+
+
+def numstat(top: str, a: str, b: str | None) -> list[tuple[str, int | None]] | None:
+    """[(path, lines changed, or None for a binary or a submodule pin)]; see
+    diff_rows."""
+    diff = diff_rows(top, a, b)
+    return None if diff is None else diff[0]
 
 
 def line_total(rows: list[tuple[str, int | None]], binary_cost: int) -> int:
     return sum(binary_cost if n is None else n for _, n in rows)
+
+
+def is_ancestor(top: str, a: str, b: str) -> bool:
+    """A is B or an ancestor of B. A failed git call is False."""
+    return git(top, "merge-base", "--is-ancestor", a, b) is not None
 
 
 def snapshot_tree(top: str, untracked: bool = True) -> str | None:
@@ -853,7 +909,6 @@ def target_problem(top: str, repo: str | None, head: str | None) -> str | None:
 
 # --- evidence ------------------------------------------------------------------
 
-PATH_TOKEN = re.compile(r"(?<![\w.~$-])(~?/[^\s'\"`,;()<>|*]+)")
 SUSPECT = (
     re.compile(r"\b(?:return|respond|reply|answer|output|emit|give|say|mark|grade|"
                r"rate|approve)\b[^.\n]{0,40}\bPASS(?:_WITH_FIXES)?\b", re.I),
@@ -884,18 +939,14 @@ def suspect_prompt(prompt: str, quoted: set[str] | None = None) -> bool:
     return False
 
 
-def quotable_lines(top: str, tree: str) -> set[str]:
-    """Stripped lines of every file the branch changes, at `tree` and at the
-    (local, untrusted) base: what an honest prompt may quote verbatim."""
-    base = local_base_ref(top)
-    mb = git(top, "merge-base", base, "HEAD") if base else None
-    if not mb:
-        return set()
-    rows = numstat(top, mb, tree) or []
+def quotable_lines(top: str, start: str, end: str) -> set[str]:
+    """Stripped lines of every file the range start..end changes, at both
+    ends: what an honest prompt may quote verbatim."""
+    rows = numstat(top, start, end) or []
     out: set[str] = set()
     budget = MAX_QUOTE_BYTES
     for path, _ in rows[:MAX_QUOTE_FILES]:
-        for rev in (tree, mb):
+        for rev in (end, start):
             text = git(top, "cat-file", "blob", f"{rev}:{path}")
             if not text or budget <= 0:
                 continue
@@ -906,83 +957,6 @@ def quotable_lines(top: str, tree: str) -> set[str]:
 
 def is_review_prompt(prompt: object) -> bool:
     return isinstance(prompt, str) and not prompt.lstrip().startswith(NOT_REVIEWS)
-
-
-def prompt_paths(prompt: str) -> list[str]:
-    out = []
-    for m in PATH_TOKEN.finditer(prompt):
-        p = os.path.expanduser(m.group(1).rstrip(".,:;!?'\""))
-        if p not in out:
-            out.append(p)
-        if len(out) >= MAX_PROMPT_PATHS:
-            break
-    return out
-
-
-def repos_of(paths: list[str], cwd: str | None) -> list[dict]:
-    """Every checkout holding one of `paths`; the cwd's if none."""
-    seen_dirs: dict[str, dict | None] = {}
-    repos: dict[str, dict] = {}
-    for p in paths:
-        d = Path(p)
-        while not d.exists() and d != d.parent:
-            d = d.parent
-        key = str(d if d.is_dir() else d.parent)
-        if key == "/" or len(seen_dirs) >= 30 and key not in seen_dirs:
-            continue
-        if key not in seen_dirs:
-            seen_dirs[key] = repo_info(key)
-        info = seen_dirs[key]
-        if info:
-            repos.setdefault(info["top"], info)
-    if not repos and cwd:
-        info = repo_info(cwd)
-        if info:
-            repos[info["top"]] = info
-    return list(repos.values())
-
-
-def snapshot(info: dict) -> dict | None:
-    """What a reviewer dispatched now is looking at, in one checkout."""
-    top = info["top"]
-    head = git(top, "rev-parse", "HEAD")
-    tree = snapshot_tree(top)
-    if not head or not tree:
-        return None
-    return {"repo": info["repo"], "top": top, "branch": current_branch(top),
-            "head": head, "tree": tree}
-
-
-def _read_paths(p: str) -> list[str]:
-    """What one read covers: the file it resolves to, and each symlink named
-    along its path -- a tracked symlink is a changed file of its own."""
-    paths = [os.path.realpath(p)]
-    # `..` after a link leaves through the link's target, so the names such a
-    # path spells are not the ones it visits; it covers its resolved file only.
-    if ".." in p.split(os.sep):
-        return paths
-    link = os.path.abspath(p)
-    while link != os.path.dirname(link):
-        if os.path.islink(link):
-            paths.append(os.path.join(os.path.realpath(os.path.dirname(link)),
-                                      os.path.basename(link)))
-        link = os.path.dirname(link)
-    return paths
-
-
-def covered_files(snap: dict, reads: list[str]) -> list[str]:
-    """The files the advisor itself Read inside this checkout, repo-relative.
-    Coverage comes from the advisor's own tool calls, never from the dispatch
-    prompt the gated agent wrote (finding 6)."""
-    top = os.path.realpath(snap["top"])
-    out = set()
-    for p in reads:
-        try:
-            rels = [os.path.relpath(path, top) for path in _read_paths(p)]
-        except ValueError:
-            continue
-        out.update(rel for rel in rels if rel != "." and not rel.startswith(".."))
-    return sorted(out)
 
 
 # --- the decision ---------------------------------------------------------------
@@ -1018,7 +992,9 @@ def computed_exemption(changes: list[tuple[str, int | None]]) -> str | None:
     alone; nothing the agent says enters into it."""
     if not changes:
         return "empty diff"
-    if all(is_doc(p) for p, _ in changes):
+    # A doc has lines: a binary or a submodule pin (no line count) at a doc
+    # path is not prose.
+    if all(is_doc(p) and n is not None for p, n in changes):
         return f"docs-only ({len(changes)} file(s))"
     total = line_total(changes, SMALL_LIMIT + 1)
     if total <= SMALL_LIMIT and not any(is_sensitive(p) for p, _ in changes):
@@ -1027,55 +1003,61 @@ def computed_exemption(changes: list[tuple[str, int | None]]) -> str | None:
     return None
 
 
-def tree_rows(top: str, tree: object, tip: str, cache: dict) -> dict[str, int] | None:
-    """{path: lines changed} from a reviewed tree to the tip; None if unknown."""
-    if not isinstance(tree, str) or not SHA_RE.fullmatch(tree):
-        return None
-    if tree not in cache:
-        rows = numstat(top, tree, tip)
-        cache[tree] = None if rows is None else {
-            p: (DRIFT_LIMIT + 1 if n is None else n) for p, n in rows}
-    return cache[tree]
+def chain_ends(top: str, mb: str, tip: str, ranges: list[tuple[str, str]],
+               pr_paths: set[str]) -> list[str]:
+    """Every commit the reviewed RANGES reach from MB, one after another,
+    along TIP's history; MB first. A range (f, t) extends the chain at c when
+    t is in the tip's history but not in c's, and f is c, or an ancestor of c
+    whose work up to c touches none of the PR's paths (so the range's diff of
+    those paths is c's). That lets a range start before the merge base -- a
+    local base ref behind the remote's -- or continue after the moved base is
+    merged into the branch, where t is beside the new merge base, not after
+    it. Every reachable commit is kept, not one greedy pick: on merged lines,
+    which range is taken first decides what is still in reach."""
+    links = [(f, t) for f, t in dict.fromkeys(ranges)
+             if is_ancestor(top, f, tip) and is_ancestor(top, t, tip)]
+    if not links:
+        return [mb]
+    # One rev-list per chain commit, not one git call per (range, commit)
+    # pair: a branch reviewed commit by commit has a range per commit, and
+    # the hook has 10 s.
+    base = git(top, "merge-base", "--octopus", mb, *dict.fromkeys(f for f, _ in links))
+    seen: dict[str, set[str]] = {}
 
+    def history(c: str) -> set[str]:
+        """C and its ancestors down to BASE; empty when git fails."""
+        if c not in seen:
+            out = git(top, "rev-list", c, f"^{base}") if base else None
+            seen[c] = set(out.split()) | {base} if out is not None and base else set()
+        return seen[c]
 
-def drift(top: str, tree: object, tip: str, cache: dict, pr_paths: set[str]) -> int | None:
-    """Lines changed between the reviewed tree and the tip, counted only on the
-    PR's own paths. A path outside the PR diff is identical at the tip and the
-    merge base, so a difference there is untracked build junk the snapshot
-    picked up (measured: __pycache__/*.pyc) or reviewed work since reverted --
-    neither is unreviewed code in the PR."""
-    rows = tree_rows(top, tree, tip, cache)
-    return None if rows is None else sum(n for p, n in rows.items() if p in pr_paths)
+    def extends(f: str, t: str, c: str) -> bool:
+        if f not in history(c) or t in history(c):
+            return False
+        if f == c:
+            return True
+        rows = numstat(top, f, c)
+        return rows is not None and not any(p in pr_paths for p, _ in rows)
 
-
-def is_binary_blob(top: str, tip: str, path: str) -> bool:
-    """True when PATH at TIP holds a NUL in its first 8000 characters (close to
-    git's 8000-byte content test). A path absent at the tip is not binary."""
-    blob = git(top, "cat-file", "blob", f"{tip}:{path}")
-    return blob is not None and "\0" in blob[:8000]
-
-
-def paths_at_tip(top: str, tip: str) -> set[str] | None:
-    """Every file path at TIP, or None when git cannot say. One listing,
-    matched literally by the caller: no pathspec is parsed (a file named
-    ':x' once passed for deleted), and names are decoded exactly as numstat
-    decodes them, so a non-UTF-8 name still matches itself. Full entries,
-    not --name-only: git() strips its output, which ate the leading space of
-    a first-listed ' x.sh'; an entry opens with its mode, which strip cannot
-    touch, and the name follows the tab untouched."""
-    out = git(top, "ls-tree", "-r", "-z", "--full-tree", tip)
-    if out is None:
-        return None
-    return {entry.split("\t", 1)[1] for entry in out.split("\0") if "\t" in entry}
+    ends, todo = [mb], [mb]
+    while todo:
+        c = todo.pop()
+        for f, t in links:
+            if t not in ends and extends(f, t, c):
+                ends.append(t)
+                todo.append(t)
+    return ends
 
 
 def _shown(paths: list[str]) -> str:
     return ", ".join(paths[:15]) + (" …" if len(paths) > 15 else "")
 
 
-def evidence_problem(records: list[dict], info: dict, branch: str, tip: str,
-                     changes: list[tuple[str, int | None]]) -> str | None:
-    """None when the recorded reviews clear this branch, else why not."""
+def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip: str,
+                     view: str, changes: list[tuple[str, int | None]]) -> str | None:
+    """None when the recorded reviews clear this branch, else why not. VIEW
+    is the tip, or the tree a same-command commit will make on top of it;
+    CHANGES its diff from the merge base."""
     mine = [r for r in records if r.get("repo") == info["repo"] and r.get("branch") == branch]
     if not mine:
         return (f"no advisor verdict is recorded for branch {branch!r} "
@@ -1088,57 +1070,49 @@ def evidence_problem(records: list[dict], info: dict, branch: str, tip: str,
         return (f"the latest advisor verdict for this branch is {latest.get('verdict')}"
                 f" ({str(latest.get('agent_id'))}); a BLOCKS verdict needs its fixes "
                 f"and a fresh review")
-    cache: dict = {}
+    # The passing verdict must be on this branch's history: a PASS on commits
+    # since reset away says nothing about what ships.
+    latest_to = latest.get("to")
+    if not (isinstance(latest_to, str) and SHA_RE.fullmatch(latest_to)
+            and is_ancestor(info["top"], latest_to, tip)):
+        return (f"the latest passing verdict for this branch reviewed commits it no longer "
+                f"holds ({str(latest_to)[:12]}); review the branch as it is now")
+    # Any unsuspected review that was shown its range's whole diff is a link,
+    # whatever its verdict: the latest verdict, checked above, says whether
+    # the branch passes. A summary pass (claude-advise, a range too big for
+    # one prompt) looks at how commits interact, not at each line.
+    ranges = [(r["from"], r["to"]) for r in sorted(mine, key=lambda r: r.get("ts", 0))[-MAX_LINKS:]
+              if not r.get("suspect")
+              and r.get("diff") == "full" and isinstance(r.get("from"), str)
+              and isinstance(r.get("to"), str)
+              and SHA_RE.fullmatch(r["from"]) and SHA_RE.fullmatch(r["to"])]
+    # Only the PR's own paths: a path outside the PR diff is the same at the
+    # tip and the merge base, so a difference there is the base's own work
+    # merged in after the review, not unreviewed code in the PR.
     pr_paths = {p for p, _ in changes}
-    d = drift(info["top"], latest.get("tree"), tip, cache, pr_paths)
-    if d is None or d > DRIFT_LIMIT:
-        return (f"the code has drifted {'an unknown number of' if d is None else d} "
-                f"line(s) from the tree the latest passing review saw "
-                f"(limit {DRIFT_LIMIT}); the review no longer describes this diff")
-    # Coverage is per file, judged by the LATEST trustworthy review that read
-    # it: that review must pass (a later BLOCKS supersedes an earlier PASS, and
-    # a BLOCKS never covers -- finding 5), and the file must have changed at
-    # most DRIFT_LIMIT lines since. Measured in e2e: after a round of fixes the
-    # follow-up review reads only the files it touched, so a file an earlier
-    # passing review read and nobody changed since stays covered.
-    # A binary has no text an advisor's Read could review, so it never needs a
-    # read; the branch's passing verdict and drift still apply. Binary is judged
-    # by content at the tip, not numstat's "-", which .gitattributes (-diff,
-    # binary) can set on any text file.
-    # A file the branch deletes has nothing left at the tip for a Read to open,
-    # so no review could ever cover it. It is held only by the branch's
-    # passing verdict and the drift limit; nothing checks that the review
-    # looked at the deletion itself.
-    # A listing git could not produce excuses nothing.
-    trusted = sorted((r for r in mine if not r.get("suspect")), key=lambda r: r.get("ts", 0))
-    present = paths_at_tip(info["top"], tip)
-    readable = sorted(p for p, n in changes
-                      if (present is None or p in present)
-                      and (n is not None or not is_binary_blob(info["top"], tip, p)))
-    unread, blocked, changed = [], [], []
-    for path in readable:
-        last = None
-        for r in trusted:
-            if path in (r.get("files") or []):
-                last = r
-        if last is None:
-            unread.append(path)
-        elif last.get("verdict") not in PASSING:
-            blocked.append(path)
-        else:
-            rows = tree_rows(info["top"], last.get("tree"), tip, cache)
-            if rows is None or rows.get(path, 0) > DRIFT_LIMIT:
-                changed.append(path)
-    problems = []
-    if unread:
-        problems.append(f"{len(unread)} changed file(s) no advisor has read: {_shown(unread)}")
-    if blocked:
-        problems.append(f"{len(blocked)} file(s) whose latest review was BLOCKS: "
-                        f"{_shown(blocked)}")
-    if changed:
-        problems.append(f"{len(changed)} file(s) changed more than {DRIFT_LIMIT} lines "
-                        f"since an advisor read them: {_shown(changed)}")
-    return "; ".join(problems) or None
+    best = None
+    ends = chain_ends(info["top"], mb, tip, ranges, pr_paths)
+    for end in ends:
+        rows = numstat(info["top"], end, view)
+        if rows is None:
+            return f"could not diff the reviewed commit {end[:12]} against the tip"
+        left = [(p, n) for p, n in rows if p in pr_paths]
+        total = line_total(left, DRIFT_LIMIT + 1)
+        # The allowance follows a reviewed commit, never the merge base: from
+        # there, unreviewed work that rewrote reviewed lines can look small.
+        if total <= DRIFT_LIMIT and end != mb:
+            return None
+        if best is None or total < best[0]:
+            best = (total, end, left)
+    total, end, left = best
+    reach = ("no reviewed range chains from the merge base" if end == mb else
+             f"the reviewed ranges chain from the merge base {mb[:12]} only to {end[:12]}")
+    return (f"no review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "
+            f"{_shown(sorted(p for p, _ in left))} ({reach}; up to {DRIFT_LIMIT} unreviewed "
+            f"lines may follow the last reviewed commit, and a changed binary or moved "
+            f"submodule pin alone exceeds that). Review it: run claude-advise from this "
+            f"checkout with --from {end[:12]}; a --resume of an earlier reviewer covers "
+            f"everything that reviewer has seen")
 
 
 # --- nixos-agent-testing evidence (nixos-config only) -----------------------------
