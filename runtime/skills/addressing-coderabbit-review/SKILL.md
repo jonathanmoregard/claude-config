@@ -161,7 +161,7 @@ resolved, `reproduced` ones stay open, and it exits 5. For the
 reproduced findings:
 1. Group them by area.
 2. Name the area that kept producing them.
-3. Research its standard design and `topwit` it.
+3. Research its standard design and invoke `topwit`.
 4. Ask one closed question: redesign <area> (recommended), ship with the
    findings open, or one more round.
 
