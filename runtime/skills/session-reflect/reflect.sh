@@ -17,8 +17,7 @@
 #                    the AGENT transcript inline (an agent transcript is not a
 #                    resumable session)
 #   mission       -> writes the authoritative handoff out of repo; synchronous for
-#                    idle-handoff.sh, detached with REFLECT_ASYNC=1 for the
-#                    2nd-compact pre-fire
+#                    idle-handoff.sh, detached with REFLECT_ASYNC=1
 #
 # Env:
 #   REFLECT_MODEL    (default: haiku — alias resolves to latest Haiku tier)
@@ -67,11 +66,8 @@ ARG3="${3:-}"
 # Check runs BEFORE the mode allow-list so an invalid mode still no-ops
 # (subprocess-triggered hooks must never fail loud into the caller).
 #
-# `reflect_truthy` (1|true|yes|on, case-insensitive), NOT `== "1"`, and the
-# same predicate self-compact-trigger.py uses. Previously this side accepted
-# only "1" while the Python side treated any non-empty value as truthy, so
-# `REFLECT_SUBPROCESS=0` disabled the self-compact trigger while telling this
-# dispatcher it was NOT in a subprocess — one env lever, opposite meanings.
+# `reflect_truthy` (1|true|yes|on, case-insensitive), NOT `== "1"`: one env
+# lever must mean the same thing to every reader.
 if reflect_truthy "${REFLECT_SUBPROCESS:-}"; then
   # Best-effort marker. Use REFLECT_ROOT (defaulted below via lib.sh source)
   # via the default if unset. Do NOT trust jq or the payload structure here
@@ -159,9 +155,7 @@ Env:
   REFLECT_STALE_STARTED_SECONDS    Reap stuck status=started manifests older
                                    than this many seconds (default: 600).
   REFLECT_ASYNC                    mission mode only: detach the worker instead
-                                   of running it synchronously. Used by the
-                                   2nd-compact pre-fire so the mission model
-                                   call does not eat the 60s hook cap.
+                                   of running it synchronously.
   REFLECT_NO_SYSTEMD_RUN           1|true|yes|on -> never use systemd-run for
                                    detached workers; force the setsid fallback.
   REFLECT_BUDGET_<MODE>            Override a mode's timeout budget in seconds
@@ -183,7 +177,7 @@ Env:
                                    a subagentstop prompt (default: ${REFLECT_AGENT_TRANSCRIPT_CAP_BYTES_DEFAULT}).
   REFLECT_FALLBACK_TAIL_CAP_BYTES  Cap on the transcript tail inlined into a
                                    sessionend fallback prompt (default: ${REFLECT_FALLBACK_TAIL_CAP_BYTES_DEFAULT}).
-  REFLECT_HANDOFF_CAP_BYTES        Cap on the self-compact handoff inlined into a
+  REFLECT_HANDOFF_CAP_BYTES        Cap on the session handoff inlined into a
                                    fallback prompt (default: ${REFLECT_HANDOFF_CAP_BYTES_DEFAULT}).
   REFLECT_HANDOFF_MAX_AGE_SECONDS  Age past which that handoff is not offered to the
                                    model as this session's state (default: ${REFLECT_HANDOFF_MAX_AGE_SECONDS_DEFAULT}).
@@ -659,8 +653,7 @@ fi
 #   * payload cwd under a machine-owned state dir — helpers that run claude from
 #     their own STATE_DIR precisely so the transcript lands outside the user's
 #     project (step-back-classifier.py, the homunculus observer).
-# Distinct from REFLECT_SUBPROCESS, which is the recursion break and also gates
-# the self-compact trigger. Applies to every mode: a pipeline session needs no
+# Distinct from REFLECT_SUBPROCESS, which is the recursion break. Applies to every mode: a pipeline session needs no
 # checkpoint, mission handoff or subagent reflection either. The skip leaves a
 # record under skipped-pipeline/ so it stays countable rather than silent.
 _pipeline_reason=""
@@ -1524,9 +1517,9 @@ run_worker() {
       #   tail slice   the NEWEST end of the transcript. Newest, not oldest: how a
       #                session finished is what a reflection is mostly about, and
       #                the head is the part checkpoints already cover.
-      #   handoff      the self-compact handoff for this sid, when there is one and
-      #                it is fresh. Optional by construction — self-compact is a
-      #                separate subsystem and nothing here may require it to have
+      #   handoff      the session handoff for this sid, when there is one and
+      #                it is fresh. Optional by construction — it is written by a
+      #                separate hook and nothing here may require it to have
       #                run.
       #
       # UNTRUSTED DATA, same as the subagent block above: prompt content for a
@@ -1544,7 +1537,7 @@ run_worker() {
         "$TRANSCRIPT_PATH" "$REFLECT_FALLBACK_TAIL_CAP_BYTES" tail)"
       [[ -n "$fb_tail" ]] || fb_tail="(the session transcript could not be read)"
       fb_handoff="$(reflect_handoff_block "$SESSION_ID")"
-      [[ -n "$fb_handoff" ]] || fb_handoff="(no self-compact handoff for this session)"
+      [[ -n "$fb_handoff" ]] || fb_handoff="(no session handoff for this session)"
       fb_cp="${cp_block:-}"
       [[ -n "$fb_cp" ]] || fb_cp="(no checkpoints)"
       # Quoted replacements — see the patsub_replacement note at the checkpoints
@@ -2145,8 +2138,7 @@ fi
 
 # --- Detachment decision (must precede the `started` write) -------------------
 # sessionend/subagentstop always detach. mission detaches only when the caller
-# asks for it (REFLECT_ASYNC=1 — the 2nd-compact pre-fire does; idle-handoff.sh
-# deliberately does NOT, because it reads modes.mission.status straight after
+# asks for it (REFLECT_ASYNC=1; idle-handoff.sh deliberately does NOT, because it reads modes.mission.status straight after
 # the call and needs the write to have landed).
 IS_DETACHED=0
 case "$MODE" in
@@ -2228,51 +2220,6 @@ export REFLECT_MISSION_RETENTION_DAYS
 export session_dir final_path manifest_path checkpoint_dir
 export SCRIPT_DIR
 
-if [[ "$MODE" == "precompact" ]]; then
-  # 2nd-compact defence: if this session has already fired a PreCompact,
-  # write mission.md BEFORE this compact runs. Multiple compacts in one
-  # session is the fetching-water-in-a-sieve pathology
-  # (recursive-self-improvement/proposals/2026-08-02-repeat-compact-in-session.md);
-  # the second compact should at least leave durable handoff state on disk.
-  # Count file is per-session; cleaned up on SessionEnd.
-  compact_count_dir="$REFLECT_ROOT/compact-counts"
-  compact_count_file="$compact_count_dir/$SESSION_ID"
-  mkdir -p "$compact_count_dir" 2>/dev/null || true
-  # Atomic-enough for our purpose: PreCompact hooks are serialised per session
-  # by Claude Code (only one compaction runs at a time), so a plain read-then-
-  # write is fine.
-  compact_count=0
-  [[ -f "$compact_count_file" ]] && compact_count=$(cat "$compact_count_file" 2>/dev/null || echo 0)
-  compact_count=$((compact_count + 1))
-  printf '%d\n' "$compact_count" > "$compact_count_file" 2>/dev/null || true
-
-  if (( compact_count > 1 )); then
-    # Pre-fire mission mode with the same payload. Nested reflect.sh call runs
-    # its own dispatch (different MODE) and writes tasks/mission.md. Do not
-    # fail this dispatcher if mission mode errors — a stuck mission.md write
-    # must not block the actual precompact reflection, which is more important
-    # than the handoff artifact.
-    #
-    # D2: REFLECT_ASYNC=1. This pre-fire used to run the mission model call
-    # SYNCHRONOUSLY inside the PreCompact hook, ahead of the precompact
-    # worker's own budget — measured at 121s of in-hook wall time against
-    # Claude Code's HARD, unconfigurable 60s cap (cli.js:
-    # `timeout ? q.timeout*1000 : 60000`, schema `.max(60000)`), i.e. a
-    # guaranteed SIGKILL on every 2nd-and-later compaction of a session. With
-    # REFLECT_ASYNC=1 the nested dispatcher detaches its worker (same
-    # cgroup-immune spawn as sessionend) and returns in milliseconds, so the
-    # mission artifact is still produced but the hook clock only pays for the
-    # hand-off. Verify with `--budgets`.
-    #
-    # `env -u MODE`: parent already exported MODE=precompact for its own worker;
-    # without unsetting it the nested bash inherits precompact via
-    # `MODE="${MODE:-$ARG1}"` and silently re-runs precompact (getting flock-
-    # skipped as skipped_concurrent). Unset in child only; parent's MODE unchanged.
-    printf '%s' "$PAYLOAD" \
-      | env -u MODE REFLECT_ASYNC=1 bash "$SCRIPT_DIR/reflect.sh" mission || true
-  fi
-fi
-
 if (( IS_DETACHED == 0 )); then
   # Synchronous: precompact runs while the session is still alive; mission runs
   # this way for the idle-timer caller (scripts/idle-handoff.sh reads
@@ -2280,12 +2227,6 @@ if (( IS_DETACHED == 0 )); then
   # landed). Holds fd 9 through natural lock retention.
   run_worker
   exit 0
-fi
-
-# sessionend: also clean up the per-session compact counter (Phase C).
-# Session ended → the counter is no longer meaningful. Non-fatal if it fails.
-if [[ "$MODE" == "sessionend" ]]; then
-  rm -f -- "$REFLECT_ROOT/compact-counts/$SESSION_ID" 2>/dev/null || true
 fi
 
 # Detached modes (sessionend / subagentstop / async mission): fire-and-forget.

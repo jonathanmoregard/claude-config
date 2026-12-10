@@ -14,8 +14,8 @@ if [[ -n "${_REFLECT_LIB_SOURCED:-}" ]]; then return 0; fi
 _REFLECT_LIB_SOURCED=1
 
 : "${REFLECT_ROOT:=$HOME/.claude/reflections}"
-# Self-compact's tree, deliberately NOT under $REFLECT_ROOT. session-reflect
-# reflects on sessions that have ENDED; self-compact acts on sessions that are
+# The session handoff tree, deliberately NOT under $REFLECT_ROOT. session-reflect
+# reflects on sessions that have ENDED; the handoff serves sessions that are
 # ALIVE. Sharing a root made two subsystems with opposite preconditions look
 # like one, which is how a resumed-worker design got applied to a live session.
 # Also deliberately NOT under ~/.claude, where it used to live: that tree is
@@ -79,8 +79,8 @@ REFLECT_REAP_MAX_PER_RUN_DEFAULT=200
 #
 #   * kill grace: `timeout -k 10` SIGKILLs 10s after SIGTERM, so worst-case
 #     wall time for the claude call is budget + grace, not budget.
-#   * reserve: dispatcher startup, jq/manifest writes, the async mission
-#     pre-fire hand-off, and the post-timeout write_manifest. Measured at
+#   * reserve: dispatcher startup, jq/manifest writes, and the post-timeout
+#     write_manifest. Measured at
 #     ~0.3-0.8s on this host; 5s is ~6x headroom for a loaded machine.
 #   * 5s of slack remains between 55s and the cap — enough that the internal
 #     timeout wins even under heavy I/O contention, small enough that we do
@@ -286,7 +286,7 @@ reflect_clamp_positive_int REFLECT_FALLBACK_TAIL_CAP_BYTES "$REFLECT_FALLBACK_TA
 reflect_clamp_positive_int REFLECT_HANDOFF_CAP_BYTES "$REFLECT_HANDOFF_CAP_BYTES_DEFAULT"
 reflect_clamp_positive_int REFLECT_EXCERPT_BYTES "$REFLECT_EXCERPT_BYTES_DEFAULT"
 
-# A self-compact handoff is written for the sid it belongs to, so a stale one is
+# A session handoff is written for the sid it belongs to, so a stale one is
 # not really reachable — but "present" and "describes this session's work" are
 # different claims, and a resumed sid could carry a handoff from a much earlier
 # stretch of work. One day is long enough that no live session's own handoff is
@@ -1024,8 +1024,8 @@ mission_handoff_cwd_path() { printf '%s' "$CLAUDE_SESSIONS_DIR/${1:-}/cwd"; }
 
 # mission_project_root <dir> — the project a handoff is filed under: the git
 # toplevel of <dir>, or <dir> itself outside git. Mission mode records it and
-# mission_resolve_handoff looks it up, so a session in repo/pkg, its PreCompact
-# pre-fire and the idle timer (which lifts to the toplevel) all name one project.
+# mission_resolve_handoff looks it up, so a session in repo/pkg, its PostCompact
+# handoff and the idle timer (which lifts to the toplevel) all name one project.
 mission_project_root() {
   local top
   top="$(timeout 5 git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || top=""
@@ -1460,12 +1460,12 @@ reflect_transcript_extract() {
   printf '%s' "$out"
 }
 
-# reflect_handoff_block <sid> — the self-compact handoff for this session, when
+# reflect_handoff_block <sid> — the session handoff for this session, when
 # there is one and it is fresh, capped. Empty string otherwise.
 #
 # OPTIONAL BY CONSTRUCTION. The fallback exists because a session was too big to
-# resume, and a self-compact handoff is exactly the artifact such a session
-# leaves behind — but self-compact is a separate subsystem with its own root,
+# resume, and a compaction handoff is exactly the artifact such a session
+# leaves behind — but it is written by a separate hook with its own root,
 # and nothing here may depend on it having run. Missing, stale, unreadable and
 # empty all produce the same empty block.
 reflect_handoff_block() {
