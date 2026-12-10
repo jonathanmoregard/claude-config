@@ -1,6 +1,6 @@
 ---
 name: current-research
-description: Use when the user asks what exists or is happening in a field, not how to build something — "is there research on X", "anyone does X", "has anyone built/tried X", "what's the latest on X", "what's the state of the art in X", "are people working on X", "any papers on X", "what's new in X". Applies even when you could answer well from training knowledge. Not for how-to or which-library questions, questions about the user's own code, branch or history, or definitions of settled concepts.
+description: Use when the user asks what exists, what others do, or what current practice is in a field, not how to build something — "is there research on X", "anyone does X", "has anyone built/tried X", "is there a ready-made X", "isn't this a solved problem", "what's the latest on X", "what's the state of the art / SOTA in X", "how do I compare with the state of the art", "what's best practice for X", "how are others handling X", "any prior art", "any papers on X". Load it before calling mcp__research-agent__research for such a question, and even when you could answer well from training knowledge. Not for how-to ("how do I X") or which-library questions, questions about the user's own code, branch or history, or definitions of settled concepts.
 ---
 
 # Current research
