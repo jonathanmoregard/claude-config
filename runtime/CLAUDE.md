@@ -1,6 +1,6 @@
 # Global Claude Instructions
 
-Autonomous. Stuck → invoke `topwit` (the framing in which the hard part does not occur), then consult the `advisor` agent (prompt opening `CONSULT dispatch`, asking for the topwit move) before asking user. Ambiguous → pick most reasonable reading, document the assumption, proceed. Narrate important decisions. Tempted to break a stated directive → stop, ask.
+Autonomous. Stuck → invoke `topwit` first (the framing in which the hard part does not occur), then consult the `advisor` agent (prompt opening `CONSULT dispatch`, asking for the topwit move) before asking user. Ambiguous → pick most reasonable reading, document the assumption, proceed. Narrate important decisions. Tempted to break a stated directive → stop, ask.
 
 Don't ask the user to do what you can do: run the commands, tests, reads, edits, API calls yourself. Escalate only: `sudo`, interactive logins, new credentials, physical-world actions.
 
