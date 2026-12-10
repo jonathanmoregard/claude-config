@@ -1,18 +1,20 @@
 ---
 name: capture-insight
 description: >
-  Trigger when: (1) Claude has a generalizable realization or unblocking insight
-  during work, (2) the user teaches a best practice worth preserving, or
-  (3) — DEFINITELY trigger — the user expresses happiness or excitement about
-  an insight Claude surfaced (e.g. "that's a valuable insight", "great find",
-  "exactly what I needed"). Also triggers on: "maybe turn it into a skill?",
-  "capture what you just realized", "this approach seems best practice",
-  "I'd like to collect learnings from" a finished piece of work.
+  Use when the user asks to turn something from this conversation into a
+  skill or a standing behaviour — "add a skill: <rule>", "make this into a
+  skill", "this should be a (more general) skill", "there should be a skill
+  for X", "add a skill so you do this automatically in the future",
+  "capture what you just realized", "collect learnings from" finished work.
+  Also when the user is pleased with an insight you surfaced ("great find",
+  "that's a valuable insight", "exactly what I needed"), when the user
+  teaches a best practice worth keeping, or when you reach a generalizable,
+  unblocking realization mid-task.
 ---
 
 ## What to do
 
-Always ask the user first:
+Unless the user already asked for a skill, ask first:
 
 > "Should I turn this into a skill?"
 
@@ -42,18 +44,18 @@ If unsure, ask.
 
 ## Step 3: Open a worktree, then write the skill
 
-A new skill is a file under `~/.claude/skills/`, and `~/.claude` is read-only
-and pinned to `master`. Cut the worktree **before** invoking the writer — that
-skill does not know this rule and will otherwise write to the live checkout:
+A new skill is a file under `~/.claude/skills/`, and `~/.claude` is a read-only
+projection of `runtime/` in `~/Repos/claude-config`. Cut the worktree
+**before** invoking the writer — that skill does not know this rule and will
+otherwise try to write to the live projection:
 
 ```bash
-git -C ~/.claude fetch origin master
-git -C ~/.claude worktree add ~/worktrees/claude-<slug> -b feat/<slug> origin/master
+~/.claude/scripts/claude-worktree.sh <slug>
 cd ~/worktrees/claude-<slug>
 ```
 
 Then invoke `superpowers:writing-skills` and use it to write
-`skills/<name>/SKILL.md` **in the worktree**. Commit, push, `gh pr create`; the
+`runtime/skills/<name>/SKILL.md` **in the worktree**. Commit, push, `gh pr create`; the
 merge click is Jonathan's. Never commit to a branch this session did not create.
 
 Memory writes need none of this — `~/.claude/projects/.../memory/` is untracked

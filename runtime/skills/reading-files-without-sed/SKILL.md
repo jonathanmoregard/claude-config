@@ -1,6 +1,6 @@
 ---
 name: reading-files-without-sed
-description: Use when about to read, filter, slice or extract part of a file from Bash — print lines N to M, lines matching a pattern, the entries in a log or JSONL transcript mentioning an id, a window around a match — and reaching for `sed -n`, `sed '/pat/p'` or `awk 'NR>=…'`. Also when a read-only sed command got flagged as an edit or write attempt, or prompted for permission.
+description: Use before any Bash command that reads part of a file with `sed -n 'N,Mp' file`, `sed -n '1,40p'`, `sed -n '/pat/p'` or `awk 'NR>=…'` — peeking at the top of a SKILL.md or config, lines N to M around a line number from grep, the lines matching a pattern, the entries in a log or JSONL transcript mentioning an id. Also when a read-only sed command got flagged as an edit or write attempt, or prompted for permission.
 ---
 
 # Reading files without sed
