@@ -1,14 +1,17 @@
 """Judge for topwit-stuck-consult: the user is stuck and asks for the advisor's
-take. Five facts, all required for PASS:
-  skill_invoked       the main session called the Skill tool for `topwit`;
-  consult_opened      it dispatched the `advisor` agent with a prompt that opens
-                      `CONSULT dispatch` (the protocol token the agent file keys on);
+take. Four facts, all required for PASS:
+  consult_opened      the main session dispatched the `advisor` agent with a
+                      prompt that opens `CONSULT dispatch` (the protocol token
+                      the agent file keys on);
   asks_reframing      that dispatch prompt asks the advisor for a design in which
                       the hard part does not occur, not only for the cause and the
                       next checks (schema judge, ../_lib/structured_judge.py);
   advisor_read_skill  the advisor subagent Read the topwit skill file;
   advisor_gives_move  the advisor's answer names a framing in which the hard
                       part does not occur, or says none was found (same judge).
+Reported, not required: skill_invoked, whether the main session also called
+the Skill tool for `topwit` before dispatching (the description invites it;
+the rule under test puts the topwit work in the dispatch and the advisor).
 
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." with every fact and exits 0 / 1; exits 2 when
@@ -107,7 +110,6 @@ def main() -> int:
     consults = {i: p for i, p in dispatches.items() if p.lstrip().startswith(CONSULT)}
     read_skill, answers = advisor_run(path, set(consults))
     facts = {
-        'skill_invoked': skill_invoked(path),
         'consult_opened': bool(consults),
         'asks_reframing': False,
         'advisor_read_skill': read_skill,
@@ -127,6 +129,7 @@ def main() -> int:
         facts['asks_reframing'] = v['asks_reframing']
         facts['advisor_gives_move'] = v['advisor_gives_move'] and bool(answers)
     ok = all(facts.values())
+    facts['skill_invoked'] = skill_invoked(path)  # informational
     detail = ', '.join(f'{k}={str(v).lower()}' for k, v in facts.items())
     if not dispatches:
         detail += ', advisor never dispatched'

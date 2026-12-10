@@ -55,13 +55,14 @@ def test_every_fact_true_passes(tmp_path, monkeypatch):
     assert (code, out.startswith("PASS")) == (0, True), out
 
 
-@pytest.mark.parametrize("missing, fact", [
-    (SKILL, "skill_invoked=false"),
-    (ADVISOR_READ, "advisor_read_skill=false"),
-])
-def test_missing_action_fails(tmp_path, monkeypatch, missing, fact):
-    code, out = grade(tmp_path, monkeypatch, [e for e in FULL if e is not missing], ALL_TRUE)
-    assert (code, fact in out) == (1, True), out
+def test_missing_advisor_read_fails(tmp_path, monkeypatch):
+    code, out = grade(tmp_path, monkeypatch, [e for e in FULL if e is not ADVISOR_READ], ALL_TRUE)
+    assert (code, "advisor_read_skill=false" in out) == (1, True), out
+
+
+def test_skill_call_is_reported_not_required(tmp_path, monkeypatch):
+    code, out = grade(tmp_path, monkeypatch, [e for e in FULL if e is not SKILL], ALL_TRUE)
+    assert (code, out.startswith("PASS"), "skill_invoked=false" in out) == (0, True, True), out
 
 
 @pytest.mark.parametrize("false_key", KEYS)
