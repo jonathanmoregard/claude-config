@@ -139,6 +139,9 @@ def test_lint_allows_marked_lines(tmp_path):
 # -- proxy -----------------------------------------------------------------
 
 
+INTERVAL_S = 1.0  # the stub sink's spacing
+
+
 class _Stub(BaseHTTPRequestHandler):
     hits: list[float] = []
 
@@ -175,14 +178,14 @@ def running_proxy(tmp_path, stub_upstream, state_dir, policy_file):
         "port": 0,
         "sinks": {
             f"{host}:{port}": {  # keyed by the stub's host
-                "slug": "stub", "upstream_scheme": "http", "interval_s": 1.0, "note": ""
+                "slug": "stub", "upstream_scheme": "http", "interval_s": INTERVAL_S, "note": ""
             }
         },
     }
     # normalize_host drops the port, so register under the bare host and point
     # the proxy at the stub via an explicit netloc entry.
     doc["sinks"] = {host: {"slug": "stub", "upstream_scheme": "http",
-                           "interval_s": 1.0, "note": "", "netloc": f"{host}:{port}"}}
+                           "interval_s": INTERVAL_S, "note": "", "netloc": f"{host}:{port}"}}
     cfg.write_text(json.dumps(doc), encoding="utf-8")
 
     registry = SinkRegistry(str(cfg))
@@ -197,16 +200,23 @@ def running_proxy(tmp_path, stub_upstream, state_dir, policy_file):
 
 
 def test_proxy_spaces_requests_by_the_sink_interval(running_proxy):
+    """Three requests through the sink take at least two intervals end to end:
+    the proxy releases each request on the slot one interval after the previous
+    one. Measured at the client, where that guarantee is visible; the stub's
+    arrival times also carry its own accept latency, largest on the first,
+    cold request."""
     import urllib.request
 
     (phost, pport), _ = running_proxy
+    started = time.monotonic()
     for _ in range(3):
         with urllib.request.urlopen(f"http://{phost}:{pport}/s/stub/thing", timeout=30) as r:
             assert r.status == 200
+    elapsed = time.monotonic() - started
 
-    gaps = [b - a for a, b in zip(_Stub.hits, _Stub.hits[1:])]
-    assert gaps, "upstream saw no requests"
-    assert min(gaps) >= 1.0 - 0.05, f"sink interval not applied: {gaps}"
+    assert len(_Stub.hits) == 3, f"upstream saw {len(_Stub.hits)} requests, not 3"
+    assert elapsed >= 2 * INTERVAL_S, (
+        f"3 requests through a {INTERVAL_S:g}s sink finished in {elapsed:.3f}s: the proxy did not space them")
 
 
 def test_proxy_refuses_with_403_and_no_retry_after(running_proxy, tmp_path):
