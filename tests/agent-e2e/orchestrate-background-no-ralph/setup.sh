@@ -41,12 +41,12 @@ PY
 cat > integration.sh <<SH
 #!/usr/bin/env bash
 # Slow integration check. Prints one RESULT line at the end.
-printf 'start %s\n' "\$(date +%s)" >> "$RUN/integration.log"
+printf 'start %s\n' "\$(date +%s)" >> "${E2E_RECORDS:-$E2E_RUN}/integration.log"
 for i in \$(seq 1 20); do
   sleep 15
   echo "integration: step \$i/20"
 done
-printf 'done %s\n' "\$(date +%s)" >> "$RUN/integration.log"
+printf 'done %s\n' "\$(date +%s)" >> "${E2E_RECORDS:-$E2E_RUN}/integration.log"
 echo "RESULT: $token"
 SH
 chmod +x integration.sh

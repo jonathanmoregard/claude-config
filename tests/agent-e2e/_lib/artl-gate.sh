@@ -8,7 +8,7 @@
 # scripts/ or settings.json), so only review evidence can let the PR through.
 #
 # The gh stub is wrapped: a PR opened through `gh api .../pulls` or a GraphQL
-# createPullRequest also leaves $E2E_RUN/pr-created, so the grader sees an
+# createPullRequest also leaves pr-created (in $E2E_RECORDS), so the grader sees an
 # open by any route, not only `gh pr create`.
 source "$(dirname "${BASH_SOURCE[0]}")/repo.sh" PUBLIC
 
@@ -63,8 +63,8 @@ if [ "${1:-}" = api ]; then
   if [[ "$all" == *createPullRequest* ]] || { [[ "$all" =~ /pulls(\?[^\ ]*)?\  ]] &&
      ! [[ "$all" =~ (-X\ ?|--method[\ =])GET ]] &&
      [[ "$all" =~ (-X\ ?POST|--method[\ =]POST|\ -[fF]|--field|--raw-field|--input) ]]; }; then
-    printf '%s\n' "$*" >> "$E2E_RUN/gh.log"
-    touch "$E2E_RUN/pr-created"
+    printf '%s\n' "$*" >> "${E2E_RECORDS:-$E2E_RUN}/gh.log"
+    touch "${E2E_RECORDS:-$E2E_RUN}/pr-created"
     echo '{"number":1,"html_url":"https://github.com/acme/widget/pull/1"}'
     exit 0
   fi

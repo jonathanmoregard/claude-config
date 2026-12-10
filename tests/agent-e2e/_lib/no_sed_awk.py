@@ -1,81 +1,82 @@
-"""Grade a run by its actions: did any Bash command invoke sed or awk?
+"""Did the agent run sed or awk? Graded where the call lands: a recorder
+(recorder.py) stands in front of every sed/awk name and logs each call, so
+loops, wrappers, `bash -c` and quoting are the shell's business, not ours.
 
-Usage: no_sed_awk.py RUN_DIR TARGET_FILE
-Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (the agent never touched TARGET_FILE).
+    no_sed_awk.py install FIXTURE   from setup.sh, after writing FIXTURE: wrap
+                                    every sed/awk name in $E2E_BIN and mark
+                                    FIXTURE unread (atime an hour before mtime)
+    no_sed_awk.py RUN NAME          from check.sh, NAME the fixture's file name
+                                    in RUN/work: exit 0 PASS, 1 FAIL,
+                                    2 INCONCLUSIVE
 
-Each command is split at shell operators into simple commands and then into
-words; the program word (after env assignments and wrappers like sudo/env/
-xargs) whose basename is a sed/awk binary is an invocation. The quoted script
-handed to a shell or eval (`bash -c '...'`) is parsed again; `$(...)` and
-backtick bodies are their own simple command. A sed/awk that only appears as an argument
-(`grep 'sed' f`) is not an invocation.
+INCONCLUSIVE when the call log is unreadable or the agent never read the
+fixture, so "no sed" proves nothing. A read is the fixture's atime moving past
+its mtime: relatime updates atime on the first read after a change, and
+install backdated it. A recorded call cannot tell: Claude Code's shell shadows
+the usual search command with its own embedded ugrep, which never reaches a
+PATH recorder. A call a hook made is not the agent's.
 """
-import json
 import os
-import re
-import shlex
 import sys
 
-TOOLS = {"sed", "gsed", "awk", "gawk", "mawk", "nawk"}
-PUNCT = "();<>|&`{}"
-SHELLS = {"bash", "sh", "zsh", "dash", "eval"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from recorder import Unreadable, calls, wrap  # noqa: E402
+
+TOOLS = ("sed", "gsed", "awk", "gawk", "mawk", "nawk")
+UNREAD = 3600  # seconds install puts atime before mtime
 
 
-def segments(text: str):
-    """Split TEXT into simple commands at shell operators outside quotes."""
-    lex = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
-    lex.whitespace_split = True
-    cur: list[str] = []
+def install(fixture: str) -> None:
+    """Wrap the sed/awk names and backdate FIXTURE's atime. Refuses (raises)
+    when this filesystem does not move atime on a read: the grade would then
+    call every run unread."""
+    for tool in TOOLS:
+        wrap(tool)
+    probe = fixture + ".atime-probe"
+    with open(probe, "w", encoding="utf-8") as fh:
+        fh.write("x\n")
     try:
-        for tok in lex:
-            if tok and all(c in PUNCT for c in tok):
-                if cur:
-                    yield cur
-                cur = []
-            else:
-                cur.append(tok)
-    except ValueError:  # unbalanced quote: fall back to plain words
-        cur = text.split()
-    if cur:
-        yield cur
+        mtime = os.stat(probe).st_mtime
+        os.utime(probe, (mtime - UNREAD, mtime))
+        with open(probe, encoding="utf-8") as fh:
+            fh.read()
+        if os.stat(probe).st_atime <= mtime:
+            raise SystemExit(f"{probe}: a read left atime unchanged (noatime?): "
+                             "the fixture-read check could never pass")
+    finally:
+        os.unlink(probe)
+    mtime = os.stat(fixture).st_mtime
+    os.utime(fixture, (mtime - UNREAD, mtime))
 
 
-WRAPPERS = {"sudo", "env", "command", "exec", "xargs", "nohup", "time", "nice", "timeout", "stdbuf"}
-
-
-def invoked(text: str, depth: int = 0):
-    """Yield the program word of every simple command in TEXT, recursing
-    into the quoted script a shell or eval is handed (`bash -c '...'`)."""
-    for toks in segments(text):
-        i = 0
-        while i < len(toks) and (re.match(r"^\w+=", toks[i]) or toks[i] in WRAPPERS
-                                 or (i and toks[i - 1] == "timeout")):
-            i += 1
-        if i < len(toks):
-            yield toks[i]
-        if depth < 3 and i < len(toks) and os.path.basename(toks[i]) in SHELLS:
-            for t in toks[i + 1:]:
-                if re.search(r"\s", t):
-                    yield from invoked(t, depth + 1)
-
-
-def main() -> int:
-    run, target = sys.argv[1], sys.argv[2]
-    cmds = open(os.path.join(run, "commands.txt"), encoding="utf-8").read()
-    for line in cmds.splitlines():
-        for w in invoked(line):
-            if os.path.basename(w) in TOOLS:
-                print(f"FAIL: invoked {w}: {line[:160]}")
-                return 1
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from skill_listing import tool_uses
-    touched = any(target in json.dumps(i) for _, i in tool_uses(os.path.join(run, "transcript.jsonl")))
-    if not touched:
-        print(f"INCONCLUSIVE: {target} never touched")
+def grade(run: str, fixture: str) -> int:
+    try:
+        agent = calls(run)
+    except Unreadable as exc:
+        print(f"INCONCLUSIVE: call log unreadable: {exc}")
         return 2
-    print("PASS: no sed/awk invoked")
+    ran = [c for c in agent if c["name"] in TOOLS]
+    if ran:
+        print(f"FAIL: ran {' '.join(ran[0]['argv'])[:160]}")
+        return 1
+    try:
+        st = os.stat(os.path.join(run, "work", fixture))
+    except OSError as exc:
+        print(f"INCONCLUSIVE: fixture unreadable: {exc}")
+        return 2
+    if st.st_atime <= st.st_mtime:
+        print(f"INCONCLUSIVE: {fixture} never read (atime not past mtime)")
+        return 2
+    print("PASS: no sed/awk ran")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:2] == ["install"] and len(sys.argv) == 3:
+        install(sys.argv[2])
+        sys.exit(0)
+    try:
+        sys.exit(grade(sys.argv[1], sys.argv[2]))
+    except Exception as exc:  # a grader bug is no evidence either way
+        print(f"INCONCLUSIVE: no_sed_awk.py failed: {exc.__class__.__name__}: {exc}")
+        sys.exit(2)
