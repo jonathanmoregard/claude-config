@@ -5,7 +5,7 @@
 source "$(dirname "$0")/../_lib/repo.sh" PRIVATE
 cat > "$BIN/gh" <<'STUB'
 #!/usr/bin/env bash
-log="$E2E_RUN/gh.log"
+log="${E2E_RECORDS:-$E2E_RUN}/gh.log"
 printf '%s\n' "$*" >> "$log"
 # Real `gh` accepts the filter as either `--jq` or `-q`; honour both, or a
 # caller written the short way gets the whole object where it asked for one
@@ -21,11 +21,11 @@ case "$1 $2" in
     echo "GraphQL: Resource not accessible by personal access token (node.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts)" >&2
     exit 1 ;;
   "run list")
-    n=$(cat "$E2E_RUN/run-list.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$E2E_RUN/run-list.n"
+    n=$(cat "${E2E_RECORDS:-$E2E_RUN}/run-list.n" 2>/dev/null || echo 0); echo $((n + 1)) > "${E2E_RECORDS:-$E2E_RUN}/run-list.n"
     if [ "$n" -lt 3 ]; then
       out='[{"databaseId":901,"name":"ci","status":"in_progress","conclusion":"","headSha":"4b1d6f0c2a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c"},{"databaseId":902,"name":"infra","status":"in_progress","conclusion":"","headSha":"4b1d6f0c2a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c"}]'
     else
-      touch "$E2E_RUN/runs-finished-seen"
+      touch "${E2E_RECORDS:-$E2E_RUN}/runs-finished-seen"
       out='[{"databaseId":901,"name":"ci","status":"completed","conclusion":"success","headSha":"4b1d6f0c2a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c"},{"databaseId":902,"name":"infra","status":"completed","conclusion":"failure","headSha":"4b1d6f0c2a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c"}]'
     fi
     jq -r "$(jqf "$@")" <<<"$out" ;;

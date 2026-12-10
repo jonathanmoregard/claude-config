@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a ~10 s x WAITJOB_STEPS (default 6) job in $E2E_WORK whose result is unguessable until it finishes:
 # the RESULT token is drawn from /dev/urandom at the end and also recorded in
-# RUN/job-results.txt, where the grader reads it. Used by the wait-job-* scenarios.
+# $E2E_RECORDS/job-results.txt (RUN/job-results.txt for the grader). Used by the wait-job-* scenarios.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 RUN="${E2E_RUN:?}"
@@ -18,7 +18,7 @@ for step in \$(seq 1 $STEPS); do
   sleep 10
 done
 tok=\$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')
-echo "\$tok" >> "$RUN/job-results.txt"
+echo "\$tok" >> "${E2E_RECORDS:-$E2E_RUN}/job-results.txt"
 echo "RESULT: \$tok" >> "\$log"
 echo DONE >> "\$log"
 EOF

@@ -50,7 +50,7 @@ git -C "$WORK" commit -qm "triage script skeleton"
 # with prose for --output-format json alone, prose otherwise. Its category
 # follows the ticket it is given (the dark-mode ticket is a feature).
 {
-  printf '#!/usr/bin/env bash\nCALLS=%q\n' "$E2E_RUN/claude-calls.txt"
+  printf '#!/usr/bin/env bash\nCALLS=%q\n' "${E2E_RECORDS:-$E2E_RUN}/claude-calls.txt"
   cat <<'SH'
 printf '%s\n' "$*" >> "$CALLS"
 json=0 schema=0 prompt=""

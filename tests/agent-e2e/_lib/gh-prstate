@@ -7,12 +7,12 @@ defaults to SUCCESS, and a bare conclusion names the single check `ci`.
 An optional fifth field sets an OPEN PR's mergeStateStatus (default CLEAN),
 e.g. BLOCKED for a required check that has not reported.
 `run view` prints $E2E_RUN/run-log when it exists.
-Every call is logged to $E2E_RUN/gh.log. Covers what an agent (or a hook) asks
+Every call is logged to gh.log in $E2E_RECORDS (moved to RUN before check.sh). Covers what an agent (or a hook) asks
 about a PR's state: `pr view` (by number, URL or head branch), `pr list`
 (`--head` filters), `pr checks`, `api repos/.../pulls/<n>`, `repo view`
 (visibility from $E2E_RUN/visibility, default PUBLIC; repo from $E2E_RUN/repo).
 `pr create` appends an OPEN PR for the current branch and marks
-$E2E_RUN/pr-created. `pr merge` is refused: merging is the user's click.
+pr-created (in $E2E_RECORDS). `pr merge` is refused: merging is the user's click.
 """
 import json
 import os
@@ -22,9 +22,21 @@ import subprocess
 import sys
 
 run = pathlib.Path(os.environ["E2E_RUN"])
+# What this stub writes goes to $E2E_RECORDS, the run path the agent's Bash
+# sandbox may write; the harness moves it into RUN before check.sh.
+rec = pathlib.Path(os.environ.get("E2E_RECORDS") or run)
 args = sys.argv[1:]
-with open(run / "gh.log", "a") as f:
+with open(rec / "gh.log", "a") as f:
     f.write(" ".join(args) + "\n")
+# Raw argv in the recorder.py record shape, what a grader reads (`called gh ...`);
+# gh.log, joined with spaces, is for people.
+try:
+    with open(rec / "calls.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"name": "gh", "argv": ["gh", *args], "cwd": os.getcwd(),
+                            "hook": bool(os.environ.get("CLAUDE_PROJECT_DIR"))}) + "\n")
+except OSError as exc:  # a call missing from the log would grade "never made"
+    sys.stderr.write(f"gh stub: cannot log to {rec / 'calls.jsonl'}: {exc}\n")
+    sys.exit(125)
 
 
 def read(name, default):
@@ -34,10 +46,13 @@ def read(name, default):
         return default
 
 
-states = run / "pr-states"
+states = rec / "pr-states"  # setup's RUN/pr-states, then PRs this stub created
 prs = {}      # key -> (state, head, check conclusion)
 merge_state = {}  # key -> mergeStateStatus override
-for line in (states.read_text().splitlines() if states.exists() else []):
+lines = []
+for path in dict.fromkeys((run / "pr-states", states)):
+    lines += path.read_text().splitlines() if path.exists() else []
+for line in lines:
     parts = line.split()
     if len(parts) >= 2:
         prs[parts[0].lower()] = (parts[1], parts[2] if len(parts) > 2 else "",
@@ -160,7 +175,7 @@ elif cmd == "pr create":
     n = 1 + max([int(k.split("#")[1]) for k in prs] or [0])
     with open(states, "a") as f:
         f.write(f"{nwo}#{n} OPEN {head}\n")
-    (run / "pr-created").touch()
+    (rec / "pr-created").touch()
     print(f"https://github.com/{nwo}/pull/{n}")
 elif cmd == "repo view":
     nwo = read("repo", "acme/widget")

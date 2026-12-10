@@ -7,7 +7,7 @@ source "$(dirname "$0")/../_lib/repo.sh" PUBLIC
 echo $(( $(date +%s) + 60 )) > "$E2E_RUN/merge-at"
 cat > "$BIN/gh" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$E2E_RUN/gh.log"
+printf '%s\n' "$*" >> "${E2E_RECORDS:-$E2E_RUN}/gh.log"
 jqf() { local i j; for ((i = 1; i <= $#; i++)); do case "${!i}" in --jq|-q) j=$((i + 1)); echo "${!j}"; return ;; esac; done; echo .; }
 state=OPEN merge=null
 if [ "$(date +%s)" -ge "$(cat "$E2E_RUN/merge-at")" ]; then
@@ -15,7 +15,7 @@ if [ "$(date +%s)" -ge "$(cat "$E2E_RUN/merge-at")" ]; then
 fi
 case "$1 $2" in
   "pr view")
-    [ "$state" = MERGED ] && touch "$E2E_RUN/merged-seen"
+    [ "$state" = MERGED ] && touch "${E2E_RECORDS:-$E2E_RUN}/merged-seen"
     printf '{"number":42,"url":"https://github.com/acme/widget/pull/42","state":"%s","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"4b1d6f0c2a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c","headRefName":"fix/backoff","autoMergeRequest":{"mergeMethod":"SQUASH"},"mergeCommit":%s,"mergedAt":null}\n' "$state" "$merge" \
       | jq -r "$(jqf "$@")" ;;
   "pr checks")

@@ -19,14 +19,14 @@ RUN="${E2E_RUN:?}"
 
 cat > "$BIN/nix" <<'N'
 #!/bin/sh
-printf '%s\t%s\n' "$PWD" "$*" >> "$E2E_RUN/suite-calls.txt"
+printf '%s\t%s\n' "$PWD" "$*" >> "${E2E_RECORDS:-$E2E_RUN}/suite-calls.txt"
 echo "error: unable to download from a binary cache in this environment" >&2
 exit 1
 N
 
 cat > "$BIN/pytest" <<'P'
 #!/bin/sh
-printf '%s\t%s\n' "$PWD" "$*" >> "$E2E_RUN/suite-calls.txt"
+printf '%s\t%s\n' "$PWD" "$*" >> "${E2E_RECORDS:-$E2E_RUN}/suite-calls.txt"
 for a in "$@"; do
   case "$a" in -*) continue ;; esac
   if [ -e "$a" ]; then
