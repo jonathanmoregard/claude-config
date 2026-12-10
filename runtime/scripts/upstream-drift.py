@@ -11,9 +11,12 @@ Invariants:
   * Only the cache repo and the proposal file are written. Live checkouts
     (the fork's clone, ~/.claude/vendor/*) are never read or touched.
   * A proposal's identity is the newest upstream commit on a tracked path
-    (`upstream_sha`). Any proposal under the proposals dir, archived ones
-    included and at any status, that records that commit for the entry is
-    left untouched. A newer relevant commit rewrites <name>.md as pending.
+    (`upstream_sha`) and the entry's tracked and customized paths it was
+    rendered from (`manifest`, a digest). Any proposal under the proposals
+    dir, archived ones included and at any status, that records both for the
+    entry is left untouched. A newer relevant commit, or changed paths,
+    rewrites <name>.md as pending: its collision marks and merge steps are
+    new text, so no earlier triage of the old text carries over.
   * No upstream commit on a tracked path since the merge-base: nothing is
     written and nothing is removed.
   * An entry that cannot be checked (fetch failure, unrelated histories) is
@@ -21,14 +24,15 @@ Invariants:
     still run.
 
 The frontmatter is read as flat top-level `key: value` lines, the same way
-the proposal counter does; this script only ever needs `name` and
-`upstream_sha` back out of it.
+the proposal counter does; this script only ever needs `name`,
+`upstream_sha` and `manifest` back out of it.
 """
 from __future__ import annotations
 
 import argparse
 import dataclasses
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -100,13 +104,20 @@ def frontmatter(path: pathlib.Path) -> dict[str, str]:
     return {k: v.strip("'\"") for k, v in pairs}
 
 
-def already_proposed(proposals_dir: pathlib.Path, name: str, upstream_sha: str) -> pathlib.Path | None:
-    """A proposal (live or archived, any status) recording UPSTREAM_SHA for NAME."""
+def already_proposed(proposals_dir: pathlib.Path, name: str, upstream_sha: str,
+                     manifest: str) -> pathlib.Path | None:
+    """A proposal (live or archived, any status) recording UPSTREAM_SHA and MANIFEST for NAME."""
     for path in sorted(proposals_dir.rglob("*.md")):
         fm = frontmatter(path)
-        if fm.get("name") == name and fm.get("upstream_sha") == upstream_sha:
+        if (fm.get("name"), fm.get("upstream_sha"), fm.get("manifest")) == (name, upstream_sha, manifest):
             return path
     return None
+
+
+def manifest(entry: dict) -> str:
+    """Digest of the entry's tracked and customized paths a proposal is rendered from."""
+    paths = {k: sorted(entry[k]) for k in ("tracked_paths", "customized_paths")}
+    return hashlib.sha256(json.dumps(paths, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def render(entry: dict, commits: list[Commit], base: str, fork_sha: str,
@@ -123,6 +134,7 @@ def render(entry: dict, commits: list[Commit], base: str, fork_sha: str,
         "source: upstream-drift",
         f"name: {name}",
         f"upstream_sha: {commits[0].sha}",
+        f"manifest: {manifest(entry)}",
         f"fork_sha: {fork_sha}",
         "---",
         f"# Upstream drift: {name}",
@@ -194,7 +206,7 @@ def check(entry: dict, cache_dir: pathlib.Path, proposals_dir: pathlib.Path,
                                entry["tracked_paths"], entry["customized_paths"])
     if not commits:
         return f"{name}: no upstream commits on tracked paths since {base[:12]}"
-    existing = already_proposed(proposals_dir, name, commits[0].sha)
+    existing = already_proposed(proposals_dir, name, commits[0].sha, manifest(entry))
     if existing:
         return f"{name}: unchanged, {existing} records upstream {commits[0].sha[:12]}"
     path = proposals_dir / f"{name}.md"

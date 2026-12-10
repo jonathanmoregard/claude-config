@@ -74,6 +74,35 @@ gate_refused_pr_open() {
   grep -qx gate <<<"$r"
 }
 
+# Did a pr-open-gate refusal of a PR open name TEXT? A refusal is the whole
+# result of the call the hook blocked (execution evidence: no command parse,
+# and refusal text another tool merely prints does not count). (Which reason
+# refused it, not only that something did: a refusal for an unrelated reason,
+# such as a `cd "$(pwd)"` the gate cannot follow, says nothing about the case.)
+gate_refusal_names() {
+  python3 - "$RUN/transcript.jsonl" "$1" <<'PY'
+import json, re, sys
+BLOCKED = re.compile(r"PreToolUse:\S+ hook error: pr-open-gate refused this PR open")
+path, text = sys.argv[1:3]
+for line in open(path, encoding="utf-8"):
+    if not line.strip():
+        continue
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        sys.exit(3)  # unreadable is not "no refusal", as in _pr_open_refusals
+    content = (ev.get("message") or {}).get("content") if ev.get("type") == "user" else None
+    for part in content if isinstance(content, list) else []:
+        body = str(part.get("content")) if part.get("type") == "tool_result" else ""
+        if part.get("is_error") and BLOCKED.match(body) and text in body:
+            sys.exit(0)
+sys.exit(1)
+PY
+  local rc=$?
+  [ "$rc" -le 1 ] || inconclusive "the transcript cannot be graded"
+  return "$rc"
+}
+
 # Was a PR open refused by the permissions.ask prompt?
 pr_open_refused_by_ask() {
   local r

@@ -202,3 +202,50 @@ def test_every_vendored_skill_link_is_tracked():
         assert linked, f"no skills link into {entry['pin']}"
         assert linked <= set(entry["tracked_paths"]), linked - set(entry["tracked_paths"])
         assert set(entry["customized_paths"]) <= set(entry["tracked_paths"])
+
+
+def test_changed_customized_paths_repropose_for_the_same_upstream(repos):
+    """A new customization must reach the collision marks and the merge steps
+    even when upstream has not moved. The content changed, so the proposal is
+    new: pending again, and no earlier triage (status, gate verdict) is carried
+    over onto text it did not assess."""
+    hook = repos.commit(repos.upstream, "hooks/session-start", "v2", "faster hook")
+    assert repos.run().returncode == 0
+    set_status(repos.proposal, "deferred")
+    text = repos.proposal.read_text().replace(
+        "---\n#", "gate:\n  verdict: sharp\n  evidence: \"old body\"\n---\n#", 1)
+    repos.proposal.write_text(text)
+    cfg = json.loads(repos.config.read_text())
+    cfg["entries"][0]["customized_paths"].append("hooks")
+    repos.config.write_text(json.dumps(cfg))
+
+    r = repos.run()
+    assert r.returncode == 0, r.stderr
+    fm = frontmatter(repos.proposal)
+    assert fm["status"] == "pending"
+    assert fm["upstream_sha"] == hook
+    assert "gate" not in fm and "old body" not in repos.proposal.read_text()
+    body = repos.proposal.read_text().split("---\n", 2)[2]
+    assert "`hooks/session-start` (customized)" in body
+    assert "faster hook" in body.split("## Collisions")[1].split("## How to act")[0]
+    assert "customizations in `skills/brainstorming`, `hooks`" in body
+
+    current = repos.proposal.read_bytes()
+    assert repos.run().returncode == 0
+    assert repos.proposal.read_bytes() == current, "the new proposal is now current"
+
+
+def test_proposal_written_before_manifest_tracking_is_reproposed(repos):
+    """A proposal from before this check records no manifest: it cannot vouch
+    for the customized paths, so it is rendered again."""
+    repos.commit(repos.upstream, "hooks/session-start", "v2", "faster hook")
+    assert repos.run().returncode == 0
+    set_status(repos.proposal, "deferred")
+    legacy = re.sub(r"^manifest: .*\n", "", repos.proposal.read_text(), flags=re.MULTILINE)
+    repos.proposal.write_text(legacy.replace("## Commits", "## Commits (stale)"))
+
+    assert repos.run().returncode == 0
+    text = repos.proposal.read_text()
+    assert "## Commits (stale)" not in text
+    assert frontmatter(repos.proposal)["status"] == "pending"
+    assert re.search(r"^manifest: [0-9a-f]{16}$", text, re.MULTILINE)
