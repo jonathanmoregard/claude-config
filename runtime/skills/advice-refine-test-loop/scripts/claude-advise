@@ -11,7 +11,8 @@ Outside any checkout it refuses. It reviews the commit range from..to
 (default: where the branch leaves its base, to HEAD) and puts that range's
 diff in the prompt itself, after the capsule: `git diff --submodule=log`, so
 a deletion and a binary show like any change and a submodule pin move shows
-as the commits it brings in or drops. A diff over MAX_DIFF_CHARS is refused
+as the commits it brings in or drops (a checkout that lacks those commits is
+refused: `git submodule update --init` first). A diff over MAX_DIFF_CHARS is refused
 for a single commit (split it) and sent as a file-level summary for a range
 of several (the whole-branch pass for how commits interact, recorded as
 `diff: summary`, which the gate does not count as a reviewed range). An empty
@@ -124,7 +125,10 @@ def default_from(top: str, end: str) -> str:
 
 def change_section(top: str, branch: str | None, start: str, end: str) -> tuple[str, str]:
     """(text that follows the capsule, "full" | "summary") for start..end."""
-    count = int(g.git(top, "rev-list", "--count", f"{start}..{end}") or 0)
+    counted = g.git(top, "rev-list", "--count", f"{start}..{end}")
+    if not (counted or "").isdigit():
+        die(2, f"git rev-list {start[:12]}..{end[:12]} failed in {top}")
+    count = int(counted)
     if count == 0:
         return (f"\n\n--- claude-advise: no commits since {start[:12]}, so nothing new "
                 f"in this round ---\n", "full")
@@ -136,6 +140,12 @@ def change_section(top: str, branch: str | None, start: str, end: str) -> tuple[
                  timeout=g.SNAPSHOT_TIMEOUT_S)
     if diff is None:
         die(2, f"git diff {start[:12]}..{end[:12]} failed in {top}")
+    absent = [line.split()[1] for line in diff.splitlines()
+              if line.startswith("Submodule ") and line.endswith("(commits not present)")]
+    if absent:
+        die(2, f"this checkout lacks the commits of submodule(s) {', '.join(absent)}, so "
+               f"the review would see a pin move as two bare ids; run `git submodule "
+               f"update --init` and review again")
     if len(diff) <= MAX_DIFF_CHARS:
         return (head + "Its diff (git diff --submodule=log: a submodule pin move shows as "
                 "the commits it brings in or drops):\n\n" + diff + "\n", "full")
@@ -255,6 +265,8 @@ def main(argv: list[str]) -> int:
         die(2, f"{cwd} is not inside a git checkout; run claude-advise from the "
                f"checkout under review")
     top = info["top"]
+    if prev and args.start:
+        die(2, "--resume starts where the session's last round ended; it takes no --from")
     if prev and prev.get("repo") != info["repo"]:
         die(2, f"advisor session {args.resume!r} reviewed the checkout at "
                f"{prev.get('top')}; resume it from that checkout")
@@ -279,11 +291,16 @@ def main(argv: list[str]) -> int:
 
     run = review(prompt, args.resume, args, cwd)
     session = run["session_id"]
+    seen = {k: prev[k] for k in ("from", "to", "diff") if k in prev}
     if session:
+        # The range advances only with a recorded verdict: a resume of a round
+        # that failed is shown that round's commits again.
+        ok = run["status"] == "ok" and isinstance(run["structured"], dict)
         advisors_dir().mkdir(parents=True, exist_ok=True)
         g.prune(advisors_dir(), g.PENDING_TTL_S, time.time())
         g.write_json(advisors_dir() / f"{session}.json", {
-            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"], **where})
+            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"],
+            **({**where} if ok else {"repo": info["repo"], "top": top, **seen})})
     if run["status"] == "usage_limit":
         die(3, f"usage limit; the one retry on {FALLBACK_MODEL} is spent")
     if run["status"] != "ok" or not session:

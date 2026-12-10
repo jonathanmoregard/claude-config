@@ -170,7 +170,9 @@ def test_the_prompt_is_the_capsule_then_the_ranges_diff(rig):
     assert "+echo run" in sent and "+echo two" in sent and "change" in sent
 
 
-def test_the_diff_shows_a_deletion_a_binary_and_a_pin_move_as_its_commits(rig, tmp_path):
+def _pinned_lib(rig, tmp_path) -> list[str]:
+    """vendor/lib pinned on main at its first commit, feat/x rebased onto it
+    and its checkout moved to the second commit (not yet committed)."""
     lib = tmp_path / "lib"
     git(tmp_path, "init", "-q", "-b", "main", str(lib))
     pins = []
@@ -188,6 +190,11 @@ def test_the_diff_shows_a_deletion_a_binary_and_a_pin_move_as_its_commits(rig, t
     git(rig.work, "rebase", "-q", "main")
     git(rig.work, "submodule", "update", "-q")
     git(rig.work / "vendor/lib", "checkout", "-q", pins[1])
+    return pins
+
+
+def test_the_diff_shows_a_deletion_a_binary_and_a_pin_move_as_its_commits(rig, tmp_path):
+    _pinned_lib(rig, tmp_path)
     git(rig.work, "rm", "-q", "app.py")
     (rig.work / "icon.bin").write_bytes(b"\0\1\2icon" * 50)
     git(rig.work, "add", "-A")
@@ -225,6 +232,35 @@ def test_a_from_that_is_not_an_ancestor_of_to_is_refused(rig):
     rig.script({"structured": body("PASS")})
     proc = rig.launch("Review it.", "--from", side)
     assert proc.returncode == 2 and "ancestor" in proc.stderr and rig.calls() == []
+
+
+def test_a_pin_move_whose_commits_are_not_here_is_refused_before_launch(rig, tmp_path):
+    # A clone that never fetched the submodule shows the move as two bare
+    # ids, "(commits not present)": the reviewer would not see what it brings in.
+    _pinned_lib(rig, tmp_path)
+    git(rig.work, "commit", "-qam", "bump lib")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", "-b", "feat/x", str(rig.work), str(clone))
+    git(clone, "branch", "-q", "main", "origin/main")
+    rig.script({"structured": body("PASS")})
+    proc = rig.launch("Review it.", "--from", "HEAD~1", cwd=clone)
+    assert proc.returncode == 2 and "vendor/lib" in proc.stderr
+    assert "git submodule update" in proc.stderr and rig.calls() == []
+
+
+def test_a_failed_count_of_the_range_is_refused_not_read_as_empty(rig, tmp_path):
+    real = subprocess.run(["sh", "-c", "command -v git"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text("#!/bin/sh\n"
+                              'for a in "$@"; do [ "$a" = rev-list ] && exit 128; done\n'
+                              f'exec {real} "$@"\n')
+    (shim / "git").chmod(0o755)
+    (rig.bin / "git").symlink_to(shim / "git")
+    rig.script({"structured": body("PASS")})
+    proc = rig.launch("Review it.")
+    assert proc.returncode == 2 and rig.calls() == [] and rig.records() == []
 
 
 # --- size: commit by commit, plus one summary pass ------------------------------
@@ -377,6 +413,28 @@ def test_a_resume_of_a_session_it_never_launched_is_refused(rig):
     rig.script({"session_id": "stranger", "structured": body("PASS")})
     proc = rig.launch("Re-read it.", "--resume", "stranger")
     assert proc.returncode == 2 and rig.calls() == [] and rig.records() == []
+
+
+def test_a_resume_cannot_also_name_its_own_start(rig):
+    # Its record starts where round 1 did; a later --from would skip commits
+    # the session was never shown.
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    rig.launch("Review the change.")
+    for i in range(3):
+        rig.commit(f"n{i}.sh", f"echo {i}\n")
+    proc = rig.launch("Round 2.", "--resume", "sess-1", "--from", "HEAD~1")
+    assert proc.returncode == 2 and len(rig.calls()) == 1 and len(rig.records()) == 1
+
+
+def test_a_resume_after_a_failed_round_is_shown_the_commits_that_round_missed(rig):
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    rig.launch("Review the change.")
+    rig.commit("fix.sh", "echo fix\n", msg="the fix")
+    rig.script({"session_id": "sess-1", "rate_limited": True})
+    assert rig.launch("Round 2.", "--resume", "sess-1").returncode == 3
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Round 2 again.", "--resume", "sess-1").returncode == 0
+    assert "+echo fix" in rig.sent()
 
 
 def test_a_resume_from_another_repository_is_refused(rig, tmp_path):

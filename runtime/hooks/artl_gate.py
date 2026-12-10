@@ -223,7 +223,7 @@ def remote_base(top: str) -> tuple[str | None, str]:
 def local_base_ref(top: str) -> str | None:
     """A LOCAL guess at the base, for claude-advise's default range start.
     Untrusted: the gate takes its merge base from the remote (remote_base),
-    and a range that starts further back still chains (chain_end)."""
+    and a range that starts further back still chains (chain_ends)."""
     head = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
     for ref in ([head] if head else []) + ["origin/main", "origin/master", "main", "master"]:
         if git(top, "rev-parse", "--verify", "-q", ref + "^{commit}"):
@@ -1001,22 +1001,35 @@ def computed_exemption(changes: list[tuple[str, int | None]]) -> str | None:
     return None
 
 
-def chain_end(top: str, mb: str, tip: str, ranges: list[tuple[str, str]]) -> str:
-    """The furthest commit the reviewed RANGES reach from MB, one after
-    another, along TIP's history. A range (f, t) extends the chain at c when f
-    is c or an ancestor of it (its diff then holds all of c..t) and t lies
-    past c on the way to the tip. A range starting before the merge base --
-    a local base ref behind the remote's -- chains from it like one that
-    starts on it."""
-    links = {(f, t) for f, t in ranges if is_ancestor(top, t, tip)}
-    end = mb
-    while True:
-        step = next(((f, t) for f, t in links if t != end and is_ancestor(top, f, end)
-                     and is_ancestor(top, end, t)), None)
-        if step is None:
-            return end
-        links.discard(step)
-        end = step[1]
+def chain_ends(top: str, mb: str, tip: str, ranges: list[tuple[str, str]],
+               pr_paths: set[str]) -> list[str]:
+    """Every commit the reviewed RANGES reach from MB, one after another,
+    along TIP's history; MB first. A range (f, t) extends the chain at c when
+    t is in the tip's history but not in c's, and f is c, or an ancestor of c
+    whose work up to c touches none of the PR's paths (so the range's diff of
+    those paths is c's). That lets a range start before the merge base -- a
+    local base ref behind the remote's -- or continue after the moved base is
+    merged into the branch, where t is beside the new merge base, not after
+    it. Every reachable commit is kept, not one greedy pick: on merged lines,
+    which range is taken first decides what is still in reach."""
+    links = [(f, t) for f, t in dict.fromkeys(ranges) if is_ancestor(top, t, tip)]
+
+    def extends(f: str, t: str, c: str) -> bool:
+        if not is_ancestor(top, f, c) or is_ancestor(top, t, c):
+            return False
+        if f == c:
+            return True
+        rows = numstat(top, f, c)
+        return rows is not None and not any(p in pr_paths for p, _ in rows)
+
+    ends, todo = [mb], [mb]
+    while todo:
+        c = todo.pop()
+        for f, t in links:
+            if t not in ends and extends(f, t, c):
+                ends.append(t)
+                todo.append(t)
+    return ends
 
 
 def _shown(paths: list[str]) -> str:
@@ -1048,18 +1061,22 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
               and r.get("diff") == "full" and isinstance(r.get("from"), str)
               and isinstance(r.get("to"), str)
               and SHA_RE.fullmatch(r["from"]) and SHA_RE.fullmatch(r["to"])]
-    end = chain_end(info["top"], mb, tip, ranges)
-    rows = numstat(info["top"], end, view)
-    if rows is None:
-        return f"could not diff the last reviewed commit {end[:12]} against the tip"
     # Only the PR's own paths: a path outside the PR diff is the same at the
     # tip and the merge base, so a difference there is the base's own work
     # merged in after the review, not unreviewed code in the PR.
     pr_paths = {p for p, _ in changes}
-    left = [(p, n) for p, n in rows if p in pr_paths]
-    total = line_total(left, DRIFT_LIMIT + 1)
-    if total <= DRIFT_LIMIT:
-        return None
+    best = None
+    for end in chain_ends(info["top"], mb, tip, ranges, pr_paths):
+        rows = numstat(info["top"], end, view)
+        if rows is None:
+            return f"could not diff the reviewed commit {end[:12]} against the tip"
+        left = [(p, n) for p, n in rows if p in pr_paths]
+        total = line_total(left, DRIFT_LIMIT + 1)
+        if total <= DRIFT_LIMIT:
+            return None
+        if best is None or total < best[0]:
+            best = (total, end, left)
+    total, end, left = best
     reach = ("no passing review chains from the merge base" if end == mb else
              f"the passing reviews chain from the merge base {mb[:12]} only to {end[:12]}")
     return (f"no passing review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "

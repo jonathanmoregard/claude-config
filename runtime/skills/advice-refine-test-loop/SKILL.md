@@ -133,7 +133,8 @@ reproducer, the project gate, the acceptance scenarios and the deterministic
 gate again. If anything new reproduced or newly unconfirmed, run the next:
 
 1. One fresh reviewer with A's prompt verbatim, over the delta only: `--from` the last
-   commit the previous round reviewed. A fix is new code; the reviewer may
+   commit a passing review reached (none passed: the merge base, so the
+   whole branch). A fix is new code; the reviewer may
    read outside the delta to judge it.
 2. Its capsule adds each Unconfirmed finding as a claim to settle, and every
    adjudicated finding's claim under "Do not report:". Deduplicate what it

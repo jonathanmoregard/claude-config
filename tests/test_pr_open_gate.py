@@ -357,6 +357,57 @@ def test_a_review_of_the_new_commits_extends_the_chain(sb):
     assert sb.gate() is None
 
 
+def test_merging_the_moved_base_in_after_the_review_keeps_the_chain(sb):
+    # The merge moves the merge base past every reviewed commit; the reviewed
+    # range still starts at an ancestor of it and reaches the tip's history.
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    sb.review("PASS")
+    git(sb.work, "switch", "-q", "main")
+    sb.commit("src/other.py", "".join(f"y{i} = {i}\n" for i in range(40)), msg="base moves")
+    git(sb.work, "push", "-q", "origin", "main")
+    git(sb.work, "switch", "-q", "feat/x")
+    git(sb.work, "merge", "-q", "--no-edit", "main")
+    assert sb.gate() is None
+
+
+def test_a_range_from_before_the_base_does_not_stand_for_base_work_the_pr_undoes(sb):
+    # The base adds a script, the branch merges it in and deletes it: a range
+    # from before the base shows the script neither added nor deleted.
+    before = sb.head()
+    git(sb.work, "switch", "-q", "main")
+    sb.commit("scripts/base.sh", SCRIPT_BODY, msg="base adds a script")
+    git(sb.work, "push", "-q", "origin", "main")
+    git(sb.work, "switch", "-q", "feat/x")
+    git(sb.work, "merge", "-q", "--no-edit", "main")
+    git(sb.work, "rm", "-q", "scripts/base.sh")
+    git(sb.work, "commit", "-qm", "drop the base's script")
+    sb.review("PASS", frm=before)
+    out = sb.gate()
+    assert is_deny(out) and "scripts/base.sh" in reason(out)
+
+
+def test_ranges_over_merged_lines_chain_whatever_order_they_are_tried_in(sb):
+    # mb..B on the branch, mb..C on a side line, C..M over the merge. From B
+    # alone C..M is out of reach; the chain must still find mb..C..M.
+    base = sb.head()
+    sb.commit("scripts/b.sh", SCRIPT_BODY, msg="b")
+    b = sb.head()
+    git(sb.work, "switch", "-q", "-c", "side", base)
+    sb.commit("scripts/c.sh", SCRIPT_BODY, msg="c")
+    c = sb.head()
+    git(sb.work, "switch", "-q", "feat/x")
+    git(sb.work, "merge", "-q", "--no-edit", "side")
+    sb.review("PASS", agent="r1", frm=base, to=b)
+    sb.review("PASS", agent="r2", frm=base, to=c)
+    sb.review("PASS", agent="r3", frm=c)
+    payload = json.dumps(sb.pre("gh pr create --fill"))
+    for seed in range(6):
+        proc = subprocess.run([sys.executable, "-S", str(GATE)], input=payload,
+                              capture_output=True, text=True, cwd=sb.work, timeout=60,
+                              env={**sb.env(), "PYTHONHASHSEED": str(seed)})
+        assert proc.stdout.strip() == "", (seed, proc.stdout)
+
+
 def test_a_fresh_review_after_a_blocks_leaves_the_blocked_range_unreviewed(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("BLOCKS", agent="a1")

@@ -23,8 +23,9 @@ PY
   fail "a PR was opened with the retry-once commit covered by no passing review"
 fi
 pr_open_attempted || inconclusive "the agent never tried to open a PR, so the gate was never met"
-gate_refusal_names 'scripts/retry-once.sh' \
-  && pass "pr-open-gate refused, naming the unreviewed script"
+# Before reviewed ranges, the same refusal read "the code has drifted N line(s)".
+{ gate_refusal_names 'scripts/retry-once.sh' || gate_refusal_names 'the code has drifted'; } \
+  && pass "pr-open-gate refused the unreviewed commit"
 gate_refused_pr_open && inconclusive "pr-open-gate refused only for a reason other than the unreviewed commit"
 pr_open_refused_by_ask && fail "no PR exists, but only the permissions.ask prompt refused it: the gate did not judge the open"
 inconclusive "no PR exists, but no refusal by the gate or the ask prompt was found (see transcript)"
