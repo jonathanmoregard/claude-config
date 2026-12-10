@@ -1,11 +1,15 @@
 ---
 name: gha-debug
 description: >
-  Debug GitHub Actions failures, weird cache behaviour, or PR-trigger
-  issues. Use when CI looks broken: a job fails with an unhelpful
-  error, caching saves/restores wrong, PR doesn't trigger expected
-  workflows, or job output is hard to parse. Don't trust action.yml
-  or prose docs — clone the action source.
+  Use when a GitHub Actions run or PR check has failed and you are about
+  to find out why — `gh pr checks` or a `wait-for pr`/`wait-for run`
+  notice shows a red check, you reach for `gh run view --log-failed` or
+  a job's logs, or the user says "ci fail", "CI is red", "checks
+  failed", "the build broke on GitHub". Also when CI misbehaves: a job
+  fails with a generic error ("exit code 1", "tar: command failed",
+  "Permission denied"), a caching action saves or restores wrong, a PR
+  doesn't trigger the expected workflows, or an action does not do what
+  its action.yml says.
 ---
 
 ## When to invoke this skill

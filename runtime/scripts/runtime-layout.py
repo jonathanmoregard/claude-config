@@ -62,9 +62,9 @@ PROJECTED = (
     "continue-nudge-classifier.py", "continue-nudge-detector.py",
     "continue-nudge-harvester.py", "continue-nudge-silver-labeler.py",
     "date-check.sh", "date-reminder-hook.py", "date-reset.sh", "fable-warn.sh",
-    "gcal-auth.py", "gcal-check.py", "inplace_reset.py",
+    "gcal-auth.py", "gcal-check.py",
     "nixos-reminder-hook.sh", "no-tell-run.py", "push-proposals.sh",
-    "self-compact-trigger.py", "snap", "statusline-wrapper.sh",
+    "snap", "statusline-wrapper.sh",
     "sync-agent.sh", "ticktick-login", "worktree-additional-dirs.py",
 )
 

@@ -280,7 +280,7 @@ TRACKED_BUT_NOT_IN_A_CONFIG_DIR = [
     "egress_guard/limiter.py",
     "dev-container/README.md",
     "tests/test_something.py",
-    "inplace_reset.py",
+    "no-tell-run.py",
 ]
 
 # Tracked today on master, and still not the guard's business: the proposal

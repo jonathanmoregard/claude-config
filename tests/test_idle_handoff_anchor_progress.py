@@ -17,7 +17,6 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "runtime" / "scripts" / "idle-handoff.sh"
 SKILL = REPO / "runtime" / "skills" / "session-reflect"
-HOOK = REPO / "runtime" / "skills" / "orchestrate" / "hooks" / "compact-reinject.sh"
 
 _MISSING = [t for t in ("bash", "git", "jq", "setsid", "flock") if shutil.which(t) is None]
 pytestmark = pytest.mark.skipif(bool(_MISSING), reason=f"needs {', '.join(_MISSING)} on PATH")
@@ -141,7 +140,7 @@ class Rig:
                 "REFLECT_ROOT": str(self.reflect_root), "CLAUDE_SESSIONS_DIR": str(self.sessions)}
 
     def session_side_mission(self, transcript, cwd):
-        """What the PreCompact hook's mission pre-fire writes, from the session's own cwd."""
+        """A mission-mode handoff written from the session's own cwd."""
         payload = json.dumps({"session_id": SID, "transcript_path": str(transcript),
                               "cwd": str(cwd), "hook_event_name": "PreCompact"})
         subprocess.run(["bash", str(SKILL / "reflect.sh"), "mission"], input=payload, text=True,
@@ -152,11 +151,6 @@ class Rig:
         self.session_side_mission(transcript, proj)
         (proj / "tasks").rename(proj / "pkg" / "tasks")
         (self.sessions / SID / "cwd").write_text(str(proj / "pkg"))
-
-    def reinject_hook(self, cwd):
-        return subprocess.run(["bash", str(HOOK)], cwd=cwd, env=self.env(), text=True,
-                              input=json.dumps({"session_id": SID}), capture_output=True,
-                              timeout=60).stdout
 
     def tick(self):
         subprocess.run(["bash", str(SCRIPT)], env=self.env(), cwd=self.root, timeout=120,
@@ -267,7 +261,7 @@ def test_a_dead_fork_is_retried_after_the_timer_rewrites_its_handoff(rig):
     t = rig.transcript([proj])
     (rig.log.parent / (rig.log.name + ".die-once")).touch()
     rig.tick()
-    # The state the context path leaves: the fork ran on a handoff that predates the
+    # The fork ran on a handoff that predates the
     # transcript, so once it is old enough the timer writes it again.
     handoff = rig.sessions / SID / "handoff" / "mission.md"
     when = int(t.stat().st_mtime) - 31 * 60
@@ -281,7 +275,7 @@ def test_a_dead_fork_is_retried_after_the_timer_rewrites_its_handoff(rig):
     assert rig.handoff_log().count("autofork skipped: no_progress ") == 1
 
 
-@pytest.mark.parametrize("writer", ["precompact_prefire", "live_session_write"])
+@pytest.mark.parametrize("writer", ["mission_mode", "live_session_write"])
 def test_a_dead_fork_is_retried_after_its_session_rewrites_the_handoff(rig, writer):
     proj = rig.project()
     t = rig.transcript([proj])
@@ -293,7 +287,7 @@ def test_a_dead_fork_is_retried_after_its_session_rewrites_the_handoff(rig, writ
                             "message": {"role": "user", "content": "resumed"}}) + "\n")
     when = int(time.time()) - 3000
     os.utime(t, (when, when))
-    if writer == "precompact_prefire":
+    if writer == "mission_mode":
         rig.session_side_mission(t, proj)
     else:
         with (rig.sessions / SID / "handoff" / "mission.md").open("a") as f:
@@ -321,12 +315,14 @@ def test_an_unanswered_head_lookup_denies_the_fork(rig):
     assert "tree digest could not be computed" in rig.handoff_log()
 
 
-def test_the_post_compact_reminder_finds_a_handoff_lifted_from_a_subdir(rig):
+def test_a_handoff_lifted_from_a_subdir_resolves_from_the_subdir(rig):
     proj = rig.project()
     rig.transcript([proj / "pkg"])
     rig.tick()
     assert rig.anchored_cwd() == str(proj)
-    assert "[context-lifecycle]" in rig.reinject_hook(proj / "pkg")
+    resolved = subprocess.run(["bash", str(SKILL / "reflect.sh"), "--mission-path", str(proj / "pkg"),
+                               SID], env=rig.env(), capture_output=True, text=True, timeout=60)
+    assert resolved.stdout.strip() == str(rig.sessions / SID / "handoff" / "mission.md")
 
 
 def test_a_subdir_copy_filed_before_the_lift_does_not_block_the_root(rig):

@@ -59,7 +59,6 @@
     "skill-stocktake": "name-only",
     "sota-security-audit": "name-only",
     "spec-splitter": "name-only",
-    "strategic-compact": "name-only",
     "suggest-plan-mode": "name-only",
     "vaven-event-cover": "name-only",
     "virsh-vm-control": "name-only"
@@ -72,6 +71,7 @@
     "DISABLE_TELEMETRY": "1",
     "MCP_TIMEOUT": "120000"
   },
+  "disableClaudeAiConnectors": true,
   "permissions": {
     "allow": [
       "Bash",
@@ -185,27 +185,16 @@
       "mcp__home-assistant__ha_list_*",
       "mcp__home-assistant__ha_search",
       "mcp__home-assistant__ha_eval_template",
-      "mcp__claude_ai_TickTick__get_*",
-      "mcp__claude_ai_TickTick__list_*",
-      "mcp__claude_ai_TickTick__search",
-      "mcp__claude_ai_TickTick__search_task",
-      "mcp__claude_ai_TickTick__filter_tasks",
-      "mcp__claude_ai_TickTick__fetch",
-      "mcp__claude_ai_TickTick__query_calendar_events",
-      "mcp__claude_ai_TickTick__create_task",
-      "mcp__claude_ai_TickTick__batch_add_tasks",
-      "mcp__claude_ai_TickTick__update_task",
-      "mcp__claude_ai_Gmail__search_threads",
-      "mcp__claude_ai_Gmail__get_message",
-      "mcp__claude_ai_Gmail__get_thread",
-      "mcp__claude_ai_Gmail__get_draft",
-      "mcp__claude_ai_Gmail__list_drafts",
-      "mcp__claude_ai_Gmail__list_labels",
-      "mcp__claude_ai_Google_Calendar__list_calendars",
-      "mcp__claude_ai_Google_Calendar__list_events",
-      "mcp__claude_ai_Google_Calendar__get_event",
-      "mcp__claude_ai_Google_Calendar__search_events",
-      "mcp__claude_ai_Google_Calendar__suggest_time"
+      "mcp__ticktick__get_*",
+      "mcp__ticktick__list_*",
+      "mcp__ticktick__search",
+      "mcp__ticktick__search_task",
+      "mcp__ticktick__filter_tasks",
+      "mcp__ticktick__fetch",
+      "mcp__ticktick__query_calendar_events",
+      "mcp__ticktick__create_task",
+      "mcp__ticktick__batch_add_tasks",
+      "mcp__ticktick__update_task"
     ],
     "deny": [
       "WebFetch",
@@ -551,6 +540,26 @@
             "command": "bash ~/.claude/skills/session-reflect/reflect.sh precompact"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/compact-handoff.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/compact-handoff.mts\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/compact-handoff.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/compact-handoff.mts\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -855,15 +864,6 @@
             "type": "command",
             "command": "[ -f \"$HOME/.claude/hooks/self-contained-ask.mts\" ] || exit 0; /etc/profiles/per-user/jonathan/bin/node \"$HOME/.claude/hooks/self-contained-ask.mts\"",
             "timeout": 45
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/self-compact-trigger.py\" ] || exit 0; python3 \"$HOME/.claude/self-compact-trigger.py\"",
-            "timeout": 30
           }
         ]
       },
