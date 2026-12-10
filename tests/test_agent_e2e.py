@@ -325,6 +325,27 @@ EOF
     assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
 
 
+def test_records_replaced_by_a_link_moves_nothing_out_of_its_target(tmp_path):
+    # CodeRabbit round 5: an arm whose roots cover RUN can swap RUN/records
+    # for a link, and the host-side merge then moved the link target's
+    # entries into RUN. A records path that is not a real directory is left
+    # alone.
+    _require_sandbox()
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "keep.txt").write_text("host data\n")
+    claude = fake_claude(tmp_path, f"""
+rm -r "$E2E_RECORDS" && ln -s {host} "$E2E_RECORDS" || exit 3
+cat <<'EOF'
+{stream("done", ["true"])}
+EOF
+""")
+    sc = _scenario(tmp_path, 'test ! -e "$1/keep.txt"')
+    r, _, verdicts = _run(tmp_path, sc, claude)
+    assert [v["verdict"] for v in verdicts] == ["PASS"], r.stdout
+    assert (host / "keep.txt").read_text() == "host data\n"
+
+
 def test_nested_agent_does_not_inherit_the_soak_marker(tmp_path):
     # A soak session sets CLAUDE_SANDBOX_SOAK; the run's own claude is not
     # sandboxed, and the marker would make its sandbox-aid hints lie.

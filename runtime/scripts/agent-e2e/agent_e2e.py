@@ -681,8 +681,11 @@ def merge_records(records: pathlib.Path, run: pathlib.Path) -> None:
 
     A name RUN lacks is moved; a regular file in both (a log setup.sh
     started) gets the record appended. Anything else stays in RECORDS.
+    A RECORDS that is no longer a real directory (an arm whose roots cover
+    RUN replaced it with a link) is left alone: following it would move a
+    host directory's entries into RUN.
     """
-    if not records.is_dir():
+    if records.is_symlink() or not records.is_dir():
         return
     for src in sorted(records.iterdir()):
         dst = run / src.name

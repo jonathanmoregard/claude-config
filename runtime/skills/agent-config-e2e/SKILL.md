@@ -132,8 +132,11 @@ Recipes: `references/grading.md`.
   mounted at the real HOME's path with nothing else of the real one visible
   (`~/.ssh` empty), and credential env vars (`SSH_AUTH_SOCK`, `GH_TOKEN`, …)
   scrubbed. With no `bwrap` on PATH every run is INCONCLUSIVE.
-- When the staged settings sandbox the agent's Bash, the harness adds the
-  run's own directories to its `allowWrite`, so stubs can log there.
+- When the staged settings sandbox the agent's Bash, the harness adds one
+  directory, `$E2E_RECORDS` (`RUN/records`), to its `allowWrite`, so stubs
+  can log there. Never the run dir or `$E2E_SHARED` themselves: a stub that
+  writes under `$E2E_RUN` directly is refused unless the arm's own roots
+  cover it.
 - One user turn. A multi-turn history is described in the prompt, not
   replayed.
 - Sessions run with `--no-session-persistence`, so a hook reading
