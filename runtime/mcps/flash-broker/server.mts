@@ -23,7 +23,8 @@
 // Protocol: MCP 2024-11-05 over stdio, JSON-RPC 2.0 line-delimited.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -37,7 +38,13 @@ const KEYMAP_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const DEFAULT_KEYMAP = "hands-down-se";
 const DEFAULT_WAIT_S = 600;
 const MIN_WAIT_S = 10;
-const MAX_WAIT_S = 900;
+// Two halves at this wait each stay inside watch.sh's 1750 s, which itself
+// stays inside Monitor's 30 min cap.
+export const MAX_WAIT_S = 840;
+// How long a started unit has to print its first prompt before the start is
+// reported as failed, and how old a run's directory gets before removal.
+const START_GRACE_MS = 8_000;
+const RUN_DIR_MAX_AGE_MS = 24 * 3600 * 1000;
 // ATmega32U4: 32 KiB flash, the top 4 KiB hold the Caterina bootloader.
 export const APP_FLASH_BYTES = 0x7000;
 const MAX_HEX_FILE_BYTES = 256 * 1024;
@@ -49,23 +56,29 @@ export interface Paths {
   home: string;
   qmkDir: string;
   stateDir: string;
-  events: string;
-  log: string;
-  hex: string;
   watcher: string;
 }
 
+/** One flash's own directory, so a second start never touches a running one's files. */
+export interface RunPaths {
+  dir: string;
+  events: string;
+  log: string;
+  hex: string;
+}
+
 export function pathsFor(home: string): Paths {
-  const stateDir = join(home, ".local/state/flash-broker");
   return {
     home,
     qmkDir: join(home, "Repos/qmk_firmware"),
-    stateDir,
-    events: join(stateDir, "events.txt"),
-    log: join(stateDir, "flash.log"),
-    hex: join(stateDir, "firmware.hex"),
+    stateDir: join(home, ".local/state/flash-broker"),
     watcher: join(home, ".claude/skills/flashing-corne/watch.sh"),
   };
+}
+
+export function runPathsFor(stateDir: string, runId: string): RunPaths {
+  const dir = join(stateDir, `run-${runId}`);
+  return { dir, events: join(dir, "events.txt"), log: join(dir, "flash.log"), hex: join(dir, "firmware.hex") };
 }
 
 export function parseArgs(args: Args): { keymap: string; waitS: number } {
@@ -158,14 +171,9 @@ export function readHex(path: string): string {
   }
 }
 
-// A fresh file the broker alone created: any leftover is removed first, and
-// O_EXCL|O_NOFOLLOW refuse anything that appears in between.
+// A new file in a run directory the broker just created; O_EXCL|O_NOFOLLOW
+// refuse anything already there.
 function writeFresh(path: string, content: string): void {
-  try {
-    unlinkSync(path);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-  }
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     if (content) writeSync(fd, content);
@@ -192,14 +200,50 @@ function unitState(home: string): string {
   return /ActiveState=(\S+)/.exec(done.stdout)?.[1] ?? "unknown";
 }
 
-export function startArgv(p: Paths, waitS: number, user: string): string[] {
-  const env = [`HOME=${p.home}`, `USER=${user}`, "LANG=C.UTF-8",
+function sleepMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// systemd-run --no-block returns before the unit's namespace setup and exec,
+// so a unit that never starts would still look started. flash-halves.sh
+// prints its first prompt at once: wait for it, or say why it is missing.
+function awaitFirstPrompt(home: string, run: RunPaths): void {
+  const deadline = Date.now() + START_GRACE_MS;
+  for (;;) {
+    if (statSync(run.events).size > 0) return;
+    const state = unitState(home);
+    if (state === "failed" || Date.now() > deadline) {
+      let log = "";
+      try {
+        log = readFileSync(run.log, "utf8").trim().slice(-500);
+      } catch {
+        log = "";
+      }
+      throw new Error(`${UNIT}.service printed nothing (state ${state}); the flash did not start. ` +
+        `See journalctl --user -u ${UNIT}${log ? `; its log ends: ${log}` : ""}`);
+    }
+    sleepMs(200);
+  }
+}
+
+// Run directories older than a day. A run lasts at most 2 * MAX_WAIT_S plus
+// RuntimeMaxSec slack, far less, so a running one is never removed.
+function pruneOldRuns(stateDir: string): void {
+  const now = Date.now();
+  for (const name of readdirSync(stateDir)) {
+    const m = /^run-(\d+)-[0-9a-f]{8}$/.exec(name);
+    if (m && now - Number(m[1]) > RUN_DIR_MAX_AGE_MS) rmSync(join(stateDir, name), { recursive: true, force: true });
+  }
+}
+
+export function startArgv(home: string, run: RunPaths, waitS: number, user: string): string[] {
+  const env = [`HOME=${home}`, `USER=${user}`, "LANG=C.UTF-8",
     `PATH=/etc/profiles/per-user/${user}/bin:${SYSTEM_BIN}`,
-    `HEX=${p.hex}`, `LOG=${p.log}`, `WAIT_S=${waitS}`];
+    `HEX=${run.hex}`, `LOG=${run.log}`, `WAIT_S=${waitS}`];
   const props = [
     "Type=exec", `RuntimeMaxSec=${2 * waitS + 300}`, "Description=flash-broker: flash the Corne",
-    `StandardOutput=append:${p.events}`, `StandardError=append:${p.log}`,
-    "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", `ReadWritePaths=${p.stateDir}`,
+    `StandardOutput=append:${run.events}`, `StandardError=append:${run.log}`,
+    "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", `ReadWritePaths=${run.dir}`,
   ];
   return ["--user", "--no-block", "--collect", `--unit=${UNIT}`, "--expand-environment=no",
     ...props.flatMap((prop) => ["-p", prop]),
@@ -222,26 +266,36 @@ function toolFlash(args: Args): string {
   const hex = readHex(built);
   checkIntelHex(hex);
 
+  // An early, friendlier answer only. What keeps two flashes apart is
+  // systemd-run refusing a second unit under the same name, and each run
+  // having its own directory, so a refused start never touches the running
+  // one's files.
   const state = unitState(p.home);
   if (state === "active" || state === "activating" || state === "deactivating") {
     throw new Error("a flash is already running; call flash_corne_stop first, or let it finish");
   }
   ensureStateDir(p.stateDir);
-  writeFresh(p.hex, hex);
-  writeFresh(p.log, "");
-  writeFresh(p.events, "");
-  spawnSync("systemctl", ["--user", "reset-failed", `${UNIT}.service`], {
-    env: systemctlEnv(p.home), timeout: 30_000, stdio: "ignore",
-  });
-  const done = spawnSync("systemd-run", startArgv(p, waitS, me.username), {
+  pruneOldRuns(p.stateDir);
+  const run = runPathsFor(p.stateDir, `${Date.now()}-${randomBytes(4).toString("hex")}`);
+  mkdirSync(run.dir, { mode: 0o700 });
+  writeFresh(run.hex, hex);
+  writeFresh(run.log, "");
+  writeFresh(run.events, "");
+  if (state === "failed") {
+    spawnSync("systemctl", ["--user", "reset-failed", `${UNIT}.service`], {
+      env: systemctlEnv(p.home), timeout: 30_000, stdio: "ignore",
+    });
+  }
+  const done = spawnSync("systemd-run", startArgv(p.home, run, waitS, me.username), {
     encoding: "utf8", env: systemctlEnv(p.home), timeout: 60_000, stdio: ["ignore", "pipe", "pipe"],
   });
   if (done.status !== 0) throw new Error(`systemd-run could not start ${UNIT}.service: ${(done.stderr ?? "").trim().slice(0, 500)}`);
+  awaitFirstPrompt(p.home, run);
   return [
     `Flashing ${keymap} (${built}). Waiting up to ${waitS}s per half for its bootloader.`,
-    `Events: ${p.events}`,
-    `Log: ${p.log}`,
-    `Follow it with Monitor: bash ${p.watcher} ${p.events}`,
+    `Events: ${run.events}`,
+    `Log: ${run.log}`,
+    `Follow it with Monitor: bash ${p.watcher} ${run.events}`,
   ].join("\n");
 }
 

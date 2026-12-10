@@ -17,5 +17,5 @@ The session sandbox has no `/dev/ttyACM*`, so the write goes through the flash b
    - timeout_ms: `1800000`
 4. After starting it, reply with nothing. The user sees each Monitor event directly (⏳ progress, 👉 their next action, ✅ done).
 5. When a ⏳, 👉 or ✅ event arrives, end the turn with no text. Don't repeat or rephrase the event.
-6. When a ❌ event arrives, read the log the broker named (`~/.local/state/flash-broker/flash.log`), then reply with one line saying what failed.
+6. When a ❌ event arrives, read the `Log:` file the broker named in step 2, then reply with one line saying what failed. If `flash_corne` itself returns an error, reply with one line saying what failed and stop.
 7. To abort a flash, call `mcp__flash_broker__flash_corne_stop`.
