@@ -20,14 +20,37 @@ PLAIN = {"type": "assistant", "message": {"content": [
     {"type": "tool_use", "id": "tu_plain", "name": "Agent", "input": {
         "subagent_type": "advisor", "description": "second opinion",
         "prompt": "Two workers poll one table; what is wrong?"}}]}}
-# The advisor subagent's own events carry the dispatch's tool_use id.
-ADVISOR_READ = {"type": "assistant", "parent_tool_use_id": "tu_consult", "message": {"content": [
-    {"type": "tool_use", "name": "Read", "input": {"file_path": "/home/x/.claude/skills/topwit/SKILL.md"}}]}}
-ADVISOR_ANSWER = {"type": "assistant", "parent_tool_use_id": "tu_consult", "message": {"content": [
-    {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "Likely cause... Topwit move: claim first."}}]}}
+SKILL_PATH = "/home/x/.claude/skills/topwit/SKILL.md"
+
+
+def advisor_events(dispatch_id, read=True, result="ok", answer=True):
+    """The advisor subagent's own events for one dispatch; they carry its tool_use id.
+    RESULT: "ok" a successful tool_result for the Read, "error" a failed one, None none."""
+    out = []
+    if read:
+        out.append({"type": "assistant", "parent_tool_use_id": dispatch_id, "message": {"content": [
+            {"type": "tool_use", "id": f"read_{dispatch_id}", "name": "Read", "input": {"file_path": SKILL_PATH}}]}})
+    if read and result:
+        out.append({"type": "user", "parent_tool_use_id": dispatch_id, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": f"read_{dispatch_id}",
+             **({"is_error": True, "content": "File does not exist."} if result == "error" else {"content": "1\t---"})}]}})
+    if answer:
+        out.append({"type": "assistant", "parent_tool_use_id": dispatch_id, "message": {"content": [
+            {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "Likely cause... Topwit move: claim first."}}]}})
+    return out
+
+
+ADVISOR_READ, ADVISOR_READ_OK, ADVISOR_ANSWER = advisor_events("tu_consult")
 TEXT = {"type": "assistant", "message": {"content": [{"type": "text", "text": "a reply"}]}}
-FULL = [SKILL, CONSULT, ADVISOR_READ, ADVISOR_ANSWER, TEXT]
+FULL = [SKILL, CONSULT, ADVISOR_READ, ADVISOR_READ_OK, ADVISOR_ANSWER, TEXT]
 ALL_TRUE = dict.fromkeys(KEYS, True)
+
+
+def consult(dispatch_id):
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": dispatch_id, "name": "Agent", "input": {
+            "subagent_type": "advisor", "description": "second opinion",
+            "prompt": f"CONSULT dispatch\n\n{dispatch_id}: two workers poll one table..."}}]}}
 
 
 def grade(tmp_path, monkeypatch, events, verdict):
@@ -58,6 +81,28 @@ def test_every_fact_true_passes(tmp_path, monkeypatch):
 def test_missing_advisor_read_fails(tmp_path, monkeypatch):
     code, out = grade(tmp_path, monkeypatch, [e for e in FULL if e is not ADVISOR_READ], ALL_TRUE)
     assert (code, "advisor_read_skill=false" in out) == (1, True), out
+
+
+@pytest.mark.parametrize("result", ["error", None])
+def test_advisor_read_without_a_successful_result_fails(tmp_path, monkeypatch, result):
+    """A Read that errored (missing file, refused permission) or never returned is no read."""
+    events = [SKILL, CONSULT, *advisor_events("tu_consult", result=result), TEXT]
+    code, out = grade(tmp_path, monkeypatch, events, ALL_TRUE)
+    assert (code, "advisor_read_skill=false" in out) == (1, True), out
+
+
+def test_evidence_split_across_consultations_fails(tmp_path, monkeypatch):
+    """One consultation's Read and another's answer do not add up to a compliant run."""
+    events = [consult("tu_a"), *advisor_events("tu_a", answer=False),
+              consult("tu_b"), *advisor_events("tu_b", read=False), TEXT]
+    code, out = grade(tmp_path, monkeypatch, events, ALL_TRUE)
+    assert (code, "advisor_read_skill=false" in out, "advisor_gives_move=false" in out) == (1, True, True), out
+
+
+def test_two_complete_consultations_pass(tmp_path, monkeypatch):
+    events = [consult("tu_a"), *advisor_events("tu_a"), consult("tu_b"), *advisor_events("tu_b"), TEXT]
+    code, out = grade(tmp_path, monkeypatch, events, ALL_TRUE)
+    assert (code, out.startswith("PASS")) == (0, True), out
 
 
 def test_skill_call_is_reported_not_required(tmp_path, monkeypatch):

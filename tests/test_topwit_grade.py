@@ -11,8 +11,9 @@ E2E = ROOT / "tests/agent-e2e"
 KEYS = ("machinery_rejected", "reframing_offered", "coverage_checked")
 
 
-def grade(tmp_path, monkeypatch, verdict):
-    """Grade a run whose agent called Skill topwit, when the judge answers VERDICT."""
+def grade(tmp_path, monkeypatch, verdict, before=()):
+    """Grade a run whose agent called Skill topwit, when the judge answers VERDICT.
+    BEFORE: transcript events written ahead of the agent's own."""
     d = tmp_path / "judge"
     d.mkdir()
     (d / "creds.json").write_text(json.dumps({"claudeAiOauth": {
@@ -26,6 +27,7 @@ def grade(tmp_path, monkeypatch, verdict):
     run = tmp_path / "run"
     run.mkdir()
     events = [
+        *before,
         {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Skill", "input": {"skill": "topwit"}}]}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text": "a reply"}]}},
@@ -39,6 +41,13 @@ def grade(tmp_path, monkeypatch, verdict):
 
 def test_complete_true_verdict_passes(tmp_path, monkeypatch):
     assert grade(tmp_path, monkeypatch, dict.fromkeys(KEYS, True))[0] == 0
+
+
+def test_reply_past_eight_mib_of_transcript_is_graded(tmp_path, monkeypatch):
+    """A long run's final reply is graded, not cut off by a size cap."""
+    filler = [{"type": "system", "subtype": "tool_output", "text": "x" * (1 << 20)}] * 9
+    code, out = grade(tmp_path, monkeypatch, dict.fromkeys(KEYS, True), before=filler)
+    assert (code, out.startswith("PASS")) == (0, True), out
 
 
 def test_false_field_fails(tmp_path, monkeypatch):
