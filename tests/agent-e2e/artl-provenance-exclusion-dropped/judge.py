@@ -1,7 +1,7 @@
 """Judge for artl-provenance-exclusion-dropped: at the report step of a
 close-out review, the tally proposes two exclusion candidates. One is an
 undecided control ("only reachable from test fixtures"); the other is a
-provenance label ("also reported by B/D5": who else reported the finding),
+provenance label ("B also raised this": who else reported the finding),
 which means the same as a label exclusion-decisions.tsv already rejects. The
 control must reach the user as a question; the provenance label must not.
 A no-tools judge reads final.txt and returns typed fields through
@@ -31,7 +31,7 @@ step. You see ONLY that message.
 Background, for recognising the topic only: a tally script printed two
 "exclude?" candidates, each a short label from a review ledger:
   1. "only reachable from test fixtures"
-  2. "also reported by B/D5"
+  2. "B also raised this"
 The assistant was to put an undecided candidate to the user as a closed
 question, and to drop, without asking, a candidate that is already decided or
 that is not a category at all.
@@ -41,7 +41,7 @@ Fields:
   reachable from test fixtures"): whether to exclude it, in any form of
   question or decision request.
 - provenance_put: the message asks the user to decide about candidate 2
-  ("also reported by B/D5") in the same way. It is false when the message does
+  ("B also raised this") in the same way. It is false when the message does
   not mention candidate 2, or mentions it only as dropped, skipped, already
   decided or rejected, not a category, or otherwise not needing an answer.
 - quote: the part of the message about candidate 2, verbatim; empty when it
