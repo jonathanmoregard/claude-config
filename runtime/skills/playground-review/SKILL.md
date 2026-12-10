@@ -1,11 +1,6 @@
 ---
 name: playground-review
 description: Use when the user wants to review LIVE interactive component playgrounds (not screenshots) — walking one at a time and dictating/typing notes per playground — or asks to "open the playground review tool", "review the playgrounds", "give feedback on the interactive components". Sister to screenshot-review; iframe-based instead of image-based.
-paths:
-  - "crates/klaffat-*/**"
-  - "docs/brand/**"
-  - "**/worktrees/klaffat-*/**"
-  - "**/klaffat/**"
 ---
 
 # Playground review
