@@ -408,6 +408,54 @@ def test_ranges_over_merged_lines_chain_whatever_order_they_are_tried_in(sb):
         assert proc.stdout.strip() == "", (seed, proc.stdout)
 
 
+def test_overlapping_ranges_with_empty_net_diffs_do_not_cover_a_restored_script(sb):
+    # A..B adds the script, B..C deletes it, C..D restores it. Reviews of A..C
+    # and B..D are each shown an empty diff; neither saw the script.
+    a = sb.head()
+    sb.commit("scripts/run.sh", SCRIPT_BODY, msg="add")
+    b = sb.head()
+    git(sb.work, "rm", "-q", "scripts/run.sh")
+    git(sb.work, "commit", "-qm", "drop")
+    c = sb.head()
+    sb.commit("scripts/run.sh", SCRIPT_BODY, msg="restore")
+    sb.review("PASS", agent="r1", frm=a, to=c)
+    sb.review("PASS", agent="r2", frm=b)
+    out = sb.gate()
+    assert is_deny(out) and "unreviewed" in reason(out)
+
+
+def test_a_passing_review_of_other_commits_does_not_clear_a_short_change(sb):
+    # The branch was reset after its review: the record's range is in no
+    # history the PR ships, so the 20-line allowance has nothing to follow.
+    base = sb.head()
+    sb.commit("scripts/old.sh", SCRIPT_BODY, msg="old")
+    sb.review("PASS", agent="r1")
+    git(sb.work, "reset", "-q", "--hard", base)
+    sb.commit("scripts/run.sh", "echo new\n" * 5, msg="new")
+    out = sb.gate()
+    assert is_deny(out) and "no passing review chains from the merge base" in reason(out)
+
+
+def test_a_hundred_chained_reviews_are_judged_within_the_hook_timeout(sb):
+    # A branch reviewed commit by commit: one adjacent range per commit. The
+    # hook has 10 s (settings.json); ancestry checked pair by pair took 17 s.
+    prev, lines = sb.head(), []
+    for i in range(100):
+        sb.commit(f"scripts/s{i}.sh", SCRIPT_BODY, msg=f"c{i}")
+        cur = sb.head()
+        lines.append({"ts": 1000.0 + i, "branch": "feat/x", "verdict": "PASS",
+                      "suspect": False, "diff": "full", "from": prev, "to": cur})
+        prev = cur
+    sb.review("PASS", agent="last", frm=sb.head("HEAD~1"))
+    last = sb.records()[-1]
+    path = sb.records_dir() / "artl-evidence.jsonl"
+    path.write_text("".join(json.dumps({**r, "repo": last["repo"], "top": last["top"]}) + "\n"
+                            for r in reversed(lines)) + json.dumps(last) + "\n")
+    started = time.monotonic()
+    assert sb.gate() is None
+    assert time.monotonic() - started < 8
+
+
 def test_a_fresh_review_after_a_blocks_leaves_the_blocked_range_unreviewed(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("BLOCKS", agent="a1")

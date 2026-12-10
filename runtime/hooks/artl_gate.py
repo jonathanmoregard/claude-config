@@ -1012,10 +1012,25 @@ def chain_ends(top: str, mb: str, tip: str, ranges: list[tuple[str, str]],
     merged into the branch, where t is beside the new merge base, not after
     it. Every reachable commit is kept, not one greedy pick: on merged lines,
     which range is taken first decides what is still in reach."""
-    links = [(f, t) for f, t in dict.fromkeys(ranges) if is_ancestor(top, t, tip)]
+    links = [(f, t) for f, t in dict.fromkeys(ranges)
+             if is_ancestor(top, f, tip) and is_ancestor(top, t, tip)]
+    if not links:
+        return [mb]
+    # One rev-list per chain commit, not one git call per (range, commit)
+    # pair: a branch reviewed commit by commit has a range per commit, and
+    # the hook has 10 s.
+    base = git(top, "merge-base", "--octopus", mb, *dict.fromkeys(f for f, _ in links))
+    seen: dict[str, set[str]] = {}
+
+    def history(c: str) -> set[str]:
+        """C and its ancestors down to BASE; empty when git fails."""
+        if c not in seen:
+            out = git(top, "rev-list", c, f"^{base}") if base else None
+            seen[c] = set(out.split()) | {base} if out is not None and base else set()
+        return seen[c]
 
     def extends(f: str, t: str, c: str) -> bool:
-        if not is_ancestor(top, f, c) or is_ancestor(top, t, c):
+        if f not in history(c) or t in history(c):
             return False
         if f == c:
             return True
@@ -1066,13 +1081,16 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
     # merged in after the review, not unreviewed code in the PR.
     pr_paths = {p for p, _ in changes}
     best = None
-    for end in chain_ends(info["top"], mb, tip, ranges, pr_paths):
+    ends = chain_ends(info["top"], mb, tip, ranges, pr_paths)
+    for end in ends:
         rows = numstat(info["top"], end, view)
         if rows is None:
             return f"could not diff the reviewed commit {end[:12]} against the tip"
         left = [(p, n) for p, n in rows if p in pr_paths]
         total = line_total(left, DRIFT_LIMIT + 1)
-        if total <= DRIFT_LIMIT:
+        # The allowance follows a reviewed commit: with no range reached,
+        # the passing verdict reviewed none of what ships.
+        if total <= DRIFT_LIMIT and len(ends) > 1:
             return None
         if best is None or total < best[0]:
             best = (total, end, left)
