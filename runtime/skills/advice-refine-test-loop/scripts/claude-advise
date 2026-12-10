@@ -136,8 +136,10 @@ def change_section(top: str, branch: str | None, start: str, end: str) -> tuple[
     head = (f"\n\n--- claude-advise: the change under review ---\n"
             f"Checkout {top}, branch {branch}: {count} commit(s), {start[:12]}..{end[:12]}:\n"
             + "\n".join(log.splitlines()[:MAX_LOG_LINES]) + "\n\n")
-    diff = g.git(top, "diff", "--submodule=log", "--ignore-submodules=none", start, end,
-                 timeout=g.SNAPSHOT_TIMEOUT_S)
+    # The change itself: a repository's textconv or external diff driver may
+    # render a file as anything, and this diff is what the review is shown.
+    diff = g.git(top, "diff", "--no-textconv", "--no-ext-diff", "--submodule=log",
+                 "--ignore-submodules=none", start, end, timeout=g.SNAPSHOT_TIMEOUT_S)
     if diff is None:
         die(2, f"git diff {start[:12]}..{end[:12]} failed in {top}")
     absent = [line.split()[1] for line in diff.splitlines()
@@ -292,15 +294,18 @@ def main(argv: list[str]) -> int:
     run = review(prompt, args.resume, args, cwd)
     session = run["session_id"]
     seen = {k: prev[k] for k in ("from", "to", "diff") if k in prev}
+
+    def save(rng: dict) -> None:
+        g.write_json(advisors_dir() / f"{session}.json", {
+            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"], **rng})
+
     if session:
-        # The range advances only with a recorded verdict: a resume of a round
-        # that failed is shown that round's commits again.
-        ok = run["status"] == "ok" and isinstance(run["structured"], dict)
+        # The range advances only after the verdict is recorded: a resume of a
+        # round that failed, or whose verdict could not be written, is shown
+        # that round's commits again.
         advisors_dir().mkdir(parents=True, exist_ok=True)
         g.prune(advisors_dir(), g.PENDING_TTL_S, time.time())
-        g.write_json(advisors_dir() / f"{session}.json", {
-            "ts": time.time(), "round": meta["round"], "suspect": meta["suspect"],
-            **({**where} if ok else {"repo": info["repo"], "top": top, **seen})})
+        save({"repo": info["repo"], "top": top, **seen})
     if run["status"] == "usage_limit":
         die(3, f"usage limit; the one retry on {FALLBACK_MODEL} is spent")
     if run["status"] != "ok" or not session:
@@ -311,6 +316,7 @@ def main(argv: list[str]) -> int:
         die(5, "the run ended without a structured verdict")
 
     record(where, verdict, {**meta, "agent_id": session})
+    save(where)
     out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
                                            / f"{session}.r{meta['round']}.json")
     out.parent.mkdir(parents=True, exist_ok=True)

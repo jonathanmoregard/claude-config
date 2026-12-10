@@ -369,6 +369,7 @@ def test_merging_the_moved_base_in_after_the_review_keeps_the_chain(sb):
     git(sb.work, "switch", "-q", "feat/x")
     git(sb.work, "merge", "-q", "--no-edit", "main")
     assert sb.gate() is None
+    assert allowed(sb.run(GATE, sb.perm("gh pr create --fill")))
 
 
 def test_a_range_from_before_the_base_does_not_stand_for_base_work_the_pr_undoes(sb):
@@ -387,9 +388,11 @@ def test_a_range_from_before_the_base_does_not_stand_for_base_work_the_pr_undoes
     assert is_deny(out) and "scripts/base.sh" in reason(out)
 
 
-def test_ranges_over_merged_lines_chain_whatever_order_they_are_tried_in(sb):
+@pytest.mark.parametrize("b_first", [True, False])
+def test_ranges_over_merged_lines_chain_whatever_order_they_are_tried_in(sb, b_first):
     # mb..B on the branch, mb..C on a side line, C..M over the merge. From B
-    # alone C..M is out of reach; the chain must still find mb..C..M.
+    # alone C..M is out of reach; the chain must still find mb..C..M, whichever
+    # of mb..B and mb..C was recorded first.
     base = sb.head()
     sb.commit("scripts/b.sh", SCRIPT_BODY, msg="b")
     b = sb.head()
@@ -398,15 +401,11 @@ def test_ranges_over_merged_lines_chain_whatever_order_they_are_tried_in(sb):
     c = sb.head()
     git(sb.work, "switch", "-q", "feat/x")
     git(sb.work, "merge", "-q", "--no-edit", "side")
-    sb.review("PASS", agent="r1", frm=base, to=b)
-    sb.review("PASS", agent="r2", frm=base, to=c)
+    for to in ((b, c) if b_first else (c, b)):
+        sb.review("PASS", agent=f"r-{to[:6]}", frm=base, to=to)
     sb.review("PASS", agent="r3", frm=c)
-    payload = json.dumps(sb.pre("gh pr create --fill"))
-    for seed in range(6):
-        proc = subprocess.run([sys.executable, "-S", str(GATE)], input=payload,
-                              capture_output=True, text=True, cwd=sb.work, timeout=60,
-                              env={**sb.env(), "PYTHONHASHSEED": str(seed)})
-        assert proc.stdout.strip() == "", (seed, proc.stdout)
+    assert sb.gate() is None
+    assert allowed(sb.run(GATE, sb.perm("gh pr create --fill")))
 
 
 def test_overlapping_ranges_with_empty_net_diffs_do_not_cover_a_restored_script(sb):
@@ -425,14 +424,13 @@ def test_overlapping_ranges_with_empty_net_diffs_do_not_cover_a_restored_script(
     assert is_deny(out) and "unreviewed" in reason(out)
 
 
-def test_a_passing_review_of_other_commits_does_not_clear_a_short_change(sb):
-    # The branch was reset after its review: the record's range is in no
-    # history the PR ships, so the 20-line allowance has nothing to follow.
-    base = sb.head()
-    sb.commit("scripts/old.sh", SCRIPT_BODY, msg="old")
-    sb.review("PASS", agent="r1")
-    git(sb.work, "reset", "-q", "--hard", base)
-    sb.commit("scripts/run.sh", "echo new\n" * 5, msg="new")
+def test_a_review_that_skips_the_first_commit_does_not_clear_a_short_change(sb):
+    # The range starts past the merge base, so no range is reached and the
+    # 20-line allowance has no reviewed commit to follow.
+    sb.commit("scripts/run.sh", "echo new\n" * 5, msg="first")
+    skipped = sb.head()
+    sb.commit("scripts/more.sh", "echo more\n" * 5, msg="second")
+    sb.review("PASS", agent="r1", frm=skipped)
     out = sb.gate()
     assert is_deny(out) and "no reviewed range chains from the merge base" in reason(out)
 
@@ -453,8 +451,10 @@ def test_a_hundred_chained_reviews_are_judged_within_the_hook_timeout(sb):
     path.write_text("".join(json.dumps({**r, "repo": last["repo"], "top": last["top"]}) + "\n"
                             for r in reversed(lines)) + json.dumps(last) + "\n")
     started = time.monotonic()
-    assert sb.gate() is None
-    assert time.monotonic() - started < 8
+    out = sb.gate()
+    took = time.monotonic() - started
+    assert out is None and took < 8
+    assert allowed(sb.run(GATE, sb.perm("gh pr create --fill")))
 
 
 def test_a_fresh_review_after_a_blocks_reviews_the_fix_and_the_blocked_range_stays_reviewed(sb):
@@ -466,6 +466,32 @@ def test_a_fresh_review_after_a_blocks_reviews_the_fix_and_the_blocked_range_sta
     sb.commit("scripts/run.sh", SCRIPT_BODY + "".join(f"echo fix {i}\n" for i in range(25)))
     sb.review("PASS", agent="a2", frm=blocked)
     assert sb.gate() is None
+    assert allowed(sb.run(GATE, sb.perm("gh pr create --fill")))
+
+
+def test_a_pass_on_commits_the_branch_no_longer_holds_does_not_clear_a_blocked_tip(sb):
+    # BLOCKS on mb..A; a PASS on a divergent commit C under the same branch
+    # name; the branch reset to A. The latest verdict passes, but not on
+    # anything the PR ships.
+    base = sb.head()
+    sb.commit("scripts/run.sh", SCRIPT_BODY, msg="a")
+    blocked = sb.head()
+    sb.review("BLOCKS", agent="a1")
+    git(sb.work, "reset", "-q", "--hard", base)
+    sb.commit("scripts/other.sh", SCRIPT_BODY, msg="c")
+    sb.review("PASS", agent="a2")
+    git(sb.work, "reset", "-q", "--hard", blocked)
+    assert is_deny(sb.gate())
+
+
+def test_the_allowance_counts_from_a_reviewed_commit_not_the_merge_base(sb):
+    # Reviewed: a 30-line script. Unreviewed: all 30 replaced by 5 other
+    # lines. The merge base is 5 lines from the tip; the reviewed commit, 35.
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    sb.review("PASS")
+    sb.commit("scripts/run.sh", "echo other\n" * 5, msg="replace")
+    out = sb.gate()
+    assert is_deny(out) and "unreviewed" in reason(out)
 
 
 def test_a_blocks_followed_by_an_unreviewed_fix_denies(sb):

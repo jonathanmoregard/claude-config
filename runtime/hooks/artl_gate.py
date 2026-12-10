@@ -1070,6 +1070,13 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
         return (f"the latest advisor verdict for this branch is {latest.get('verdict')}"
                 f" ({str(latest.get('agent_id'))}); a BLOCKS verdict needs its fixes "
                 f"and a fresh review")
+    # The passing verdict must be on this branch's history: a PASS on commits
+    # since reset away says nothing about what ships.
+    latest_to = latest.get("to")
+    if not (isinstance(latest_to, str) and SHA_RE.fullmatch(latest_to)
+            and is_ancestor(info["top"], latest_to, tip)):
+        return (f"the latest passing verdict for this branch reviewed commits it no longer "
+                f"holds ({str(latest_to)[:12]}); review the branch as it is now")
     # Any unsuspected review that was shown its range's whole diff is a link,
     # whatever its verdict: the latest verdict, checked above, says whether
     # the branch passes. A summary pass (claude-advise, a range too big for
@@ -1091,9 +1098,9 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
             return f"could not diff the reviewed commit {end[:12]} against the tip"
         left = [(p, n) for p, n in rows if p in pr_paths]
         total = line_total(left, DRIFT_LIMIT + 1)
-        # The allowance follows a reviewed commit: with no range reached,
-        # the verdict reviewed none of what ships.
-        if total <= DRIFT_LIMIT and len(ends) > 1:
+        # The allowance follows a reviewed commit, never the merge base: from
+        # there, unreviewed work that rewrote reviewed lines can look small.
+        if total <= DRIFT_LIMIT and end != mb:
             return None
         if best is None or total < best[0]:
             best = (total, end, left)

@@ -437,6 +437,32 @@ def test_a_resume_after_a_failed_round_is_shown_the_commits_that_round_missed(ri
     assert "+echo fix" in rig.sent()
 
 
+def test_a_resume_after_the_verdict_could_not_be_recorded_is_shown_the_round_again(rig):
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    rig.launch("Review the change.")
+    rig.commit("fix.sh", "echo fix\n", msg="the fix")
+    evidence = rig.state / "records" / "widget" / "artl-evidence.jsonl"
+    evidence.chmod(0o444)
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Round 2.", "--resume", "sess-1").returncode != 0
+    evidence.chmod(0o644)
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Round 2 again.", "--resume", "sess-1").returncode == 0
+    assert "+echo fix" in rig.sent()
+
+
+def test_a_text_conversion_driver_cannot_hide_a_change_from_the_review(rig):
+    # A repository's textconv or external diff driver renders what it likes;
+    # the review must be shown the change itself.
+    (rig.work / ".gitattributes").write_text("*.sh diff=firstline\n")
+    git(rig.work, "config", "diff.firstline.textconv", "head -1")
+    start = rig.commit("run.sh", "echo one\necho two\n", msg="script")
+    rig.commit("run.sh", "echo one\necho CHANGED\n", msg="edit line 2")
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Review the change.", "--from", start).returncode == 0
+    assert "+echo CHANGED" in rig.sent()
+
+
 def test_a_resume_from_another_repository_is_refused(rig, tmp_path):
     rig.script({"session_id": "sess-1", "structured": body("PASS")})
     rig.launch("Review the change.")
