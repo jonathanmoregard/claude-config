@@ -57,6 +57,11 @@ mkdir -p "$ROOT/repo1" "$ROOT/repo2"
   # exclusion candidates: three rows across two runs -> exclude? (boundary).
   row f/r1 X1 refuted - "test-only path"
   row f/r1 X1 refuted - "test-only path"
+  # column 10 misused as a note on rows that are not refuted: three rows across
+  # two runs, yet never an exclusion candidate (ledger.md, column 10).
+  row j/r1 N1 reproduced yes "found by the fixer"
+  row j/r1 variant reproduced yes "found by the fixer"
+  row j/r2 N1 unconfirmed open "found by the fixer"
 } > "$ROOT/repo1/review-ledger.tsv"
 {
   echo "$header"
