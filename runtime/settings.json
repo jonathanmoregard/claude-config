@@ -170,6 +170,7 @@
       "mcp__xed_draft__open_draft",
       "mcp__agent_e2e_broker__run",
       "mcp__jobs_broker__*",
+      "mcp__flash_broker__*",
       "mcp__github__*",
       "mcp__home-assistant__ha_call_service",
       "mcp__home-assistant__ha_config_set_automation",

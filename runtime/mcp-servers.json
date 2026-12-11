@@ -103,5 +103,14 @@
     ],
     "env": {},
     "timeout": 600000
+  },
+  "flash_broker": {
+    "type": "stdio",
+    "command": "/etc/profiles/per-user/jonathan/bin/node",
+    "args": [
+      "/home/jonathan/.claude/mcps/flash-broker/server.mts"
+    ],
+    "env": {},
+    "timeout": 120000
   }
 }
