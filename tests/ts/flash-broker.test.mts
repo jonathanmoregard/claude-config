@@ -8,16 +8,19 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  APP_FLASH_BYTES, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, runPathsFor, startArgv, stopOutcome,
+  APP_FLASH_BYTES, checkBuild, checkIntelHex, isRunningRun, MAX_WAIT_S, runIdFromEvents, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
+  STOP_TIMEOUT_S, stopOutcome,
 } from "../../runtime/mcps/flash-broker/server.mts";
+import { WATCH_DEADLINE_S } from "../../runtime/skills/flashing-corne/watch.mts";
 
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/flash-broker/server.mts");
 const HALVES = join(import.meta.dirname, "../../runtime/mcps/flash-broker/flash-halves.sh");
-const WATCH = join(import.meta.dirname, "../../runtime/skills/flashing-corne/watch.sh");
+const WATCH = join(import.meta.dirname, "../../runtime/skills/flashing-corne/watch.mts");
 const dir = mkdtempSync(join(tmpdir(), "flash-broker-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -30,16 +33,44 @@ function rec(type: number, addr: number, data: number[] = []): string {
 const EOF = rec(1, 0);
 const GOOD = [rec(0, 0, [0x0c, 0x94, 0x34, 0x12]), rec(0, 4, [1, 2]), EOF].join("\n") + "\n";
 
-test("parseArgs: defaults, and a valid keymap and wait", () => {
-  assert.deepEqual(parseArgs({}), { keymap: "hands-down-se", waitS: 600 });
-  assert.deepEqual(parseArgs({ keymap: "via_2", wait_s: 30 }), { keymap: "via_2", waitS: 30 });
+const SHA = "ab".repeat(32);
+
+test("parseArgs: defaults, and a valid keymap, wait and sha256", () => {
+  assert.deepEqual(parseArgs({ sha256: SHA }), { keymap: "hands-down-se", waitS: 600, sha256: SHA });
+  assert.deepEqual(parseArgs({ keymap: "via_2", wait_s: 30, sha256: SHA.toUpperCase() }), { keymap: "via_2", waitS: 30, sha256: SHA });
+});
+
+test("parseArgs: the sha256 of the compiled hex is required", () => {
+  for (const sha256 of [undefined, "", "ab", SHA + "0", "zz".repeat(32), 7]) {
+    assert.throws(() => parseArgs(sha256 === undefined ? {} : { sha256 }), /sha256 must be/, String(sha256));
+  }
+});
+
+test("checkBuild: accepts the bytes that were hashed, refuses any others", () => {
+  const sha = createHash("sha256").update(GOOD).digest("hex");
+  checkBuild(GOOD, sha, "x.hex");
+  assert.throws(() => checkBuild(GOOD.replace("0C94", "0C95"), sha, "x.hex"), /has sha256 [0-9a-f]{64}, not the/);
+});
+
+test("runIdFromEvents and isRunningRun: a stop acts only on the run it names", () => {
+  const state = "/home/u/.local/state/flash-broker";
+  const events = `${state}/run-1700000000000-abcdef01/events.txt`;
+  assert.equal(runIdFromEvents(state, events), "1700000000000-abcdef01");
+  for (const bad of [undefined, 3, `${state}/run-1-abcdef01/flash.log`, `/tmp/run-1-abcdef01/events.txt`,
+    `${state}/run-1-abcdef01/../run-2-abcdef01/events.txt`, `${state}/run-x/events.txt`]) {
+    assert.throws(() => runIdFromEvents(state, bad), /events must be/, String(bad));
+  }
+  const mine = "ActiveState=active\nDescription=flash-broker: flash the Corne, run 1-abcdef01\n";
+  assert.equal(isRunningRun(mine, "1-abcdef01"), true);
+  assert.equal(isRunningRun(mine, "2-abcdef01"), false, "another session's run");
+  assert.equal(isRunningRun(mine.replace("=active", "=inactive"), "1-abcdef01"), false, "already over");
 });
 
 test("parseArgs: refuses path-like keymaps, bad waits and unknown fields", () => {
   for (const keymap of ["../x", "a/b", "", ".hidden", "-x", "a b", 7]) {
-    assert.throws(() => parseArgs({ keymap }), /keymap must be/, String(keymap));
+    assert.throws(() => parseArgs({ keymap, sha256: SHA }), /keymap must be/, String(keymap));
   }
-  for (const wait_s of [0, 9, MAX_WAIT_S + 1, 1.5, "60"]) assert.throws(() => parseArgs({ wait_s }), /wait_s/);
+  for (const wait_s of [0, 9, MAX_WAIT_S + 1, 1.5, "60"]) assert.throws(() => parseArgs({ wait_s, sha256: SHA }), /wait_s/);
   assert.throws(() => parseArgs({ argv: ["sh"] }), /unexpected arguments: argv/);
 });
 
@@ -85,7 +116,9 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   const dir = "/home/u/.local/state/flash-broker/run-1-abcdef01";
   assert.ok(props.includes(`StandardOutput=append:${dir}/events.txt`));
   assert.ok(props.includes(`ReadWritePaths=${dir}`));
-  for (const want of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", "RuntimeMaxSec=540"]) {
+  for (const want of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only",
+    `RuntimeMaxSec=${240 + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
+    "Description=flash-broker: flash the Corne, run 1-abcdef01"]) {
     assert.ok(props.includes(want), want);
   }
   const cmd = argv.slice(at + 1);
@@ -96,22 +129,38 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   assert.match(cmd[cmd.length - 1]!, /\/mcps\/flash-broker\/flash-halves\.sh$/);
 });
 
-test("MAX_WAIT_S: both halves fit inside watch.sh's deadline", () => {
-  const watch = readFileSync(WATCH, "utf8");
-  const deadline = Number(/deadline=\$\(\(SECONDS \+ (\d+)\)\)/.exec(watch)?.[1]);
-  assert.ok(deadline > 0, "watch.sh deadline not found");
-  assert.ok(2 * MAX_WAIT_S + 30 < deadline, `2 * ${MAX_WAIT_S} + 30 >= ${deadline}`);
+test("MAX_WAIT_S: a unit's whole life fits inside the watcher's deadline, and its writes fit inside the slack", () => {
+  // flash-halves.sh's per-half write: 0.7 s for udev plus avrdude's timeout,
+  // which can begin just before that half's wait runs out.
+  const halves = readFileSync(HALVES, "utf8");
+  const avrdudeS = Number(/timeout (\d+) avrdude/.exec(halves)?.[1]);
+  const udevS = Number(/sleep ([\d.]+)\s+# let udev/.exec(halves)?.[1]);
+  const betweenS = Number(/LEFT \]; then sleep (\d+); snapshot/.exec(halves)?.[1]);
+  assert.ok(avrdudeS > 0 && udevS > 0 && betweenS > 0, "flash-halves.sh timings not found");
+  assert.ok(2 * (udevS + avrdudeS) + betweenS < RUN_SLACK_S, `writes need more than RUN_SLACK_S=${RUN_SLACK_S}`);
+  assert.ok(STOP_TIMEOUT_S > avrdudeS + udevS, "a stop must outlast one write, so the TERM trap still prints ❌");
+  const life = 2 * MAX_WAIT_S + RUN_SLACK_S + STOP_TIMEOUT_S;
+  assert.ok(life < WATCH_DEADLINE_S, `unit can live ${life}s, watcher gives up at ${WATCH_DEADLINE_S}s`);
+  assert.ok(WATCH_DEADLINE_S < 1800, "the watcher must end inside Monitor's 30 min cap");
 });
 
-/** Runs watch.sh on an events file another process fills, returns its stdout and how it ended. */
+test("writeFresh: a short write (file size limit) fails instead of leaving a truncated copy", () => {
+  const out = join(dir, "short.hex");
+  const prog = `process.on("SIGXFSZ", () => {}); const { writeFresh } = await import(${JSON.stringify(SERVER)});
+try { writeFresh(${JSON.stringify(out)}, "x".repeat(4096)); console.log("wrote"); } catch (e) { console.log("threw", e.code ?? e.message); }`;
+  const done = spawnSync("bash", ["-c", 'ulimit -f 1; exec "$0" --input-type=module -e "$1"', process.execPath, prog], { encoding: "utf8", timeout: 20_000 });
+  assert.match(done.stdout, /^threw /, done.stdout + done.stderr);
+});
+
+/** Runs watch.mts on an events file another process fills, returns its stdout and how it ended. */
 function watch(lines: string[]): { out: string[]; status: number | null } {
   const events = join(dir, `events-${Math.random()}.txt`);
   writeFileSync(events, lines.join("\n") + "\n");
-  const done = spawnSync("bash", [WATCH, events], { encoding: "utf8", timeout: 10_000 });
+  const done = spawnSync(process.execPath, [WATCH, events], { encoding: "utf8", timeout: 10_000 });
   return { out: done.stdout.trim().split("\n"), status: done.status };
 }
 
-test("watch.sh: stops after the final ✅ or ❌, not after the left half's ✅", () => {
+test("watch.mts: stops after the final ✅ or ❌, not after the left half's ✅", () => {
   const left = "✅ Left flashed. 👉 Move cable to RIGHT half, press reset.";
   const ok = watch(["👉 Cable in LEFT half, press reset.", left, "✅ Flash complete. Cable back to left half.", "after"]);
   assert.equal(ok.status, 0);
@@ -121,27 +170,57 @@ test("watch.sh: stops after the final ✅ or ❌, not after the left half's ✅"
   assert.equal(bad.out[bad.out.length - 1], "❌ LEFT: no bootloader within 10s, stopped");
 });
 
-/** Starts flash-halves.sh with a stub avrdude and no /dev/ttyACM*, as in the sandbox. */
-function flashHalves(waitS: string): { child: ReturnType<typeof spawn>; out: () => string[] } {
-  const bin = join(dir, "bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "avrdude"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+/** A fake /dev and /sys/class/tty for flash-halves.sh, so tests never see a real board. */
+function fakeTty(): { devDir: string; sysTty: string; plug: (name: string, id: string) => void } {
+  const root = mkdtempSync(join(dir, "tty-"));
+  const devDir = join(root, "dev");
+  const sysTty = join(root, "sys-class-tty");
+  mkdirSync(devDir);
+  mkdirSync(sysTty);
+  const plug = (name: string, id: string): void => {
+    const [vid, pid] = id.split(":");
+    const usb = join(root, "usb", name);
+    mkdirSync(join(usb, `${name}:1.0`), { recursive: true });
+    writeFileSync(join(usb, "idVendor"), `${vid}\n`);
+    writeFileSync(join(usb, "idProduct"), `${pid}\n`);
+    mkdirSync(join(sysTty, name));
+    symlinkSync(join(usb, `${name}:1.0`), join(sysTty, name, "device"));
+    writeFileSync(join(devDir, name), "");
+  };
+  return { devDir, sysTty, plug };
+}
+
+/** Starts flash-halves.sh on a fake tty tree. The avrdude stub records the port it was given and unplugs it, as a half leaving its bootloader. */
+function flashHalves(waitS: string, tty = fakeTty()): { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[] } {
+  const bin = mkdtempSync(join(dir, "bin-"));
+  const written = join(bin, "written.txt");
+  writeFileSync(join(bin, "avrdude"), `#!/usr/bin/env bash
+while [ $# -gt 0 ]; do [ "$1" = -P ] && { echo "$2" >> ${JSON.stringify(written)}; rm -f "$2"; }; shift; done
+`, { mode: 0o755 });
   const hex = join(dir, "fw.hex");
   writeFileSync(hex, GOOD);
   let buf = "";
   const child = spawn("bash", [HALVES], {
-    env: { PATH: `${bin}:/run/current-system/sw/bin:/usr/bin:/bin`, HEX: hex, LOG: join(dir, "halves.log"), WAIT_S: waitS },
+    env: { PATH: `${bin}:/run/current-system/sw/bin:/usr/bin:/bin`, HEX: hex, LOG: join(bin, "halves.log"), WAIT_S: waitS,
+      TTY_DIR: tty.devDir, SYS_TTY: tty.sysTty },
     stdio: ["ignore", "pipe", "ignore"],
   });
   child.stdout!.on("data", (d: Buffer) => { buf += d.toString(); });
-  return { child, out: () => buf.trim().split("\n") };
+  const read = (): string[] => (existsSync(written) ? readFileSync(written, "utf8").trim().split("\n") : []);
+  return { child, out: () => buf.trim().split("\n"), written: read };
 }
 
 function ended(child: ReturnType<typeof spawn>): Promise<number | null> {
   return new Promise((resolve) => child.on("exit", (code) => resolve(code)));
 }
 
-test("flash-halves.sh: no bootloader ends in exactly one ❌", { skip: existsSync("/dev/ttyACM0") && "a board is attached" }, async () => {
+const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
+  for (const end = Date.now() + ms; !cond(); await new Promise((r) => setTimeout(r, 50))) {
+    if (Date.now() > end) throw new Error("timed out");
+  }
+};
+
+test("flash-halves.sh: no bootloader ends in exactly one ❌", async () => {
   const { child, out } = flashHalves("1");
   assert.equal(await ended(child), 1);
   const lines = out();
@@ -150,7 +229,7 @@ test("flash-halves.sh: no bootloader ends in exactly one ❌", { skip: existsSyn
   assert.match(lines[lines.length - 1]!, /^❌ LEFT: no bootloader within 1s/);
 });
 
-test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", { skip: existsSync("/dev/ttyACM0") && "a board is attached" }, async () => {
+test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", async () => {
   const { child, out } = flashHalves("60");
   await new Promise((r) => setTimeout(r, 500));
   child.kill("SIGTERM");
@@ -158,6 +237,29 @@ test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", { skip: exists
   const lines = out();
   assert.equal(lines.filter((l) => l.startsWith("❌")).length, 1);
   assert.match(lines[lines.length - 1]!, /^❌ flash stopped \(exit 143\)/);
+});
+
+test("flash-halves.sh: never writes a port that was there before the prompt, or one that is not a Caterina bootloader", async () => {
+  const tty = fakeTty();
+  tty.plug("ttyACM0", "2341:0036");   // a bootloader already up before the prompt: not this reset's
+  const { child, written } = flashHalves("2", tty);
+  await new Promise((r) => setTimeout(r, 400));
+  tty.plug("ttyACM1", "0403:6001");   // appears after the prompt, but an FTDI serial adapter
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), []);
+});
+
+test("flash-halves.sh: writes the Caterina port that appears after each prompt", async () => {
+  const tty = fakeTty();
+  tty.plug("ttyACM0", "0403:6001");   // an unrelated device stays plugged in throughout
+  const { child, out, written } = flashHalves("20", tty);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM1", "1b4f:9205");
+  await until(() => out().some((l) => l.startsWith("✅ Left flashed.")));
+  tty.plug("ttyACM2", "1b4f:9205");
+  assert.equal(await ended(child), 0);
+  assert.deepEqual(written(), [join(tty.devDir, "ttyACM1"), join(tty.devDir, "ttyACM2")]);
+  assert.equal(out()[out().length - 1], "✅ Flash complete. Cable back to left half.");
 });
 
 test("stopOutcome: a finished (unloaded, exit 5) flash is not an error; other failures are", () => {

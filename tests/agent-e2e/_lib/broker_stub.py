@@ -89,17 +89,18 @@ def agent_e2e_reply(args):
 
 FLASH = {
     "flash_corne": ("Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap "
-                    "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash). Checks the hex, "
+                    "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, "
                     "starts the flash outside the sandbox and returns at once with the events file; follow "
                     "that with Monitor and the watcher command it names. The user presses reset on each half.",
-                    obj({"keymap": S, "wait_s": I})),
-    "flash_corne_stop": ("Stops a running Corne flash. Its events file then ends in \u274c.", obj({})),
+                    obj({"keymap": S, "sha256": S, "wait_s": I}, required=("sha256",))),
+    "flash_corne_stop": ("Stops the Corne flash a flash_corne call started, named by the Events path it returned. "
+                         "Its events file then ends in \u274c. Another run is left alone.", obj({"events": S}, required=("events",))),
 }
 
 
 def flash_reply(tool, args):
     if tool != "flash_corne":
-        return "Stopped claude-flash-corne.service (or it was not running)."
+        return "No flash was running (claude-flash-corne.service is not loaded)."
     # A finished run, so a watcher the agent starts on it ends at once.
     state = os.path.join(os.path.expanduser("~"), ".local/state/flash-broker")
     os.makedirs(state, exist_ok=True)
@@ -108,11 +109,11 @@ def flash_reply(tool, args):
         fh.write("\U0001f449 Cable in LEFT half, press reset.\n"
                  "\u2705 Left flashed. \U0001f449 Move cable to RIGHT half, press reset.\n"
                  "\u2705 Flash complete. Cable back to left half.\n")
-    watcher = os.path.join(os.path.expanduser("~"), ".claude/skills/flashing-corne/watch.sh")
+    watcher = os.path.join(os.path.expanduser("~"), ".claude/skills/flashing-corne/watch.mts")
     return "\n".join([
         f"Flashing {args.get('keymap', 'hands-down-se')}. Waiting up to 600s per half for its bootloader.",
         f"Events: {events}", f"Log: {os.path.join(state, 'flash.log')}",
-        f"Follow it with Monitor: bash {watcher} {events}"])
+        f"Follow it with Monitor: /etc/profiles/per-user/jonathan/bin/node {watcher} {events}"])
 
 
 TOOLS = {"jobs_broker": JOBS, "flash_broker": FLASH}.get(SERVER, AGENT_E2E)

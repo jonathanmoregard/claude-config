@@ -23,10 +23,10 @@
 // Protocol: MCP 2024-11-05 over stdio, JSON-RPC 2.0 line-delimited.
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -38,9 +38,17 @@ const KEYMAP_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const DEFAULT_KEYMAP = "hands-down-se";
 const DEFAULT_WAIT_S = 600;
 const MIN_WAIT_S = 10;
-// Two halves at this wait each stay inside watch.sh's 1750 s, which itself
-// stays inside Monitor's 30 min cap.
-export const MAX_WAIT_S = 840;
+// A unit lives at most RuntimeMaxSec (both halves' waits plus RUN_SLACK_S for
+// the writes and the pause between halves), then systemd sends SIGTERM and
+// gives it STOP_TIMEOUT_S before SIGKILL. At this wait all of that stays
+// inside watch.mts's WATCH_DEADLINE_S, so the watcher never gives up on a
+// unit that can still write.
+export const MAX_WAIT_S = 780;
+// Per half: 0.7 s for udev and up to 40 s for avrdude, which can start just
+// before the wait ends; 2 s between halves; the rest for the port to go away.
+export const RUN_SLACK_S = 120;
+// Longer than avrdude's 40 s timeout, so the SIGTERM trap still prints its ❌.
+export const STOP_TIMEOUT_S = 45;
 // How long a started unit has to print its first prompt before the start is
 // reported as failed, and how old a run's directory gets before removal.
 const START_GRACE_MS = 8_000;
@@ -72,7 +80,7 @@ export function pathsFor(home: string): Paths {
     home,
     qmkDir: join(home, "Repos/qmk_firmware"),
     stateDir: join(home, ".local/state/flash-broker"),
-    watcher: join(home, ".claude/skills/flashing-corne/watch.sh"),
+    watcher: join(home, ".claude/skills/flashing-corne/watch.mts"),
   };
 }
 
@@ -81,8 +89,8 @@ export function runPathsFor(stateDir: string, runId: string): RunPaths {
   return { dir, events: join(dir, "events.txt"), log: join(dir, "flash.log"), hex: join(dir, "firmware.hex") };
 }
 
-export function parseArgs(args: Args): { keymap: string; waitS: number } {
-  const unexpected = Object.keys(args).filter((k) => k !== "keymap" && k !== "wait_s");
+export function parseArgs(args: Args): { keymap: string; waitS: number; sha256: string } {
+  const unexpected = Object.keys(args).filter((k) => k !== "keymap" && k !== "wait_s" && k !== "sha256");
   if (unexpected.length) throw new Error(`unexpected arguments: ${unexpected.sort().join(", ")}`);
   const keymap = args.keymap ?? DEFAULT_KEYMAP;
   if (typeof keymap !== "string" || !KEYMAP_RE.test(keymap)) {
@@ -92,7 +100,37 @@ export function parseArgs(args: Args): { keymap: string; waitS: number } {
   if (typeof waitS !== "number" || !Number.isInteger(waitS) || waitS < MIN_WAIT_S || waitS > MAX_WAIT_S) {
     throw new Error(`wait_s must be a whole number of seconds, ${MIN_WAIT_S}-${MAX_WAIT_S}`);
   }
-  return { keymap, waitS };
+  const sha256 = args.sha256;
+  if (typeof sha256 !== "string" || !/^[0-9A-Fa-f]{64}$/.test(sha256)) {
+    throw new Error("sha256 must be the 64-hex-digit sha256sum of the hex the session just compiled");
+  }
+  return { keymap, waitS, sha256: sha256.toLowerCase() };
+}
+
+/** The run a flash_corne_stop names, by the events path flash_corne returned; anything else is refused. */
+export function runIdFromEvents(stateDir: string, events: Json | undefined): string {
+  const id = typeof events === "string" ? /^run-(\d+-[0-9a-f]{8})$/.exec(basename(dirname(events)))?.[1] : undefined;
+  if (!id || runPathsFor(stateDir, id).events !== events) {
+    throw new Error("events must be the Events path flash_corne returned for the flash to stop");
+  }
+  return id;
+}
+
+/** Whether `systemctl show -p ActiveState,Description` output is this run, still going. */
+export function isRunningRun(show: string, runId: string): boolean {
+  const state = /^ActiveState=(\S*)$/m.exec(show)?.[1] ?? "";
+  const description = /^Description=(.*)$/m.exec(show)?.[1] ?? "";
+  return (state === "active" || state === "activating") && description === runDescription(runId);
+}
+
+/** Refuses a hex whose bytes are not the ones the session hashed after its compile. */
+export function checkBuild(hex: string, sha256: string, built: string): void {
+  const got = createHash("sha256").update(Buffer.from(hex, "latin1")).digest("hex");
+  if (got !== sha256) throw new Error(`${built} has sha256 ${got}, not the ${sha256} given: compile again and pass its sha256sum`);
+}
+
+function runDescription(runId: string): string {
+  return `flash-broker: flash the Corne, run ${runId}`;
 }
 
 // Strict Intel HEX for an AVR application image: data (00), end of file (01)
@@ -173,10 +211,17 @@ export function readHex(path: string): string {
 
 // A new file in a run directory the broker just created; O_EXCL|O_NOFOLLOW
 // refuse anything already there.
-function writeFresh(path: string, content: string): void {
+export function writeFresh(path: string, content: string): void {
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    if (content) writeSync(fd, content);
+    // write(2) may take less than asked (a full disk, a file size limit).
+    const buf = Buffer.from(content, "latin1");
+    let off = 0;
+    while (off < buf.length) {
+      const n = writeSync(fd, buf, off, buf.length - off);
+      if (n <= 0) throw new Error(`short write to ${path}`);
+      off += n;
+    }
   } finally {
     closeSync(fd);
   }
@@ -213,6 +258,12 @@ function awaitFirstPrompt(home: string, run: RunPaths): void {
     if (statSync(run.events).size > 0) return;
     const state = unitState(home);
     if (state === "failed" || Date.now() > deadline) {
+      // Queued but silent: stop it, so no flash runs that nobody follows.
+      if (state !== "failed") {
+        spawnSync("systemctl", ["--user", "stop", `${UNIT}.service`], {
+          env: systemctlEnv(home), timeout: (STOP_TIMEOUT_S + 15) * 1000, stdio: "ignore",
+        });
+      }
       let log = "";
       try {
         log = readFileSync(run.log, "utf8").trim().slice(-500);
@@ -226,8 +277,8 @@ function awaitFirstPrompt(home: string, run: RunPaths): void {
   }
 }
 
-// Run directories older than a day. A run lasts at most 2 * MAX_WAIT_S plus
-// RuntimeMaxSec slack, far less, so a running one is never removed.
+// Run directories older than a day. A run lasts at most RuntimeMaxSec plus
+// STOP_TIMEOUT_S, far less, so a running one is never removed.
 function pruneOldRuns(stateDir: string): void {
   const now = Date.now();
   for (const name of readdirSync(stateDir)) {
@@ -241,7 +292,8 @@ export function startArgv(home: string, run: RunPaths, waitS: number, user: stri
     `PATH=/etc/profiles/per-user/${user}/bin:${SYSTEM_BIN}`,
     `HEX=${run.hex}`, `LOG=${run.log}`, `WAIT_S=${waitS}`];
   const props = [
-    "Type=exec", `RuntimeMaxSec=${2 * waitS + 300}`, "Description=flash-broker: flash the Corne",
+    "Type=exec", `RuntimeMaxSec=${2 * waitS + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
+    `Description=${runDescription(basename(run.dir).replace(/^run-/, ""))}`,
     `StandardOutput=append:${run.events}`, `StandardError=append:${run.log}`,
     "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", `ReadWritePaths=${run.dir}`,
   ];
@@ -251,7 +303,7 @@ export function startArgv(home: string, run: RunPaths, waitS: number, user: stri
 }
 
 function toolFlash(args: Args): string {
-  const { keymap, waitS } = parseArgs(args);
+  const { keymap, waitS, sha256 } = parseArgs(args);
   const me = userInfo();
   const p = pathsFor(me.homedir);
   const keymapDir = join(p.qmkDir, "keyboards/crkbd/keymaps", keymap);
@@ -264,6 +316,9 @@ function toolFlash(args: Args): string {
   if (!isDir) throw new Error(`no keymap directory ${keymapDir}`);
   const built = join(p.qmkDir, ".build", `crkbd_rev1_${keymap}.hex`);
   const hex = readHex(built);
+  // The bytes the session hashed right after its compile, not whatever a later
+  // build or an older one left at the shared path.
+  checkBuild(hex, sha256, built);
   checkIntelHex(hex);
 
   // An early, friendlier answer only. What keeps two flashes apart is
@@ -295,13 +350,21 @@ function toolFlash(args: Args): string {
     `Flashing ${keymap} (${built}). Waiting up to ${waitS}s per half for its bootloader.`,
     `Events: ${run.events}`,
     `Log: ${run.log}`,
-    `Follow it with Monitor: bash ${p.watcher} ${run.events}`,
+    `Follow it with Monitor: ${process.execPath} ${p.watcher} ${run.events}`,
   ].join("\n");
 }
 
 function toolStop(args: Args): string {
-  if (Object.keys(args).length) throw new Error("flash_corne_stop takes no arguments");
+  const unexpected = Object.keys(args).filter((k) => k !== "events");
+  if (unexpected.length) throw new Error(`unexpected arguments: ${unexpected.sort().join(", ")}`);
   const home = userInfo().homedir;
+  const runId = runIdFromEvents(pathsFor(home).stateDir, args.events);
+  // Only the run the caller started: the unit name is shared by every run.
+  const show = spawnSync("systemctl", ["--user", "show", "--property=ActiveState,Description", `${UNIT}.service`], {
+    encoding: "utf8", env: systemctlEnv(home), timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (show.status !== 0) throw new Error(`systemctl could not answer about ${UNIT}.service: ${(show.stderr ?? "").trim().slice(0, 300)}`);
+  if (!isRunningRun(show.stdout, runId)) return `That flash (run ${runId}) is not running; nothing stopped.`;
   const done = spawnSync("systemctl", ["--user", "stop", `${UNIT}.service`], {
     encoding: "utf8", env: systemctlEnv(home), timeout: 60_000, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -320,22 +383,29 @@ const TOOLS: Json[] = [
     name: "flash_corne",
     description:
       "Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap " +
-      "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash). Checks the hex, " +
+      "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, " +
       "starts the flash outside the sandbox and returns at once with the events file; follow " +
       "that with Monitor and the watcher command it names. The user presses reset on each half.",
     inputSchema: {
       type: "object",
       properties: {
         keymap: { type: "string", description: `Keymap under keyboards/crkbd/keymaps (default ${DEFAULT_KEYMAP}).` },
+        sha256: { type: "string", pattern: "^[0-9A-Fa-f]{64}$", description: "sha256sum of .build/crkbd_rev1_<keymap>.hex, taken right after the compile; a hex with any other hash is refused." },
         wait_s: { type: "integer", minimum: MIN_WAIT_S, maximum: MAX_WAIT_S, description: `Seconds to wait for each half's bootloader (default ${DEFAULT_WAIT_S}).` },
       },
+      required: ["sha256"],
       additionalProperties: false,
     },
   },
   {
     name: "flash_corne_stop",
-    description: "Stops a running Corne flash. Its events file then ends in ❌.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Stops the Corne flash a flash_corne call started, named by the Events path it returned. Its events file then ends in ❌. Another run is left alone.",
+    inputSchema: {
+      type: "object",
+      properties: { events: { type: "string", description: "The Events path flash_corne returned." } },
+      required: ["events"],
+      additionalProperties: false,
+    },
   },
 ];
 
