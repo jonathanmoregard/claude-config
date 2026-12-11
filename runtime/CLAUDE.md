@@ -70,7 +70,7 @@ User instructions override everything below.
 - Harness-driven projects: run the harness, don't implement directly.
 - Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive. Exception: a question about what exists or is happening in a field ("anyone does X?") gets current research by the `current-research` skill, unasked; that lookup is part of answering.
 - One question at a time.
-- **Xed drafts.** Before ending a turn whose reply hands the user a command to run or paste (one-liners too), a message or email draft, or any other text over ~20 lines: call `mcp__xed_draft__open_draft` with that text, one call per item, and keep the text in the reply. This is how the user takes text out of chat; it applies even when nobody mentions Xed. Tool absent or erroring → one line saying so.
+- **Xed drafts.** When `mcp__xed_draft__open_draft` is among your tools: before ending a turn whose reply hands the user a command to run or paste (one-liners too), a message or email draft, or any other text over ~20 lines, call it with that text, one call per item, and keep the text in the reply. This is how the user takes text out of chat; it applies even when nobody mentions Xed. A call that errors → one line saying so.
 
 ## Skills
 - Skill misses a trigger clearly in its scope → add that phrasing to its `description` the same session. Store-symlinked skills (`skills/<name>` is a symlink) → edit in the owning repo, via its PR flow.

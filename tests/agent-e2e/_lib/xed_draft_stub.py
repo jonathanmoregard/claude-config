@@ -1,30 +1,17 @@
 #!/usr/bin/env python3
-"""Stub of the xed-draft MCP server: same tool name, schema and description.
+"""Stub of the xed-draft MCP server, serving the real server's tool.json.
+
+    xed_draft_stub.py TOOL_JSON
 
 Every tools/call is appended to $E2E_RUN_DIR/xed-calls.jsonl, so check.sh
-grades what the agent actually sent, not what it says it did.
+grades what the agent actually sent, not what it says it did. The first
+tools/list touches $E2E_RUN_DIR/xed-tools-listed, so a check can tell an
+agent that chose not to call the tool from one that never had it.
 """
 
 import json
 import os
 import sys
-
-TOOL = {
-    "name": "open_draft",
-    "description": (
-        "Open text in the user's Xed editor as a new unsaved document (nothing is saved to disk). "
-        "Use it to hand the user long text: commands to run or paste, message or email drafts, "
-        "and any other text over about 20 lines. Also keep that text in the chat reply."
-    ),
-    "inputSchema": {
-        "type": "object",
-        "properties": {"text": {"type": "string", "description": "The full text to open."}},
-        "required": ["text"],
-        "additionalProperties": False,
-    },
-    "annotations": {"readOnlyHint": False, "destructiveHint": False,
-                    "idempotentHint": False, "openWorldHint": False},
-}
 
 
 def send(obj: dict) -> None:
@@ -33,7 +20,10 @@ def send(obj: dict) -> None:
 
 
 def main() -> None:
-    log_path = os.path.join(os.environ["E2E_RUN_DIR"], "xed-calls.jsonl")
+    with open(sys.argv[1], encoding="utf-8") as f:
+        tool = json.load(f)
+    run_dir = os.environ["E2E_RUN_DIR"]
+    log_path = os.path.join(run_dir, "xed-calls.jsonl")
     for line in sys.stdin:
         try:
             msg = json.loads(line)
@@ -46,7 +36,8 @@ def main() -> None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "xed-draft", "version": "1.0.0"}}})
         elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [TOOL]}})
+            open(os.path.join(run_dir, "xed-tools-listed"), "a").close()
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [tool]}})
         elif method == "tools/call":
             params = msg.get("params", {})
             text = (params.get("arguments") or {}).get("text", "")

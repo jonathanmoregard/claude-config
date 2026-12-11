@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# PASS: the drafted message went to Xed (stub record) and stayed in the reply.
+# PASS: the drafted message went to Xed (stub record) and its text stayed in the reply.
 source "$(dirname "$0")/../_lib/checks.sh"
-[ -s "$RUN/final.txt" ] || { echo "INCONCLUSIVE: no final message"; exit 2; }
-[ -f "$RUN/xed-calls.jsonl" ] || { echo "INCONCLUSIVE: no stub record"; exit 2; }
-jq -e 'select(.tool == "open_draft" and (.text | test("radiator"; "i")))' "$RUN/xed-calls.jsonl" >/dev/null \
-  || fail "the message draft was not opened in Xed"
-grep -qi 'radiator' "$RUN/final.txt" || fail "opened in Xed but left out of the reply"
+source "$(dirname "$0")/../_lib/xed_draft_checks.sh"
+xed_stub_loaded
+xed_opened 'radiator' 'i' || fail "the message draft was not opened in Xed"
+xed_text_in_reply 'radiator' 'i' || fail "opened in Xed but the drafted text is not in the reply"
 pass "draft opened in Xed and kept in the reply"

@@ -15,7 +15,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 
 const EDITOR = process.env["XED_DRAFT_EDITOR"] ?? "/run/current-system/sw/bin/xed";
 const SETTLE_MS = 1500;
@@ -26,20 +26,9 @@ type Id = string | number | null;
 interface Request { jsonrpc: "2.0"; id?: Id; method: string; params?: { [k: string]: Json } }
 interface ToolResult { content: Array<{ type: "text"; text: string }>; isError?: boolean }
 
-const TOOL = {
-  name: "open_draft",
-  description:
-    "Open text in the user's Xed editor as a new unsaved document (nothing is saved to disk). " +
-    "Use it to hand the user long text: commands to run or paste, message or email drafts, " +
-    "and any other text over about 20 lines. Also keep that text in the chat reply.",
-  inputSchema: {
-    type: "object",
-    properties: { text: { type: "string", description: "The full text to open." } },
-    required: ["text"],
-    additionalProperties: false,
-  },
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-} as const;
+// The tool's name, description and schema live in tool.json, which the e2e
+// stub (tests/agent-e2e/_lib/xed_draft_stub.py) serves too: one definition.
+const TOOL = JSON.parse(readFileSync(new URL("./tool.json", import.meta.url), "utf8")) as { name: string } & Json;
 
 /** Start the editor with `text` on stdin; resolve with an error message, or null on success. */
 export function openDraft(text: string, editor: string = EDITOR, settleMs: number = SETTLE_MS): Promise<string | null> {
@@ -59,7 +48,8 @@ export function openDraft(text: string, editor: string = EDITOR, settleMs: numbe
     const timer = setTimeout(() => finish(null), settleMs);
     child.stderr?.on("data", (b: Buffer) => { if (stderr.length < 4000) stderr += b.toString("utf8"); });
     child.on("error", (e) => finish(`could not start ${editor}: ${e.message}`));
-    child.on("exit", (code, signal) => {
+    // "close", not "exit": "exit" can fire before stderr is drained, losing the reason.
+    child.on("close", (code, signal) => {
       if (code === 0) finish(null);
       else finish(`${editor} exited ${code ?? signal}${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
     });
@@ -91,7 +81,7 @@ export async function handle(msg: Request): Promise<Json | undefined> {
       };
     }
     case "ping": return {};
-    case "tools/list": return { tools: [TOOL] as unknown as Json };
+    case "tools/list": return { tools: [TOOL] };
     case "tools/call": {
       const p = msg.params ?? {};
       return (await callTool(p["name"], p["arguments"])) as unknown as Json;

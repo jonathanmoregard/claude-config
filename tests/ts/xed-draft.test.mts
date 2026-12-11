@@ -83,14 +83,17 @@ test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
     assert.equal(init.result?.["protocolVersion"], "2025-06-18");
     proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const list = await call(2, "tools/list");
-    assert.deepEqual((list.result?.["tools"] as Array<{ name: string }>).map((t) => t.name), ["open_draft"]);
+    const toolJson: unknown = JSON.parse(readFileSync(new URL("../../runtime/mcps/xed-draft/tool.json", import.meta.url), "utf8"));
+    assert.deepEqual(list.result?.["tools"], [toolJson]);
+    assert.equal((toolJson as { name: string }).name, "open_draft");
     const ok = await call(3, "tools/call", { name: "open_draft", arguments: { text: "a\nb" } });
     assert.equal(ok.result?.["isError"], undefined);
     assert.equal(await waitFor(out), "a\nb");
     const bad = await call(4, "tools/call", { name: "open_draft", arguments: { text: "" } });
     assert.equal(bad.result?.["isError"], true);
     const unknown = await call(5, "nope");
-    assert.ok(unknown.error);
+    assert.equal((unknown.error as { code?: number } | undefined)?.code, -32601);
+    assert.deepEqual(replies.map((r) => r.id), [1, 2, 3, 4, 5], "the notification got no reply");
   } finally {
     proc.kill();
   }

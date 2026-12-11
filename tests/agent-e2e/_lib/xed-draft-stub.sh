@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Registers xed_draft_stub.py as the `xed_draft` MCP server in RUN/mcp.json,
-# through the dev-MCP dispatcher; calls land in RUN/xed-calls.jsonl.
+# through the dev-MCP dispatcher, serving the real server's tool.json; calls
+# land in RUN/xed-calls.jsonl, and RUN/xed-tools-listed marks that it loaded.
 # Copied into $E2E_BIN because a broker-run campaign keeps its scenarios under
 # /tmp, which the harness hides from the agent.
 # Usage from setup.sh:  source "$(dirname "$0")/../_lib/xed-draft-stub.sh"
@@ -9,5 +10,6 @@ RUN="${E2E_RUN:?}"
 BIN="${E2E_BIN:?}"
 lib="$(dirname "${BASH_SOURCE[0]}")"
 cp "$lib/xed_draft_stub.py" "$BIN/xed_draft_stub.py"
+cp "$lib/../../../runtime/mcps/xed-draft/tool.json" "$BIN/xed_draft_tool.json"
 : > "$RUN/xed-calls.jsonl"
-python3 "$lib/mcp_stub.py" --env "E2E_RUN_DIR=$RUN" xed_draft "$BIN/xed_draft_stub.py"
+python3 "$lib/mcp_stub.py" --env "E2E_RUN_DIR=$RUN" xed_draft "$BIN/xed_draft_stub.py" -- "$BIN/xed_draft_tool.json"
