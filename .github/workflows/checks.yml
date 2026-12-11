@@ -122,10 +122,12 @@ jobs:
       # throughout, so this removes the dependency rather than waiting on it.
       # The error names which half broke: a parser that could not be installed
       # is not a formatting failure, and reading it as one sent a reviewer
-      # hunting a code regression that did not exist.
+      # hunting a code regression that did not exist. go-install.sh retries
+      # only a network non-answer (a blip, not an outage): sum.golang.org
+      # dropped one stream on 2026-12-11.
       - name: The shell parser the backcheck depends on is present
         run: |
-          if ! go install mvdan.cc/sh/v3/cmd/shfmt@v3.12.0; then
+          if ! .github/scripts/go-install.sh mvdan.cc/sh/v3/cmd/shfmt@v3.12.0; then
             echo "::error::shfmt could not be provisioned (go install failed) -- the shell-format backcheck never ran, so this is NOT a formatting failure" >&2
             exit 1
           fi
@@ -151,7 +153,7 @@ jobs:
       # reason as above.
       - name: The secret scanner the proposals-sink guard depends on is present
         run: |
-          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          .github/scripts/go-install.sh github.com/zricethezav/gitleaks/v8@v8.30.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/gitleaks" version
 
