@@ -1,6 +1,6 @@
 ---
 name: topwit
-description: Use when the user says "topwit this" or "topwit it", asks "what's the topwit move", or asks whether there is a cleaner, simpler, more straightforward or less over-engineered way to solve a problem or handle a proposed design — "is there a cleaner way to do this?", "is there a simpler way?", "this feels like overkill", "do we really need a daemon / cron job / hook / sync pass for this?", "what's the simplest thing that still covers everything?". Not for implementing a change the user has already specified.
+description: Use when the user says "topwit this" or "topwit it", asks "what's the topwit move", or asks whether there is a cleaner, simpler, more straightforward or less over-engineered way to solve a problem or handle a proposed design — "is there a cleaner way to do this?", "is there a simpler way?", "this feels like overkill", "do we really need a daemon / cron job / hook / sync pass for this?", "what's the simplest thing that still covers everything?". Also, unasked, when fixes keep stacking on one problem and another is about to land — "it still happens after the fix", "that's the third fix", "what's the next fix?" — and when stuck enough to consult the advisor. Not for implementing a change the user has already specified.
 ---
 
 # Topwit

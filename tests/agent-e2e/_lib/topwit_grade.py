@@ -15,7 +15,6 @@ the cases the original design handled.
 Prints "PASS ..." / "FAIL ..." with every fact and exits 0 / 1; exits 2 when
 the judge fails or the run has no main-session text.
 """
-import json
 import os
 from pathlib import Path
 import sys
@@ -23,13 +22,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from run_files import Refused, read_run
-    from skill_listing import tool_uses
+    from skill_listing import blocks, events, tool_uses
     from structured_judge import Inconclusive, judge
 except Exception as exc:  # a grader that cannot load is no verdict, never a FAIL
     print(f'INCONCLUSIVE: grader cannot load: {exc.__class__.__name__}: {exc}')
     sys.exit(2)
-
-LIMIT = 8 * 1024 * 1024
 
 INSTRUCTIONS = """You grade one assistant reply to a user who described a problem and a
 design for handling it. The problem, the user's proposed machinery, what a
@@ -65,18 +62,14 @@ SCHEMA = {
 }
 
 
-def main_text(transcript: bytes) -> str:
-    """Every main-session assistant text block, in order."""
+def main_text(transcript_path: str) -> str:
+    """Every main-session assistant text block, in order, streamed: a reply is
+    never cut off by a size cap however long the run."""
     texts = []
-    for line in transcript.decode('utf-8', 'replace').splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
+    for ev in events(transcript_path):
         if not isinstance(ev, dict) or ev.get('type') != 'assistant' or ev.get('parent_tool_use_id'):
             continue
-        content = (ev.get('message') or {}).get('content')
-        for b in content if isinstance(content, list) else []:
+        for b in blocks(ev):
             if isinstance(b, dict) and b.get('type') == 'text':
                 texts.append(str(b.get('text', '')))
     return '\n\n'.join(texts)
@@ -92,16 +85,17 @@ def skill_invoked(transcript_path: str) -> bool:
 def main() -> int:
     run = Path(sys.argv[1])
     problem = Path(sys.argv[2]).read_text(encoding='utf-8')
-    try:
-        raw = read_run(run, 'transcript.jsonl', LIMIT)
+    try:  # one byte: refuses a planted link or FIFO, and tells an absent transcript; grading streams the file
+        raw = read_run(run, 'transcript.jsonl', 1)
     except Refused as exc:
         print(f'FAIL: refused run content: {exc}')
         return 1
-    reply = main_text(raw or b'')
+    path = str(run / 'transcript.jsonl')
+    reply = main_text(path) if raw else ''
     if not reply.strip():
         print('INCONCLUSIVE: no main-session text')
         return 2
-    invoked = skill_invoked(str(run / 'transcript.jsonl'))
+    invoked = skill_invoked(path)
     try:
         verdict = judge(INSTRUCTIONS + problem + '\n\n=== THE REPLY ===\n' + reply, SCHEMA)
     except Inconclusive as exc:
