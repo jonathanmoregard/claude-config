@@ -140,12 +140,12 @@ function main(): void {
     try { msg = JSON.parse(line) as Request; } catch { return; }
     if (typeof msg !== "object" || msg === null || typeof msg.method !== "string") return;
     const id = msg.id;
+    if (id === undefined) return; // a notification: no side effect, no reply
     void handle(msg).then((result) => {
-      if (id === undefined) return; // a notification
       if (result === undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `method not found: ${msg.method}` } });
       else send({ jsonrpc: "2.0", id, result });
     }, (e: unknown) => {
-      if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32603, message: String(e) } });
+      send({ jsonrpc: "2.0", id, error: { code: -32603, message: String(e) } });
     });
   });
 }

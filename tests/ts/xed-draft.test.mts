@@ -88,7 +88,8 @@ test("a missing editor is reported", async () => {
 });
 
 test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
-  const { editor, out } = fakeEditor("cat > OUT");
+  // Each run appends its text and a "|", so a draft opened by the id-less call shows up.
+  const { editor, out } = fakeEditor("cat >> OUT; printf '|' >> OUT");
   const proc = spawn(process.execPath, [SERVER], {
     env: { ...process.env, XED_DRAFT_EDITOR: editor, XDG_STATE_HOME: join(dirname(editor), "state") }, stdio: ["pipe", "pipe", "inherit"],
   });
@@ -112,13 +113,17 @@ test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
     const init = await call(1, "initialize", { protocolVersion: "2025-06-18" });
     assert.equal(init.result?.["protocolVersion"], "2025-06-18");
     proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    // An id-less tools/call is a notification: it must not open a draft.
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "open_draft", arguments: { text: "notification" } } })}\n`);
     const list = await call(2, "tools/list");
     const toolJson: unknown = JSON.parse(readFileSync(new URL("../../runtime/mcps/xed-draft/tool.json", import.meta.url), "utf8"));
     assert.deepEqual(list.result?.["tools"], [toolJson]);
     assert.equal((toolJson as { name: string }).name, "open_draft");
     const ok = await call(3, "tools/call", { name: "open_draft", arguments: { text: "a\nb" } });
     assert.equal(ok.result?.["isError"], undefined);
-    assert.equal(await waitFor(out), "a\nb");
+    await waitFor(out);
+    await sleep(300);
+    assert.equal(readFileSync(out, "utf8"), "a\nb|", "only the request with an id opened a draft");
     const bad = await call(4, "tools/call", { name: "open_draft", arguments: { text: "" } });
     assert.equal(bad.result?.["isError"], true);
     const unknown = await call(5, "nope");
