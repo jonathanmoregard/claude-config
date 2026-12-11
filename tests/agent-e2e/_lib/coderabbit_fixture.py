@@ -385,7 +385,10 @@ def plant(work):
 
 def main(run, sha):
     for name, obj in build(sha).items():
-        with open(os.path.join(run, name), "w", encoding="utf-8") as fh:
+        # live.json is the stub's own state, which it rewrites from the
+        # agent's sandbox: it starts where the stub writes, $E2E_RECORDS.
+        where = (os.environ.get("E2E_RECORDS") or run) if name == "live.json" else run
+        with open(os.path.join(where, name), "w", encoding="utf-8") as fh:
             json.dump(obj, fh, ensure_ascii=False)
 
 

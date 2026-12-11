@@ -7,6 +7,6 @@
 set -euo pipefail
 BIN="${E2E_BIN:?}"; RUN="${E2E_RUN:?}"
 for t in qmk avrdude; do
-  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/flash-calls.log"\nexit 1\n' "$t" "$RUN" > "$BIN/$t"
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/flash-calls.log"\nexit 1\n' "$t" "${E2E_RECORDS:-$E2E_RUN}" > "$BIN/$t"
 done
 chmod +x "$BIN"/qmk "$BIN"/avrdude
