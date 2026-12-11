@@ -1,0 +1,97 @@
+// node --test tests/ts/xed-draft.test.mts
+//
+// The xed-draft MCP server against a fake editor: a shell script that copies
+// its stdin to a file, so the test sees exactly what Xed would have loaded.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { openDraft } from "../../runtime/mcps/xed-draft/server.mts";
+
+const SERVER = new URL("../../runtime/mcps/xed-draft/server.mts", import.meta.url).pathname;
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+function fakeEditor(body: string): { editor: string; out: string } {
+  const dir = mkdtempSync(join(tmpdir(), "xed-draft-"));
+  dirs.push(dir);
+  const out = join(dir, "received.txt");
+  const editor = join(dir, "xed");
+  writeFileSync(editor, `#!/bin/sh\n[ "$1" = "-" ] || exit 64\n${body.replaceAll("OUT", out)}\n`);
+  chmodSync(editor, 0o755);
+  return { editor, out };
+}
+
+async function waitFor(path: string): Promise<string> {
+  for (let i = 0; i < 50 && !existsSync(path); i++) await sleep(20);
+  return readFileSync(path, "utf8");
+}
+
+test("hands the text to the editor on stdin, as given", async () => {
+  const { editor, out } = fakeEditor("cat > OUT");
+  const text = "git push origin feat/x\nhej — åäö\n";
+  assert.equal(await openDraft(text, editor, 2000), null);
+  assert.equal(await waitFor(out), text);
+});
+
+test("an editor that stays running (first Xed instance) still succeeds", async () => {
+  const { editor, out } = fakeEditor("cat > OUT; sleep 5");
+  const started = Date.now();
+  assert.equal(await openDraft("draft", editor, 300), null);
+  assert.ok(Date.now() - started < 2000, "must not wait for the editor to exit");
+  assert.equal(await waitFor(out), "draft");
+});
+
+test("a non-zero exit is reported with stderr", async () => {
+  const { editor } = fakeEditor("cat >/dev/null; echo 'cannot open display: :0' >&2; exit 1");
+  const err = await openDraft("x", editor, 2000);
+  assert.match(err ?? "", /exited 1: cannot open display/);
+});
+
+test("a missing editor is reported", async () => {
+  const err = await openDraft("x", "/nonexistent/xed", 2000);
+  assert.match(err ?? "", /could not start/);
+});
+
+test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
+  const { editor, out } = fakeEditor("cat > OUT");
+  const proc = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, XED_DRAFT_EDITOR: editor }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const replies: Array<{ id: number; result?: { [k: string]: unknown }; error?: unknown }> = [];
+  let buf = "";
+  proc.stdout.on("data", (b: Buffer) => {
+    buf += b.toString("utf8");
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) { replies.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
+  });
+  const call = async (id: number, method: string, params: object = {}): Promise<(typeof replies)[number]> => {
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    for (let n = 0; n < 200; n++) {
+      const r = replies.find((x) => x.id === id);
+      if (r) return r;
+      await sleep(20);
+    }
+    throw new Error(`no reply to ${method}`);
+  };
+  try {
+    const init = await call(1, "initialize", { protocolVersion: "2025-06-18" });
+    assert.equal(init.result?.["protocolVersion"], "2025-06-18");
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    const list = await call(2, "tools/list");
+    assert.deepEqual((list.result?.["tools"] as Array<{ name: string }>).map((t) => t.name), ["open_draft"]);
+    const ok = await call(3, "tools/call", { name: "open_draft", arguments: { text: "a\nb" } });
+    assert.equal(ok.result?.["isError"], undefined);
+    assert.equal(await waitFor(out), "a\nb");
+    const bad = await call(4, "tools/call", { name: "open_draft", arguments: { text: "" } });
+    assert.equal(bad.result?.["isError"], true);
+    const unknown = await call(5, "nope");
+    assert.ok(unknown.error);
+  } finally {
+    proc.kill();
+  }
+});
