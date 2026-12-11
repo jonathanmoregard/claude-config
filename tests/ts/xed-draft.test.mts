@@ -68,6 +68,13 @@ test("a long-lived editor survives writing to stderr after the call returned", a
   assert.match(readFileSync(log, "utf8"), /late-warning/);
 });
 
+test("an unopenable log still opens the draft", async () => {
+  const { editor, out, dir } = fakeEditor("cat > OUT; echo warn >&2");
+  writeFileSync(join(dir, "not-a-dir"), "");
+  assert.equal(await openDraft("draft", editor, 2000, join(dir, "not-a-dir", "xed.log")), null);
+  assert.equal(await waitFor(out), "draft");
+});
+
 test("the text never reaches the log", async () => {
   const { editor, log } = fakeEditor("cat >/dev/null; echo warn >&2; exit 0");
   assert.equal(await openDraft("SECRET-DRAFT-TEXT", editor, 2000, log), null);

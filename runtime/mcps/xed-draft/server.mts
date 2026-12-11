@@ -73,13 +73,10 @@ export function openDraft(
   text: string, editor: string = EDITOR, settleMs: number = SETTLE_MS, logPath: string = defaultLogPath(),
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    let log: { fd: number; offset: number };
-    try {
-      log = openLog(logPath);
-    } catch (e) {
-      resolve(`could not open the log ${logPath}: ${e instanceof Error ? e.message : String(e)}`);
-      return;
-    }
+    // No log (read-only state dir, full disk): still open the draft, with
+    // stderr discarded; a failure then reports only the exit status.
+    let log: { fd: number; offset: number } | null = null;
+    try { log = openLog(logPath); } catch { /* fall back to "ignore" */ }
     let done = false;
     const finish = (err: string | null): void => {
       if (done) return;
@@ -88,13 +85,13 @@ export function openDraft(
       child.unref();
       resolve(err);
     };
-    const child = spawn(editor, ["-"], { detached: true, stdio: ["pipe", "ignore", log.fd] });
-    closeSync(log.fd); // the child holds its own copy
+    const child = spawn(editor, ["-"], { detached: true, stdio: ["pipe", "ignore", log?.fd ?? "ignore"] });
+    if (log) closeSync(log.fd); // the child holds its own copy
     const timer = setTimeout(() => finish(null), settleMs);
     child.on("error", (e) => finish(`could not start ${editor}: ${e.message}`));
     child.on("exit", (code, signal) => {
       if (code === 0) { finish(null); return; }
-      const why = logSince(logPath, log.offset);
+      const why = log ? logSince(logPath, log.offset) : "";
       finish(`${editor} exited ${code ?? signal}${why ? `: ${why}` : ""}`);
     });
     child.stdin?.on("error", () => { /* reported through exit/error */ });
