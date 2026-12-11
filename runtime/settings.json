@@ -167,6 +167,7 @@
       "mcp__research-agent__*",
       "mcp__klaffat-app-runner__*",
       "mcp__git_broker__*",
+      "mcp__xed_draft__open_draft",
       "mcp__agent_e2e_broker__run",
       "mcp__jobs_broker__*",
       "mcp__github__*",
