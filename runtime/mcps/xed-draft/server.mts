@@ -26,8 +26,9 @@ type Id = string | number | null;
 interface Request { jsonrpc: "2.0"; id?: Id; method: string; params?: { [k: string]: Json } }
 interface ToolResult { content: Array<{ type: "text"; text: string }>; isError?: boolean }
 
-// The tool's name, description and schema live in tool.json, which the e2e
-// stub (tests/agent-e2e/_lib/xed_draft_stub.py) serves too: one definition.
+// The tool's name, description and schema live in tool.json. The e2e stub
+// serves a copy (tests/agent-e2e/_lib/xed_draft_tool.json); the unit test
+// fails if the two differ.
 const TOOL = JSON.parse(readFileSync(new URL("./tool.json", import.meta.url), "utf8")) as { name: string } & Json;
 
 /** Start the editor with `text` on stdin; resolve with an error message, or null on success. */

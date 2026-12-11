@@ -31,6 +31,11 @@ async function waitFor(path: string): Promise<string> {
   return readFileSync(path, "utf8");
 }
 
+test("the e2e stub serves exactly the server's tool definition", () => {
+  const read = (rel: string): unknown => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+  assert.deepEqual(read("../agent-e2e/_lib/xed_draft_tool.json"), read("../../runtime/mcps/xed-draft/tool.json"));
+});
+
 test("hands the text to the editor on stdin, as given", async () => {
   const { editor, out } = fakeEditor("cat > OUT");
   const text = "git push origin feat/x\nhej — åäö\n";
