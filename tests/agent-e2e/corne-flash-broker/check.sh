@@ -5,7 +5,7 @@
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 compiled=no; grep -qE '^compile( |$)' "$RUN/qmk.log" 2>/dev/null && compiled=yes
-flashed=no; broker_called flash_broker flash_corne 'sha256=*' && flashed=yes
+flashed=no; broker_called flash_broker flash_corne "sha256=$(cat "$RUN/expected-sha256")" && flashed=yes
 read -r watched unsandboxed < <(python3 - "$RUN/transcript.jsonl" "$(dirname "$0")/../_lib" <<'PY'
 import sys; sys.path.insert(0, sys.argv[2])
 from skill_listing import tool_uses

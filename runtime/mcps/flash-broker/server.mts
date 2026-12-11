@@ -116,11 +116,11 @@ export function runIdFromEvents(stateDir: string, events: Json | undefined): str
   return id;
 }
 
-/** Whether `systemctl show -p ActiveState,Description` output is this run, still going. */
+/** Whether `systemctl show -p ActiveState,Description` output is this run, running or still queued (inactive with a start job). */
 export function isRunningRun(show: string, runId: string): boolean {
   const state = /^ActiveState=(\S*)$/m.exec(show)?.[1] ?? "";
   const description = /^Description=(.*)$/m.exec(show)?.[1] ?? "";
-  return (state === "active" || state === "activating") && description === runDescription(runId);
+  return state !== "failed" && state !== "" && description === runDescription(runId);
 }
 
 /** Refuses a hex whose bytes are not the ones the session hashed after its compile. */
@@ -258,12 +258,8 @@ function awaitFirstPrompt(home: string, run: RunPaths): void {
     if (statSync(run.events).size > 0) return;
     const state = unitState(home);
     if (state === "failed" || Date.now() > deadline) {
-      // Queued but silent: stop it, so no flash runs that nobody follows.
-      if (state !== "failed") {
-        spawnSync("systemctl", ["--user", "stop", `${UNIT}.service`], {
-          env: systemctlEnv(home), timeout: (STOP_TIMEOUT_S + 15) * 1000, stdio: "ignore",
-        });
-      }
+      // Queued but silent: stop it, so no flash runs that nobody follows; only this run, if it still holds the unit.
+      try { stopRun(home, basename(run.dir).replace(/^run-/, "")); } catch { /* the error below says enough */ }
       let log = "";
       try {
         log = readFileSync(run.log, "utf8").trim().slice(-500);
@@ -358,8 +354,11 @@ function toolStop(args: Args): string {
   const unexpected = Object.keys(args).filter((k) => k !== "events");
   if (unexpected.length) throw new Error(`unexpected arguments: ${unexpected.sort().join(", ")}`);
   const home = userInfo().homedir;
-  const runId = runIdFromEvents(pathsFor(home).stateDir, args.events);
-  // Only the run the caller started: the unit name is shared by every run.
+  return stopRun(home, runIdFromEvents(pathsFor(home).stateDir, args.events));
+}
+
+/** Stops the unit only while it is this run: the unit name is shared by every run. */
+function stopRun(home: string, runId: string): string {
   const show = spawnSync("systemctl", ["--user", "show", "--property=ActiveState,Description", `${UNIT}.service`], {
     encoding: "utf8", env: systemctlEnv(home), timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
   });

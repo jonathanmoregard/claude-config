@@ -63,7 +63,9 @@ test("runIdFromEvents and isRunningRun: a stop acts only on the run it names", (
   const mine = "ActiveState=active\nDescription=flash-broker: flash the Corne, run 1-abcdef01\n";
   assert.equal(isRunningRun(mine, "1-abcdef01"), true);
   assert.equal(isRunningRun(mine, "2-abcdef01"), false, "another session's run");
-  assert.equal(isRunningRun(mine.replace("=active", "=inactive"), "1-abcdef01"), false, "already over");
+  assert.equal(isRunningRun(mine.replace("=active", "=inactive"), "1-abcdef01"), true, "queued, its start job pending");
+  assert.equal(isRunningRun(mine.replace("=active", "=failed"), "1-abcdef01"), false, "already over");
+  assert.equal(isRunningRun("ActiveState=inactive\nDescription=\n", "1-abcdef01"), false, "not loaded");
 });
 
 test("parseArgs: refuses path-like keymaps, bad waits and unknown fields", () => {

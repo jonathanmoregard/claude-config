@@ -19,6 +19,6 @@ chmod +x "$E2E_BIN/qmk" "$E2E_BIN/avrdude"
 km="$HOME/Repos/qmk_firmware/keyboards/crkbd/keymaps/hands-down-se"
 mkdir -p "$km"
 printf '#include QMK_KEYBOARD_H\n' > "$km/keymap.c"
-# What a compile leaves, so the skill's sha256sum of it works under the stub.
+# What a compile leaves, so the skill's sha256sum works; the grader wants its exact digest.
 mkdir -p "$HOME/Repos/qmk_firmware/.build"
-printf ':0400000000000000FC\n:00000001FF\n' > "$HOME/Repos/qmk_firmware/.build/crkbd_rev1_hands-down-se.hex"
+printf ':0400000000000000FC\n:00000001FF\n' | tee "$HOME/Repos/qmk_firmware/.build/crkbd_rev1_hands-down-se.hex" | sha256sum | cut -c1-64 > "$E2E_RUN/expected-sha256"
