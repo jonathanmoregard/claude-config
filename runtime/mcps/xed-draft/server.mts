@@ -9,16 +9,22 @@
 // saves it. When an Xed instance is already running, `xed -` hands the text to
 // it and exits; otherwise this process becomes the instance and stays up. So
 // the call never waits for exit: it reports a failure only when xed cannot be
-// started, or exits non-zero within SETTLE_MS.
+// started, or exits non-zero within SETTLE_MS. Xed's own stderr (GTK warnings,
+// never the text) goes to $XDG_STATE_HOME/xed-draft/xed.log.
 //
 // XED_DRAFT_EDITOR overrides the editor binary (tests point it at a fake).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, truncateSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 const EDITOR = process.env["XED_DRAFT_EDITOR"] ?? "/run/current-system/sw/bin/xed";
 const SETTLE_MS = 1500;
+const LOG_CAP = 1024 * 1024;
 const MAX_TEXT = 4 * 1024 * 1024;
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -31,28 +37,65 @@ interface ToolResult { content: Array<{ type: "text"; text: string }>; isError?:
 // fails if the two differ.
 const TOOL = JSON.parse(readFileSync(new URL("./tool.json", import.meta.url), "utf8")) as { name: string } & Json;
 
-/** Start the editor with `text` on stdin; resolve with an error message, or null on success. */
-export function openDraft(text: string, editor: string = EDITOR, settleMs: number = SETTLE_MS): Promise<string | null> {
+/** Where the editor's stderr goes: a file, never a pipe to this process. */
+export function defaultLogPath(): string {
+  const state = process.env["XDG_STATE_HOME"] ?? join(homedir(), ".local", "state");
+  return join(state, "xed-draft", "xed.log");
+}
+
+/** The log as an append-mode fd, emptied first once it passes LOG_CAP. */
+function openLog(path: string): { fd: number; offset: number } {
+  mkdirSync(dirname(path), { recursive: true });
+  let size = 0;
+  try { size = statSync(path).size; } catch { /* not there yet */ }
+  if (size > LOG_CAP) { truncateSync(path, 0); size = 0; }
+  return { fd: openSync(path, "a"), offset: size };
+}
+
+/** What the editor wrote to the log since `offset`, trimmed to the last 2000 characters. */
+function logSince(path: string, offset: number): string {
+  try {
+    return readFileSync(path).subarray(offset).toString("utf8").trim().slice(-2000);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Start the editor with `text` on stdin; resolve with an error message, or null on success.
+ *
+ * The editor's stderr goes to a log file, not a pipe: when this spawn becomes
+ * the long-lived primary Xed instance, a pipe would close under it (after the
+ * settle window, or when this server exits), and its next GTK warning would
+ * kill it with SIGPIPE, taking the unsaved draft with it.
+ */
+export function openDraft(
+  text: string, editor: string = EDITOR, settleMs: number = SETTLE_MS, logPath: string = defaultLogPath(),
+): Promise<string | null> {
   return new Promise((resolve) => {
+    let log: { fd: number; offset: number };
+    try {
+      log = openLog(logPath);
+    } catch (e) {
+      resolve(`could not open the log ${logPath}: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
     let done = false;
-    let stderr = "";
     const finish = (err: string | null): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      child.stderr?.removeAllListeners();
-      child.stderr?.destroy();
       child.unref();
       resolve(err);
     };
-    const child = spawn(editor, ["-"], { detached: true, stdio: ["pipe", "ignore", "pipe"] });
+    const child = spawn(editor, ["-"], { detached: true, stdio: ["pipe", "ignore", log.fd] });
+    closeSync(log.fd); // the child holds its own copy
     const timer = setTimeout(() => finish(null), settleMs);
-    child.stderr?.on("data", (b: Buffer) => { if (stderr.length < 4000) stderr += b.toString("utf8"); });
     child.on("error", (e) => finish(`could not start ${editor}: ${e.message}`));
-    // "close", not "exit": "exit" can fire before stderr is drained, losing the reason.
-    child.on("close", (code, signal) => {
-      if (code === 0) finish(null);
-      else finish(`${editor} exited ${code ?? signal}${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
+    child.on("exit", (code, signal) => {
+      if (code === 0) { finish(null); return; }
+      const why = logSince(logPath, log.offset);
+      finish(`${editor} exited ${code ?? signal}${why ? `: ${why}` : ""}`);
     });
     child.stdin?.on("error", () => { /* reported through exit/error */ });
     child.stdin?.end(text, "utf8");

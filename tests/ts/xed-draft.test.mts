@@ -4,9 +4,9 @@
 // its stdin to a file, so the test sees exactly what Xed would have loaded.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -16,18 +16,18 @@ const SERVER = new URL("../../runtime/mcps/xed-draft/server.mts", import.meta.ur
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-function fakeEditor(body: string): { editor: string; out: string } {
+function fakeEditor(body: string): { editor: string; out: string; dir: string; log: string } {
   const dir = mkdtempSync(join(tmpdir(), "xed-draft-"));
   dirs.push(dir);
   const out = join(dir, "received.txt");
   const editor = join(dir, "xed");
-  writeFileSync(editor, `#!/bin/sh\n[ "$1" = "-" ] || exit 64\n${body.replaceAll("OUT", out)}\n`);
+  writeFileSync(editor, `#!/bin/sh\n[ "$1" = "-" ] || exit 64\n${body.replaceAll("OUT", out).replaceAll("DIR", dir)}\n`);
   chmodSync(editor, 0o755);
-  return { editor, out };
+  return { editor, out, dir, log: join(dir, "state", "xed.log") };
 }
 
-async function waitFor(path: string): Promise<string> {
-  for (let i = 0; i < 50 && !existsSync(path); i++) await sleep(20);
+async function waitFor(path: string, ms = 1000): Promise<string> {
+  for (let i = 0; i < ms / 20 && !existsSync(path); i++) await sleep(20);
   return readFileSync(path, "utf8");
 }
 
@@ -37,35 +37,53 @@ test("the e2e stub serves exactly the server's tool definition", () => {
 });
 
 test("hands the text to the editor on stdin, as given", async () => {
-  const { editor, out } = fakeEditor("cat > OUT");
+  const { editor, out, log } = fakeEditor("cat > OUT");
   const text = "git push origin feat/x\nhej — åäö\n";
-  assert.equal(await openDraft(text, editor, 2000), null);
+  assert.equal(await openDraft(text, editor, 2000, log), null);
   assert.equal(await waitFor(out), text);
 });
 
 test("an editor that stays running (first Xed instance) still succeeds", async () => {
-  const { editor, out } = fakeEditor("cat > OUT; sleep 5");
+  const { editor, out, log } = fakeEditor("cat > OUT; sleep 5");
   const started = Date.now();
-  assert.equal(await openDraft("draft", editor, 300), null);
+  assert.equal(await openDraft("draft", editor, 300, log), null);
   assert.ok(Date.now() - started < 2000, "must not wait for the editor to exit");
   assert.equal(await waitFor(out), "draft");
 });
 
-test("a non-zero exit is reported with stderr", async () => {
-  const { editor } = fakeEditor("cat >/dev/null; echo 'cannot open display: :0' >&2; exit 1");
-  const err = await openDraft("x", editor, 2000);
-  assert.match(err ?? "", /exited 1: cannot open display/);
+test("a non-zero exit is reported with this run's stderr, read back from the log", async () => {
+  const { editor, log } = fakeEditor("cat >/dev/null; echo 'cannot open display: :0' >&2; exit 1");
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, "an older run's warning\n");
+  const err = await openDraft("x", editor, 2000, log);
+  assert.equal(err, `${editor} exited 1: cannot open display: :0`);
+});
+
+test("a long-lived editor survives writing to stderr after the call returned", async () => {
+  // The primary Xed instance outlives the call; a closed stderr pipe would kill
+  // it with SIGPIPE on its next GTK warning, and the unsaved draft with it.
+  const { editor, dir, log } = fakeEditor("cat >/dev/null; sleep 1; echo late-warning >&2; touch DIR/alive");
+  assert.equal(await openDraft("draft", editor, 300, log), null);
+  await waitFor(join(dir, "alive"), 3000);
+  assert.match(readFileSync(log, "utf8"), /late-warning/);
+});
+
+test("the text never reaches the log", async () => {
+  const { editor, log } = fakeEditor("cat >/dev/null; echo warn >&2; exit 0");
+  assert.equal(await openDraft("SECRET-DRAFT-TEXT", editor, 2000, log), null);
+  assert.doesNotMatch(readFileSync(log, "utf8"), /SECRET-DRAFT-TEXT/);
 });
 
 test("a missing editor is reported", async () => {
-  const err = await openDraft("x", "/nonexistent/xed", 2000);
+  const { log } = fakeEditor("exit 0");
+  const err = await openDraft("x", "/nonexistent/xed", 2000, log);
   assert.match(err ?? "", /could not start/);
 });
 
 test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
   const { editor, out } = fakeEditor("cat > OUT");
   const proc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, XED_DRAFT_EDITOR: editor }, stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, XED_DRAFT_EDITOR: editor, XDG_STATE_HOME: join(dirname(editor), "state") }, stdio: ["pipe", "pipe", "inherit"],
   });
   const replies: Array<{ id: number; result?: { [k: string]: unknown }; error?: unknown }> = [];
   let buf = "";
