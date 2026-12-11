@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  APP_FLASH_BYTES, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, runPathsFor, startArgv,
+  APP_FLASH_BYTES, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, runPathsFor, startArgv, stopOutcome,
 } from "../../runtime/mcps/flash-broker/server.mts";
 
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/flash-broker/server.mts");
@@ -160,14 +160,22 @@ test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", { skip: exists
   assert.match(lines[lines.length - 1]!, /^❌ flash stopped \(exit 143\)/);
 });
 
-test("server: lists its two tools and refuses unknown ones over stdio", () => {
+test("stopOutcome: a finished (unloaded, exit 5) flash is not an error; other failures are", () => {
+  assert.match(stopOutcome(0, ""), /^Stopped/);
+  assert.match(stopOutcome(5, "Unit claude-flash-corne.service not loaded."), /No flash was running/);
+  assert.throws(() => stopOutcome(1, "Failed to connect to bus"), /could not stop.*bus/);
+});
+
+test("server: started through a symlink (as ~/.claude/mcps), lists its two tools and refuses unknown ones", () => {
+  const link = join(dir, "server-link.mts");
+  symlinkSync(SERVER, link);
   const input = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
     { jsonrpc: "2.0", id: 2, method: "tools/list" },
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "run", arguments: {} } },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "flash_corne", arguments: { keymap: "../../etc" } } },
   ].map((m) => JSON.stringify(m)).join("\n") + "\n";
-  const done = spawnSync(process.execPath, [SERVER], { input, encoding: "utf8", timeout: 20_000 });
+  const done = spawnSync(process.execPath, [link], { input, encoding: "utf8", timeout: 20_000 });
   const out = done.stdout.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result?: { tools?: { name: string }[]; isError?: boolean; content?: { text: string }[] }; error?: { message: string } });
   const byId = new Map(out.map((m) => [m.id, m]));
   assert.equal(byId.size, 4);

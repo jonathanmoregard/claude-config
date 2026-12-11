@@ -24,7 +24,7 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -305,8 +305,14 @@ function toolStop(args: Args): string {
   const done = spawnSync("systemctl", ["--user", "stop", `${UNIT}.service`], {
     encoding: "utf8", env: systemctlEnv(home), timeout: 60_000, stdio: ["ignore", "pipe", "pipe"],
   });
-  if (done.status !== 0) throw new Error(`systemctl could not stop ${UNIT}.service: ${(done.stderr ?? "").trim().slice(0, 300)}`);
-  return `Stopped ${UNIT}.service (or it was not running).`;
+  return stopOutcome(done.status, done.stderr ?? "");
+}
+
+/** systemctl's exit 5 is "not loaded": with --collect a finished flash is unloaded, so nothing was running. */
+export function stopOutcome(status: number | null, stderr: string): string {
+  if (status === 0) return `Stopped ${UNIT}.service.`;
+  if (status === 5) return `No flash was running (${UNIT}.service is not loaded).`;
+  throw new Error(`systemctl could not stop ${UNIT}.service: ${stderr.trim().slice(0, 300)}`);
 }
 
 const TOOLS: Json[] = [
@@ -382,4 +388,5 @@ function main(): void {
   });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+// ~/.claude/mcps is a symlink to runtime/mcps, so compare real paths.
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
