@@ -1,0 +1,194 @@
+"""hooks/plan-gate.py: code edits beyond a variable-sized change wait for a CONSULT plan."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+HOOK = ROOT / "runtime/hooks/plan-gate.py"
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def run(payload: object, state: pathlib.Path, home: pathlib.Path, **env: str) -> tuple[int, dict | None]:
+    full_env = {"PATH": os.environ["PATH"], "HOME": str(home), "CLAUDE_PLAN_GATE_STATE": str(state),
+                "CLAUDE_CODE_ENTRYPOINT": "cli", **env}
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    proc = subprocess.run([sys.executable, "-S", "-E", str(HOOK)], input=raw, capture_output=True,
+                          text=True, env=full_env, timeout=10)
+    out = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else None
+    return proc.returncode, out
+
+
+def denied(out: dict | None) -> bool:
+    return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def edit(path: str, old: str, new: str, **extra: object) -> dict:
+    return {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+            "tool_input": {"file_path": path, "old_string": old, "new_string": new}, **extra}
+
+
+def consult(prompt: str = "CONSULT dispatch. Give the topwit move.", agent: str = "advisor",
+            status: str = "async_launched") -> dict:
+    return {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": "Agent",
+            "tool_input": {"subagent_type": agent, "prompt": prompt, "description": "x"},
+            "tool_response": {"status": status}}
+
+
+@pytest.fixture
+def env(tmp_path: pathlib.Path):
+    home = tmp_path / "home"
+    (home / "proj").mkdir(parents=True)
+    return tmp_path / "state", home
+
+
+def big(n: int) -> str:
+    return "\n".join(f"line {i}" for i in range(n))
+
+
+def test_one_line_change_passes(env):
+    state, home = env
+    code, out = run(edit(f"/srv/proj/app.py", "DEBUG = False", "DEBUG = True"), state, home)
+    assert code == 0 and out is None
+
+
+def test_large_edit_without_plan_is_denied(env):
+    state, home = env
+    code, out = run(edit(f"/srv/proj/app.py", "x = 1", big(10)), state, home)
+    assert denied(out)
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "CONSULT dispatch" in reason and "advisor" in reason
+
+
+def test_consult_unlocks_session(env):
+    state, home = env
+    run(consult(), state, home)
+    code, out = run(edit(f"/srv/proj/app.py", "x = 1", big(40)), state, home)
+    assert out is None
+
+
+@pytest.mark.parametrize("status", ["completed", "async_launched"])
+def test_consult_counts_on_launch_and_completion(env, status):
+    state, home = env
+    run(consult(status=status), state, home)
+    assert run(edit(f"/srv/proj/a.py", "", big(10)), state, home)[1] is None
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"agent": "worker-easy"},
+    {"prompt": "Review this diff. CONSULT dispatch later."},
+    {"status": "error"},
+])
+def test_non_consult_dispatch_does_not_unlock(env, kwargs):
+    state, home = env
+    run(consult(**kwargs), state, home)
+    assert denied(run(edit(f"/srv/proj/a.py", "", big(10)), state, home)[1])
+
+
+def test_plan_is_per_session(env):
+    state, home = env
+    run(consult(), state, home)
+    other = edit(f"/srv/proj/a.py", "", big(10))
+    other["session_id"] = "other-session"
+    assert denied(run(other, state, home)[1])
+
+
+def test_drip_of_small_edits_trips_budget(env):
+    state, home = env
+    results = [run(edit(f"/srv/proj/a.py", f"a{i}", f"b{i}"), state, home)[1] for i in range(8)]
+    assert not any(denied(r) for r in results[:6])
+    assert denied(results[6])
+
+
+def test_denied_edit_does_not_consume_budget(env):
+    state, home = env
+    assert denied(run(edit(f"/srv/proj/a.py", "", big(20)), state, home)[1])
+    assert run(edit(f"/srv/proj/a.py", "a", "b"), state, home)[1] is None
+
+
+@pytest.mark.parametrize("path", [
+    "README.md", "notes.txt", "docs/guide.rst",
+])
+def test_prose_files_are_exempt(env, path):
+    state, home = env
+    assert run(edit(f"/srv/proj/{path}", "", big(50)), state, home)[1] is None
+
+
+def test_scratch_and_notes_dirs_are_exempt(env):
+    state, home = env
+    for p in ["/tmp/x/script.py", f"{home}/.local/state/claude-tasks/repo/tool.py",
+              f"{home}/.claude/projects/p/memory/x.py"]:
+        assert run(edit(p, "", big(50)), state, home)[1] is None, p
+
+
+def test_write_new_file_counts_all_lines(env):
+    state, home = env
+    payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+               "tool_input": {"file_path": f"/srv/proj/new.py", "content": big(30)}}
+    assert denied(run(payload, state, home)[1])
+
+
+def test_write_over_existing_file_counts_diff(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "cfg.py"
+        target.write_text(big(30) + "\nFLAG = 0\n")
+        small = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                 "tool_input": {"file_path": str(target), "content": big(30) + "\nFLAG = 1\n"}}
+        assert run(small, state, home)[1] is None
+        large = {**small, "tool_input": {"file_path": str(target), "content": big(5)}}
+        assert denied(run(large, state, home)[1])
+
+
+def test_multiedit_sums_edits(env):
+    state, home = env
+    payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "MultiEdit",
+               "tool_input": {"file_path": f"/srv/proj/a.py",
+                              "edits": [{"old_string": "a", "new_string": "b"},
+                                        {"old_string": "c", "new_string": "d"},
+                                        {"old_string": "e", "new_string": "f"}]}}
+    assert denied(run(payload, state, home)[1])
+
+
+def test_notebook_counts_new_source(env):
+    state, home = env
+    payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "NotebookEdit",
+               "tool_input": {"notebook_path": f"/srv/proj/n.ipynb", "new_source": big(10)}}
+    assert denied(run(payload, state, home)[1])
+
+
+def test_context_lines_are_not_counted(env):
+    state, home = env
+    old = big(20) + "\nVALUE = 1"
+    new = big(20) + "\nVALUE = 2"
+    assert run(edit(f"/srv/proj/a.py", old, new), state, home)[1] is None
+
+
+def test_headless_is_off_by_default_and_flag_turns_it_on(env):
+    state, home = env
+    payload = edit(f"/srv/proj/a.py", "", big(10))
+    assert run(payload, state, home, CLAUDE_CODE_ENTRYPOINT="sdk-cli")[1] is None
+    assert denied(run(payload, state, home, CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_PLAN_GATE="1")[1])
+    assert run(payload, state, home, CLAUDE_PLAN_GATE="0")[1] is None
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "[]", json.dumps({"hook_event_name": "PreToolUse"}),
+                                 json.dumps({"session_id": "../etc", "hook_event_name": "PreToolUse",
+                                             "tool_name": "Edit", "tool_input": {}})])
+def test_garbage_fails_open(env, raw):
+    state, home = env
+    code, out = run(raw, state, home)
+    assert code == 0 and out is None
+
+
+def test_corrupt_ledger_means_no_plan(env):
+    state, home = env
+    state.mkdir(parents=True)
+    (state / f"{SID}.ndjson").write_text("{not json\n")
+    assert denied(run(edit(f"/srv/proj/a.py", "", big(10)), state, home)[1])

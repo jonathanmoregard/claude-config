@@ -466,6 +466,11 @@
             "type": "command",
             "command": "python3 -S -E $HOME/.claude/hooks/agent-idle-alarm.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/plan-gate.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/plan-gate.py\"",
+            "timeout": 5
           }
         ]
       },
@@ -622,6 +627,11 @@
             "type": "command",
             "command": "python3 -S -E $HOME/.claude/hooks/path-edit-guard.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/hooks/plan-gate.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/hooks/plan-gate.py\"",
+            "timeout": 5
           }
         ]
       },
