@@ -93,7 +93,7 @@ def fold(path):
                     planned = True
                 elif rec.get("e") == "edit" and isinstance(rec.get("lines"), int):
                     spent += rec["lines"]
-    except OSError:
+    except OSError:  # arftl-allow: swallowed-exception — no readable ledger means no plan yet
         pass
     return planned, spent
 
@@ -184,6 +184,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception:  # arftl-allow: swallowed-exception — a hook fault must not block every edit
         pass
     raise SystemExit(0)
