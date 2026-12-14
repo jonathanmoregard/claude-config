@@ -381,8 +381,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       `reproduced findings by area; for each area, ${TOPWIT}. Give each finding the verdict reproduced with ` +
       "that reframe, and stop with a redesign proposal", 5);
   }
+  // A plan saved before `reframe` existed has no flag: derive it from what it does have.
+  const needs = (t: PlanThread): boolean => t.reframe ?? (t.onRoundCode && p.round >= 2);
   const bare = [
-    ...p.threads.filter((t) => { const x = v.threads[t.id]; return x !== undefined && unframed(t.reframe === true, x); })
+    ...p.threads.filter((t) => { const x = v.threads[t.id]; return x !== undefined && unframed(needs(t), x); })
       .map((t) => t.id),
     ...(v.body ?? []).filter((b) => unframed(b.path !== undefined && p.reframePaths.includes(b.path), b))
       .map((b) => `body: ${b.finding}`),

@@ -890,3 +890,28 @@ test("plan: in round 1, a finding an earlier pass left unconfirmed is fixed with
   const two = makePlan(report(work, []), work, state);
   assert.deepEqual([two.round, two.reframePaths], [2, ["app.py"]]);
 });
+
+// CodeRabbit on #150, round 1: a plan saved before `reframe` existed (an apply
+// resumed across the upgrade) has onRoundCode but no reframe flag.
+
+const legacy = (p: RoundPlan): RoundPlan =>
+  ({ ...p, threads: p.threads.map(({ reframe: _r, ...t }) => t) }) as unknown as RoundPlan;
+
+test("apply: a saved plan without reframe flags still gates a fix on round code", () => {
+  const { work, state } = fixture();
+  const { p, gh } = roundTwo(work, state);
+  roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const v = (reframe?: typeof REFRAME): Verdicts => ({ threads: {
+    T1: { verdict: "fixed", reply: "Removed the guard.", ...(reframe === undefined ? {} : { reframe }) },
+    T2: { verdict: "refuted", reply: "Ran it." } } });
+  assert.equal(refusal(() => applyRound(legacy(p), v(), work, gh)).reason, "needs-reframe");
+  assert.deepEqual(applyRound(legacy(p), v(REFRAME), work, gh).resolved, ["T1", "T2"]);
+});
+
+test("apply: a saved round-1 plan without reframe flags needs no reframe", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  assert.deepEqual(applyRound(legacy(p), { threads: { T1: { verdict: "fixed", reply: "Fixed." } } }, work, gh).resolved,
+    ["T1"]);
+});
