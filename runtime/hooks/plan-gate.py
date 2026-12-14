@@ -21,6 +21,7 @@ the gate off. Unparseable input fails open.
 
 import difflib
 import json
+from collections import Counter
 import os
 import re
 import sys
@@ -73,6 +74,13 @@ def changed(old, new):
     a, b = a[head:len(a) - tail], b[head:len(b) - tail]
     if max(len(a), len(b)) > MAX_DIFF_LINES:
         return max(len(a), len(b))
+    # Lines one side has and the other lacks are a lower bound on the diff,
+    # found in linear time; past the limit the gate needs no exact count, and
+    # this skips difflib's slow cases (6 s on 1000 distinct lines).
+    ca, cb = Counter(a), Counter(b)
+    bound = max(sum((ca - cb).values()), sum((cb - ca).values()))
+    if bound > SINGLE:
+        return bound
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
 

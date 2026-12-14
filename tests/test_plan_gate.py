@@ -187,6 +187,19 @@ def test_large_file_small_change_is_fast_and_exact(env):
         assert time.monotonic() - start < 4
 
 
+def test_distinct_lines_rewrite_is_fast(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "alt.py"
+        target.write_text("\n".join(x for i in range(500) for x in (f"a{i}", "")) + "\n")
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": str(target),
+                                  "content": "\n".join(x for i in range(500) for x in (f"b{i}", ""))}}
+        start = time.monotonic()
+        assert denied(run(payload, state, home)[1])
+        assert time.monotonic() - start < 2
+
+
 def test_write_new_file_counts_all_lines(env):
     state, home = env
     payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
