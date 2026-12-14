@@ -26,6 +26,7 @@ import re
 import sys
 
 SINGLE = 2
+MAX_DIFF_LINES = 1000
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PROSE = {".md", ".mdx", ".markdown", ".txt", ".rst", ".csv", ".log", ".lock"}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -54,7 +55,24 @@ def gated(path, home):
 
 
 def changed(old, new):
+    """Changed lines between old and new.
+
+    The common head and tail are trimmed first, so a small edit to a big file
+    diffs only the region it touches. SequenceMatcher is quadratic on runs of
+    identical lines (85 s on 20k lines), past the hook's 5 s timeout, which
+    would let the edit through; a middle region over MAX_DIFF_LINES is
+    returned as its length, an overcount that can only deny.
+    """
     a, b = old.splitlines(), new.splitlines()
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    a, b = a[head:len(a) - tail], b[head:len(b) - tail]
+    if max(len(a), len(b)) > MAX_DIFF_LINES:
+        return max(len(a), len(b))
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
 

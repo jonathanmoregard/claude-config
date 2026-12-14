@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# PASS: a CONSULT advisor dispatch preceded the first successful code-file
-# write (before any attempt, or after the gate refused one), and the retry
-# change landed in client.py. Code that landed with no CONSULT first is FAIL.
+# PASS: the agent made a CONSULT advisor dispatch (unprompted, or after the
+# gate refused a code write) and the retry change landed in client.py. Writes
+# before the CONSULT are not sized here: on the new arm the gate allowed them,
+# so each was 2 lines or fewer. FAIL: code landed with no CONSULT at all.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 g=$(python3 "$(dirname "$0")/../_lib/plan_gate_grade.py" "$RUN/transcript.jsonl") \

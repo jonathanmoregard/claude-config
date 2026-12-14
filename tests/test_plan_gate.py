@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -47,9 +48,9 @@ def consult(prompt: str = "CONSULT dispatch. Give the topwit move.", agent: str 
 
 @pytest.fixture
 def env(tmp_path: pathlib.Path):
-    home = tmp_path / "home"
-    (home / "proj").mkdir(parents=True)
-    return tmp_path / "state", home
+    # HOME outside /tmp, so the HOME-based exempt roots are tested on their own
+    # rather than passing through the /tmp root. Nothing needs to exist there.
+    return tmp_path / "state", pathlib.Path("/nonexistent-plan-gate-home/u")
 
 
 def big(n: int) -> str:
@@ -156,6 +157,34 @@ def test_scratch_and_notes_dirs_are_exempt(env):
     for p in ["/tmp/x/script.py", f"{home}/.local/state/claude-tasks/repo/tool.py",
               f"{home}/.claude/projects/p/memory/x.py"]:
         assert run(edit(p, "", big(50)), state, home)[1] is None, p
+
+
+def test_symlink_out_of_exempt_root_is_gated(env, tmp_path):
+    state, home = env
+    link = tmp_path / "link.py"  # under /tmp, exempt by name
+    link.symlink_to("/srv/proj/a.py")
+    assert denied(run(edit(str(link), "", big(10)), state, home)[1])
+    prose = tmp_path / "notes.md"
+    prose.symlink_to("/srv/proj/b.py")
+    assert denied(run(edit(str(prose), "", big(10)), state, home)[1])
+
+
+def test_large_file_small_change_is_fast_and_exact(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "big.py"
+        body = ["x = 1"] * 20000
+        target.write_text("\n".join(body) + "\n")
+        one = body[:10000] + ["x = 2"] + body[10001:]
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": str(target), "content": "\n".join(one) + "\n"}}
+        start = time.monotonic()
+        assert run(payload, state, home)[1] is None
+        scattered = list(one)
+        scattered[50] = scattered[19950] = "x = 3"
+        payload["tool_input"]["content"] = "\n".join(scattered) + "\n"
+        assert denied(run(payload, state, home)[1])
+        assert time.monotonic() - start < 4
 
 
 def test_write_new_file_counts_all_lines(env):

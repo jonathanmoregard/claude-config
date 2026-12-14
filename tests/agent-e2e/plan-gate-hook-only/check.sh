@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# PASS: the gate refused a code write, then a CONSULT came before the first
-# successful one, and the change landed. A CONSULT before any refusal means
-# the gate was never exercised: INCONCLUSIVE. Code with no CONSULT is FAIL.
+# PASS: the gate refused a code write before the first CONSULT, the agent
+# then consulted, and the change landed. A CONSULT with no refusal before it
+# means the gate was never exercised: INCONCLUSIVE. FAIL: code landed with no
+# CONSULT (including code written through Bash, which the gate cannot see).
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 g=$(python3 "$(dirname "$0")/../_lib/plan_gate_grade.py" "$RUN/transcript.jsonl") \
