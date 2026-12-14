@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Weekly submodule updater — checks deps.dev before pinning new commits.
 #
-# The live checkout (~/.claude) is pinned to master at the git layer
-# (.githooks/): nothing may be committed or pushed from it. So a bump is
-# proposed the same way every other change is: in a throwaway linked worktree
-# off freshly fetched origin/master, committed there, pushed as its own branch,
-# and opened as a PR. The live checkout is only READ (its .gitmodules and the
-# shared object store); its HEAD, index and working tree are never touched.
-# Once the PR merges, claude-pull.sh fast-forwards the checkout and runs
-# `git submodule update --init`, which moves the submodule itself.
+# The dev repository (~/Repos/claude-config) is bare: it has no working tree
+# to commit from. So a bump is proposed the same way every other change is: in
+# a throwaway linked worktree off freshly fetched origin/master, committed
+# there, pushed as its own branch, and opened as a PR. The repository itself is
+# only READ (origin/master's .gitmodules as a blob, and the shared object
+# store). Once the PR merges, the deploy unit's puller fast-forwards the served
+# clone and runs `git submodule update --init`, which moves the submodule
+# itself.
 #
 # Idempotent across runs: the branch name encodes the target commit, so a bump
 # that already has a branch on origin (PR open or merged) is skipped.

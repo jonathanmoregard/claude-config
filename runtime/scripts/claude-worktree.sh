@@ -4,9 +4,9 @@
 #
 #   scripts/claude-worktree.sh <slug>   →  ~/worktrees/claude-<slug>, feat/<slug>
 #
-# The primary checkout is the stable integration and scheduled-pull target, so
-# it stays on master and is never a development workspace. Repository Git hooks
-# pin its HEAD and reject commits there; linked worktrees stay unrestricted.
+# The dev repository (~/Repos/claude-config) is bare: no working tree, only the
+# objects, refs and the registry of linked worktrees, so every change is made in
+# a worktree like the one this creates.
 
 set -euo pipefail
 
@@ -33,33 +33,15 @@ branch="feat/$slug"
 git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 \
   || die "invalid slug '$slug' — branch '$branch' is not a valid git ref name (git check-ref-format rejected it; common causes: '..', a trailing '.', or a '.lock' suffix — see git-check-ref-format(1))"
 
-# Anchor on the repo this script lives in. Refs live in the shared git dir, so
-# any worktree of the repo is an equally valid anchor for fetch + worktree add.
-#
-# That anchor disappears once ~/.claude is a runtime projection, and this is
-# the mandated entry point for every change to the repository — including the
-# ones that would fix it — so it has to keep working across the cutover.
-# scripts/config-repo.sh owns the resolution rule and explains the mechanism.
+# This script runs from the runtime projection, which lies inside no checkout,
+# so the repository is found by rule, not by asking git about this file's
+# location. scripts/config-repo.sh owns that rule and explains it. This is the
+# mandated entry point for every change to the repository, including the ones
+# that would fix it, so it has to keep working whatever shape the repo is in.
 script_dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 source "$script_dir/config-repo.sh"
 repo="$(claude_config_repo "$script_dir")" \
-  || die "could not locate the claude-config checkout (diagnostic above)"
-
-# A clone or freshly merged checkout may not have installed its local hooks
-# yet. Activate them before touching refs so this helper cannot create a
-# worktree while protection is silently disabled.
-#
-# Resolved against $script_dir, not $repo: the installer is this script's
-# sibling, so following the script survives a relocation of the scripts/
-# directory. Anchoring on $repo instead assumes a repo-root layout, and that
-# assumption is exactly what the runtime/ cutover broke — the installer moved
-# to runtime/scripts/ and every invocation died here, which also blocked the
-# worktree that would have fixed it. The installer takes the repo as an
-# argument, so the deployed copy acting on the working checkout is correct.
-installer="$script_dir/install-worktree-policy.sh"
-[ -x "$installer" ] || die "policy installer is missing or not executable: $installer"
-"$installer" "$repo" >/dev/null \
-  || die "could not activate repository worktree policy"
+  || die "could not locate the claude-config repository (diagnostic above)"
 
 dest="$WORKTREE_ROOT/claude-$slug"
 
@@ -74,15 +56,28 @@ if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 
 if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
-  # The sandbox has no git credentials; the fetch goes through git_broker.
-  fetch_head=$(git -C "$repo" rev-parse --path-format=absolute --git-path FETCH_HEAD)
-  age=$(( $(date +%s) - $(stat -c %Y "$fetch_head" 2>/dev/null || echo 0) ))
+  # The sandbox has no git credentials; the fetch goes through git_broker, which
+  # addresses linked worktrees and never the bare repository. A fetch records
+  # FETCH_HEAD in the git dir of the worktree it ran in, so every worktree's
+  # record counts, the repository's own included.
+  common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
   # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master,
   # at the SHA origin/master now points to.
   master_sha=$(git -C "$repo" rev-parse --verify -q origin/master || true)
-  if [ "$age" -gt 900 ] || [ -z "$master_sha" ] \
-    || ! grep -q "^${master_sha}	.*branch 'master' of " "$fetch_head" 2>/dev/null; then
-    die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path $repo, operation fetch), then rerun"
+  now=$(date +%s)
+  fresh=""
+  for fetch_head in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
+    [ -f "$fetch_head" ] || continue
+    [ $(( now - $(stat -c %Y "$fetch_head") )) -le 900 ] || continue
+    if [ -n "$master_sha" ] && grep -q "^${master_sha}	.*branch 'master' of " "$fetch_head" 2>/dev/null; then
+      fresh="$fetch_head"
+      break
+    fi
+  done
+  if [ -z "$fresh" ]; then
+    # Name a path the broker accepts: the first linked worktree.
+    example=$(git -C "$repo" worktree list --porcelain | awk -v repo="$repo" '/^worktree / { p = substr($0, 10); if (p != repo) { print p; exit } }')
+    die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path ${example:-<a linked worktree of $repo>}, operation fetch), then rerun"
   fi
 else
   printf 'claude-worktree: fetching origin/master…\n' >&2

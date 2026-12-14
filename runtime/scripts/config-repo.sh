@@ -1,52 +1,46 @@
 #!/usr/bin/env bash
-# Where the claude-config checkout is. SINGLE SOURCE OF TRUTH for scripts that
-# are reached through the runtime projection.
+# Where the claude-config dev repository is. SINGLE SOURCE OF TRUTH for scripts
+# that are reached through the runtime projection.
 #
 # Sourced, not executed (mode 0644):
 #
 #   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config-repo.sh"
 #   repo="$(claude_config_repo "$some_hint_dir")" || exit 1
 #
-# WHY THIS EXISTS. Before the cutover, `~/.claude` IS the checkout, so every
-# script could find the repository by asking git about its own location. After
-# it, `~/.claude/scripts` is a symlink into `~/.claude/runtime`, a bind mount
-# exposing the checkout's `runtime/` subtree alone, and the checkout's `.git`
-# sits at the root of the backing clone — above the mount, where walking up
-# from the resolved path never reaches it. Discovery then fails outright, which
-# is the better half of the failure: a script cannot pick up the wrong
-# repository. It still fails.
+# WHY THIS EXISTS. `~/.claude/scripts` is a symlink into `~/.claude/runtime`, a
+# bind mount exposing the deploy clone's `runtime/` subtree alone, and that
+# clone's `.git` sits above the mount, where walking up from the resolved path
+# never reaches it. A script cannot find the repository by asking git about its
+# own location, so the rule lives here, once, for every caller
+# (claude-worktree.sh, update-submodules.sh).
 #
-# Two scripts needed the same answer (claude-worktree.sh, update-submodules.sh)
-# and a third copy of a rule is how the copies drift apart, so the rule lives
-# here.
+# The answer is the DEV repository, `~/Repos/claude-config`: a bare repository
+# (core.bare=true, no working tree, git dir still at `.git`) that only hosts the
+# linked worktrees development happens in. The answer is printed as the path
+# `git -C` takes, so `git -C "$repo" worktree add ...` and `git -C "$repo"
+# fetch` work on it; anything that needs a working tree (`status`,
+# `--show-toplevel`) does not, by design.
 #
-# `hooks/claude-pull-health.py` used to be described as carrying the same rule
-# in Python, kept deliberately identical. As of 2026-10-27 it does NOT, and the
-# difference is the point rather than drift: these callers ask "where do I do
-# development", and the answer is the dev checkout, because that is where
-# worktrees and PRs happen. The hook asks "which tree is actually being
-# pulled", and the answer is the DEPLOY clone under /var/lib/claude-runtime,
-# because that is the tree the serving mounts come from and the only one a
-# puller touches. A later change that makes either resolver match the other
-# will break whichever one it touches.
+# `hooks/claude-pull-health.py` answers a different question ("which tree is
+# being pulled") with a different path: the DEPLOY clone under
+# /var/lib/claude-runtime, the only tree a puller touches. A change that makes
+# either resolver match the other breaks whichever one it touches.
 #
 # Resolution order, and why. The callers are DEVELOPMENT tools (they make
-# worktrees for PRs), so they anchor on the dev checkout, never on the tree
+# worktrees for PRs), so they anchor on the dev repository, never on the tree
 # that serves ~/.claude:
 #
 #   1. $CLAUDE_CONFIG_REPO   An explicit override outranks everything, so a
-#                            second checkout can be addressed without touching
-#                            the live tree. A value that is not a checkout is
-#                            an error, never a silent fall-through — the caller
-#                            asked for something specific.
-#   2. ~/Repos/claude-config The dev checkout, by name, when it is a checkout.
-#                            Through the projection the caller's own location
-#                            is the deploy clone, which is not where
-#                            development happens and not writable by the
-#                            invoking user.
+#                            second repository can be addressed without
+#                            touching the live tree. A value that is not a git
+#                            repository is an error, never a silent
+#                            fall-through — the caller asked for something
+#                            specific.
+#   2. ~/Repos/claude-config The dev repository, by name.
 #   3. the hint directory    The caller's own location. Keeps a developer
 #                            running the script from inside some other clone
-#                            of the repository working.
+#                            of the repository working. A hint inside a linked
+#                            worktree resolves to that worktree's repository.
 #
 # The deploy clone ($CLAUDE_DEPLOY_CHECKOUT, default
 # /var/lib/claude-runtime/checkout) is never an answer, nor is anything under
@@ -54,25 +48,38 @@
 # returning it. Setting CLAUDE_DEPLOY_CHECKOUT lets tests point this at a
 # fixture path.
 #
-# Prints the repository's toplevel on stdout. On failure prints a diagnostic
-# naming every path it tried on stderr and returns 1, so a caller can die with
-# one line and the operator still learns where to look.
+# Prints the repository on stdout. On failure prints a diagnostic naming every
+# path it tried on stderr and returns 1, so a caller can die with one line and
+# the operator still learns where to look.
+
+# _claude_config_repo_of <dir>: the repository <dir> belongs to, as the path
+# `git -C` takes. The shared git dir is `<repo>/.git` for a checkout, a linked
+# worktree and the bare dev repository alike, so its parent is the answer; a
+# git dir not named `.git` (a conventional bare repository) is its own answer.
+_claude_config_repo_of() {
+  local common
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  case "$common" in
+    */.git) printf '%s\n' "${common%/.git}" ;;
+    *)      printf '%s\n' "$common" ;;
+  esac
+}
 
 claude_config_repo() {
   local hint="${1:-}" dev="$HOME/Repos/claude-config" repo="" deploy_root
 
   if [ -n "${CLAUDE_CONFIG_REPO:-}" ]; then
-    repo="$(git -C "$CLAUDE_CONFIG_REPO" rev-parse --show-toplevel 2>/dev/null)" || {
-      printf 'CLAUDE_CONFIG_REPO is not a git checkout: %s\n' "$CLAUDE_CONFIG_REPO" >&2
+    repo="$(_claude_config_repo_of "$CLAUDE_CONFIG_REPO")" || {
+      printf 'CLAUDE_CONFIG_REPO is not a git repository: %s\n' "$CLAUDE_CONFIG_REPO" >&2
       return 1
     }
   else
-    repo="$(git -C "$dev" rev-parse --show-toplevel 2>/dev/null)" || repo=""
+    repo="$(_claude_config_repo_of "$dev")" || repo=""
     if [ -z "$repo" ] && [ -n "$hint" ]; then
-      repo="$(git -C "$hint" rev-parse --show-toplevel 2>/dev/null)" || repo=""
+      repo="$(_claude_config_repo_of "$hint")" || repo=""
     fi
     if [ -z "$repo" ]; then
-      printf 'no claude-config checkout found — %s is not a checkout (the caller at %s is outside any checkout); set CLAUDE_CONFIG_REPO to the checkout\n' \
+      printf 'no claude-config repository found — %s is not a git repository (the caller at %s is outside any repository); set CLAUDE_CONFIG_REPO to the dev repository\n' \
         "$dev" "${hint:-the caller}" >&2
       return 1
     fi
@@ -81,7 +88,7 @@ claude_config_repo() {
   deploy_root="$(dirname "$(realpath -m "${CLAUDE_DEPLOY_CHECKOUT:-/var/lib/claude-runtime/checkout}")")"
   case "$(realpath -m "$repo")/" in
     "$deploy_root"/*)
-      printf 'refusing to use the deploy clone %s (under %s) as the config repo; that tree serves ~/.claude and is not for development — set CLAUDE_CONFIG_REPO to the dev checkout to be explicit\n' \
+      printf 'refusing to use the deploy clone %s (under %s) as the config repo; that tree serves ~/.claude and is not for development — set CLAUDE_CONFIG_REPO to the dev repository to be explicit\n' \
         "$repo" "$deploy_root" >&2
       return 1
       ;;

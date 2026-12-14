@@ -17,15 +17,15 @@ worktree/PR flow. Let
 
 ## Edit in a worktree, never in `~/.claude`
 
-`~/.claude` is read-only and pinned to `master`. The harness reads that working
-tree **live**, so an edit there changes the running configuration of every
-session on the machine before it is ever reviewed.
+`~/.claude` is a read-only projection of the deployed `master`, served from a
+clone only the deploy unit writes; it is not a checkout and nothing under it
+can be edited. The dev repository `~/Repos/claude-config` is bare: it has no
+working tree and only hosts the linked worktrees development happens in.
 
-Before touching any file under `~/.claude`:
+Before touching any config file:
 
 ```bash
-git -C ~/.claude fetch origin master
-git -C ~/.claude worktree add ~/worktrees/claude-<slug> -b feat/<slug> origin/master
+~/.claude/scripts/claude-worktree.sh <slug>   # → ~/worktrees/claude-<slug>, feat/<slug> off fresh origin/master
 cd ~/worktrees/claude-<slug>
 ```
 
