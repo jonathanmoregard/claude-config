@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  APP_FLASH_BYTES, checkBuild, checkIntelHex, isRunningRun, MAX_WAIT_S, runIdFromEvents, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
-  STOP_TIMEOUT_S, stopOutcome,
+  APP_FLASH_BYTES, checkBuild, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
+  STOP_TIMEOUT_S, watchCommand,
 } from "../../runtime/mcps/flash-broker/server.mts";
 import { WATCH_DEADLINE_S } from "../../runtime/skills/flashing-corne/watch.mts";
 
@@ -51,22 +51,6 @@ test("checkBuild: accepts the bytes that were hashed, refuses any others", () =>
   checkBuild(GOOD, sha, "x.hex");
   assert.throws(() => checkBuild(GOOD.replace("0C94", "0C95"), sha, "x.hex"), (e: Error) =>
     /does not have the sha256 given/.test(e.message) && !/[0-9a-f]{64}/.test(e.message));
-});
-
-test("runIdFromEvents and isRunningRun: a stop acts only on the run it names", () => {
-  const state = "/home/u/.local/state/flash-broker";
-  const events = `${state}/run-1700000000000-abcdef01/events.txt`;
-  assert.equal(runIdFromEvents(state, events), "1700000000000-abcdef01");
-  for (const bad of [undefined, 3, `${state}/run-1-abcdef01/flash.log`, `/tmp/run-1-abcdef01/events.txt`,
-    `${state}/run-1-abcdef01/../run-2-abcdef01/events.txt`, `${state}/run-x/events.txt`]) {
-    assert.throws(() => runIdFromEvents(state, bad), /events must be/, String(bad));
-  }
-  const mine = "ActiveState=active\nDescription=flash-broker: flash the Corne, run 1-abcdef01\n";
-  assert.equal(isRunningRun(mine, "1-abcdef01"), true);
-  assert.equal(isRunningRun(mine, "2-abcdef01"), false, "another session's run");
-  assert.equal(isRunningRun(mine.replace("=active", "=inactive"), "1-abcdef01"), true, "queued, its start job pending");
-  assert.equal(isRunningRun(mine.replace("=active", "=failed"), "1-abcdef01"), false, "already over");
-  assert.equal(isRunningRun("ActiveState=inactive\nDescription=\n", "1-abcdef01"), false, "not loaded");
 });
 
 test("parseArgs: refuses path-like keymaps, bad waits and unknown fields", () => {
@@ -123,8 +107,7 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   assert.ok(props.includes(`StandardOutput=append:${dir}/events.txt`));
   assert.ok(props.includes(`ReadWritePaths=${dir}`));
   for (const want of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only",
-    `RuntimeMaxSec=${240 + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
-    "Description=flash-broker: flash the Corne, run 1-abcdef01"]) {
+    `RuntimeMaxSec=${240 + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`]) {
     assert.ok(props.includes(want), want);
   }
   const cmd = argv.slice(at + 1);
@@ -132,6 +115,7 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   assert.equal(cmd[1], "-i");
   assert.ok(cmd.includes(`HEX=${dir}/firmware.hex`));
   assert.ok(cmd.includes("WAIT_S=120"));
+  assert.ok(cmd.includes(`EVENTS=${dir}/events.txt`), "the worker checks its lease on the events file");
   assert.match(cmd[cmd.length - 1]!, /\/mcps\/flash-broker\/flash-halves\.sh$/);
 });
 
@@ -196,9 +180,19 @@ function fakeTty(): { devDir: string; sysTty: string; plug: (name: string, id: s
   return { devDir, sysTty, plug };
 }
 
-/** Starts flash-halves.sh on a fake tty tree. The avrdude stub records the port it was given and unplugs it, as a half leaving its bootloader. */
-function flashHalves(waitS: string, tty = fakeTty()): { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[] } {
+type Halves = { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[]; unwatch: () => void };
+
+/**
+ * Starts flash-halves.sh on a fake tty tree. The avrdude stub records the port it was given and unplugs it, as a
+ * half leaving its bootloader. Unless watched is false, a watcher holds the events file's shared lock, as the
+ * broker's Monitor command does; unwatch() drops it.
+ */
+function flashHalves(waitS: string, tty = fakeTty(), watched = true): Halves {
   const bin = mkdtempSync(join(dir, "bin-"));
+  const events = join(bin, "events.txt");
+  writeFileSync(events, "");
+  const lease = watched ? spawn("/run/current-system/sw/bin/flock", ["-o", "-s", events, "sleep", "120"], { stdio: "ignore" }) : undefined;
+  const unwatch = (): void => { lease?.kill("SIGKILL"); };
   const written = join(bin, "written.txt");
   writeFileSync(join(bin, "avrdude"), `#!/usr/bin/env bash
 while [ $# -gt 0 ]; do [ "$1" = -P ] && { echo "$2" >> ${JSON.stringify(written)}; rm -f "$2"; }; shift; done
@@ -208,12 +202,13 @@ while [ $# -gt 0 ]; do [ "$1" = -P ] && { echo "$2" >> ${JSON.stringify(written)
   let buf = "";
   const child = spawn("bash", [HALVES], {
     env: { PATH: `${bin}:/run/current-system/sw/bin:/usr/bin:/bin`, HEX: hex, LOG: join(bin, "halves.log"), WAIT_S: waitS,
-      TTY_DIR: tty.devDir, SYS_TTY: tty.sysTty },
+      EVENTS: events, TTY_DIR: tty.devDir, SYS_TTY: tty.sysTty, ATTACH_GRACE_S: "2", LOSS_GRACE_S: "1" },
     stdio: ["ignore", "pipe", "ignore"],
   });
   child.stdout!.on("data", (d: Buffer) => { buf += d.toString(); });
+  child.on("exit", unwatch);
   const read = (): string[] => (existsSync(written) ? readFileSync(written, "utf8").trim().split("\n") : []);
-  return { child, out: () => buf.trim().split("\n"), written: read };
+  return { child, out: () => buf.trim().split("\n"), written: read, unwatch };
 }
 
 function ended(child: ReturnType<typeof spawn>): Promise<number | null> {
@@ -268,13 +263,35 @@ test("flash-halves.sh: writes the Caterina port that appears after each prompt",
   assert.equal(out()[out().length - 1], "✅ Flash complete. Cable back to left half.");
 });
 
-test("stopOutcome: a finished (unloaded, exit 5) flash is not an error; other failures are", () => {
-  assert.match(stopOutcome(0, ""), /^Stopped/);
-  assert.match(stopOutcome(5, "Unit claude-flash-corne.service not loaded."), /No flash was running/);
-  assert.throws(() => stopOutcome(1, "Failed to connect to bus"), /could not stop.*bus/);
+test("flash-halves.sh: with nobody following, never writes, and ends itself after the attach grace", async () => {
+  const tty = fakeTty();
+  const { child, out, written } = flashHalves("30", tty, false);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM0", "1b4f:9205");   // the user resets, but no Monitor follows the run
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), []);
+  assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
 });
 
-test("server: started through a symlink (as ~/.claude/mcps), lists its two tools and refuses unknown ones", () => {
+test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the next write", async () => {
+  const tty = fakeTty();
+  const { child, out, written, unwatch } = flashHalves("30", tty);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM0", "1b4f:9205");
+  await until(() => out().some((l) => l.startsWith("✅ Left flashed.")));
+  unwatch();
+  tty.plug("ttyACM1", "1b4f:9205");   // the right half's reset arrives after the Monitor is gone
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), [join(tty.devDir, "ttyACM0")]);
+  assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
+});
+
+test("watchCommand: the Monitor line holds a shared lock on the events file for the watcher's whole life", () => {
+  assert.equal(watchCommand("/n/node", "/w/watch.mts", "/s/run-1-abcdef01/events.txt"),
+    "/run/current-system/sw/bin/flock -o -s /s/run-1-abcdef01/events.txt /n/node /w/watch.mts /s/run-1-abcdef01/events.txt");
+});
+
+test("server: started through a symlink (as ~/.claude/mcps), lists its one tool and refuses unknown ones", () => {
   const link = join(dir, "server-link.mts");
   symlinkSync(SERVER, link);
   const input = [
@@ -287,7 +304,7 @@ test("server: started through a symlink (as ~/.claude/mcps), lists its two tools
   const out = done.stdout.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result?: { tools?: { name: string }[]; isError?: boolean; content?: { text: string }[] }; error?: { message: string } });
   const byId = new Map(out.map((m) => [m.id, m]));
   assert.equal(byId.size, 4);
-  assert.deepEqual(byId.get(2)!.result!.tools!.map((t) => t.name), ["flash_corne", "flash_corne_stop"]);
+  assert.deepEqual(byId.get(2)!.result!.tools!.map((t) => t.name), ["flash_corne"]);
   assert.match(byId.get(3)!.error!.message, /Unknown tool: run/);
   assert.equal(byId.get(4)!.result!.isError, true);
   assert.match(byId.get(4)!.result!.content![0]!.text, /keymap must be/);

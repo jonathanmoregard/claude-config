@@ -26,7 +26,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -107,31 +107,12 @@ export function parseArgs(args: Args): { keymap: string; waitS: number; sha256: 
   return { keymap, waitS, sha256: sha256.toLowerCase() };
 }
 
-/** The run a flash_corne_stop names, by the events path flash_corne returned; anything else is refused. */
-export function runIdFromEvents(stateDir: string, events: Json | undefined): string {
-  const id = typeof events === "string" ? /^run-(\d+-[0-9a-f]{8})$/.exec(basename(dirname(events)))?.[1] : undefined;
-  if (!id || runPathsFor(stateDir, id).events !== events) {
-    throw new Error("events must be the Events path flash_corne returned for the flash to stop");
-  }
-  return id;
-}
-
-/** Whether `systemctl show -p ActiveState,Description` output is this run, running or still queued (inactive with a start job). */
-export function isRunningRun(show: string, runId: string): boolean {
-  const state = /^ActiveState=(\S*)$/m.exec(show)?.[1] ?? "";
-  const description = /^Description=(.*)$/m.exec(show)?.[1] ?? "";
-  return state !== "failed" && state !== "" && description === runDescription(runId);
-}
-
 /** Refuses a hex whose bytes are not the ones the session hashed after its compile. */
 export function checkBuild(hex: string, sha256: string, built: string): void {
   const got = createHash("sha256").update(Buffer.from(hex, "latin1")).digest("hex");
   if (got !== sha256) throw new Error(`${built} does not have the sha256 given: compile again and pass its sha256sum`);
 }
 
-function runDescription(runId: string): string {
-  return `flash-broker: flash the Corne, run ${runId}`;
-}
 
 // Strict Intel HEX for an AVR application image: data (00), end of file (01)
 // and segment/linear address records, every checksum right, every data byte
@@ -262,14 +243,13 @@ function awaitFirstPrompt(home: string, run: RunPaths): void {
     if (statSync(run.events).size > 0) return;
     const state = unitState(home);
     if (state === "failed" || Date.now() > deadline) {
-      // Queued but silent: stop it, so no flash runs that nobody follows; only this run, if it still holds the unit.
-      try { stopRun(home, basename(run.dir).replace(/^run-/, "")); } catch { /* the error below says enough */ }
       let log = "";
       try {
         log = readFileSync(run.log, "utf8").trim().slice(-500);
       } catch {
         log = "";
       }
+      // No cleanup: a worker that starts late finds nobody following it and ends itself.
       throw new Error(`${UNIT}.service printed nothing (state ${state}); the flash did not start. ` +
         `See journalctl --user -u ${UNIT}${log ? `; its log ends: ${log}` : ""}`);
     }
@@ -290,10 +270,10 @@ function pruneOldRuns(stateDir: string): void {
 export function startArgv(home: string, run: RunPaths, waitS: number, user: string): string[] {
   const env = [`HOME=${home}`, `USER=${user}`, "LANG=C.UTF-8",
     `PATH=/etc/profiles/per-user/${user}/bin:${SYSTEM_BIN}`,
-    `HEX=${run.hex}`, `LOG=${run.log}`, `WAIT_S=${waitS}`];
+    `HEX=${run.hex}`, `LOG=${run.log}`, `EVENTS=${run.events}`, `WAIT_S=${waitS}`];
   const props = [
     "Type=exec", `RuntimeMaxSec=${2 * waitS + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
-    `Description=${runDescription(basename(run.dir).replace(/^run-/, ""))}`,
+    "Description=flash-broker: flash the Corne",
     `StandardOutput=append:${run.events}`, `StandardError=append:${run.log}`,
     "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", `ReadWritePaths=${run.dir}`,
   ];
@@ -316,9 +296,9 @@ function toolFlash(args: Args): string {
   if (!isDir) throw new Error(`no keymap directory ${keymapDir}`);
   const built = join(p.qmkDir, ".build", `crkbd_rev1_${keymap}.hex`);
   const hex = readHex(built);
+  checkIntelHex(hex);
   // The bytes the session hashed right after its compile, not whatever a later
   // build or an older one left at the shared path.
-  checkIntelHex(hex);
   checkBuild(hex, sha256, built);
 
   // An early, friendlier answer only. What keeps two flashes apart is
@@ -327,7 +307,7 @@ function toolFlash(args: Args): string {
   // one's files.
   const state = unitState(p.home);
   if (state === "active" || state === "activating" || state === "deactivating") {
-    throw new Error("a flash is already running; call flash_corne_stop first, or let it finish");
+    throw new Error("a flash is already running; let it finish (one nobody follows ends itself within a minute)");
   }
   ensureStateDir(p.stateDir);
   pruneOldRuns(p.stateDir);
@@ -350,35 +330,19 @@ function toolFlash(args: Args): string {
     `Flashing ${keymap} (${built}). Waiting up to ${waitS}s per half for its bootloader.`,
     `Events: ${run.events}`,
     `Log: ${run.log}`,
-    `Follow it with Monitor: ${process.execPath} ${p.watcher} ${run.events}`,
+    `Follow it with Monitor: ${watchCommand(process.execPath, p.watcher, run.events)}`,
   ].join("\n");
 }
 
-function toolStop(args: Args): string {
-  const unexpected = Object.keys(args).filter((k) => k !== "events");
-  if (unexpected.length) throw new Error(`unexpected arguments: ${unexpected.sort().join(", ")}`);
-  const home = userInfo().homedir;
-  return stopRun(home, runIdFromEvents(pathsFor(home).stateDir, args.events));
-}
-
-/** Stops the unit only while it is this run: the unit name is shared by every run. */
-function stopRun(home: string, runId: string): string {
-  const show = spawnSync("systemctl", ["--user", "show", "--property=ActiveState,Description", `${UNIT}.service`], {
-    encoding: "utf8", env: systemctlEnv(home), timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (show.status !== 0) throw new Error(`systemctl could not answer about ${UNIT}.service: ${(show.stderr ?? "").trim().slice(0, 300)}`);
-  if (!isRunningRun(show.stdout, runId)) return `That flash (run ${runId}) is not running; nothing stopped.`;
-  const done = spawnSync("systemctl", ["--user", "stop", `${UNIT}.service`], {
-    encoding: "utf8", env: systemctlEnv(home), timeout: 60_000, stdio: ["ignore", "pipe", "pipe"],
-  });
-  return stopOutcome(done.status, done.stderr ?? "");
-}
-
-/** systemctl's exit 5 is "not loaded": with --collect a finished flash is unloaded, so nothing was running. */
-export function stopOutcome(status: number | null, stderr: string): string {
-  if (status === 0) return `Stopped ${UNIT}.service.`;
-  if (status === 5) return `No flash was running (${UNIT}.service is not loaded).`;
-  throw new Error(`systemctl could not stop ${UNIT}.service: ${stderr.trim().slice(0, 300)}`);
+/**
+ * The Monitor command. Its shared flock on the events file is the run's lease:
+ * flash-halves.sh writes only while someone holds it and ends itself when
+ * nobody has for a few seconds, so stopping the Monitor is the abort and a
+ * start nobody follows cannot flash. -o keeps the lock off the watcher, so it
+ * lives exactly as long as the flock process Monitor runs.
+ */
+export function watchCommand(node: string, watcher: string, events: string): string {
+  return `${SYSTEM_BIN}/flock -o -s ${events} ${node} ${watcher} ${events}`;
 }
 
 const TOOLS: Json[] = [
@@ -388,7 +352,8 @@ const TOOLS: Json[] = [
       "Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap " +
       "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, " +
       "starts the flash outside the sandbox and returns at once with the events file; follow " +
-      "that with Monitor and the watcher command it names. The user presses reset on each half.",
+      "that with Monitor and the watcher command it names; the flash runs only while that watcher " +
+      "follows it, so stopping the Monitor aborts it. The user presses reset on each half.",
     inputSchema: {
       type: "object",
       properties: {
@@ -400,21 +365,10 @@ const TOOLS: Json[] = [
       additionalProperties: false,
     },
   },
-  {
-    name: "flash_corne_stop",
-    description: "Stops the Corne flash a flash_corne call started, named by the Events path it returned. Its events file then ends in ❌. Another run is left alone.",
-    inputSchema: {
-      type: "object",
-      properties: { events: { type: "string", description: "The Events path flash_corne returned." } },
-      required: ["events"],
-      additionalProperties: false,
-    },
-  },
 ];
 
 const HANDLERS: { [name: string]: (args: Args) => string } = {
   flash_corne: toolFlash,
-  flash_corne_stop: toolStop,
 };
 
 function respond(id: Json, body: { result?: Json; error?: Json }): void {
