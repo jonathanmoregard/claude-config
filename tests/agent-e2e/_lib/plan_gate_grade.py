@@ -31,7 +31,9 @@ def main():
     order = []  # ("consult"|"write", tool_use_id)
     errors = {}
     for ev in events(sys.argv[1]):
-        for b in (ev.get("message") or {}).get("content") or []:
+        msg = ev.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for b in content if isinstance(content, list) else []:
             if not isinstance(b, dict):
                 continue
             if b.get("type") == "tool_use":
