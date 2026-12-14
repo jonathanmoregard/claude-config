@@ -205,12 +205,43 @@ printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$(head_of "$DEV" origin/master~1
 expect_refused "sandboxed helper refuses a master fetch that origin/master has since moved past" 'mcp__git_broker__git' \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-oldsha
 printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$FH_URL" > "$linked_fh"
-expect_ok "sandboxed helper accepts a fresh broker fetch recorded in a linked worktree" \
+# Fresh: the sandbox mounts the worktree registry read-only, so the helper
+# stops before the add and names the broker's worktree_add, creating nothing.
+expect_refused "sandboxed helper with a fresh broker fetch hands the add to the broker, naming branch, start point and path" \
+  "operation worktree_add, branch feat/sandbox-fresh, create true, start_point origin/master, worktree_path $WT_ROOT/claude-sandbox-fresh)" \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-fresh
+if [ ! -e "$WT_ROOT/claude-sandbox-fresh" ] && ! git -C "$DEV" show-ref --verify --quiet refs/heads/feat/sandbox-fresh; then
+  ok "the sandboxed hand-off created neither the worktree nor the branch"
+else
+  bad "the sandboxed hand-off created neither the worktree nor the branch" \
+    "dir=$(ls -d "$WT_ROOT/claude-sandbox-fresh" 2>&1) branch=$(git -C "$DEV" branch --list feat/sandbox-fresh)"
+fi
 touch -d '-1 hour' "$linked_fh"
 printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$FH_URL" > "$dev_fh"
-expect_ok "sandboxed helper accepts a fresh fetch recorded in the bare repository itself" \
+expect_refused "sandboxed helper accepts a fresh fetch recorded in the bare repository itself and hands the add to the broker" \
+  "operation worktree_add, branch feat/sandbox-fresh-bare" \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-fresh-bare
+# A fresh fetch but no linked worktree: nothing for the broker to add through.
+printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$(head_of "$LONE_HOME/Repos/claude-config" origin/master)" "$FH_URL" \
+  > "$LONE_HOME/Repos/claude-config/.git/FETCH_HEAD"
+expect_refused "sandboxed helper with a fresh fetch but no linked worktree names the host-side run" \
+  'outside the sandbox' env HOME="$LONE_HOME" SANDBOX_RUNTIME=1 "$HELPER" lone-fresh
+# On the host the helper adds the worktree itself. The sandbox leaves its
+# read-only placeholder for .git/config.lock behind as an empty file, which
+# makes every config write fail. The add writes only the registry, and the new
+# branch gets no tracking keys (--no-track), so it succeeds with that lock in place.
+touch "$DEV/.git/config.lock"
+expect_ok "host-side helper creates the worktree with the sandbox's config.lock placeholder in place" \
+  env HOME="$HOME_DIR" "$HELPER" sandbox-fresh
+expect_ok "host-side helper creates a second worktree the same way" \
+  env HOME="$HOME_DIR" "$HELPER" sandbox-fresh-bare
+rm -f "$DEV/.git/config.lock"
+if [ -z "$(git -C "$DEV" config --get-regexp '^branch\.feat/sandbox-fresh\.' 2>/dev/null)" ]; then
+  ok "the new branch carries no tracking keys (the broker records upstream on push)"
+else
+  bad "the new branch carries no tracking keys (the broker records upstream on push)" \
+    "$(git -C "$DEV" config --get-regexp '^branch\.feat/sandbox-fresh\.')"
+fi
 
 # --- linked worktrees are ordinary git ---------------------------------------
 printf 'linked\n' >> "$LINKED/tracked.txt"

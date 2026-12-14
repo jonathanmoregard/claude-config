@@ -88,21 +88,21 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
       break
     fi
   done
+  # Name a path the broker accepts: a live linked worktree of this repository
+  # under $WORKTREE_ROOT, where this helper puts them and the broker addresses
+  # them. The registry alone will not do: it keeps entries for removed
+  # directories, a registered path can be reoccupied by another repository,
+  # and a worktree elsewhere lies outside the broker's roots.
+  example=""
+  while IFS= read -r candidate; do
+    case "$candidate" in "$WORKTREE_ROOT"/*) ;; *) continue ;; esac
+    [ "$candidate" != "$repo" ] || continue
+    if [ "$(git -C "$candidate" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ]; then
+      example="$candidate"
+      break
+    fi
+  done < <(git -C "$repo" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
   if [ -z "$fresh" ]; then
-    # Name a path the broker accepts: a live linked worktree of this repository
-    # under $WORKTREE_ROOT, where this helper puts them and the broker addresses
-    # them. The registry alone will not do: it keeps entries for removed
-    # directories, a registered path can be reoccupied by another repository,
-    # and a worktree elsewhere lies outside the broker's roots.
-    example=""
-    while IFS= read -r candidate; do
-      case "$candidate" in "$WORKTREE_ROOT"/*) ;; *) continue ;; esac
-      [ "$candidate" != "$repo" ] || continue
-      if [ "$(git -C "$candidate" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ]; then
-        example="$candidate"
-        break
-      fi
-    done < <(git -C "$repo" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
     if [ -n "$example" ]; then
       die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path $example, operation fetch), then rerun"
     fi
@@ -110,6 +110,14 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
     # on an existing one, so the fetch goes to the host side.
     die "origin/master was not fetched in the last 900s, and no linked worktree of $repo under $WORKTREE_ROOT exists for mcp__git_broker__git to fetch through; run 'git -C $repo fetch origin master' outside the sandbox, then rerun"
   fi
+  # The sandbox also mounts the worktree registry (.git/worktrees) read-only,
+  # so the add is the broker's as well: its worktree_add runs on the host, with
+  # --no-track. Slug, origin and freshness were checked above; the call named
+  # here is the one this helper would make.
+  if [ -n "$example" ]; then
+    die "origin/master is fresh. In the sandbox the worktree registry is read-only, so create the worktree with mcp__git_broker__git (repo_path $example, operation worktree_add, branch $branch, create true, start_point origin/master, worktree_path $dest)"
+  fi
+  die "origin/master is fresh, but in the sandbox the worktree registry is read-only and no linked worktree of $repo under $WORKTREE_ROOT exists for mcp__git_broker__git to add through; run '$0 $slug' outside the sandbox"
 else
   printf 'claude-worktree: fetching origin/master…\n' >&2
   git -C "$repo" fetch --quiet origin master \
@@ -117,7 +125,12 @@ else
 fi
 
 mkdir -p "$WORKTREE_ROOT"
-git -C "$repo" worktree add -b "$branch" "$dest" origin/master
+# --no-track: tracking keys go into the repository config, and the sandbox
+# leaves that locked on the host (its read-only placeholder for config.lock
+# stays behind as an empty file). The add itself writes only the registry, so
+# it succeeds with that lock in place; the broker records origin/<branch> as
+# upstream when it pushes with set_upstream.
+git -C "$repo" worktree add --no-track -b "$branch" "$dest" origin/master
 
 cat <<EOF
 

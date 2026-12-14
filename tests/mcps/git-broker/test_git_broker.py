@@ -222,20 +222,19 @@ class PolicySchemaTests(unittest.TestCase):
             self.server._load_git_policy({"gitBroker": policy})
 
     def test_real_policy_reaches_claude_and_nixos_worktree_roots(self) -> None:
+        # Named for the CI deselect that keeps this host-specific case out of
+        # CI. The roots are the dev repository's and the worktree trees;
+        # ~/.claude is a served projection, not a checkout, so it lies outside
+        # every root and the broker refuses it before any git runs.
         policy = self.server._load_git_policy(self.server._load_config())
-        self.assertIn(Path("/home/jonathan/.claude"), policy["repositoryRoots"])
+        self.assertIn(Path("/home/jonathan/Repos"), policy["repositoryRoots"])
+        self.assertIn(Path("/home/jonathan/worktrees"), policy["repositoryRoots"])
         self.assertIn(
             Path("/home/jonathan/Repos/nixos-config-worktrees"),
             policy["worktreeCreationRoots"],
         )
-
-        identity = self.server._discover_git_identity(
-            Path("/home/jonathan/.claude"), policy
-        )
-        self.assertEqual(identity.worktree, Path("/home/jonathan/.claude"))
-        self.server._authorize_git_operation(identity, "fetch", policy)
-        with self.assertRaisesRegex(RuntimeError, "protected primary"):
-            self.server._authorize_git_operation(identity, "commit", policy)
+        with self.assertRaisesRegex(RuntimeError, "outside approved repository roots"):
+            self.server._discover_git_identity(Path("/home/jonathan/.claude"), policy)
 
 
 class RequestSchemaTests(unittest.TestCase):

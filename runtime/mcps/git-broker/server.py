@@ -2142,6 +2142,32 @@ def _finish_worktree_remove(
     return 0, "[git-broker] worktree removed"
 
 
+def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
+    """Remove the empty ``config.lock`` the Bash sandbox leaves in the repository.
+
+    Claude Code's sandbox keeps a sandboxed shell from rewriting the session
+    repository's config by mounting read-only placeholders over ``config`` and
+    ``config.lock``. It creates the ``config.lock`` mount target on the host as
+    an empty file and never removes it, so every later host-side ``git config``
+    write, this broker's included, fails with "File exists". git's own lock is
+    empty only for the instant between creating it and writing the new config
+    into it, so an empty regular file is that leftover; anything else is
+    somebody's lock and stays.
+    """
+    lock = identity.common_dir / "config.lock"
+    try:
+        st = lock.lstat()
+    except FileNotFoundError:
+        return ""
+    if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
+        return ""
+    try:
+        lock.unlink()
+    except OSError as exc:
+        return f"[git-broker] empty config.lock left by the sandbox not removed: {exc}"
+    return "[git-broker] removed the empty config.lock the sandbox left behind"
+
+
 def _set_upstream(
     identity: _GitIdentity, branch: str | None, policy: dict
 ) -> tuple[bool, str]:
@@ -2153,6 +2179,7 @@ def _set_upstream(
     """
     branch = _validate_branch(branch, "current branch")
     git = _resolve_required_executable(policy, "gitExecutable")
+    notes = [n for n in (_drop_sandbox_lock_placeholder(identity),) if n]
     for key, value in (
         (f"branch.{branch}.remote", "origin"),
         (f"branch.{branch}.merge", f"refs/heads/{branch}"),
@@ -2163,11 +2190,13 @@ def _set_upstream(
             policy,
         )
         if proc.returncode != 0:
-            return False, (
+            notes.append(
                 "[git-broker] push succeeded but recording upstream failed: "
                 + (proc.stderr or "git config failed").strip()[:300]
             )
-    return True, f"[git-broker] upstream set: {branch} -> origin/{branch}"
+            return False, "\n".join(notes)
+    notes.append(f"[git-broker] upstream set: {branch} -> origin/{branch}")
+    return True, "\n".join(notes)
 
 
 def _branch_exists(identity: _GitIdentity, branch: str, policy: dict) -> bool:
@@ -2228,6 +2257,7 @@ def _run_local_config_update(
 ) -> subprocess.CompletedProcess:
     """Run only broker-selected local-config argv outside the masked sandbox."""
     git = _resolve_required_executable(policy, "gitExecutable")
+    _drop_sandbox_lock_placeholder(identity)
     return _run_git_discovery(
         [
             git,
