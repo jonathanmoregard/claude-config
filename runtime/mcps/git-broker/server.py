@@ -2142,6 +2142,21 @@ def _finish_worktree_remove(
     return 0, "[git-broker] worktree removed"
 
 
+# How long an empty config.lock may still be a live git writer's: git fills
+# its lock with the new config in the same call that created it, milliseconds
+# apart. An empty lock that outlives this is nobody's.
+_LOCK_GRACE_S = 1.0
+
+
+def _empty_regular_file(path: Path) -> Optional[os.stat_result]:
+    """PATH's lstat when it is an empty regular file (not through a symlink), else None."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) and st.st_size == 0 else None
+
+
 def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
     """Remove the empty ``config.lock`` the Bash sandbox leaves in the repository.
 
@@ -2149,18 +2164,23 @@ def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
     repository's config by mounting read-only placeholders over ``config`` and
     ``config.lock``. It creates the ``config.lock`` mount target on the host as
     an empty file and never removes it, so every later host-side ``git config``
-    write, this broker's included, fails with "File exists". git's own lock is
-    empty only for the instant between creating it and writing the new config
-    into it, so an empty regular file is that leftover; anything else is
-    somebody's lock and stays.
+    write, this broker's included, fails with "File exists". A live git lock is
+    empty only for the instant between its creation and the write of the new
+    config into it, so an empty regular file that is still empty once that
+    instant has passed is the leftover; anything else is somebody's lock and
+    stays. Called right before each config write: any sandboxed command, in
+    any session, puts the leftover back.
     """
     lock = identity.common_dir / "config.lock"
-    try:
-        st = lock.lstat()
-    except FileNotFoundError:
+    st = _empty_regular_file(lock)
+    if st is None:
         return ""
-    if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
-        return ""
+    remaining = _LOCK_GRACE_S - (time.time() - st.st_mtime)
+    if remaining > 0:
+        # Young enough to be a live writer's: give it the instant it needs.
+        time.sleep(remaining)
+        if _empty_regular_file(lock) is None:
+            return ""
     try:
         lock.unlink()
     except OSError as exc:
@@ -2179,11 +2199,14 @@ def _set_upstream(
     """
     branch = _validate_branch(branch, "current branch")
     git = _resolve_required_executable(policy, "gitExecutable")
-    notes = [n for n in (_drop_sandbox_lock_placeholder(identity),) if n]
+    notes: list[str] = []
     for key, value in (
         (f"branch.{branch}.remote", "origin"),
         (f"branch.{branch}.merge", f"refs/heads/{branch}"),
     ):
+        cleared = _drop_sandbox_lock_placeholder(identity)
+        if cleared:
+            notes.append(cleared)
         proc = _run_git_discovery(
             [git, "-c", "core.hooksPath=/dev/null", "-C", str(identity.worktree),
              "config", "--local", "--replace-all", key, value],
@@ -2257,7 +2280,6 @@ def _run_local_config_update(
 ) -> subprocess.CompletedProcess:
     """Run only broker-selected local-config argv outside the masked sandbox."""
     git = _resolve_required_executable(policy, "gitExecutable")
-    _drop_sandbox_lock_placeholder(identity)
     return _run_git_discovery(
         [
             git,
@@ -2287,6 +2309,9 @@ def _finish_branch_operation(
         if _branch_exists(identity, old, policy):
             return rc, stderr
         if _branch_config_section_exists(identity, old, policy):
+            cleared = _drop_sandbox_lock_placeholder(identity)
+            if cleared:
+                stderr = (stderr + "\n" + cleared).strip()
             update = _run_local_config_update(
                 identity, policy, "--remove-section", f"branch.{old}"
             )
@@ -2299,6 +2324,9 @@ def _finish_branch_operation(
     if _branch_exists(identity, old, policy) or not _branch_exists(identity, new, policy):
         return rc, stderr
     if _branch_config_section_exists(identity, old, policy):
+        cleared = _drop_sandbox_lock_placeholder(identity)
+        if cleared:
+            stderr = (stderr + "\n" + cleared).strip()
         update = _run_local_config_update(
             identity,
             policy,

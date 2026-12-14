@@ -98,7 +98,7 @@ GITHUB_RE = re.compile(r"github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 WRAPPERS = {"command", "env", "exec", "nice", "nohup"}
 HELPERS = {"claude-worktree.sh": "claude-", "klaffat-worktree.sh": "klaffat-"}
-BROKER_TOOL = "mcp__git-broker__git"
+BROKER_TOOL = "mcp__git_broker__git"  # the server is registered as git_broker
 TOOL_RESULT_ID_RE = re.compile(r'"tool_use_id":\s*"([^"]+)"')
 CREATE_FAILED_RE = re.compile(r"already exists|^fatal:|^error:", re.M | re.I)
 
