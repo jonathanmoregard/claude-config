@@ -52,16 +52,19 @@
 # path it tried on stderr and returns 1, so a caller can die with one line and
 # the operator still learns where to look.
 
-# _claude_config_repo_of <dir>: the repository <dir> belongs to, as the path
+# _claude_config_repo_of <dir>: the repository <dir> belongs to, as a path
 # `git -C` takes. The shared git dir is `<repo>/.git` for a checkout, a linked
-# worktree and the bare dev repository alike, so its parent is the answer; a
-# git dir not named `.git` (a conventional bare repository) is its own answer.
+# worktree and the bare dev repository alike, so its parent is the answer. A
+# git dir not named `.git` (a conventional bare repository) is no answer: the
+# host's safe.bareRepository=explicit makes `git -C` refuse it, and git already
+# fails above when it is named directly. Reached from inside one of its linked
+# worktrees, that worktree is the anchor instead (refs are shared).
 _claude_config_repo_of() {
   local common
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
   case "$common" in
     */.git) printf '%s\n' "${common%/.git}" ;;
-    *)      printf '%s\n' "$common" ;;
+    *)      git -C "$1" rev-parse --show-toplevel 2>/dev/null ;;
   esac
 }
 
@@ -70,7 +73,7 @@ claude_config_repo() {
 
   if [ -n "${CLAUDE_CONFIG_REPO:-}" ]; then
     repo="$(_claude_config_repo_of "$CLAUDE_CONFIG_REPO")" || {
-      printf 'CLAUDE_CONFIG_REPO is not a git repository: %s\n' "$CLAUDE_CONFIG_REPO" >&2
+      printf 'CLAUDE_CONFIG_REPO is not a git repository git -C can address: %s (a bare repository whose git dir is not named .git is refused under safe.bareRepository=explicit; name one of its linked worktrees instead)\n' "$CLAUDE_CONFIG_REPO" >&2
       return 1
     }
   else

@@ -121,6 +121,10 @@ fi
 
 # --- the helper ---------------------------------------------------------------
 expect_refused "helper rejects an invalid slug" 'invalid slug' env HOME="$HOME_DIR" "$HELPER" 'a/b'
+# A worktree registered first whose directory is gone: the registry keeps the
+# entry, and nothing the helper says may point at it.
+git -C "$DEV" worktree add -q "$WT_ROOT/claude-ghost" -b feat/ghost origin/master
+mv "$WT_ROOT/claude-ghost" "$WT_ROOT/claude-ghost-gone"
 advance_origin upstream.txt two
 STALE="$(head_of "$DEV" origin/master)"
 expect_ok "helper creates a worktree from the bare dev repository" env HOME="$HOME_DIR" "$HELPER" first
@@ -144,7 +148,7 @@ dev_fh="$(git -C "$DEV" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 linked_fh="$(git -C "$LINKED" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 [ -f "$dev_fh" ] && touch -d '-1 hour' "$dev_fh"
 rm -f "$linked_fh"
-expect_refused "sandboxed helper refuses when nothing fetched recently, and names the broker and a worktree" \
+expect_refused "sandboxed helper refuses when nothing fetched recently, and names the broker and an existing worktree" \
   "mcp__git_broker__git (repo_path $LINKED" env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-stale
 master_sha="$(head_of "$DEV" origin/master)"
 printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$master_sha" "$ORIGIN" > "$linked_fh"
@@ -219,6 +223,18 @@ expect_refused "nothing resolves: the diagnostic names the checkout it looked fo
   'claude-config' resolve "$ROOT/no-dev-home" HOME="$ROOT/no-dev-home"
 expect_refused "CLAUDE_CONFIG_REPO that is not a repository is an error, not a fall-through" \
   'CLAUDE_CONFIG_REPO' resolve "$RES_CALLER" CLAUDE_CONFIG_REPO="$ROOT/no-dev-home"
+
+# A conventional bare repository (git dir not named .git) is a path `git -C`
+# refuses under safe.bareRepository=explicit, so it is never the answer: a
+# linked worktree of it is, and the bare dir itself is refused naming the way in.
+git clone -q --bare "$ORIGIN" "$ROOT/conventional.git"
+git --git-dir="$ROOT/conventional.git" worktree add -q "$ROOT/conventional-wt" -b feat/conv master
+expect_resolves "a worktree of a conventional bare repository resolves to that worktree" \
+  "$ROOT/conventional-wt" "$RES_CALLER" CLAUDE_CONFIG_REPO="$ROOT/conventional-wt"
+if git -C "$OUT" show-ref --verify --quiet refs/heads/feat/conv; then ok "that answer is a path git -C accepts"
+else bad "that answer is a path git -C accepts" "git -C $OUT failed"; fi
+expect_refused "a conventional bare repository named directly is refused, naming its worktrees as the way in" \
+  'linked worktrees' resolve "$RES_CALLER" CLAUDE_CONFIG_REPO="$ROOT/conventional.git"
 
 # Never the deploy clone, however it is reached: a bug, not a result.
 expect_refused "deploy clone as the only candidate is refused, not returned" \

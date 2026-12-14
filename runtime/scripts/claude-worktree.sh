@@ -75,8 +75,12 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
     fi
   done
   if [ -z "$fresh" ]; then
-    # Name a path the broker accepts: the first linked worktree.
-    example=$(git -C "$repo" worktree list --porcelain | awk -v repo="$repo" '/^worktree / { p = substr($0, 10); if (p != repo) { print p; exit } }')
+    # Name a path the broker accepts: the first linked worktree whose directory
+    # still exists (the registry keeps entries for removed directories).
+    example=""
+    while IFS= read -r candidate; do
+      if [ "$candidate" != "$repo" ] && [ -d "$candidate" ]; then example="$candidate"; break; fi
+    done < <(git -C "$repo" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
     die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path ${example:-<a linked worktree of $repo>}, operation fetch), then rerun"
   fi
 else
