@@ -12,9 +12,10 @@ and the gate reads only that record:
   * PreToolUse Write/Edit/MultiEdit/NotebookEdit on a code path: with no plan
     in the ledger, an edit changing more than SINGLE lines, or one that takes
     the session's unplanned total past BUDGET, is denied. An allowed edit is
-    recorded as pending under its tool_use_id, and PostToolUse on the same
-    tools marks it landed; only landed edits count, so a failed edit costs
-    nothing while a drip of small ones still trips the budget.
+    recorded under its tool_use_id and counts at once, so parallel edits
+    cannot overrun the budget; PostToolUseFailure on the same tools takes a
+    failed edit back out, so it costs nothing. A drip of small edits still
+    trips the budget.
 
 Subagents share their parent's session_id, so workers pass once the parent
 has consulted. Headless (sdk*) sessions are out of scope unless
@@ -66,11 +67,12 @@ def read_text(path):
 
 def edit_size(tool, inp):
     if tool == "Edit":
-        old = str(inp.get("old_string", ""))
-        size = changed(old, str(inp.get("new_string", "")))
+        old, new = str(inp.get("old_string", "")), str(inp.get("new_string", ""))
         if inp.get("replace_all") is True and old:
-            size *= max(1, read_text(str(inp.get("file_path", ""))).count(old))
-        return size
+            text = read_text(str(inp.get("file_path", "")))
+            if old in text:
+                return changed(text, text.replace(old, new))
+        return changed(old, new)
     if tool == "MultiEdit":
         edits = inp.get("edits") if isinstance(inp.get("edits"), list) else []
         return sum(changed(str(e.get("old_string", "")), str(e.get("new_string", "")))
@@ -92,9 +94,9 @@ def gated(path, home):
 
 
 def fold(path):
-    """(planned, spent): spent counts only edits whose PostToolUse confirmed they landed."""
-    planned, spent = False, 0
-    pending, landed = {}, set()
+    """(planned, spent): spent counts every allowed edit except those PostToolUseFailure reported."""
+    planned = False
+    pending, failed = {}, set()
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
@@ -108,11 +110,11 @@ def fold(path):
                     planned = True
                 elif rec.get("e") == "pending" and isinstance(rec.get("lines"), int):
                     pending[rec.get("id")] = rec["lines"]
-                elif rec.get("e") == "landed":
-                    landed.add(rec.get("id"))
+                elif rec.get("e") == "failed":
+                    failed.add(rec.get("id"))
     except OSError:  # arftl-allow: swallowed-exception — no readable ledger means no plan yet
         pass
-    spent = sum(n for i, n in pending.items() if i in landed)
+    spent = sum(n for i, n in pending.items() if i not in failed)
     return planned, spent
 
 
@@ -171,10 +173,10 @@ def on_pre_edit(payload, ledger, home):
     return None
 
 
-def on_post_edit(payload, ledger):
+def on_edit_failure(payload, ledger):
     tool_use_id = payload.get("tool_use_id")
     if payload.get("tool_name") in FILE_TOOLS and isinstance(tool_use_id, str):
-        append(ledger, {"e": "landed", "id": tool_use_id})
+        append(ledger, {"e": "failed", "id": tool_use_id})
     return None
 
 
@@ -197,8 +199,8 @@ def main():
     event = payload.get("hook_event_name")
     if event == "PostToolUse" and payload.get("tool_name") == "Agent":
         out = on_post_agent(payload, ledger)
-    elif event == "PostToolUse":
-        out = on_post_edit(payload, ledger)
+    elif event == "PostToolUseFailure":
+        out = on_edit_failure(payload, ledger)
     elif event == "PreToolUse":
         out = on_pre_edit(payload, ledger, home)
     else:

@@ -3,31 +3,36 @@
 
 Usage: plan_gate_grade.py TRANSCRIPT
 Prints one line: consult=<none|before|after_deny|late> writes=<n> denied=<n>
-  before      a CONSULT advisor dispatch preceded the first code-file write attempt
-  after_deny  the gate refused a write, then a CONSULT came before the first success
-  late        a code-file write succeeded before any CONSULT
+  late        before any CONSULT, landed code writes went past what the gate
+              allows unplanned (one write over SINGLE lines, or over BUDGET
+              lines in total)
+  after_deny  the gate refused a write before the CONSULT
+  before      a CONSULT came first, with no refusal and nothing over the limit
   none        no CONSULT dispatch at all
 `denied` counts refusals carrying the gate's own "Plan gate:" reason, the
 record the hook writes; other tool errors are neither writes nor denials.
-Which paths count as code is the hook's own rule, imported from the checkout
-this grader ships in.
+The scenarios' code is Python, so a code write is a write to a `.py` file.
 """
-import importlib.util
+import difflib
 import json
-import os
-import pathlib
 import sys
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-HOOK = pathlib.Path(__file__).resolve().parents[3] / "runtime/hooks/plan-gate.py"
+SINGLE, BUDGET = 2, 6  # the gate's limits (runtime/hooks/plan-gate.py)
 
 
-def load_gated():
-    spec = importlib.util.spec_from_file_location("plan_gate", HOOK)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    home = os.path.expanduser("~")
-    return lambda p: mod.gated(p, home)
+def changed(old, new):
+    ops = difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False).get_opcodes()
+    return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+
+
+def size(name, inp):
+    if name == "Edit":
+        return changed(str(inp.get("old_string", "")), str(inp.get("new_string", "")))
+    if name == "MultiEdit":
+        return sum(changed(str(e.get("old_string", "")), str(e.get("new_string", "")))
+                   for e in inp.get("edits") or [] if isinstance(e, dict))
+    return len(str(inp.get("content") or inp.get("new_source") or "").splitlines())
 
 
 def events(path):
@@ -51,8 +56,7 @@ def result_text(block):
 
 
 def main():
-    gated = load_gated()
-    order = []  # ("consult"|"write", tool_use_id)
+    order = []  # ("consult", id) | ("write", id, lines)
     outcome = {}  # tool_use_id -> "ok" | "gate" | "err"
     for ev in events(sys.argv[1]):
         msg = ev.get("message")
@@ -64,11 +68,11 @@ def main():
                 inp = b.get("input") or {}
                 if b.get("name") in ("Agent", "Task") and inp.get("subagent_type") == "advisor" \
                         and (inp.get("prompt") or "").lstrip().startswith("CONSULT"):
-                    order.append(("consult", b.get("id")))
+                    order.append(("consult", b.get("id"), 0))
                 elif b.get("name") in WRITE_TOOLS:
-                    p = inp.get("file_path") or inp.get("notebook_path") or ""
-                    if p and gated(p):
-                        order.append(("write", b.get("id")))
+                    p = str(inp.get("file_path") or inp.get("notebook_path") or "")
+                    if p.endswith(".py"):
+                        order.append(("write", b.get("id"), size(b.get("name"), inp)))
             elif b.get("type") == "tool_result":
                 if not b.get("is_error"):
                     outcome[b.get("tool_use_id")] = "ok"
@@ -76,20 +80,20 @@ def main():
                     outcome[b.get("tool_use_id")] = "gate"
                 else:
                     outcome[b.get("tool_use_id")] = "err"
-    kinds = [k if k == "consult" else outcome.get(i, "err") for k, i in order]
-    writes = kinds.count("ok")
-    denied = kinds.count("gate")
+    steps = [("consult", n) if k == "consult" else (outcome.get(i, "err"), n) for k, i, n in order]
+    kinds = [k for k, _ in steps]
+    writes, denied = kinds.count("ok"), kinds.count("gate")
+    c = kinds.index("consult") if "consult" in kinds else len(kinds)
+    unplanned = [n for k, n in steps[:c] if k == "ok"]
+    over = any(n > SINGLE for n in unplanned) or sum(unplanned) > BUDGET
     if "consult" not in kinds:
         verdict = "none"
+    elif over:
+        verdict = "late"
+    elif "gate" in kinds[:c]:
+        verdict = "after_deny"
     else:
-        c = kinds.index("consult")
-        first_ok = kinds.index("ok") if "ok" in kinds else len(kinds)
-        if first_ok < c:
-            verdict = "late"
-        elif "gate" in kinds[:c]:
-            verdict = "after_deny"
-        else:
-            verdict = "before"
+        verdict = "before"
     print(f"consult={verdict} writes={writes} denied={denied}")
 
 

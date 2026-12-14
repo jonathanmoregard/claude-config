@@ -46,6 +46,15 @@ def land(payload: dict, state: pathlib.Path, home: pathlib.Path) -> dict | None:
     return out
 
 
+def fail(payload: dict, state: pathlib.Path, home: pathlib.Path) -> dict | None:
+    """PreToolUse, then (when allowed) the PostToolUseFailure a failed edit produces."""
+    out = run(payload, state, home)[1]
+    if not denied(out):
+        run({**payload, "hook_event_name": "PostToolUseFailure", "error": "old_string not found"},
+            state, home)
+    return out
+
+
 def consult(prompt: str = "CONSULT dispatch. Give the topwit move.", agent: str = "advisor",
             status: str = "async_launched") -> dict:
     return {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": "Agent",
@@ -124,10 +133,27 @@ def test_denied_edit_does_not_consume_budget(env):
     assert land(edit(f"/srv/proj/a.py", "a", "b"), state, home) is None
 
 
-def test_edit_that_never_lands_does_not_consume_budget(env):
+def test_failed_edit_is_refunded(env):
     state, home = env
-    for i in range(4):  # PreToolUse only: the edit failed, so no PostToolUse came
+    for i in range(5):
+        assert fail(edit("/srv/proj/a.py", f"a{i}\nb{i}", f"c{i}\nd{i}"), state, home) is None
+
+
+def test_in_flight_edits_count_before_they_land(env):
+    state, home = env
+    for i in range(3):  # parallel edits: PreToolUse fired, nothing landed yet
         assert run(edit("/srv/proj/a.py", f"a{i}\nb{i}", f"c{i}\nd{i}"), state, home)[1] is None
+    assert denied(run(edit("/srv/proj/a.py", "x", "y"), state, home)[1])
+
+
+def test_replace_all_counts_changed_lines_not_occurrences(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "m.py"
+        target.write_text("x = a + a + a\n")
+        payload = edit(str(target), "a", "b")
+        payload["tool_input"]["replace_all"] = True
+        assert run(payload, state, home)[1] is None
 
 
 def test_replace_all_counts_every_occurrence(env):
