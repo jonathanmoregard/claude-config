@@ -41,7 +41,8 @@ node ~/.claude/scripts/coderabbit-round.mts apply <owner>/<repo> <n> <verdicts.j
 accounts only, matched by login and account type: `coderabbitai` (Bot),
 `jonathanmoregard` (User) and `claude-code-dev-box` (Bot). HTML comments are
 stripped. `plan` prints the round number, `cap`, each open thread (`severity`,
-`onRoundCode`, `startedBy`, `replyTo`), CodeRabbit's `reviews` of the head
+`onRoundCode`, `reframe`, `startedBy`, `replyTo`), `reframePaths` (step 4),
+CodeRabbit's `reviews` of the head
 (their bodies hold review-body findings), and `openBody`: review-body findings
 an earlier round left open (`unconfirmed`, or `reproduced` at the cap). They
 have no thread, so they stay there until a later `body` verdict on the same
@@ -57,7 +58,7 @@ Agents" block only tells you where to look.
 | 1 | 0 | Done: plan written, or apply finished | Next step |
 | 2 | plan: CodeRabbit has not reviewed the head | `refused` says why | `not-reviewed`, `in-progress`: step 1's next wait. `paused`: stop, "not done, needs you: CodeRabbit paused its reviews; please post `@coderabbitai resume`". `rate-limited`: stop, "not done, needs you: CodeRabbit hit its review limit on <sha>; after the wait it names, please post `@coderabbitai review`" |
 | 3 | Incomplete GitHub read | | Retry once; still 3: report it, not done |
-| 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
+| 4 | Refused by a rule | `refused`, `detail` | Fix what it names, run apply again. `needs-reframe`: step 4. plan's `unfinished-round`: an earlier apply stopped partway; run apply again, without a verdicts path |
 | 5 | apply: the cap round has a reproduced finding | Not converging | "Rounds" below |
 | 6 | plan: checkout is not at the PR head, or lacks `origin/<base>` | `refused` says which | `git pull --ff-only`, push what is yours, or `git fetch origin <base>`; then plan again |
 
@@ -100,12 +101,19 @@ Agents" block only tells you where to look.
      If no such fix exists: "not done, needs you".
    - **A thread the user started** is fixed and replied to like any finding.
      `apply` never resolves it; resolving it is the user's.
-4. **`onRoundCode` findings** sit on code an earlier round's fix wrote. They
-   get verdicts like any finding: a reproduced one is `fixed`, whatever its
-   severity. Fix it only by rewriting, simplifying, deleting or reverting
-   that addition. Never add to it. `apply` refuses a fix that grows such a file
-   (`fix-adds-to-round-code`). Keep the reproducer of the finding the earlier
-   fix answered.
+4. **`reframe` findings** sit on code an earlier round's fix wrote
+   (`onRoundCode`), or in a file of `reframePaths` (an earlier round declined
+   or left unconfirmed a finding there). Another patch there stacks on an
+   unaddressed root cause. Before a
+   `fixed` or `declined` verdict on one (a body finding: its `path` in
+   `reframePaths`), invoke `topwit` and consult the `advisor` agent (prompt
+   opening `CONSULT dispatch`) for the topwit move on that area, then fix at
+   the root. The verdict carries `"reframe": {"cause", "rootChange",
+   "advisor"}`, each non-empty; `apply` refuses it without (`needs-reframe`).
+   `refuted` and `unconfirmed` need none. On `onRoundCode` code, rewrite,
+   simplify, delete or revert the earlier addition, never add to it: `apply`
+   refuses a fix that grows such a file (`fix-adds-to-round-code`). Keep the
+   reproducer of the finding the earlier fix answered.
 5. **One fix-commit**, when anything is `fixed`. Fix each reproduced finding
    as a class: sweep for the same shape elsewhere in the PR's code and fix
    those too (ARTL's "fix it now, as a class"). Run the project's gates. The
@@ -122,7 +130,8 @@ Agents" block only tells you where to look.
 
    A body finding's `severity` is CodeRabbit's label on it (`critical`,
    `major`, `minor`, `trivial`, `info`; nitpicks are `trivial`); unlabelled
-   is `major`. Add `"path"` when it names a file. `body` is required whenever
+   is `major`. Add `"path"` when it names a file, and `"reframe"` where
+   step 4 asks for it. `body` is required whenever
    the plan lists reviews: `[]` when their bodies hold no finding beyond the
    threads.
 
@@ -151,7 +160,7 @@ handle other writers on the branch beyond this.
 Round N counts CodeRabbit's reviews you answer with a commit: round 1 answers
 its first review. The round rules are `advice-refine-test-loop`'s "Rounds",
 with one more round (the user's choice, 2026-12-04):
-- a cap of four rounds: a round-3 finding is fixed like any earlier one;
+- a cap of four rounds;
 - a finding in round 4 is not fixed in the loop, because the fixes are not
   converging. `apply` refuses a fix there (exit 5); give such a finding
   `reproduced` instead, with no commit.
@@ -161,7 +170,10 @@ resolved, `reproduced` ones stay open, and it exits 5. For the
 reproduced findings:
 1. Group them by area.
 2. Name the area that kept producing them.
-3. Research its standard design.
+3. Invoke `topwit` and consult the `advisor` agent (prompt opening
+   `CONSULT dispatch`) for that area's topwit move, before `apply`: each
+   `reproduced` verdict carries it as its `reframe` (`apply` refuses one
+   without).
 4. Ask one closed question: redesign <area> (recommended), ship with the
    findings open, or one more round.
 

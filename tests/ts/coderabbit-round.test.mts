@@ -229,7 +229,7 @@ test("apply: a fix that adds lines to code an earlier round wrote is refused (ex
   const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
   assert.equal(p.threads[0]?.onRoundCode, true);
   roundCommit(work, 2, { "app.py": GUARDED.replace("        raise ValueError\n", "        raise ValueError\n    if x < 0:\n        raise ValueError\n") }, false);
-  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Added a check." } } }, work, gh));
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Added a check.", reframe: REFRAME } } }, work, gh));
   assert.equal(err.exitCode, 4);
   assert.equal(err.reason, "fix-adds-to-round-code");
   assert.deepEqual(gh.calls, []);
@@ -241,7 +241,7 @@ test("apply: a fix that removes round code passes: push, reply, then resolve", (
   roundCommit(work, 1, { "app.py": GUARDED });
   const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
   const fix = roundCommit(work, 2, { "app.py": ORIGINAL }, false);
-  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard round 1 added." } } }, work, gh);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard round 1 added.", reframe: REFRAME } } }, work, gh);
   assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
   assert.deepEqual(gh.calls.filter((c) => c !== "read"), ["reply 100", "resolve T1"]);
   const sent = gh.state.threads[0]?.comments.at(-1);
@@ -479,7 +479,7 @@ test("apply: in the cap round a reproduced finding is answered and left open; th
   roundCommit(work, 3, { "notes.md": "3\n" });
   const { p, gh } = planned(work, state, [thread("T1", { line: 2 }), thread("T2", { line: 5 }, MAJOR, 101)]);
   assert.equal(p.cap, true);
-  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised; not fixed here." },
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised; not fixed here.", reframe: REFRAME },
     T2: { verdict: "refuted", reply: "g(2) == 4, ran it." } } }, work, gh);
   assert.deepEqual(out.reproduced, ["T1"]);
   assert.deepEqual(gh.state.threads.map((t) => [t.isResolved, t.comments.length]), [[false, 2], [true, 2]]);
@@ -678,4 +678,171 @@ test("plan: the PR's head repository is the one GitHub reports, in any of git's 
   assert.ok(!sameRepo("https://github.com/fork/widget", ["https://github.com/acme/widget"]));
   assert.ok(!sameRepo("https://github.com/acme/widget2", ["https://github.com/acme/widget"]));
   assert.ok(!sameRepo("https://github.com/acme/widget", []));
+});
+
+// ------------------------------------------------- reframe gate
+// A finding on an area an earlier round's fix already touched is the stacking
+// loop: a fixed or declined verdict there carries the topwit reframe, and so
+// does a reproduced one at the cap.
+
+const REFRAME = { cause: "start races the device open", rootChange: "start owns the open; no client-side guard",
+  advisor: "CONSULT dispatch: one owner for the open, the guards go" };
+const reframeOf = (p: RoundPlan): Record<string, boolean> => Object.fromEntries(p.threads.map((t) => [t.id, t.reframe]));
+
+test("plan: no thread needs a reframe in round 1", () => {
+  const { work, state } = fixture();
+  const p = makePlan(report(work, [thread("T1", { line: 2 }), thread("DOC", { path: "notes.md", line: 1 }, MAJOR, 101)]),
+    work, state);
+  assert.deepEqual(reframeOf(p), { T1: false, DOC: false });
+  assert.deepEqual(p.reframePaths, []);
+});
+
+test("plan: a thread on round code needs a reframe", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const p = makePlan(report(work, [thread("ROUND", { line: 7, startLine: 6 }), thread("DOC", { path: "notes.md", line: 1 }, MAJOR, 101)]),
+    work, state);
+  assert.deepEqual(reframeOf(p), { ROUND: true, DOC: false });
+});
+
+test("plan: a file an earlier round's fix-commit touched needs no reframe off the lines it wrote", () => {
+  // Gating every finding in a touched file would train boilerplate reframes; blame is the precise signal.
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": ORIGINAL + "# r1\n" });
+  const p = makePlan(report(work, [thread("ORIG", { line: 2 }), thread("DOC", { path: "notes.md", line: 1 }, MAJOR, 101)]),
+    work, state);
+  assert.deepEqual(p.threads.map((t) => [t.id, t.onRoundCode, t.reframe]), [["ORIG", false, false], ["DOC", false, false]]);
+  assert.deepEqual(p.reframePaths, []);
+});
+
+test("plan: a file an earlier round declined or left unconfirmed a finding on needs a reframe", () => {
+  // The verdicts copy apply keeps (<dir>/round-<N>.verdicts.json) is the record of the earlier round's verdicts.
+  const { work, state } = fixture();
+  makePlan(report(work, [thread("D", { path: "notes.md", line: 1 }, MINOR), thread("U", { line: 2 }, MAJOR, 101)]),
+    work, state);
+  writeFileSync(join(state, "round-1.verdicts.json"), JSON.stringify({
+    threads: { D: { verdict: "declined", reply: "Taste." }, U: { verdict: "unconfirmed", reply: "No reproducer." } },
+    body: [{ finding: "Docstring", severity: "trivial", path: "lib.py", verdict: "declined", reply: "Style." },
+      { finding: "Race", severity: "major", path: "rec.py", verdict: "unconfirmed", reply: "No reproducer." },
+      { finding: "Typo", severity: "trivial", path: "fixed.py", verdict: "fixed", reply: "Fixed." }] }));
+  roundCommit(work, 1, { "README.md": "# fixture, r1\n" });
+  const p = makePlan(report(work, [thread("D2", { path: "notes.md", line: 1 }, MINOR), thread("U2", { line: 5 }, MAJOR, 102),
+    thread("R", { path: "README.md", line: 1 }, MAJOR, 103)]), work, state);
+  assert.deepEqual(reframeOf(p), { D2: true, U2: true, R: true });
+  assert.deepEqual(p.threads.map((t) => [t.id, t.onRoundCode]), [["D2", false], ["U2", false], ["R", true]]);
+  assert.deepEqual(p.reframePaths, ["app.py", "lib.py", "notes.md", "rec.py"]);
+});
+
+/** Round 2 on a branch whose round 1 wrote app.py's guard; T1 sits on that guard, T2 on prose. */
+function roundTwo(work: string, state: string): { p: RoundPlan; gh: FakeGh } {
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const r = planned(work, state, [thread("T1", { line: 7, startLine: 6 }), thread("T2", { path: "notes.md", line: 1 }, MINOR, 101)]);
+  assert.deepEqual(reframeOf(r.p), { T1: true, T2: false });
+  return r;
+}
+
+test("apply: a fixed or declined verdict on a finding that needs a reframe is refused without one (exit 4)", () => {
+  for (const verdict of ["fixed", "declined"] as const) {
+    const { work, state } = fixture();
+    const { p, gh } = roundTwo(work, state);
+    const minor = { ...p, threads: p.threads.map((t) => ({ ...t, severity: "minor" as const })) };
+    const pushed = git(work, "rev-parse", "origin/feat/x");
+    if (verdict === "fixed") roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+    const err = refusal(() => applyRound(minor, { threads: { T1: { verdict, reply: "Done." },
+      T2: { verdict: "refuted", reply: "Ran it." } } }, work, gh));
+    assert.deepEqual([err.exitCode, err.reason], [4, "needs-reframe"], verdict);
+    assert.match(err.message, /T1/);
+    assert.deepEqual(gh.calls, [], verdict);
+    assert.equal(git(work, "rev-parse", "origin/feat/x"), pushed, verdict);
+  }
+});
+
+test("apply: the needs-reframe refusal names topwit and the advisor's CONSULT dispatch", () => {
+  const { work, state } = fixture();
+  const { p, gh } = roundTwo(work, state);
+  roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Done." },
+    T2: { verdict: "refuted", reply: "Ran it." } } }, work, gh));
+  assert.match(err.message, /`topwit`/);
+  assert.match(err.message, /`advisor`/);
+  assert.match(err.message, /CONSULT dispatch/);
+});
+
+test("apply: a fixed verdict that carries a complete reframe passes", () => {
+  const { work, state } = fixture();
+  const { p, gh } = roundTwo(work, state);
+  const fix = roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard.", reframe: REFRAME },
+    T2: { verdict: "refuted", reply: "Ran it." } } }, work, gh);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
+  assert.deepEqual(out.resolved, ["T1", "T2"]);
+});
+
+test("apply: an incomplete reframe is refused", () => {
+  const { work, state } = fixture();
+  const { p, gh } = roundTwo(work, state);
+  roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const bad: unknown[] = [{ ...REFRAME, advisor: " " }, { cause: REFRAME.cause, rootChange: REFRAME.rootChange },
+    { ...REFRAME, rootChange: 3 }, "topwit says so"];
+  for (const reframe of bad) {
+    const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Done.", reframe },
+      T2: { verdict: "refuted", reply: "Ran it." } } } as unknown as Verdicts, work, gh));
+    assert.equal(err.reason, "needs-reframe", JSON.stringify(reframe));
+  }
+  assert.deepEqual(gh.calls, []);
+});
+
+test("apply: refuted and unconfirmed verdicts need no reframe", () => {
+  for (const verdict of ["refuted", "unconfirmed"] as const) {
+    const { work, state } = fixture();
+    const { p, gh } = roundTwo(work, state);
+    const out = applyRound(p, { threads: { T1: { verdict, reply: "Ran backoff(None): raised." },
+      T2: { verdict: "refuted", reply: "Ran it." } } }, work, gh);
+    assert.ok(out.replied.includes("T1"), verdict);
+  }
+});
+
+test("apply: a body finding on a file an earlier round declined a finding on needs a reframe to be fixed or declined", () => {
+  const { work, state } = fixture();
+  makePlan(report(work, []), work, state);
+  writeFileSync(join(state, "round-1.verdicts.json"), JSON.stringify({ threads: {}, body: [
+    { finding: "Naming", severity: "trivial", path: "app.py", verdict: "declined", reply: "Taste." }] }));
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  const { p, gh } = planned(work, state, []);
+  const nit = { finding: "Docstring", severity: "trivial" as const, verdict: "declined" as const, reply: "Style." };
+  const err = refusal(() => applyRound(p, { threads: {}, body: [{ ...nit, path: "app.py" }] }, work, gh));
+  assert.deepEqual([err.exitCode, err.reason], [4, "needs-reframe"]);
+  assert.match(err.message, /body: Docstring/);
+  applyRound(p, { threads: {}, body: [{ ...nit, path: "notes.md" }, { ...nit, finding: "Naming" }] }, work, gh);
+  applyRound(p, { threads: {}, body: [{ ...nit, path: "app.py", reframe: REFRAME }] }, work, gh);
+});
+
+test("apply: at the cap a reproduced finding carries a reframe, on any file", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  roundCommit(work, 3, { "notes.md": "3\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  assert.deepEqual([p.cap, p.threads[0]?.reframe], [true, false]);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised." } } },
+    work, gh));
+  assert.deepEqual([err.exitCode, err.reason], [4, "needs-reframe"]);
+  assert.match(err.message, /redesign/);
+  const out = applyRound(p, { threads: { T1: { verdict: "reproduced", reply: "f(None) raised.", reframe: REFRAME } } },
+    work, gh);
+  assert.deepEqual(out.reproduced, ["T1"]);
+});
+
+test("apply: the cap's not-converging refusal names topwit and the advisor's CONSULT dispatch", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  roundCommit(work, 2, { "notes.md": "2\n" });
+  roundCommit(work, 3, { "notes.md": "3\n" });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 2 })]);
+  roundCommit(work, 4, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  const err = refusal(() => applyRound(p, { threads: { T1: { verdict: "fixed", reply: "x", reframe: REFRAME } } }, work, gh));
+  assert.deepEqual([err.exitCode, err.reason], [5, "not-converging"]);
+  assert.match(err.message, /`topwit`/);
+  assert.match(err.message, /`advisor`/);
+  assert.match(err.message, /CONSULT dispatch/);
 });
