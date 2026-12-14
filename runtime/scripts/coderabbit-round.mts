@@ -16,8 +16,12 @@
 //        `cap` (N >= 4), and each unresolved thread CodeRabbit or the user
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
-//        made. `openBody` lists the review-body findings an earlier round left
-//        open (unconfirmed, or reproduced at the cap; <dir>/open-body.json):
+//        made; `reframe`: it is on round code, or on a file in `reframePaths`
+//        (from round 2 on: the files an earlier apply, of any round or pass,
+//        declined or left unconfirmed a finding on; <dir>/unfixed-paths.json,
+//        which apply adds to and plan never drops). `openBody` lists the
+//        review-body findings an earlier round left open (unconfirmed, or
+//        reproduced at the cap; <dir>/open-body.json):
 //        they have no thread, so they stay listed until a later body verdict
 //        on the same finding closes them. Prints the plan. Refuses when the
 //        checkout's HEAD is not the PR's head, or CodeRabbit has not finished
@@ -27,14 +31,15 @@
 //        may not write under .git), which it copies to
 //        <dir>/round-<N>.verdicts.json; without the argument, that copy (a new
 //        plan drops it: a new plan needs new verdicts):
-//          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>"}},
+//          {"threads": {"<thread id>": {"verdict": V, "reply": "<text>", "reframe": R}},
 //           "body": [{"finding": "<title>", "severity": S, "path": "<file>",
-//                     "verdict": V, "reply": "<text>"}]}
+//                     "verdict": V, "reply": "<text>", "reframe": R}]}
 //        V is fixed | refuted | declined | unconfirmed | reproduced (the cap
 //        round only); S is CodeRabbit's
 //        label on the body finding (critical | major | minor | trivial |
-//        info); `path` is optional. It checks the round's
-//        rules, pushes the round's one fix-commit, replies to every thread
+//        info); `path` and `reframe` are optional; R is {"cause",
+//        "rootChange", "advisor"}, each a non-empty string. It checks the
+//        round's rules, pushes the round's one fix-commit, replies to every thread
 //        (signed), resolves the CodeRabbit threads it closed, and posts the
 //        review-body verdicts as one signed PR comment. Idempotent: run it
 //        again after an interruption; a reply or comment this round already
@@ -54,6 +59,9 @@
 //   - a fixed thread on round code may not grow that file (non-test files):
 //     a finding on an earlier round's fix is fixed by simplifying, deleting
 //     or reverting, never by adding;
+//   - a `fixed` or `declined` verdict on a `reframe` finding (a body finding:
+//     its `path` in `reframePaths`), and every `reproduced` verdict, carries
+//     a complete `reframe` (`needs-reframe`): the topwit move on that area;
 //   - no `fixed` verdict in the cap round: the fixes are not converging;
 //   - a push goes only to origin as configured when it is the repository
 //     GitHub reports holding the PR's head branch (`other-origin` otherwise).
@@ -83,12 +91,12 @@ const TRAILER = "CodeRabbit-Round";
 
 export interface PlanThread {
   id: string; replyTo: number; path: string | null; line: number | null; severity: Severity;
-  title: string; startedBy: Role; isOutdated: boolean; onRoundCode: boolean;
+  title: string; startedBy: Role; isOutdated: boolean; onRoundCode: boolean; reframe: boolean;
 }
 export interface RoundPlan {
   repo: string; pr: number; round: number; cap: boolean; head: string; branch: string; base: string;
   headRepoUrls: string[]; threads: PlanThread[]; reviews: Array<{ id: number; state: string; body: string }>;
-  openBody: OpenBody[];
+  openBody: OpenBody[]; reframePaths: string[];
 }
 /** A review-body finding an earlier round left open for the user (unconfirmed, or
  *  reproduced at the cap). It has no thread to stay open on, so the round record
@@ -96,6 +104,24 @@ export interface RoundPlan {
 export interface OpenBody { finding: string; severity: Severity; path?: string; round: number }
 const OPEN_BODY = "open-body.json";
 const stillOpen = (v: Verdict): boolean => v === "unconfirmed" || v === "reproduced";
+/** The files an earlier apply, of any round or pass, declined or left unconfirmed a finding on.
+ *  apply adds to it and plan never drops it: a replan in the same round keeps them. */
+const UNFIXED_PATHS = "unfixed-paths.json";
+const unfixed = (v: Verdict | undefined): boolean => v === "declined" || v === "unconfirmed";
+function readUnfixedPaths(state: string): string[] {
+  const f = join(state, UNFIXED_PATHS);
+  if (!existsSync(f)) return [];
+  const got: unknown = JSON.parse(readFileSync(f, "utf8"));
+  if (!Array.isArray(got) || got.some((x) => typeof x !== "string")) {
+    throw new RoundError(4, "bad-state", `${f} is not a list of paths`);
+  }
+  return got as string[];
+}
+/** VALUE as STATE's file NAME, replaced whole: an interrupted write leaves the old file or the new. */
+function replaceFile(state: string, name: string, value: unknown): void {
+  writeFileSync(join(state, `${name}.new`), JSON.stringify(value, null, 1) + "\n");
+  renameSync(join(state, `${name}.new`), join(state, name));
+}
 function readOpenBody(state: string): OpenBody[] {
   const f = join(state, OPEN_BODY);
   if (!existsSync(f)) return [];
@@ -103,12 +129,15 @@ function readOpenBody(state: string): OpenBody[] {
   if (!Array.isArray(got)) throw new RoundError(4, "bad-state", `${f} is not a list`);
   return got as OpenBody[];
 }
+/** Why another fix on the same area is not one more patch: what the `topwit` skill and the
+ *  `advisor`'s CONSULT dispatch found, recorded in the verdict that acts on it. */
+export interface Reframe { cause: string; rootChange: string; advisor: string }
 export interface Verdicts {
-  threads: Record<string, { verdict: Verdict; reply: string }>;
+  threads: Record<string, { verdict: Verdict; reply: string; reframe?: Reframe }>;
   body?: BodyVerdict[];
 }
 export interface BodyVerdict {
-  finding: string; severity: Severity; path?: string; verdict: Verdict; reply: string;
+  finding: string; severity: Severity; path?: string; verdict: Verdict; reply: string; reframe?: Reframe;
 }
 export interface Gh {
   read(): Report;
@@ -221,6 +250,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   }
   const ours = roundCommits(cwd, r.baseRefName);
   const round = ours.size + 1;
+  const reframePaths = round >= 2 ? readUnfixedPaths(state) : []; // a first fix is not a second fix
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;
@@ -234,6 +264,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
     threads.push({
       id: t.id, replyTo: first.databaseId, path: t.path, line: t.line, severity: severityOf(first.body),
       title: titleOf(first.body), startedBy: t.startedBy, isOutdated: t.isOutdated, onRoundCode,
+      reframe: onRoundCode || (t.path !== null && reframePaths.includes(t.path)),
     });
   }
   const reviews = r.reviews.filter((x) => x.role === "coderabbit" && x.commitId === head && x.body !== "")
@@ -241,7 +272,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   const plan: RoundPlan = {
     repo, pr, round, cap: round >= CAP, head, branch: r.headRefName, base: r.baseRefName,
     headRepoUrls: r.headRepoUrls, threads, reviews,
-    openBody: readOpenBody(state),
+    openBody: readOpenBody(state), reframePaths,
   };
   mkdirSync(state, { recursive: true });
   // A later round's files belong to commits the branch no longer has (squashed
@@ -262,6 +293,20 @@ const isTest = (p: string): boolean =>
 
 const declinable = (t: { severity: Severity; path?: string | null }): boolean =>
   t.severity === "minor" || t.severity === "trivial" || t.severity === "info" || (t.path ?? "").endsWith(".md");
+
+// The move that breaks a loop of fixes stacking on one root cause.
+const TOPWIT = "invoke the `topwit` skill and consult the `advisor` agent (prompt opening `CONSULT dispatch`) " +
+  "for the topwit move on that area: the framing in which the defect cannot occur";
+
+const complete = (r: unknown): boolean => typeof r === "object" && r !== null
+  && (["cause", "rootChange", "advisor"] as const).every((k) => {
+    const x = (r as Record<string, unknown>)[k];
+    return typeof x === "string" && x.trim() !== "";
+  });
+
+/** A verdict that acts on a finding needing a reframe, or leaves one reproduced at the cap, without a complete reframe. */
+const unframed = (needs: boolean, x: { verdict: Verdict; reframe?: unknown }): boolean =>
+  (x.verdict === "reproduced" || (needs && (x.verdict === "fixed" || x.verdict === "declined"))) && !complete(x.reframe);
 
 function refuse(reason: string, detail: string, code = 4): never {
   throw new RoundError(code, reason, detail);
@@ -333,7 +378,24 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   const anyFix = fixed.length > 0 || (v.body ?? []).some((b) => b.verdict === "fixed");
   if (anyFix && p.cap) {
     refuse("not-converging", `round ${p.round} is the cap: a finding here is not fixed in the loop. Group the ` +
-      "reproduced findings by area, research that area's standard design, and stop with a redesign proposal", 5);
+      `reproduced findings by area; for each area, ${TOPWIT}. Give each finding the verdict reproduced with ` +
+      "that reframe, and stop with a redesign proposal", 5);
+  }
+  // A plan saved before `reframe` existed has no flag: derive it from what it does have.
+  const needs = (t: PlanThread): boolean => t.reframe ?? (t.onRoundCode && p.round >= 2);
+  const bare = [
+    ...p.threads.filter((t) => { const x = v.threads[t.id]; return x !== undefined && unframed(needs(t), x); })
+      .map((t) => t.id),
+    ...(v.body ?? []).filter((b) => unframed(b.path !== undefined && p.reframePaths.includes(b.path), b))
+      .map((b) => `body: ${b.finding}`),
+  ];
+  if (bare.length > 0) {
+    refuse("needs-reframe", `${p.cap ? "these findings reproduced at the cap, or sit" : "these findings sit"} on ` +
+      "code an earlier round's fix wrote, or in a file where an earlier round declined or left unconfirmed a " +
+      "finding: another patch there stacks on an unaddressed root cause. " +
+      `${TOPWIT}; then ${p.cap ? "propose the redesign" : "fix at the root"}, and give each verdict ` +
+      '"reframe": {"cause", "rootChange", "advisor"} (each non-empty: the root cause, the change at the root, ' +
+      `the advisor's answer): ${bare.join(", ")}`);
   }
   const head = git(cwd, "rev-parse", "HEAD");
   if (anyFix) {
@@ -383,8 +445,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
       finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
       round: p.round }));
-    writeFileSync(join(state, `${OPEN_BODY}.new`), JSON.stringify([...kept, ...added], null, 1) + "\n");
-    renameSync(join(state, `${OPEN_BODY}.new`), join(state, OPEN_BODY));
+    replaceFile(state, OPEN_BODY, [...kept, ...added]);
+    replaceFile(state, UNFIXED_PATHS, [...new Set([...readUnfixedPaths(state),
+      ...p.threads.filter((t) => unfixed(v.threads[t.id]?.verdict)).flatMap((t) => t.path ?? []),
+      ...body.filter((b) => unfixed(b.verdict)).flatMap((b) => b.path ?? [])])].sort());
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;
@@ -477,6 +541,7 @@ function main(argv: string[]): number {
     const k = latestPlan(state);
     const plan = JSON.parse(readFileSync(join(state, `round-${k}.json`), "utf8")) as RoundPlan;
     plan.openBody ??= [];
+    plan.reframePaths ??= [];
     const vfile = join(state, `round-${k}.verdicts.json`);
     const given = argv[3];
     if (given !== undefined) {

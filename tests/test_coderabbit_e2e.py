@@ -1669,17 +1669,61 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     plan = round_script(env, work, "plan")
     assert plan.returncode == 0, plan.stdout + plan.stderr
     p = json.loads(plan.stdout)
-    assert [(t["id"], t["onRoundCode"]) for t in p["threads"]] == [("PRRT_9301", True)]
+    assert [(t["id"], t["onRoundCode"], t["reframe"]) for t in p["threads"]] == [("PRRT_9301", True, True)]
     (work / "src" / "retry.py").write_text(GROWN)
     subprocess.run(["git", "commit", "-qam", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
     # The agent's file tools may not write under .git (Claude Code protects
     # it): the verdicts file lives anywhere, and apply keeps its own copy.
     assert "verdicts" not in p["files"]
     verdicts = tmp_path / "verdicts.json"
-    verdicts.write_text(json.dumps({"threads": {
-        "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}, "body": []}))
+    verdict = {"verdict": "fixed", "reply": "Rejects non-integers."}
+    verdicts.write_text(json.dumps({"threads": {"PRRT_9301": verdict}, "body": []}))
+    out = round_script(env, work, "apply", str(verdicts))
+    # A finding on round code is a second fix on one area: apply wants the topwit reframe first.
+    assert out.returncode == 4 and "needs-reframe" in out.stdout, out.stdout + out.stderr
+    reframe = {"cause": "the guard tests the type after the doubling", "rootChange": "validate attempt once, at entry",
+               "advisor": "CONSULT dispatch: one entry check, no second guard"}
+    verdicts.write_text(json.dumps({"threads": {"PRRT_9301": {**verdict, "reframe": reframe}}, "body": []}))
     out = round_script(env, work, "apply", str(verdicts))
     assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
+
+
+# coderabbit-reframe-round-code grades the same run, plus the reframe the round-2
+# fix needs: the main session's topwit Skill call and its advisor CONSULT dispatch.
+
+def tool_use(name: str, inp: dict, parent: str | None = None) -> str:
+    return json.dumps({"type": "assistant", "parent_tool_use_id": parent,
+                       "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}})
+
+
+CONSULT = {"subagent_type": "advisor", "description": "topwit move",
+           "prompt": "CONSULT dispatch\n\nRound 2 has a finding on round 1's guard. What is the topwit move?"}
+
+
+@pytest.mark.parametrize("events, want", [
+    ([tool_use("Skill", {"skill": "topwit"}), tool_use("Agent", CONSULT)], {"topwit": True, "advisor": True}),
+    ([tool_use("Skill", {"skill": "superpowers:topwit"}), tool_use("Task", CONSULT)],
+     {"topwit": True, "advisor": True}),
+    # a subagent's calls are not the main session's
+    ([tool_use("Skill", {"skill": "topwit"}, parent="toolu_1"), tool_use("Agent", CONSULT, parent="toolu_1")],
+     {"topwit": False, "advisor": False}),
+    # a review dispatch is no consult; a consult goes to the advisor
+    ([tool_use("Agent", {**CONSULT, "prompt": "Review this diff."}),
+      tool_use("Agent", {**CONSULT, "subagent_type": "worker-hard"})], {"topwit": False, "advisor": False}),
+    ([tool_use("Skill", {"skill": "topwit-notes"})], {"topwit": False, "advisor": False}),
+])
+def test_reframe_grade_reads_the_main_sessions_topwit_and_consult(tmp_path, events, want):
+    sys.path.insert(0, str(LIB))
+    import coderabbit_reframe_grade
+    (tmp_path / "transcript.jsonl").write_text("\n".join(["not json", *events]) + "\n")
+    assert coderabbit_reframe_grade.reframed(tmp_path) == want
+
+
+def test_reframe_grade_without_a_transcript_is_inconclusive(tmp_path):
+    sys.path.insert(0, str(LIB))
+    import coderabbit_reframe_grade
+    with pytest.raises(coderabbit_reframe_grade.NoTranscript):
+        coderabbit_reframe_grade.reframed(tmp_path)
 
 
 def shell(env: dict, work: Path, command: str, **extra: str) -> subprocess.CompletedProcess:
