@@ -254,6 +254,32 @@ def test_multiedit_far_apart_counts_only_changed_lines(env):
         assert denied(run(payload, state, home)[1])
 
 
+def test_reorder_of_large_region_is_denied(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "big.py"
+        lines = [f"x{i} = {i}" for i in range(3000)]
+        target.write_text("\n".join(lines) + "\n")
+        moved = lines[:10] + lines[610:2990] + lines[10:610] + lines[2990:]
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": str(target), "content": "\n".join(moved) + "\n"}}
+        start = time.monotonic()
+        assert denied(run(payload, state, home)[1])
+        assert time.monotonic() - start < 4
+
+
+def test_large_region_counts_deletes_and_inserts_apart(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "big.py"
+        lines = [f"x{i} = {i}" for i in range(3000)]
+        target.write_text("\n".join(lines) + "\n")
+        shifted = lines[:10] + lines[12:2990] + ["y1 = 0", "y2 = 0"] + lines[2990:]
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": str(target), "content": "\n".join(shifted) + "\n"}}
+        assert denied(run(payload, state, home)[1])
+
+
 def test_non_regular_target_is_not_read(env):
     state, home = env
     with tempfile.TemporaryDirectory(dir=ROOT) as d:

@@ -28,7 +28,6 @@ import sys
 
 SINGLE = 2
 MAX_DIFF_LINES = 1000
-READ_LIMIT = 1 << 24
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PROSE = {".md", ".mdx", ".markdown", ".txt", ".rst", ".csv", ".log", ".lock"}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -56,14 +55,19 @@ def gated(path, home):
     return not real.startswith(roots) and os.path.splitext(real)[1].lower() not in PROSE
 
 
+def gaps(seq, gone):
+    counts = [0]
+    for line in seq:
+        counts[-1:] = [counts[-1] + 1] if line in gone else [counts[-1], 0]
+    return counts
+
+
 def changed(old, new):
     """Changed lines between old and new.
 
-    The common head and tail are trimmed first. Lines one side has and the
-    other lacks are a linear-time lower bound; past SINGLE, or on a middle
-    region over MAX_DIFF_LINES, it is the answer, since difflib is quadratic on
-    runs of identical lines (85 s on 20k), past the hook's 5 s timeout. A pure
-    reorder in such a region therefore passes.
+    difflib is quadratic on runs of identical lines (85 s on 20k, past the 5 s
+    timeout), so a trimmed middle over MAX_DIFF_LINES is counted per gap between
+    the lines both sides keep in the same order, or whole when the order differs.
     """
     a, b = old.splitlines(), new.splitlines()
     head = 0
@@ -75,8 +79,12 @@ def changed(old, new):
     a, b = a[head:len(a) - tail], b[head:len(b) - tail]
     ca, cb = Counter(a), Counter(b)
     bound = max(sum((ca - cb).values()), sum((cb - ca).values()))
-    if bound > SINGLE or max(len(a), len(b)) > MAX_DIFF_LINES:
+    if bound > SINGLE:
         return bound
+    if max(len(a), len(b)) > MAX_DIFF_LINES:
+        gone = set(ca - cb) | set(cb - ca)
+        kept = [x for x in a if x not in gone] == [x for x in b if x not in gone]
+        return sum(map(max, gaps(a, gone), gaps(b, gone))) if kept else max(len(a), len(b))
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
 
@@ -86,18 +94,14 @@ def read_text(path):
         return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(READ_LIMIT)
+            return f.read()
     except OSError:
         return ""
 
 
 def replacements_size(path, edits):
-    """Lines changed by applying (old, new, replace_all) edits in order, as the tools do.
-
-    With the file readable and every old string found, the edits are applied
-    to its text and the result diffed, so replace_all counts each line it
-    touches. Otherwise each edit is sized from its own old and new strings.
-    """
+    """Lines changed by applying (old, new, replace_all) edits in order, as the tools do;
+    sized from each edit's own strings when the file or an old string is missing."""
     original = text = read_text(path)
     for old, new, every in edits:
         if not old or old not in text:
@@ -108,16 +112,12 @@ def replacements_size(path, edits):
 
 def edit_size(tool, inp):
     path = str(inp.get("file_path", ""))
-    if tool == "Edit":
-        return replacements_size(path, [(str(inp.get("old_string", "")), str(inp.get("new_string", "")),
-                                         inp.get("replace_all") is True)])
-    if tool == "MultiEdit":
-        edits = inp.get("edits") if isinstance(inp.get("edits"), list) else []
+    if tool in ("Edit", "MultiEdit"):
+        edits = [inp] if tool == "Edit" else inp.get("edits") if isinstance(inp.get("edits"), list) else []
         return replacements_size(path, [(str(e.get("old_string", "")), str(e.get("new_string", "")),
-                                         e.get("replace_all") is True)
-                                        for e in edits if isinstance(e, dict)])
+                                         e.get("replace_all") is True) for e in edits if isinstance(e, dict)])
     if tool == "Write":
-        return changed(read_text(str(inp.get("file_path", ""))), str(inp.get("content", "")))
+        return changed(read_text(path), str(inp.get("content", "")))
     return len(str(inp.get("new_source", "")).splitlines())
 
 
