@@ -163,21 +163,22 @@ export function checkIntelHex(text: string): void {
 
 // Reads the session-built hex without following a symlink, and only from a
 // regular file of bounded size, so it cannot be pointed at another file.
+// Until the opened path is known to be the one asked for, every failure gives
+// this one answer: an errno, or "it opened but via a symlink", would tell the
+// session whether a path behind a symlinked parent exists or is readable.
 export function readHex(path: string): string {
+  const unreachable = new Error(`no compiled hex at ${path} reached through no symlink: compile the keymap first`);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw new Error(`no compiled hex at ${path}: compile the keymap first`);
-    if (code === "ELOOP") throw new Error(`${path} is a symlink; refusing it`);
-    throw new Error(`can't open ${path}: ${code}`);
+  } catch {
+    throw unreachable;
   }
   try {
     // The path the kernel opened: a symlinked parent (the session can write
     // ~/Repos) would lead this unsandboxed read elsewhere. Checked on the open
     // descriptor, so nothing can be swapped in between.
-    if (readlinkSync(`/proc/self/fd/${fd}`) !== path) throw new Error(`${path} goes through a symlink; refusing it`);
+    if (readlinkSync(`/proc/self/fd/${fd}`) !== path) throw unreachable;
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error(`${path} is not a regular file`);
     if (st.size > MAX_HEX_FILE_BYTES) throw new Error(`${path} is ${st.size} bytes, more than any crkbd hex`);

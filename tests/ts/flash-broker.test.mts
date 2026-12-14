@@ -83,18 +83,24 @@ test("checkIntelHex: refuses anything that is not a fitting AVR image", () => {
   for (const [text, err] of cases) assert.throws(() => checkIntelHex(text), err, JSON.stringify(text.slice(0, 40)));
 });
 
-test("readHex: reads a regular file, refuses symlinks, directories and missing files", () => {
+test("readHex: reads a regular file, refuses symlinks, directories and missing files, saying nothing about what a symlink reaches", () => {
   const real = join(dir, "real.hex");
   writeFileSync(real, GOOD);
   assert.equal(readHex(real), GOOD);
   const link = join(dir, "link.hex");
   symlinkSync(real, link);
-  assert.throws(() => readHex(link), /symlink/);
+  const hidden = mkdtempSync(join(dir, "hidden-"));   // stands in for a place the sandbox can't read
+  writeFileSync(join(hidden, "there.hex"), GOOD);
+  writeFileSync(join(hidden, "locked.hex"), GOOD, { mode: 0 });
+  writeFileSync(join(hidden, "afile"), "x");
   const linkedDir = join(dir, "linked-build");   // a symlinked parent, as a session could make .build
-  symlinkSync(dir, linkedDir);
-  assert.throws(() => readHex(join(linkedDir, "real.hex")), /goes through a symlink/);
+  symlinkSync(hidden, linkedDir);
+  // Missing, a symlink, and through a symlinked parent: present, unreadable, absent, or a file used as a dir.
+  const paths = [join(dir, "missing.hex"), link, ...["there.hex", "locked.hex", "absent.hex", "afile/x.hex"].map((f) => join(linkedDir, f))];
+  for (const p of paths) {
+    assert.throws(() => readHex(p), { message: `no compiled hex at ${p} reached through no symlink: compile the keymap first` });
+  }
   assert.throws(() => readHex(dir), /not a regular file/);
-  assert.throws(() => readHex(join(dir, "missing.hex")), /compile the keymap first/);
 });
 
 test("startArgv: fixed script, the run's own files, hardened, nothing from the session but the wait", () => {
