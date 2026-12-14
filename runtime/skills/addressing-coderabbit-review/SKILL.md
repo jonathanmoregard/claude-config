@@ -102,13 +102,13 @@ Agents" block only tells you where to look.
    - **A thread the user started** is fixed and replied to like any finding.
      `apply` never resolves it; resolving it is the user's.
 4. **`reframe` findings** sit on code an earlier round's fix wrote
-   (`onRoundCode`), or in a file of `reframePaths` (an earlier round declined
-   or left unconfirmed a finding there). Another patch there stacks on an
-   unaddressed root cause. Before a
-   `fixed` or `declined` verdict on one (a body finding: its `path` in
-   `reframePaths`), invoke `topwit` and consult the `advisor` agent (prompt
-   opening `CONSULT dispatch`) for the topwit move on that area, then fix at
-   the root. The verdict carries `"reframe": {"cause", "rootChange",
+   (`onRoundCode`), or in a file of `reframePaths` (an earlier `apply`, of
+   any round, declined or left unconfirmed a finding there). Another patch
+   there stacks on an unaddressed root cause. Before a `fixed` or `declined`
+   verdict on one (a body finding: its `path` in `reframePaths`), invoke
+   `topwit` and consult the `advisor` agent (prompt opening
+   `CONSULT dispatch`) for the topwit move on that area, then fix at the
+   root. The verdict carries `"reframe": {"cause", "rootChange",
    "advisor"}`, each non-empty; `apply` refuses it without (`needs-reframe`).
    `refuted` and `unconfirmed` need none. On `onRoundCode` code, rewrite,
    simplify, delete or revert the earlier addition, never add to it: `apply`

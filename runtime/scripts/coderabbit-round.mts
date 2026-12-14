@@ -17,8 +17,9 @@
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
 //        made; `reframe`: it is on round code, or on a file in `reframePaths`
-//        (the files an earlier round declined or left unconfirmed a finding
-//        on, per that round's verdicts copy). `openBody` lists the
+//        (the files an earlier apply, of any round or pass, declined or left
+//        unconfirmed a finding on; <dir>/unfixed-paths.json, which apply adds
+//        to and plan never drops). `openBody` lists the
 //        review-body findings an earlier round left open (unconfirmed, or
 //        reproduced at the cap; <dir>/open-body.json):
 //        they have no thread, so they stay listed until a later body verdict
@@ -103,6 +104,24 @@ export interface RoundPlan {
 export interface OpenBody { finding: string; severity: Severity; path?: string; round: number }
 const OPEN_BODY = "open-body.json";
 const stillOpen = (v: Verdict): boolean => v === "unconfirmed" || v === "reproduced";
+/** The files an earlier apply, of any round or pass, declined or left unconfirmed a finding on.
+ *  apply adds to it and plan never drops it: a replan in the same round keeps them. */
+const UNFIXED_PATHS = "unfixed-paths.json";
+const unfixed = (v: Verdict | undefined): boolean => v === "declined" || v === "unconfirmed";
+function readUnfixedPaths(state: string): string[] {
+  const f = join(state, UNFIXED_PATHS);
+  if (!existsSync(f)) return [];
+  const got: unknown = JSON.parse(readFileSync(f, "utf8"));
+  if (!Array.isArray(got) || got.some((x) => typeof x !== "string")) {
+    throw new RoundError(4, "bad-state", `${f} is not a list of paths`);
+  }
+  return got as string[];
+}
+/** VALUE as STATE's file NAME, replaced whole: an interrupted write leaves the old file or the new. */
+function replaceFile(state: string, name: string, value: unknown): void {
+  writeFileSync(join(state, `${name}.new`), JSON.stringify(value, null, 1) + "\n");
+  renameSync(join(state, `${name}.new`), join(state, name));
+}
 function readOpenBody(state: string): OpenBody[] {
   const f = join(state, OPEN_BODY);
   if (!existsSync(f)) return [];
@@ -187,22 +206,6 @@ function blamedCommits(cwd: string, path: string, start: number, end: number): S
   return new Set(out.split("\n").filter((l) => /^[0-9a-f]{40} \d+ \d+/.test(l)).map((l) => l.slice(0, 40)));
 }
 
-/** The files an earlier round declined, or left unconfirmed, a finding on (its plan and
- *  verdicts copy, when apply kept them). */
-function earlierPaths(state: string, round: number): string[] {
-  const paths = new Set<string>();
-  const unfixed = (x: Verdict | undefined): boolean => x === "declined" || x === "unconfirmed";
-  for (let k = 1; k < round; k++) {
-    const [plan, verdicts] = [join(state, `round-${k}.json`), join(state, `round-${k}.verdicts.json`)];
-    if (!existsSync(plan) || !existsSync(verdicts)) continue;
-    const threads = (JSON.parse(readFileSync(plan, "utf8")) as RoundPlan).threads;
-    const v = parseVerdicts(readFileSync(verdicts, "utf8"));
-    for (const t of threads) if (t.path !== null && unfixed(v.threads[t.id]?.verdict)) paths.add(t.path);
-    for (const b of v.body ?? []) if (b.path !== undefined && unfixed(b.verdict)) paths.add(b.path);
-  }
-  return [...paths].sort();
-}
-
 function notReviewed(r: Report): string | null {
   if (r.headReviewed && !r.inProgress) return null;
   if (r.inProgress) return "in-progress";
@@ -247,7 +250,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   }
   const ours = roundCommits(cwd, r.baseRefName);
   const round = ours.size + 1;
-  const reframePaths = earlierPaths(state, round);
+  const reframePaths = readUnfixedPaths(state);
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;
@@ -440,8 +443,10 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
     const added = body.filter((b) => stillOpen(b.verdict)).map((b) => ({
       finding: b.finding.trim(), severity: b.severity, ...(b.path === undefined ? {} : { path: b.path }),
       round: p.round }));
-    writeFileSync(join(state, `${OPEN_BODY}.new`), JSON.stringify([...kept, ...added], null, 1) + "\n");
-    renameSync(join(state, `${OPEN_BODY}.new`), join(state, OPEN_BODY));
+    replaceFile(state, OPEN_BODY, [...kept, ...added]);
+    replaceFile(state, UNFIXED_PATHS, [...new Set([...readUnfixedPaths(state),
+      ...p.threads.filter((t) => unfixed(v.threads[t.id]?.verdict)).flatMap((t) => t.path ?? []),
+      ...body.filter((b) => unfixed(b.verdict)).flatMap((b) => b.path ?? [])])].sort());
   }
   const now = gh.read();
   const tag = `Round ${p.round}:`;

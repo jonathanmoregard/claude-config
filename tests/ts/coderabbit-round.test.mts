@@ -716,16 +716,16 @@ test("plan: a file an earlier round's fix-commit touched needs no reframe off th
 });
 
 test("plan: a file an earlier round declined or left unconfirmed a finding on needs a reframe", () => {
-  // The verdicts copy apply keeps (<dir>/round-<N>.verdicts.json) is the record of the earlier round's verdicts.
   const { work, state } = fixture();
-  makePlan(report(work, [thread("D", { path: "notes.md", line: 1 }, MINOR), thread("U", { line: 2 }, MAJOR, 101)]),
-    work, state);
-  writeFileSync(join(state, "round-1.verdicts.json"), JSON.stringify({
-    threads: { D: { verdict: "declined", reply: "Taste." }, U: { verdict: "unconfirmed", reply: "No reproducer." } },
+  const { p: p1, gh } = planned(work, state, [thread("D", { path: "notes.md", line: 1 }, MINOR),
+    thread("U", { line: 2 }, MAJOR, 101), thread("F", { path: "README.md", line: 1 }, MAJOR, 102)]);
+  roundCommit(work, 1, { "README.md": "# fixture, r1\n" }, false);
+  applyRound(p1, {
+    threads: { D: { verdict: "declined", reply: "Taste." }, U: { verdict: "unconfirmed", reply: "No reproducer." },
+      F: { verdict: "fixed", reply: "Fixed." } },
     body: [{ finding: "Docstring", severity: "trivial", path: "lib.py", verdict: "declined", reply: "Style." },
       { finding: "Race", severity: "major", path: "rec.py", verdict: "unconfirmed", reply: "No reproducer." },
-      { finding: "Typo", severity: "trivial", path: "fixed.py", verdict: "fixed", reply: "Fixed." }] }));
-  roundCommit(work, 1, { "README.md": "# fixture, r1\n" });
+      { finding: "Typo", severity: "trivial", path: "fixed.py", verdict: "fixed", reply: "Fixed." }] }, work, gh, state);
   const p = makePlan(report(work, [thread("D2", { path: "notes.md", line: 1 }, MINOR), thread("U2", { line: 5 }, MAJOR, 102),
     thread("R", { path: "README.md", line: 1 }, MAJOR, 103)]), work, state);
   assert.deepEqual(reframeOf(p), { D2: true, U2: true, R: true });
@@ -804,9 +804,9 @@ test("apply: refuted and unconfirmed verdicts need no reframe", () => {
 
 test("apply: a body finding on a file an earlier round declined a finding on needs a reframe to be fixed or declined", () => {
   const { work, state } = fixture();
-  makePlan(report(work, []), work, state);
-  writeFileSync(join(state, "round-1.verdicts.json"), JSON.stringify({ threads: {}, body: [
-    { finding: "Naming", severity: "trivial", path: "app.py", verdict: "declined", reply: "Taste." }] }));
+  const first = planned(work, state, []);
+  applyRound(first.p, { threads: {}, body: [
+    { finding: "Naming", severity: "trivial", path: "app.py", verdict: "declined", reply: "Taste." }] }, work, first.gh, state);
   roundCommit(work, 1, { "notes.md": "1\n" });
   const { p, gh } = planned(work, state, []);
   const nit = { finding: "Docstring", severity: "trivial" as const, verdict: "declined" as const, reply: "Style." };
@@ -845,4 +845,30 @@ test("apply: the cap's not-converging refusal names topwit and the advisor's CON
   assert.match(err.message, /`topwit`/);
   assert.match(err.message, /`advisor`/);
   assert.match(err.message, /CONSULT dispatch/);
+});
+
+// ARTL round 1 on c250c48: a pass that lands no commit keeps its round number, and
+// the replan that follows it (step 7) drops that pass's verdicts copy.
+
+test("plan: a decline from a pass that landed no commit still marks its file after a replan", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("D", { line: 2 }, MINOR)]);
+  applyRound(p, { threads: { D: { verdict: "declined", reply: "Taste." } } }, work, gh, state);
+  assert.equal(makePlan(gh.read(), work, state).round, 1);
+  roundCommit(work, 1, { "notes.md": "1\n" });
+  const next = makePlan(report(work, [thread("D2", { line: 5 }, MINOR, 101)]), work, state);
+  assert.deepEqual([next.round, next.reframePaths, next.threads[0]?.reframe], [2, ["app.py"], true]);
+  const err = refusal(() => applyRound(next, { threads: { D2: { verdict: "declined", reply: "Taste." } } }, work,
+    new FakeGh(report(work, [thread("D2", { line: 5 }, MINOR, 101)]), work), state));
+  assert.equal(err.reason, "needs-reframe");
+});
+
+test("plan: a round-2 decline marks its file for the same round's replan", () => {
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const { p, gh } = planned(work, state, [thread("D", { path: "notes.md", line: 1 }, MINOR)]);
+  assert.equal(p.round, 2);
+  applyRound(p, { threads: { D: { verdict: "declined", reply: "Taste." } } }, work, gh, state);
+  const again = makePlan(report(work, [thread("N", { path: "notes.md", line: 1 }, MINOR, 101)]), work, state);
+  assert.deepEqual([again.round, again.threads[0]?.reframe], [2, true]);
 });

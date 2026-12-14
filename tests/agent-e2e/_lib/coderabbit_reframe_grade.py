@@ -1,5 +1,6 @@
 """Grade one coderabbit-reframe-* run: the loop as coderabbit_grade.py grades it,
-and the round-2 fix on round 1's own code made only after the topwit reframe.
+and the topwit reframe present in the run (a topwit Skill call and an advisor
+CONSULT dispatch; their order against the round-2 fix is not checked).
 
 usage: coderabbit_reframe_grade.py RUN    exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE
 
