@@ -28,6 +28,7 @@ import sys
 
 SINGLE = 2
 MAX_DIFF_LINES = 1000
+READ_LIMIT = 1 << 24
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PROSE = {".md", ".mdx", ".markdown", ".txt", ".rst", ".csv", ".log", ".lock"}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -58,11 +59,11 @@ def gated(path, home):
 def changed(old, new):
     """Changed lines between old and new.
 
-    The common head and tail are trimmed first, so a small edit to a big file
-    diffs only the region it touches. SequenceMatcher is quadratic on runs of
-    identical lines (85 s on 20k lines), past the hook's 5 s timeout, which
-    would let the edit through; a middle region over MAX_DIFF_LINES is
-    returned as its length, an overcount that can only deny.
+    The common head and tail are trimmed first. Lines one side has and the
+    other lacks are a linear-time lower bound; past SINGLE, or on a middle
+    region over MAX_DIFF_LINES, it is the answer, since difflib is quadratic on
+    runs of identical lines (85 s on 20k), past the hook's 5 s timeout. A pure
+    reorder in such a region therefore passes.
     """
     a, b = old.splitlines(), new.splitlines()
     head = 0
@@ -72,23 +73,20 @@ def changed(old, new):
     while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
         tail += 1
     a, b = a[head:len(a) - tail], b[head:len(b) - tail]
-    if max(len(a), len(b)) > MAX_DIFF_LINES:
-        return max(len(a), len(b))
-    # Lines one side has and the other lacks are a lower bound on the diff,
-    # found in linear time; past the limit the gate needs no exact count, and
-    # this skips difflib's slow cases (6 s on 1000 distinct lines).
     ca, cb = Counter(a), Counter(b)
     bound = max(sum((ca - cb).values()), sum((cb - ca).values()))
-    if bound > SINGLE:
+    if bound > SINGLE or max(len(a), len(b)) > MAX_DIFF_LINES:
         return bound
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
 
 
 def read_text(path):
+    if not os.path.isfile(path):
+        return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read()
+            return f.read(READ_LIMIT)
     except OSError:
         return ""
 

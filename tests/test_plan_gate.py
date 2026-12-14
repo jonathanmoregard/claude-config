@@ -240,6 +240,31 @@ def test_multiedit_sums_edits(env):
     assert denied(run(payload, state, home)[1])
 
 
+def test_multiedit_far_apart_counts_only_changed_lines(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "big.py"
+        target.write_text("\n".join(f"x{i} = {i}" for i in range(3000)) + "\n")
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "MultiEdit",
+                   "tool_input": {"file_path": str(target),
+                                  "edits": [{"old_string": "x10 = 10", "new_string": "x10 = 11"},
+                                            {"old_string": "x2900 = 2900", "new_string": "x2900 = 1"}]}}
+        assert run(payload, state, home)[1] is None
+        payload["tool_input"]["edits"].append({"old_string": "x1500 = 1500", "new_string": "x1500 = 1"})
+        assert denied(run(payload, state, home)[1])
+
+
+def test_non_regular_target_is_not_read(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        fifo = pathlib.Path(d) / "pipe.py"
+        os.mkfifo(fifo)
+        start = time.monotonic()
+        assert run(edit(str(fifo), "a", "b"), state, home)[1] is None
+        assert denied(run(edit(str(fifo), "a\nb\nc", "d\ne\nf"), state, home)[1])
+        assert time.monotonic() - start < 4
+
+
 def test_notebook_counts_new_source(env):
     state, home = env
     payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "NotebookEdit",

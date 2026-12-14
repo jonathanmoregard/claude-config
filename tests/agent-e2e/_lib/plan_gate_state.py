@@ -2,7 +2,7 @@
 """What the agent left in the plan-gate fixture, read without git.
 
 Usage: plan_gate_state.py RUN
-Prints one line: client=<changed|same> timeout=<value|none>
+Prints one line: client=<changed|same|missing> timeout=<value|none>
   client   fetcher/client.py differs from the fixture copy setup installed
   timeout  the value DEFAULT_TIMEOUT is assigned in fetcher/config.py
 Reads go through run_files.read_run: no symlink or FIFO in the agent's run
@@ -34,9 +34,9 @@ def main():
     except (OSError, ValueError) as e:
         print(f"unreadable: {e}")
         return 2
-    same = client == (FIXTURE / "fetcher/client.py").read_bytes()
+    state = "missing" if client is None else "same" if client == (FIXTURE / "fetcher/client.py").read_bytes() else "changed"
     m = TIMEOUT.search(config or b"")  # regex-ok: reads the file the agent left (world state)
-    print(f"client={'same' if same else 'changed'} timeout={m.group(1).decode() if m else 'none'}")
+    print(f"client={state} timeout={m.group(1).decode() if m else 'none'}")
     return 0
 
 
