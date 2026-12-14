@@ -117,14 +117,34 @@ def test_two_line_edit_is_the_limit(env):
     assert denied(run(edit("/srv/proj/a.py", "a\nb\nc", "d\ne\nf"), state, home)[1])
 
 
-def test_replace_all_counts_changed_lines_not_occurrences(env):
+def test_replace_all_is_over_the_limit(env):
     state, home = env
     with tempfile.TemporaryDirectory(dir=ROOT) as d:
         target = pathlib.Path(d) / "m.py"
         target.write_text("x = a + a + a\n")
         payload = edit(str(target), "a", "b")
         payload["tool_input"]["replace_all"] = True
-        assert run(payload, state, home)[1] is None
+        assert denied(run(payload, state, home)[1])
+
+
+def test_write_over_huge_file_is_over_the_limit(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "huge.py"
+        target.write_text("x = 1\n" * 1_000_000)
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": str(target), "content": "x = 1\n" * 1_000_000}}
+        assert denied(run(payload, state, home)[1])
+
+
+def test_edit_never_reads_the_file(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "big.py"
+        target.write_text("\n".join(f"x{i} = {i}" for i in range(3000)) + "\n")
+        target.chmod(0)
+        assert run(edit(str(target), "x5 = 5\nx6 = 6", "x5 = 50\nx6 = 60"), state, home)[1] is None
+        assert denied(run(edit(str(target), "x5 = 5", "x5 = 50\ny = 1\nz = 2"), state, home)[1])
 
 
 def test_replace_all_counts_every_occurrence(env):

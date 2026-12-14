@@ -17,6 +17,10 @@ no session state beyond the marker. Subagents share their parent's
 session_id, so workers pass once the parent has consulted. Headless (sdk*)
 sessions are out of scope unless CLAUDE_PLAN_GATE=1; CLAUDE_PLAN_GATE=0 turns
 the gate off. Unparseable input fails open.
+
+Threat model: a nudge for a cooperative agent, not a gate that must hold.
+Anything that writes the marker unlocks the session, and Bash writes are not
+seen; rules that must hold belong in permissions.deny or an MCP server.
 """
 
 import difflib
@@ -28,6 +32,7 @@ import sys
 
 SINGLE = 2
 MAX_DIFF_LINES = 1000
+MAX_READ_BYTES = 4 << 20
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PROSE = {".md", ".mdx", ".markdown", ".txt", ".rst", ".csv", ".log", ".lock"}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -55,19 +60,12 @@ def gated(path, home):
     return not real.startswith(roots) and os.path.splitext(real)[1].lower() not in PROSE
 
 
-def gaps(seq, gone):
-    counts = [0]
-    for line in seq:
-        counts[-1:] = [counts[-1] + 1] if line in gone else [counts[-1], 0]
-    return counts
-
-
 def changed(old, new):
     """Changed lines between old and new.
 
     difflib is quadratic on runs of identical lines (85 s on 20k, past the 5 s
-    timeout), so a trimmed middle over MAX_DIFF_LINES is counted per gap between
-    the lines both sides keep in the same order, or whole when the order differs.
+    timeout), so a trimmed middle over MAX_DIFF_LINES counts whole: rewriting
+    that much is not setting a variable.
     """
     a, b = old.splitlines(), new.splitlines()
     head = 0
@@ -82,42 +80,40 @@ def changed(old, new):
     if bound > SINGLE:
         return bound
     if max(len(a), len(b)) > MAX_DIFF_LINES:
-        gone = set(ca - cb) | set(cb - ca)
-        kept = [x for x in a if x not in gone] == [x for x in b if x not in gone]
-        return sum(map(max, gaps(a, gone), gaps(b, gone))) if kept else max(len(a), len(b))
+        return max(len(a), len(b))
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
 
 
 def read_text(path):
-    if not os.path.isfile(path):
-        return ""
+    """The existing file, or "" when it is absent or not a regular file; None past MAX_READ_BYTES."""
     try:
+        if not os.path.isfile(path):
+            return ""
+        if os.path.getsize(path) > MAX_READ_BYTES:
+            return None
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except OSError:
         return ""
 
 
-def replacements_size(path, edits):
-    """Lines changed by applying (old, new, replace_all) edits in order, as the tools do;
-    sized from each edit's own strings when the file or an old string is missing."""
-    original = text = read_text(path)
-    for old, new, every in edits:
-        if not old or old not in text:
-            return sum(changed(o, n) for o, n, _ in edits)
-        text = text.replace(old, new) if every else text.replace(old, new, 1)
-    return changed(original, text)
-
-
 def edit_size(tool, inp):
-    path = str(inp.get("file_path", ""))
+    """Lines the edit changes, from the tool input alone except for Write.
+
+    Edit and MultiEdit are sized from each entry's own old and new strings, so
+    the file is never read; replace_all is a file-wide change, never a variable
+    set, and counts as over the limit. Write diffs the existing file.
+    """
     if tool in ("Edit", "MultiEdit"):
         edits = [inp] if tool == "Edit" else inp.get("edits") if isinstance(inp.get("edits"), list) else []
-        return replacements_size(path, [(str(e.get("old_string", "")), str(e.get("new_string", "")),
-                                         e.get("replace_all") is True) for e in edits if isinstance(e, dict)])
+        edits = [e for e in edits if isinstance(e, dict)]
+        if any(e.get("replace_all") is True for e in edits):
+            return SINGLE + 1
+        return sum(changed(str(e.get("old_string", "")), str(e.get("new_string", ""))) for e in edits)
     if tool == "Write":
-        return changed(read_text(path), str(inp.get("content", "")))
+        old = read_text(str(inp.get("file_path", "")))
+        return SINGLE + 1 if old is None else changed(old, str(inp.get("content", "")))
     return len(str(inp.get("new_source", "")).splitlines())
 
 
