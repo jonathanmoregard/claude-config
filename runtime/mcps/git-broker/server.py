@@ -2146,15 +2146,22 @@ def _finish_worktree_remove(
 # its lock with the new config in the same call that created it, milliseconds
 # apart. An empty lock that outlives this is nobody's.
 _LOCK_GRACE_S = 1.0
+# The one wait the placeholder check adds. Tests replace this name, not
+# time.sleep: subprocess sleeps through time.sleep while it waits for git.
+_grace_sleep = time.sleep
 
 
-def _empty_regular_file(path: Path) -> Optional[os.stat_result]:
-    """PATH's lstat when it is an empty regular file (not through a symlink), else None."""
+def _empty_lock_age(lock: Path) -> Optional[float]:
+    """Seconds since LOCK was last written, when it is an empty regular file
+    (never through a symlink); None when it is anything else or missing. A
+    future mtime (clock stepped back) gives a negative age."""
     try:
-        st = path.lstat()
+        st = lock.lstat()
     except FileNotFoundError:
         return None
-    return st if stat.S_ISREG(st.st_mode) and st.st_size == 0 else None
+    if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
+        return None
+    return time.time() - st.st_mtime
 
 
 def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
@@ -2166,23 +2173,26 @@ def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
     an empty file and never removes it, so every later host-side ``git config``
     write, this broker's included, fails with "File exists". A live git lock is
     empty only for the instant between its creation and the write of the new
-    config into it, so an empty regular file that is still empty once that
-    instant has passed is the leftover; anything else is somebody's lock and
-    stays. Called right before each config write: any sandboxed command, in
-    any session, puts the leftover back.
+    config into it, so the leftover is an empty regular file older than that
+    instant; anything else is somebody's lock and stays. A young one gets the
+    rest of its instant (one bounded sleep) and is judged again by the same
+    rule, so a lock a writer filled, released, or created meanwhile stays.
+    Called right before each config write: any sandboxed command, in any
+    session, puts the leftover back.
     """
     lock = identity.common_dir / "config.lock"
-    st = _empty_regular_file(lock)
-    if st is None:
+    age = _empty_lock_age(lock)
+    if age is None:
         return ""
-    remaining = _LOCK_GRACE_S - (time.time() - st.st_mtime)
-    if remaining > 0:
-        # Young enough to be a live writer's: give it the instant it needs.
-        time.sleep(remaining)
-        if _empty_regular_file(lock) is None:
+    if age < _LOCK_GRACE_S:
+        _grace_sleep(min(_LOCK_GRACE_S - age, _LOCK_GRACE_S))
+        age = _empty_lock_age(lock)
+        if age is None or age < _LOCK_GRACE_S:
             return ""
     try:
         lock.unlink()
+    except FileNotFoundError:
+        return ""  # released, or another broker cleared it first
     except OSError as exc:
         return f"[git-broker] empty config.lock left by the sandbox not removed: {exc}"
     return "[git-broker] removed the empty config.lock the sandbox left behind"

@@ -6,8 +6,9 @@ repository's ``.git/config`` and ``.git/config.lock`` and leaves the
 ``git config`` write fails with "File exists". Right before each of its own
 config writes the broker removes exactly that file: an empty regular file that
 is still empty once a live git writer's instant has passed. A lock with
-content, a symlink, a directory, or an empty lock a writer fills or releases
-within that instant, belongs to someone and stays.
+content, a symlink, a directory, or an empty lock a writer fills, releases or
+replaces within that instant, belongs to someone and stays. The wait for that
+instant is bounded whatever the lock's mtime says.
 """
 
 from __future__ import annotations
@@ -50,6 +51,11 @@ def _never_sleep(seconds: float) -> None:
     pytest.fail(f"slept {seconds}s for a lock older than the grace")
 
 
+# Every case replaces the server's own grace sleep (server._grace_sleep) so no
+# test waits. Patching time.sleep itself would also catch the polling sleeps
+# subprocess makes while a real git command runs, and fail at random.
+
+
 def _repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -71,7 +77,7 @@ def test_an_old_empty_lock_is_removed_without_waiting(tmp_path, monkeypatch):
     lock = tmp_path / "config.lock"
     lock.touch()
     _aged(lock)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     note = server._drop_sandbox_lock_placeholder(_identity(tmp_path))
     assert not lock.exists()
     assert "removed the empty config.lock" in note
@@ -80,7 +86,7 @@ def test_an_old_empty_lock_is_removed_without_waiting(tmp_path, monkeypatch):
 def test_a_fresh_empty_lock_a_writer_fills_within_the_grace_stays(tmp_path, monkeypatch):
     lock = tmp_path / "config.lock"
     lock.touch()
-    monkeypatch.setattr(server.time, "sleep", lambda _s: lock.write_text("[core]\n"))
+    monkeypatch.setattr(server, "_grace_sleep", lambda _s: lock.write_text("[core]\n"))
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
     assert lock.read_text() == "[core]\n"
 
@@ -88,7 +94,7 @@ def test_a_fresh_empty_lock_a_writer_fills_within_the_grace_stays(tmp_path, monk
 def test_a_fresh_empty_lock_a_writer_releases_within_the_grace_is_not_noted(tmp_path, monkeypatch):
     lock = tmp_path / "config.lock"
     lock.touch()
-    monkeypatch.setattr(server.time, "sleep", lambda _s: lock.unlink())
+    monkeypatch.setattr(server, "_grace_sleep", lambda _s: lock.unlink())
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
     assert not lock.exists()
 
@@ -97,18 +103,48 @@ def test_a_fresh_empty_lock_still_empty_after_the_grace_is_removed(tmp_path, mon
     lock = tmp_path / "config.lock"
     lock.touch()
     slept: list[float] = []
-    monkeypatch.setattr(server.time, "sleep", slept.append)
+
+    def the_grace_passes(seconds: float) -> None:
+        slept.append(seconds)
+        _aged(lock)  # time passed; nobody touched the lock
+
+    monkeypatch.setattr(server, "_grace_sleep", the_grace_passes)
     note = server._drop_sandbox_lock_placeholder(_identity(tmp_path))
     assert not lock.exists()
     assert "removed the empty config.lock" in note
     assert len(slept) == 1 and 0 < slept[0] <= server._LOCK_GRACE_S
 
 
+def test_a_new_empty_lock_created_during_the_grace_stays(tmp_path, monkeypatch):
+    lock = tmp_path / "config.lock"
+    lock.touch()
+
+    def another_writer_took_the_lock(_seconds: float) -> None:
+        lock.unlink()
+        lock.touch()  # a brand-new lock, age zero, someone's
+
+    monkeypatch.setattr(server, "_grace_sleep", another_writer_took_the_lock)
+    assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
+    assert lock.exists()
+
+
+def test_a_future_dated_empty_lock_waits_at_most_the_grace_and_stays(tmp_path, monkeypatch):
+    lock = tmp_path / "config.lock"
+    lock.touch()
+    future = time.time() + 600  # the clock was stepped back after the lock was made
+    os.utime(lock, (future, future))
+    slept: list[float] = []
+    monkeypatch.setattr(server, "_grace_sleep", slept.append)
+    assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
+    assert slept == [server._LOCK_GRACE_S]
+    assert lock.exists()
+
+
 def test_a_lock_with_content_is_someone_elses_and_stays(tmp_path, monkeypatch):
     lock = tmp_path / "config.lock"
     lock.write_text("[core]\n")
     _aged(lock)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
     assert lock.read_text() == "[core]\n"
 
@@ -117,7 +153,7 @@ def test_a_symlink_named_config_lock_stays(tmp_path, monkeypatch):
     (tmp_path / "empty").touch()
     _aged(tmp_path / "empty")
     (tmp_path / "config.lock").symlink_to(tmp_path / "empty")
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
     assert (tmp_path / "config.lock").is_symlink()
     assert (tmp_path / "empty").exists()
@@ -125,13 +161,13 @@ def test_a_symlink_named_config_lock_stays(tmp_path, monkeypatch):
 
 def test_a_directory_named_config_lock_stays(tmp_path, monkeypatch):
     (tmp_path / "config.lock").mkdir()
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
     assert (tmp_path / "config.lock").is_dir()
 
 
 def test_no_lock_is_nothing_to_do(tmp_path, monkeypatch):
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     assert server._drop_sandbox_lock_placeholder(_identity(tmp_path)) == ""
 
 
@@ -143,7 +179,7 @@ def test_set_upstream_clears_the_leftover_and_records_both_keys(tmp_path, monkey
     lock = repo / ".git" / "config.lock"
     lock.touch()
     _aged(lock)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     ok, note = server._set_upstream(_identity(repo / ".git"), "feat/x", POLICY)
     assert ok, note
     assert "removed the empty config.lock" in note
@@ -165,7 +201,7 @@ def test_set_upstream_clears_a_leftover_put_back_between_its_two_writes(tmp_path
         return proc
 
     monkeypatch.setattr(server, "_run_git_discovery", a_sandboxed_command_ran_in_between)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     ok, note = server._set_upstream(_identity(repo / ".git"), "feat/x", POLICY)
     assert ok, note
     assert note.count("removed the empty config.lock") == 1
@@ -179,7 +215,7 @@ def test_set_upstream_leaves_someone_elses_lock_and_reports_the_failed_write(tmp
     lock = repo / ".git" / "config.lock"
     lock.write_text("[core]\n")
     _aged(lock)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     ok, note = server._set_upstream(_identity(repo / ".git"), "feat/x", POLICY)
     assert not ok
     assert "recording upstream failed" in note
@@ -195,7 +231,7 @@ def test_branch_delete_reconciliation_clears_the_leftover_and_notes_it(tmp_path,
     lock = repo / ".git" / "config.lock"
     lock.touch()
     _aged(lock)
-    monkeypatch.setattr(server.time, "sleep", _never_sleep)
+    monkeypatch.setattr(server, "_grace_sleep", _never_sleep)
     rc, err = server._finish_branch_operation(
         _identity(repo / ".git"), {"action": "delete", "branch": "feat/y"}, POLICY, 0, ""
     )
