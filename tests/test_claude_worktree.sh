@@ -121,10 +121,14 @@ fi
 
 # --- the helper ---------------------------------------------------------------
 expect_refused "helper rejects an invalid slug" 'invalid slug' env HOME="$HOME_DIR" "$HELPER" 'a/b'
-# A worktree registered first whose directory is gone: the registry keeps the
-# entry, and nothing the helper says may point at it.
-git -C "$DEV" worktree add -q "$WT_ROOT/claude-ghost" -b feat/ghost origin/master
-mv "$WT_ROOT/claude-ghost" "$WT_ROOT/claude-ghost-gone"
+# A registered worktree whose directory is gone: the registry keeps the entry,
+# and nothing the helper says may point at it. `git worktree list` orders
+# linked worktrees by path, so the ghost's name sorts before every worktree the
+# helper creates below ('0' < 'f'); the precondition is pinned, since the case
+# is vacuous unless the ghost is the first candidate.
+GHOST="$WT_ROOT/claude-00-ghost"
+git -C "$DEV" worktree add -q "$GHOST" -b feat/ghost origin/master
+mv "$GHOST" "$GHOST-gone"
 advance_origin upstream.txt two
 STALE="$(head_of "$DEV" origin/master)"
 expect_ok "helper creates a worktree from the bare dev repository" env HOME="$HOME_DIR" "$HELPER" first
@@ -148,6 +152,10 @@ dev_fh="$(git -C "$DEV" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 linked_fh="$(git -C "$LINKED" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 [ -f "$dev_fh" ] && touch -d '-1 hour' "$dev_fh"
 rm -f "$linked_fh"
+FIRST_LINKED="$(git -C "$DEV" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }' | sed -n 2p)"
+[ "$FIRST_LINKED" = "$GHOST" ] && [ ! -d "$GHOST" ] \
+  && ok "precondition: the first linked worktree in the registry is the ghost, and its directory is gone" \
+  || bad "precondition: the first linked worktree in the registry is the ghost, and its directory is gone" "first=$FIRST_LINKED"
 expect_refused "sandboxed helper refuses when nothing fetched recently, and names the broker and an existing worktree" \
   "mcp__git_broker__git (repo_path $LINKED" env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-stale
 master_sha="$(head_of "$DEV" origin/master)"

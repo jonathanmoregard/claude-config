@@ -121,6 +121,12 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
   # bash ignores `set -e`; every step below therefore checks its own status.
   # Without that, a commit blocked by the gitleaks pre-commit would fall
   # through to pushing an empty branch.
+
+  # A local branch of that name is a leftover of an earlier failed run (its
+  # worktree went with that run's exit trap); drop it whichever way this run
+  # goes, so a bump that is already on origin leaves nothing behind either.
+  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
+
   if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
     # The branch alone does not prove a PR exists: an earlier run may have
     # pushed it and then failed at `gh pr create`. Skipping on the branch
@@ -144,11 +150,9 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     return 1
   fi
 
-  # Throwaway linked worktree off fresh origin/master. A pre-existing local
-  # branch of that name is a leftover of an earlier failed run of this script.
+  # Throwaway linked worktree off fresh origin/master.
   local wt
   wt=$(mktemp -d "$WT_PARENT/claude-submodule-bump.XXXXXX") || return 1   # empty dir: worktree add accepts it
-  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
   if ! git -C "$REPO_DIR" worktree add --quiet --no-track -b "$branch" "$wt" origin/master; then
     log "  could not create the throwaway worktree $wt"
     rmdir "$wt" 2>/dev/null || true
