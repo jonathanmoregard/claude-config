@@ -160,6 +160,18 @@ expect_refused "helper refuses a repository whose origin is not jonathanmoregard
 [ "$(git -C "$ROOT/wrong-origin" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ] \
   && ok "the refused repository got no worktree" || bad "the refused repository got no worktree" "$(git -C "$ROOT/wrong-origin" worktree list)"
 
+# The refusal never echoes the URL it rejected: an HTTPS origin can carry a
+# credential in its userinfo, and the output lands in terminals and transcripts.
+git -C "$ROOT/wrong-origin" remote set-url origin 'https://someone:s3cr3t@example.invalid/someone/project.git'
+try env HOME="$HOME_DIR" CLAUDE_CONFIG_REPO="$ROOT/wrong-origin" "$HELPER" credential-origin
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'does not point at jonathanmoregard/claude-config' \
+   && ! printf '%s' "$OUT" | grep -q 'example.invalid'; then
+  ok "the refusal does not echo the origin URL, credential included"
+else
+  bad "the refusal does not echo the origin URL, credential included" \
+    "rc=$RC output=$(printf '%s' "$OUT" | head -4 | tr '\n' ' ')"
+fi
+
 # In the sandbox the helper cannot fetch; a broker fetch has to have happened
 # in the last 900 s. The broker addresses linked worktrees, never the bare
 # repository, and a fetch run in a worktree records FETCH_HEAD in that

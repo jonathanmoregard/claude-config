@@ -46,10 +46,11 @@ repo="$(claude_config_repo "$script_dir")" \
 # The fetch and the worktree below act on the remote named `origin`, so that
 # exact remote has to be this repository's: a clone of something else at the
 # default path, or a mistaken CLAUDE_CONFIG_REPO, is refused before anything
-# is fetched or created there.
+# is fetched or created there. The refusal names the command that shows the
+# URL rather than the URL itself: an HTTPS origin can carry a credential.
 origin_url="$(git -C "$repo" config --local --get remote.origin.url 2>/dev/null || true)"
 [[ "$origin_url" =~ [:/]jonathanmoregard/(\.claude|claude-config)(\.git)?/?$ ]] \
-  || die "refusing: origin of $repo does not point at jonathanmoregard/claude-config (remote.origin.url is '${origin_url:-unset}'); set CLAUDE_CONFIG_REPO to the dev repository"
+  || die "refusing: origin of $repo does not point at jonathanmoregard/claude-config (see: git -C $repo remote get-url origin); set CLAUDE_CONFIG_REPO to the dev repository"
 
 dest="$WORKTREE_ROOT/claude-$slug"
 
