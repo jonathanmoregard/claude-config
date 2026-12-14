@@ -75,13 +75,26 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
     fi
   done
   if [ -z "$fresh" ]; then
-    # Name a path the broker accepts: the first linked worktree whose directory
-    # still exists (the registry keeps entries for removed directories).
+    # Name a path the broker accepts: a live linked worktree of this repository
+    # under $WORKTREE_ROOT, where this helper puts them and the broker addresses
+    # them. The registry alone will not do: it keeps entries for removed
+    # directories, a registered path can be reoccupied by another repository,
+    # and a worktree elsewhere lies outside the broker's roots.
     example=""
     while IFS= read -r candidate; do
-      if [ "$candidate" != "$repo" ] && [ -d "$candidate" ]; then example="$candidate"; break; fi
+      case "$candidate" in "$WORKTREE_ROOT"/*) ;; *) continue ;; esac
+      [ "$candidate" != "$repo" ] || continue
+      if [ "$(git -C "$candidate" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ]; then
+        example="$candidate"
+        break
+      fi
     done < <(git -C "$repo" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
-    die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path ${example:-<a linked worktree of $repo>}, operation fetch), then rerun"
+    if [ -n "$example" ]; then
+      die "origin/master was not fetched in the last 900s. In the sandbox, fetch it first with mcp__git_broker__git (repo_path $example, operation fetch), then rerun"
+    fi
+    # Nothing for the broker to fetch through: the first worktree cannot depend
+    # on an existing one, so the fetch goes to the host side.
+    die "origin/master was not fetched in the last 900s, and no linked worktree of $repo under $WORKTREE_ROOT exists for mcp__git_broker__git to fetch through; run 'git -C $repo fetch origin master' outside the sandbox, then rerun"
   fi
 else
   printf 'claude-worktree: fetching origin/master…\n' >&2

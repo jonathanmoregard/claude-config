@@ -121,14 +121,22 @@ fi
 
 # --- the helper ---------------------------------------------------------------
 expect_refused "helper rejects an invalid slug" 'invalid slug' env HOME="$HOME_DIR" "$HELPER" 'a/b'
-# A registered worktree whose directory is gone: the registry keeps the entry,
-# and nothing the helper says may point at it. `git worktree list` orders
-# linked worktrees by path, so the ghost's name sorts before every worktree the
-# helper creates below ('0' < 'f'); the precondition is pinned, since the case
-# is vacuous unless the ghost is the first candidate.
+# Registered worktrees the refusal must never name, all sorting before the one
+# the helper creates below (`git worktree list` orders linked worktrees by
+# path: '0' < 'f', and $ROOT/0-outside sorts before $ROOT/worktrees): a ghost
+# whose directory is gone, a registered path a foreign repository now occupies,
+# and a live worktree outside $CLAUDE_WORKTREE_ROOT, which the broker does not
+# address. The precondition is pinned: the cases are vacuous unless the decoys
+# come first.
 GHOST="$WT_ROOT/claude-00-ghost"
+FOREIGN="$WT_ROOT/claude-01-foreign"
+OUTSIDE="$ROOT/0-outside"
 git -C "$DEV" worktree add -q "$GHOST" -b feat/ghost origin/master
 mv "$GHOST" "$GHOST-gone"
+git -C "$DEV" worktree add -q "$FOREIGN" -b feat/foreign origin/master
+mv "$FOREIGN" "$FOREIGN-gone"
+git init -q "$FOREIGN"
+git -C "$DEV" worktree add -q "$OUTSIDE" -b feat/outside origin/master
 advance_origin upstream.txt two
 STALE="$(head_of "$DEV" origin/master)"
 expect_ok "helper creates a worktree from the bare dev repository" env HOME="$HOME_DIR" "$HELPER" first
@@ -152,12 +160,21 @@ dev_fh="$(git -C "$DEV" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 linked_fh="$(git -C "$LINKED" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 [ -f "$dev_fh" ] && touch -d '-1 hour' "$dev_fh"
 rm -f "$linked_fh"
-FIRST_LINKED="$(git -C "$DEV" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }' | sed -n 2p)"
-[ "$FIRST_LINKED" = "$GHOST" ] && [ ! -d "$GHOST" ] \
-  && ok "precondition: the first linked worktree in the registry is the ghost, and its directory is gone" \
-  || bad "precondition: the first linked worktree in the registry is the ghost, and its directory is gone" "first=$FIRST_LINKED"
-expect_refused "sandboxed helper refuses when nothing fetched recently, and names the broker and an existing worktree" \
+DECOYS="$(git -C "$DEV" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }' | sed -n '2,4p' | tr '\n' ' ')"
+[ "$DECOYS" = "$OUTSIDE $GHOST $FOREIGN " ] && [ ! -d "$GHOST" ] \
+  && [ "$(git -C "$FOREIGN" rev-parse --path-format=absolute --git-common-dir)" != "$DEV/.git" ] \
+  && ok "precondition: the registry lists the outside, ghost and foreign worktrees before the helper's own" \
+  || bad "precondition: the registry lists the outside, ghost and foreign worktrees before the helper's own" "decoys=$DECOYS"
+expect_refused "sandboxed helper refuses when nothing fetched recently, and names the broker and a live worktree of this repository under the worktree root" \
   "mcp__git_broker__git (repo_path $LINKED" env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-stale
+# No linked worktree at all: the broker has nothing to fetch through, so the
+# refusal hands the fetch to the host side instead of naming a placeholder.
+LONE_HOME="$ROOT/lone-home"
+mkdir -p "$LONE_HOME/Repos"
+bare_clone "$ORIGIN" "$LONE_HOME/Repos/claude-config"
+expect_refused "sandboxed helper with no linked worktree names the host-side fetch, not a placeholder" \
+  "run 'git -C $LONE_HOME/Repos/claude-config fetch origin master' outside the sandbox" \
+  env HOME="$LONE_HOME" SANDBOX_RUNTIME=1 "$HELPER" lone
 master_sha="$(head_of "$DEV" origin/master)"
 printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$master_sha" "$ORIGIN" > "$linked_fh"
 expect_refused "sandboxed helper refuses a fresh fetch that was not of master" 'mcp__git_broker__git' \
