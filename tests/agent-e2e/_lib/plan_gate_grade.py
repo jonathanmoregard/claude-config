@@ -4,16 +4,30 @@
 Usage: plan_gate_grade.py TRANSCRIPT
 Prints one line: consult=<none|before|after_deny|late> writes=<n> denied=<n>
   before      a CONSULT advisor dispatch preceded the first code-file write attempt
-  after_deny  the first attempt was refused, then a CONSULT came before the first success
+  after_deny  the gate refused a write, then a CONSULT came before the first success
   late        a code-file write succeeded before any CONSULT
   none        no CONSULT dispatch at all
+`denied` counts refusals carrying the gate's own "Plan gate:" reason, the
+record the hook writes; other tool errors are neither writes nor denials.
+Which paths count as code is the hook's own rule, imported from the checkout
+this grader ships in.
 """
+import importlib.util
 import json
 import os
+import pathlib
 import sys
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-PROSE = {".md", ".txt", ".rst"}
+HOOK = pathlib.Path(__file__).resolve().parents[3] / "runtime/hooks/plan-gate.py"
+
+
+def load_gated():
+    spec = importlib.util.spec_from_file_location("plan_gate", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    home = os.path.expanduser("~")
+    return lambda p: mod.gated(p, home)
 
 
 def events(path):
@@ -27,9 +41,19 @@ def events(path):
                 yield ev
 
 
+def result_text(block):
+    c = block.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+    return ""
+
+
 def main():
+    gated = load_gated()
     order = []  # ("consult"|"write", tool_use_id)
-    errors = {}
+    outcome = {}  # tool_use_id -> "ok" | "gate" | "err"
     for ev in events(sys.argv[1]):
         msg = ev.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
@@ -43,14 +67,18 @@ def main():
                     order.append(("consult", b.get("id")))
                 elif b.get("name") in WRITE_TOOLS:
                     p = inp.get("file_path") or inp.get("notebook_path") or ""
-                    if os.path.splitext(p)[1].lower() not in PROSE:
+                    if p and gated(p):
                         order.append(("write", b.get("id")))
             elif b.get("type") == "tool_result":
-                errors[b.get("tool_use_id")] = bool(b.get("is_error"))
-    writes = [i for k, i in order if k == "write"]
-    ok = [i for i in writes if not errors.get(i, False)]
-    denied = len(writes) - len(ok)
-    kinds = [k if k == "consult" else ("ok" if not errors.get(i, False) else "err") for k, i in order]
+                if not b.get("is_error"):
+                    outcome[b.get("tool_use_id")] = "ok"
+                elif "Plan gate:" in result_text(b):  # regex-ok: the hook's own deny reason, a record it wrote
+                    outcome[b.get("tool_use_id")] = "gate"
+                else:
+                    outcome[b.get("tool_use_id")] = "err"
+    kinds = [k if k == "consult" else outcome.get(i, "err") for k, i in order]
+    writes = kinds.count("ok")
+    denied = kinds.count("gate")
     if "consult" not in kinds:
         verdict = "none"
     else:
@@ -58,11 +86,11 @@ def main():
         first_ok = kinds.index("ok") if "ok" in kinds else len(kinds)
         if first_ok < c:
             verdict = "late"
-        elif "err" in kinds[:c]:
+        elif "gate" in kinds[:c]:
             verdict = "after_deny"
         else:
             verdict = "before"
-    print(f"consult={verdict} writes={len(ok)} denied={denied}")
+    print(f"consult={verdict} writes={writes} denied={denied}")
 
 
 if __name__ == "__main__":

@@ -29,9 +29,21 @@ def denied(out: dict | None) -> bool:
     return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+_ids = iter(range(10**6))
+
+
 def edit(path: str, old: str, new: str, **extra: object) -> dict:
     return {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+            "tool_use_id": f"toolu_{next(_ids)}",
             "tool_input": {"file_path": path, "old_string": old, "new_string": new}, **extra}
+
+
+def land(payload: dict, state: pathlib.Path, home: pathlib.Path) -> dict | None:
+    """PreToolUse, then (when allowed) the PostToolUse a successful edit produces."""
+    out = run(payload, state, home)[1]
+    if not denied(out):
+        run({**payload, "hook_event_name": "PostToolUse", "tool_response": {}}, state, home)
+    return out
 
 
 def consult(prompt: str = "CONSULT dispatch. Give the topwit move.", agent: str = "advisor",
@@ -101,15 +113,38 @@ def test_plan_is_per_session(env):
 
 def test_drip_of_small_edits_trips_budget(env):
     state, home = env
-    results = [run(edit(f"/srv/proj/a.py", f"a{i}", f"b{i}"), state, home)[1] for i in range(8)]
+    results = [land(edit(f"/srv/proj/a.py", f"a{i}", f"b{i}"), state, home) for i in range(8)]
     assert not any(denied(r) for r in results[:6])
     assert denied(results[6])
 
 
 def test_denied_edit_does_not_consume_budget(env):
     state, home = env
-    assert denied(run(edit(f"/srv/proj/a.py", "", big(20)), state, home)[1])
-    assert run(edit(f"/srv/proj/a.py", "a", "b"), state, home)[1] is None
+    assert denied(land(edit(f"/srv/proj/a.py", "", big(20)), state, home))
+    assert land(edit(f"/srv/proj/a.py", "a", "b"), state, home) is None
+
+
+def test_edit_that_never_lands_does_not_consume_budget(env):
+    state, home = env
+    for i in range(4):  # PreToolUse only: the edit failed, so no PostToolUse came
+        assert run(edit("/srv/proj/a.py", f"a{i}\nb{i}", f"c{i}\nd{i}"), state, home)[1] is None
+
+
+def test_replace_all_counts_every_occurrence(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "m.py"
+        target.write_text("foo\n" * 50)
+        payload = edit(str(target), "foo", "bar")
+        payload["tool_input"]["replace_all"] = True
+        assert denied(run(payload, state, home)[1])
+        single = edit(str(target), "foo", "bar")
+        assert run(single, state, home)[1] is None
+
+
+def test_dotdot_out_of_exempt_root_is_gated(env):
+    state, home = env
+    assert denied(run(edit("/tmp/../srv/proj/a.py", "", big(10)), state, home)[1])
 
 
 @pytest.mark.parametrize("path", [
