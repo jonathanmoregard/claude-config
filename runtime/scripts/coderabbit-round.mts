@@ -17,9 +17,9 @@
 //        started, with its parsed severity (unlabelled = major) and
 //        `onRoundCode`: git blame puts its lines in a commit an earlier round
 //        made; `reframe`: it is on round code, or on a file in `reframePaths`
-//        (the files an earlier apply, of any round or pass, declined or left
-//        unconfirmed a finding on; <dir>/unfixed-paths.json, which apply adds
-//        to and plan never drops). `openBody` lists the
+//        (from round 2 on: the files an earlier apply, of any round or pass,
+//        declined or left unconfirmed a finding on; <dir>/unfixed-paths.json,
+//        which apply adds to and plan never drops). `openBody` lists the
 //        review-body findings an earlier round left open (unconfirmed, or
 //        reproduced at the cap; <dir>/open-body.json):
 //        they have no thread, so they stay listed until a later body verdict
@@ -250,7 +250,7 @@ export function makePlan(r: Report, cwd: string, state: string, repo = "", pr = 
   }
   const ours = roundCommits(cwd, r.baseRefName);
   const round = ours.size + 1;
-  const reframePaths = readUnfixedPaths(state);
+  const reframePaths = round >= 2 ? readUnfixedPaths(state) : []; // a first fix is not a second fix
   const threads: PlanThread[] = [];
   for (const t of r.threads) {
     if (t.isResolved || (t.startedBy !== "coderabbit" && t.startedBy !== "user")) continue;

@@ -101,7 +101,7 @@ Agents" block only tells you where to look.
      If no such fix exists: "not done, needs you".
    - **A thread the user started** is fixed and replied to like any finding.
      `apply` never resolves it; resolving it is the user's.
-4. **`reframe` findings** sit on code an earlier round's fix wrote
+4. **`reframe` findings** (round 2 on) sit on code an earlier round's fix wrote
    (`onRoundCode`), or in a file of `reframePaths` (an earlier `apply`, of
    any round, declined or left unconfirmed a finding there). Another patch
    there stacks on an unaddressed root cause. Before a `fixed` or `declined`

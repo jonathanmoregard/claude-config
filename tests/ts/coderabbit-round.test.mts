@@ -872,3 +872,21 @@ test("plan: a round-2 decline marks its file for the same round's replan", () =>
   const again = makePlan(report(work, [thread("N", { path: "notes.md", line: 1 }, MINOR, 101)]), work, state);
   assert.deepEqual([again.round, again.threads[0]?.reframe], [2, true]);
 });
+
+// ARTL round 2 on e1b8a2b: a first fix is not a second fix.
+
+test("plan: in round 1, a finding an earlier pass left unconfirmed is fixed without a reframe", () => {
+  const { work, state } = fixture();
+  const { p, gh } = planned(work, state, [thread("U", { line: 2 })]);
+  applyRound(p, { threads: { U: { verdict: "unconfirmed", reply: "No reproducer yet." } },
+    body: [{ finding: "Overflow", severity: "major", path: "app.py", verdict: "unconfirmed", reply: "No reproducer." }] },
+    work, gh, state);
+  const again = makePlan(gh.read(), work, state);
+  assert.deepEqual([again.round, again.threads[0]?.reframe, again.reframePaths], [1, false, []]);
+  roundCommit(work, 1, { "app.py": ORIGINAL.replace("return x\n", "return int(x)\n") }, false);
+  applyRound(again, { threads: { U: { verdict: "fixed", reply: "Reproduced with f('1'); fixed." } },
+    body: [{ finding: "Overflow", severity: "major", path: "app.py", verdict: "fixed", reply: "Fixed." }] },
+    work, gh, state);
+  const two = makePlan(report(work, []), work, state);
+  assert.deepEqual([two.round, two.reframePaths], [2, ["app.py"]]);
+});
