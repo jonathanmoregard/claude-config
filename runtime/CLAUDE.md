@@ -81,7 +81,6 @@ User instructions override everything below.
 - Skills that edit config (built-in `update-config`, `keybindings-help`, `statusline-setup`, `fewer-permission-prompts`, plugin or newly installed) don't exempt you: run their steps inside the worktree.
 - Behavior-changing edit (CLAUDE.md, skills, agents, commands, hooks, settings, any text an agent reads — this rule included) → agent e2e before the PR, per `agent-config-e2e`: a real headless agent on the staged candidate config, driven through the situation the change targets, `origin/master` vs worktree. Results table goes in the PR body. Unit tests, a diff read, or "the text says so" are not e2e.
 - claude-config PR: `honeypot` Expected/pending (or absent) while auto-merge is off is normal. The user's auto-merge runs it: hand the PR off as ready, without asking about it or waiting on it.
-- `~/Repos/claude-config` off `master` or with tracked changes → stop and report its exact state. Don't stash, reset, clean or switch it.
 - Untracked runtime state (`tmp/`, `projects/`, `homunculus/`, `reflections/`) needs no worktree.
 - `~/.codex` is generated and Codex-owned (runtime files included): don't hand-edit anything there. Shared changes go through `~/.claude`; Codex-only rendering or mapping through `codex/` in the config repo `~/Repos/claude-config` (same worktree + PR flow); `ai-client-config-codex-sync.service` publishes.
 

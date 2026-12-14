@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Weekly submodule updater — checks deps.dev before pinning new commits.
 #
-# The live checkout (~/.claude) is pinned to master at the git layer
-# (.githooks/): nothing may be committed or pushed from it. So a bump is
-# proposed the same way every other change is: in a throwaway linked worktree
-# off freshly fetched origin/master, committed there, pushed as its own branch,
-# and opened as a PR. The live checkout is only READ (its .gitmodules and the
-# shared object store); its HEAD, index and working tree are never touched.
-# Once the PR merges, claude-pull.sh fast-forwards the checkout and runs
-# `git submodule update --init`, which moves the submodule itself.
+# The dev repository (~/Repos/claude-config) is bare: it has no working tree
+# to commit from. So a bump is proposed the same way every other change is: in
+# a throwaway detached worktree off freshly fetched origin/master, committed
+# there, pushed straight to its own branch on origin, and opened as a PR. No
+# local branch is ever made, so none can be left behind. The repository itself
+# is only READ (origin/master's .gitmodules as a blob, and the shared object
+# store). Once the PR merges, the deploy unit's puller fast-forwards the served
+# clone and runs `git submodule update --init`, which moves the submodule
+# itself.
 #
 # Idempotent across runs: the branch name encodes the target commit, so a bump
 # that already has a branch on origin (PR open or merged) is skipped.
@@ -144,12 +145,12 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     return 1
   fi
 
-  # Throwaway linked worktree off fresh origin/master. A pre-existing local
-  # branch of that name is a leftover of an earlier failed run of this script.
+  # Throwaway detached worktree off fresh origin/master. Detached, so the push
+  # below names the branch on origin only: nothing in the repository has to be
+  # deleted afterwards, whichever way the run ends.
   local wt
   wt=$(mktemp -d "$WT_PARENT/claude-submodule-bump.XXXXXX") || return 1   # empty dir: worktree add accepts it
-  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
-  if ! git -C "$REPO_DIR" worktree add --quiet --no-track -b "$branch" "$wt" origin/master; then
+  if ! git -C "$REPO_DIR" worktree add --quiet --detach "$wt" origin/master; then
     log "  could not create the throwaway worktree $wt"
     rmdir "$wt" 2>/dev/null || true
     return 1
@@ -163,7 +164,7 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     log "  could not commit the bump in $wt — nothing pushed"
     return 1
   fi
-  if ! git -C "$wt" push --quiet -u origin "$branch"; then
+  if ! git -C "$wt" push --quiet origin "HEAD:refs/heads/$branch"; then
     log "  could not push $branch"
     return 1
   fi
@@ -178,7 +179,6 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
 
   git -C "$REPO_DIR" worktree remove --force "$wt"
   CREATED_WT=()
-  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
 }
 
 log "====== Submodule update run ======"
