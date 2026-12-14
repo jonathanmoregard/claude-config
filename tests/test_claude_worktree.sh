@@ -189,9 +189,6 @@ master_sha="$(head_of "$DEV" origin/master)"
 printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$master_sha" "$FH_URL" > "$linked_fh"
 expect_refused "sandboxed helper refuses a fresh fetch that was not of master" 'mcp__git_broker__git' \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-other
-printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$ROOT/remote/elsewhere/claude-config" > "$linked_fh"
-expect_refused "sandboxed helper refuses a fresh master fetch from a remote other than origin" 'mcp__git_broker__git' \
-  env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-other-remote
 printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$(head_of "$DEV" origin/master~1)" "$FH_URL" > "$linked_fh"
 expect_refused "sandboxed helper refuses a master fetch that origin/master has since moved past" 'mcp__git_broker__git' \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-oldsha

@@ -69,20 +69,20 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
   # FETCH_HEAD in the git dir of the worktree it ran in, so every worktree's
   # record counts, the repository's own included.
   common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
-  # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master
-  # from origin, at the SHA origin/master now points to. A record reads
-  # `<sha>\t[not-for-merge]\tbranch 'master' of <url>`, the URL as configured
-  # minus a trailing `/` or `.git`.
+  # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master,
+  # at the SHA origin/master now points to. A record reads
+  # `<sha>\t[not-for-merge]\tbranch 'master' of <url>`. The URL is not compared:
+  # git records it anonymised and rewritten (user part dropped, insteadOf
+  # applied, `.git` trimmed), so matching it is fragile and a miss would refuse
+  # every sandbox worktree, against a same-SHA master fetched from a second remote.
   master_sha=$(git -C "$repo" rev-parse --verify -q origin/master || true)
-  fetch_url="${origin_url%/}"
-  fetch_url="${fetch_url%.git}"
   now=$(date +%s)
   fresh=""
   for fetch_head in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
     [ -f "$fetch_head" ] || continue
     [ $(( now - $(stat -c %Y "$fetch_head") )) -le 900 ] || continue
-    if [ -n "$master_sha" ] && awk -F'\t' -v sha="$master_sha" -v want="branch 'master' of $fetch_url" \
-         '$1 == sha && $3 == want { hit = 1 } END { exit !hit }' "$fetch_head" 2>/dev/null; then
+    if [ -n "$master_sha" ] && awk -F'\t' -v sha="$master_sha" \
+         '$1 == sha && index($3, "branch '"'"'master'"'"' of ") == 1 { hit = 1 } END { exit !hit }' "$fetch_head" 2>/dev/null; then
       fresh="$fetch_head"
       break
     fi
