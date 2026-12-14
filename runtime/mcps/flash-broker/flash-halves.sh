@@ -71,6 +71,7 @@ next_port() {
     id=$(usb_id "${p##*/}" 2>/dev/null) || id=unknown
     if [[ $CATERINA == *" $id "* ]]; then port=$p; return 0; fi
     echo "skipping $p: USB id $id is not a Caterina bootloader" >>"$LOG"
+    echo "👉 Skipped ${p##*/}: USB id $id isn't a Corne bootloader. Press reset on the $half half."
     stale[$p]=1
   done
   return 1
@@ -83,9 +84,10 @@ for half in LEFT RIGHT; do
   ok=0; deadline=$((SECONDS + WAIT_S))
   while (( SECONDS < deadline )); do
     if watched && next_port; then
+      sleep 0.7   # let udev apply uaccess
+      watched || continue   # a watcher gone during the wait gets no write
       name=${half,,}
       echo "⏳ ${name^} half in bootloader, writing… keep the cable in."
-      sleep 0.7   # let udev apply uaccess
       if timeout 40 avrdude -p atmega32u4 -c avr109 -P "$port" -U "flash:w:$HEX:i" >>"$LOG" 2>&1; then
         ok=1; break
       fi

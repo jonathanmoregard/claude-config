@@ -243,11 +243,26 @@ test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", async () => {
 test("flash-halves.sh: never writes a port that was there before the prompt, or one that is not a Caterina bootloader", async () => {
   const tty = fakeTty();
   tty.plug("ttyACM0", "2341:0036");   // a bootloader already up before the prompt: not this reset's
-  const { child, written } = flashHalves("2", tty);
+  const { child, out, written } = flashHalves("2", tty);
   await new Promise((r) => setTimeout(r, 400));
   tty.plug("ttyACM1", "0403:6001");   // appears after the prompt, but an FTDI serial adapter
   assert.equal(await ended(child), 1);
   assert.deepEqual(written(), []);
+  // The user hears about the skipped new port at once, not only at the timeout; the stale one is not announced.
+  assert.deepEqual(out().filter((l) => l.startsWith("👉 Skipped")),
+    ["👉 Skipped ttyACM1: USB id 0403:6001 isn't a Corne bootloader. Press reset on the LEFT half."]);
+});
+
+test("flash-halves.sh: a watcher lost while the port settles gets no write", async () => {
+  const tty = fakeTty();
+  const { child, out, written, unwatch } = flashHalves("30", tty);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM0", "1b4f:9205");
+  await new Promise((r) => setTimeout(r, 300));   // seen and leased, now inside the 0.7 s udev wait
+  unwatch();
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), []);
+  assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
 });
 
 test("flash-halves.sh: writes the Caterina port that appears after each prompt", async () => {

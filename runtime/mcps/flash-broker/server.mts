@@ -286,14 +286,9 @@ function toolFlash(args: Args): string {
   const { keymap, waitS, sha256 } = parseArgs(args);
   const me = userInfo();
   const p = pathsFor(me.homedir);
-  const keymapDir = join(p.qmkDir, "keyboards/crkbd/keymaps", keymap);
-  let isDir = false;
-  try {
-    isDir = lstatSync(keymapDir).isDirectory();
-  } catch {
-    isDir = false;
-  }
-  if (!isDir) throw new Error(`no keymap directory ${keymapDir}`);
+  // No check of the keymap's source directory: it would follow symlinked
+  // parents and say whether a path exists. KEYMAP_RE bounds the name, and
+  // readHex refuses a hex reached through any symlink.
   const built = join(p.qmkDir, ".build", `crkbd_rev1_${keymap}.hex`);
   const hex = readHex(built);
   checkIntelHex(hex);
