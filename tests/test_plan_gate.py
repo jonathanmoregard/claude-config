@@ -139,6 +139,17 @@ def test_replace_all_counts_every_occurrence(env):
         assert run(single, state, home)[1] is None
 
 
+def test_multiedit_replace_all_counts_every_line(env):
+    state, home = env
+    with tempfile.TemporaryDirectory(dir=ROOT) as d:
+        target = pathlib.Path(d) / "m.py"
+        target.write_text("foo\n" * 50)
+        payload = {"session_id": SID, "hook_event_name": "PreToolUse", "tool_name": "MultiEdit",
+                   "tool_input": {"file_path": str(target),
+                                  "edits": [{"old_string": "foo", "new_string": "bar", "replace_all": True}]}}
+        assert denied(run(payload, state, home)[1])
+
+
 def test_dotdot_out_of_exempt_root_is_gated(env):
     state, home = env
     assert denied(run(edit("/tmp/../srv/proj/a.py", "", big(10)), state, home)[1])

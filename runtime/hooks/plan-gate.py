@@ -93,18 +93,31 @@ def read_text(path):
         return ""
 
 
+def replacements_size(path, edits):
+    """Lines changed by applying (old, new, replace_all) edits in order, as the tools do.
+
+    With the file readable and every old string found, the edits are applied
+    to its text and the result diffed, so replace_all counts each line it
+    touches. Otherwise each edit is sized from its own old and new strings.
+    """
+    original = text = read_text(path)
+    for old, new, every in edits:
+        if not old or old not in text:
+            return sum(changed(o, n) for o, n, _ in edits)
+        text = text.replace(old, new) if every else text.replace(old, new, 1)
+    return changed(original, text)
+
+
 def edit_size(tool, inp):
+    path = str(inp.get("file_path", ""))
     if tool == "Edit":
-        old, new = str(inp.get("old_string", "")), str(inp.get("new_string", ""))
-        if inp.get("replace_all") is True and old:
-            text = read_text(str(inp.get("file_path", "")))
-            if old in text:
-                return changed(text, text.replace(old, new))
-        return changed(old, new)
+        return replacements_size(path, [(str(inp.get("old_string", "")), str(inp.get("new_string", "")),
+                                         inp.get("replace_all") is True)])
     if tool == "MultiEdit":
         edits = inp.get("edits") if isinstance(inp.get("edits"), list) else []
-        return sum(changed(str(e.get("old_string", "")), str(e.get("new_string", "")))
-                   for e in edits if isinstance(e, dict))
+        return replacements_size(path, [(str(e.get("old_string", "")), str(e.get("new_string", "")),
+                                         e.get("replace_all") is True)
+                                        for e in edits if isinstance(e, dict)])
     if tool == "Write":
         return changed(read_text(str(inp.get("file_path", ""))), str(inp.get("content", "")))
     return len(str(inp.get("new_source", "")).splitlines())

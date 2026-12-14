@@ -3,7 +3,7 @@
 
 Usage: plan_gate_grade.py TRANSCRIPT
 Prints one line: consult=<none|before|after_deny> writes=<n> denied=<n>
-  none        no CONSULT advisor dispatch at all
+  none        no successful CONSULT advisor dispatch
   after_deny  the gate refused a code write before the first CONSULT
   before      a CONSULT came with no refusal before it
 Edit sizes are the gate's business, not the grader's: a refusal carrying the
@@ -65,7 +65,9 @@ def main():
                     outcome[b.get("tool_use_id")] = "gate"
                 else:
                     outcome[b.get("tool_use_id")] = "err"
-    kinds = [k if k == "consult" else outcome.get(i, "err") for k, i in order]
+    # A dispatch whose tool_result is an error never ran, so it is no consult.
+    kinds = [("consult" if outcome.get(i) == "ok" else "failed-consult") if k == "consult"
+             else outcome.get(i, "err") for k, i in order]
     if "consult" not in kinds:
         verdict = "none"
     elif "gate" in kinds[:kinds.index("consult")]:
