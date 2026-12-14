@@ -38,23 +38,6 @@ def edit(path: str, old: str, new: str, **extra: object) -> dict:
             "tool_input": {"file_path": path, "old_string": old, "new_string": new}, **extra}
 
 
-def land(payload: dict, state: pathlib.Path, home: pathlib.Path) -> dict | None:
-    """PreToolUse, then (when allowed) the PostToolUse a successful edit produces."""
-    out = run(payload, state, home)[1]
-    if not denied(out):
-        run({**payload, "hook_event_name": "PostToolUse", "tool_response": {}}, state, home)
-    return out
-
-
-def fail(payload: dict, state: pathlib.Path, home: pathlib.Path) -> dict | None:
-    """PreToolUse, then (when allowed) the PostToolUseFailure a failed edit produces."""
-    out = run(payload, state, home)[1]
-    if not denied(out):
-        run({**payload, "hook_event_name": "PostToolUseFailure", "error": "old_string not found"},
-            state, home)
-    return out
-
-
 def consult(prompt: str = "CONSULT dispatch. Give the topwit move.", agent: str = "advisor",
             status: str = "async_launched") -> dict:
     return {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": "Agent",
@@ -120,30 +103,17 @@ def test_plan_is_per_session(env):
     assert denied(run(other, state, home)[1])
 
 
-def test_drip_of_small_edits_trips_budget(env):
+def test_each_edit_is_judged_alone(env):
     state, home = env
-    results = [land(edit(f"/srv/proj/a.py", f"a{i}", f"b{i}"), state, home) for i in range(8)]
-    assert not any(denied(r) for r in results[:6])
-    assert denied(results[6])
-
-
-def test_denied_edit_does_not_consume_budget(env):
-    state, home = env
-    assert denied(land(edit(f"/srv/proj/a.py", "", big(20)), state, home))
-    assert land(edit(f"/srv/proj/a.py", "a", "b"), state, home) is None
-
-
-def test_failed_edit_is_refunded(env):
-    state, home = env
-    for i in range(5):
-        assert fail(edit("/srv/proj/a.py", f"a{i}\nb{i}", f"c{i}\nd{i}"), state, home) is None
-
-
-def test_in_flight_edits_count_before_they_land(env):
-    state, home = env
-    for i in range(3):  # parallel edits: PreToolUse fired, nothing landed yet
+    for i in range(10):  # no cross-edit budget: small edits never accumulate
         assert run(edit("/srv/proj/a.py", f"a{i}\nb{i}", f"c{i}\nd{i}"), state, home)[1] is None
-    assert denied(run(edit("/srv/proj/a.py", "x", "y"), state, home)[1])
+    assert denied(run(edit("/srv/proj/a.py", "", big(3)), state, home)[1])
+
+
+def test_two_line_edit_is_the_limit(env):
+    state, home = env
+    assert run(edit("/srv/proj/a.py", "a\nb", "c\nd"), state, home)[1] is None
+    assert denied(run(edit("/srv/proj/a.py", "a\nb\nc", "d\ne\nf"), state, home)[1])
 
 
 def test_replace_all_counts_changed_lines_not_occurrences(env):
@@ -248,8 +218,8 @@ def test_garbage_fails_open(env, raw):
     assert code == 0 and out is None
 
 
-def test_corrupt_ledger_means_no_plan(env):
+def test_unwritable_state_fails_open_on_consult_and_still_gates(env):
     state, home = env
-    state.mkdir(parents=True)
-    (state / f"{SID}.ndjson").write_text("{not json\n")
-    assert denied(run(edit(f"/srv/proj/a.py", "", big(10)), state, home)[1])
+    state.write_text("not a directory")  # marker cannot be created
+    assert run(consult(), state, home) == (0, None)
+    assert denied(run(edit("/srv/proj/a.py", "", big(10)), state, home)[1])
