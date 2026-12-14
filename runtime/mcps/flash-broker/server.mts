@@ -268,12 +268,18 @@ function pruneOldRuns(stateDir: string): void {
   }
 }
 
+// The unit's RuntimeMaxSec. flash-halves.sh gets it too, so it never starts a
+// write that systemd would stop partway.
+export function runtimeMaxS(waitS: number): number {
+  return 2 * waitS + RUN_SLACK_S;
+}
+
 export function startArgv(home: string, run: RunPaths, waitS: number, user: string): string[] {
   const env = [`HOME=${home}`, `USER=${user}`, "LANG=C.UTF-8",
     `PATH=/etc/profiles/per-user/${user}/bin:${SYSTEM_BIN}`,
-    `HEX=${run.hex}`, `LOG=${run.log}`, `EVENTS=${run.events}`, `WAIT_S=${waitS}`];
+    `HEX=${run.hex}`, `LOG=${run.log}`, `EVENTS=${run.events}`, `WAIT_S=${waitS}`, `BUDGET_S=${runtimeMaxS(waitS)}`];
   const props = [
-    "Type=exec", `RuntimeMaxSec=${2 * waitS + RUN_SLACK_S}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
+    "Type=exec", `RuntimeMaxSec=${runtimeMaxS(waitS)}`, `TimeoutStopSec=${STOP_TIMEOUT_S}`,
     "Description=flash-broker: flash the Corne",
     `StandardOutput=append:${run.events}`, `StandardError=append:${run.log}`,
     "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only", `ReadWritePaths=${run.dir}`,

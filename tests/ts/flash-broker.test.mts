@@ -121,6 +121,7 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   assert.equal(cmd[1], "-i");
   assert.ok(cmd.includes(`HEX=${dir}/firmware.hex`));
   assert.ok(cmd.includes("WAIT_S=120"));
+  assert.ok(cmd.includes(`BUDGET_S=${240 + RUN_SLACK_S}`), "the worker knows when systemd will stop it");
   assert.ok(cmd.includes(`EVENTS=${dir}/events.txt`), "the worker checks its lease on the events file");
   assert.match(cmd[cmd.length - 1]!, /\/mcps\/flash-broker\/flash-halves\.sh$/);
 });
@@ -135,6 +136,8 @@ test("MAX_WAIT_S: a unit's whole life fits inside the watcher's deadline, and it
   assert.ok(avrdudeS > 0 && udevS > 0 && betweenS > 0, "flash-halves.sh timings not found");
   assert.ok(2 * (udevS + avrdudeS) + betweenS < RUN_SLACK_S, `writes need more than RUN_SLACK_S=${RUN_SLACK_S}`);
   assert.ok(STOP_TIMEOUT_S > avrdudeS + udevS, "a stop must outlast one write, so the TERM trap still prints ❌");
+  const writeS = Number(/^WRITE_S=(\d+)/m.exec(halves)?.[1]);
+  assert.ok(writeS > avrdudeS, "the gate must keep a whole avrdude run's time before the unit's time limit");
   const life = 2 * MAX_WAIT_S + RUN_SLACK_S + STOP_TIMEOUT_S;
   assert.ok(life < WATCH_DEADLINE_S, `unit can live ${life}s, watcher gives up at ${WATCH_DEADLINE_S}s`);
   assert.ok(WATCH_DEADLINE_S < 1800, "the watcher must end inside Monitor's 30 min cap");
@@ -167,23 +170,30 @@ test("watch.mts: stops after the final ✅ or ❌, not after the left half's ✅
 });
 
 /** A fake /dev and /sys/class/tty for flash-halves.sh, so tests never see a real board. */
-function fakeTty(): { devDir: string; sysTty: string; plug: (name: string, id: string) => void } {
+function fakeTty(): { devDir: string; sysTty: string; plug: (name: string, id: string) => void; unplug: (name: string) => void } {
   const root = mkdtempSync(join(dir, "tty-"));
   const devDir = join(root, "dev");
   const sysTty = join(root, "sys-class-tty");
   mkdirSync(devDir);
   mkdirSync(sysTty);
+  let devnum = 0;   // as the kernel does, every enumeration gets a new device number
   const plug = (name: string, id: string): void => {
     const [vid, pid] = id.split(":");
-    const usb = join(root, "usb", name);
+    const usb = join(root, "usb", `1-${++devnum}`);
     mkdirSync(join(usb, `${name}:1.0`), { recursive: true });
     writeFileSync(join(usb, "idVendor"), `${vid}\n`);
     writeFileSync(join(usb, "idProduct"), `${pid}\n`);
+    writeFileSync(join(usb, "busnum"), "1\n");
+    writeFileSync(join(usb, "devnum"), `${devnum}\n`);
     mkdirSync(join(sysTty, name));
     symlinkSync(join(usb, `${name}:1.0`), join(sysTty, name, "device"));
     writeFileSync(join(devDir, name), "");
   };
-  return { devDir, sysTty, plug };
+  const unplug = (name: string): void => {
+    rmSync(join(devDir, name), { force: true });
+    rmSync(join(sysTty, name), { recursive: true, force: true });
+  };
+  return { devDir, sysTty, plug, unplug };
 }
 
 type Halves = { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[]; unwatch: () => void; events: string };
@@ -193,7 +203,7 @@ type Halves = { child: ReturnType<typeof spawn>; out: () => string[]; written: (
  * half leaving its bootloader. Unless watched is false, a watcher holds the events file's shared lock, as the
  * broker's Monitor command does; unwatch() drops it.
  */
-function flashHalves(waitS: string, tty = fakeTty(), watched = true): Halves {
+function flashHalves(waitS: string, tty = fakeTty(), watched = true, budgetS = "3600"): Halves {
   const bin = mkdtempSync(join(dir, "bin-"));
   const events = join(bin, "events.txt");
   writeFileSync(events, "");
@@ -207,7 +217,7 @@ while [ $# -gt 0 ]; do [ "$1" = -P ] && { echo "$2" >> ${JSON.stringify(written)
   writeFileSync(hex, GOOD);
   let buf = "";
   const child = spawn("bash", [HALVES], {
-    env: { PATH: `${bin}:/run/current-system/sw/bin:/usr/bin:/bin`, HEX: hex, LOG: join(bin, "halves.log"), WAIT_S: waitS,
+    env: { PATH: `${bin}:/run/current-system/sw/bin:/usr/bin:/bin`, HEX: hex, LOG: join(bin, "halves.log"), WAIT_S: waitS, BUDGET_S: budgetS,
       EVENTS: events, TTY_DIR: tty.devDir, SYS_TTY: tty.sysTty, ATTACH_GRACE_S: "2", LOSS_GRACE_S: "1" },
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -316,6 +326,44 @@ test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the 
   assert.equal(await ended(child), 1);
   assert.deepEqual(written(), [join(tty.devDir, "ttyACM0")]);
   assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
+});
+
+test("flash-halves.sh: a port given to another device during the udev wait is not written, and is judged afresh", async () => {
+  const tty = fakeTty();
+  const { child, out, written } = flashHalves("3", tty);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM0", "1b4f:9205");
+  await new Promise((r) => setTimeout(r, 400));   // chosen, now inside the 0.7 s udev wait
+  tty.unplug("ttyACM0");
+  tty.plug("ttyACM0", "0403:6001");               // an FTDI adapter takes the same name
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), []);
+  assert.ok(out().includes("👉 Skipped ttyACM0: USB id 0403:6001 isn't a Corne bootloader. Press reset on the LEFT half."));
+});
+
+test("flash-halves.sh: a new bootloader under the same name is written only after its own check", async () => {
+  const tty = fakeTty();
+  const { child, out, written } = flashHalves("20", tty);
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  tty.plug("ttyACM0", "1b4f:9205");
+  await new Promise((r) => setTimeout(r, 400));
+  tty.unplug("ttyACM0");
+  tty.plug("ttyACM0", "2341:0036");               // a re-enumerated bootloader: a new instance
+  await until(() => out().some((l) => l.startsWith("✅ Left flashed.")));
+  tty.plug("ttyACM1", "1b4f:9205");
+  assert.equal(await ended(child), 0);
+  assert.deepEqual(written(), [join(tty.devDir, "ttyACM0"), join(tty.devDir, "ttyACM1")]);
+});
+
+test("flash-halves.sh: never starts a write that the unit's time limit could cut off", async () => {
+  const tty = fakeTty();
+  const { child, out, written } = flashHalves("30", tty, true, "47");   // the unit stops at 47 s; a write needs 45
+  await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
+  await new Promise((r) => setTimeout(r, 2200));
+  tty.plug("ttyACM0", "1b4f:9205");
+  assert.equal(await ended(child), 1);
+  assert.deepEqual(written(), []);
+  assert.match(out()[out().length - 1]!, /^❌ LEFT: too little time left to write/);
 });
 
 test("watchCommand: the Monitor line holds a shared lock on the events file for the watcher's whole life", () => {

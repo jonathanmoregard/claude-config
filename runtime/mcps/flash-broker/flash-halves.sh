@@ -6,7 +6,8 @@
 # so compiling stays in the session's own sandbox.
 # stdout carries only user-facing prompts (one per step); the unit appends it
 # to the events file the session's Monitor follows. Everything else goes to $LOG.
-# Env (all set by the broker): HEX, LOG, EVENTS (the file stdout goes to), WAIT_S per half.
+# Env (all set by the broker): HEX, LOG, EVENTS (the file stdout goes to), WAIT_S per half,
+# BUDGET_S (the unit's RuntimeMaxSec: systemd stops it then, whatever it is doing).
 set -uo pipefail
 
 # Every run ends in exactly one ✅ Flash complete or ❌: failed() prints its
@@ -21,6 +22,7 @@ trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 
 exec 2>>"$LOG"   # keep shell errors off the event stream
 [[ $WAIT_S =~ ^[1-9][0-9]{0,3}$ ]] || failed "WAIT_S must be a whole number of seconds, got '$WAIT_S'"
+[[ ${BUDGET_S:-} =~ ^[1-9][0-9]{0,4}$ ]] || failed "BUDGET_S must be a whole number of seconds, got '${BUDGET_S:-}'"
 [ -f "$HEX" ] || failed "no hex at $HEX"
 [ -f "${EVENTS:-}" ] || failed "no events file at '${EVENTS:-}'"
 command -v avrdude >/dev/null || failed "avrdude not on PATH (declared in nixos-config hosts/tuxedo)"
@@ -52,29 +54,46 @@ watched() {
 }
 # The Caterina bootloader's USB ids, as QMK lists them (lib/python/qmk/constants.py).
 CATERINA=" 1209:2302 1b4f:9203 1b4f:9205 1b4f:9207 1ffb:0101 2341:0036 2341:0037 239a:000c 239a:000d 239a:000e 2a03:0036 2a03:0037 "
-usb_id() {
+# One USB device instance: its sysfs path and bus/device numbers (a device
+# number is new on every enumeration), then vendor:product.
+usb_instance() {
   local d
   d=$(readlink -f "$SYS_TTY/$1/device") || return 1
-  echo "$(<"$d/../idVendor"):$(<"$d/../idProduct")"
+  echo "$d $(<"$d/../busnum"):$(<"$d/../devnum") $(<"$d/../idVendor"):$(<"$d/../idProduct")"
 }
 # Ports already there when a prompt goes out are not that reset's bootloader,
 # so they are never written; nor is a port with another USB id.
 declare -A stale=()
 snapshot() { stale=(); local p; for p in "$TTY_DIR"/ttyACM*; do stale[$p]=1; done; }
-# Sets port, in this shell: a subshell would forget what it marks stale.
+# Sets port and its instance, in this shell: a subshell would forget what it marks stale.
 next_port() {
   local p id
-  port=""
+  port=""; instance=""
   for p in "${!stale[@]}"; do [ -e "$p" ] || unset 'stale[$p]'; done   # gone: may come back as a reset
   for p in "$TTY_DIR"/ttyACM*; do
     [ -n "${stale[$p]:-}" ] && continue
-    id=$(usb_id "${p##*/}" 2>/dev/null) || id=unknown
+    instance=$(usb_instance "${p##*/}" 2>/dev/null) || instance="- - unknown"
+    id=${instance##* }
     if [[ $CATERINA == *" $id "* ]]; then port=$p; return 0; fi
     echo "skipping $p: USB id $id is not a Caterina bootloader" >>"$LOG"
     echo "👉 Skipped ${p##*/}: USB id $id isn't a Corne bootloader. Press reset on the $half half."
     stale[$p]=1
   done
   return 1
+}
+# The one gate before a write, checked after the udev wait, right before
+# avrdude: someone still follows, the port is still the device instance that
+# passed the id check (not another one given the same name), and the write
+# fits before systemd stops the unit. A changed port is looked at afresh by
+# next_port, as any new port is.
+WRITE_S=45   # avrdude's timeout (40 s) and a margin
+may_write() {
+  watched || return 1
+  if [ "$(usb_instance "${port##*/}" 2>/dev/null)" != "$instance" ]; then
+    echo "$port changed device during the udev wait, not written" >>"$LOG"
+    return 1
+  fi
+  (( BUDGET_S - SECONDS > WRITE_S )) || failed "$half: too little time left to write before the flash's time limit, stopped without writing"
 }
 prompt_left="👉 Cable in LEFT half, press reset."
 prompt_right="👉 Move cable to RIGHT half, press reset."
@@ -85,7 +104,7 @@ for half in LEFT RIGHT; do
   while (( SECONDS < deadline )); do
     if watched && next_port; then
       sleep 0.7   # let udev apply uaccess
-      watched || continue   # a watcher gone during the wait gets no write
+      may_write || continue
       name=${half,,}
       echo "⏳ ${name^} half in bootloader, writing… keep the cable in."
       if timeout 40 avrdude -p atmega32u4 -c avr109 -P "$port" -U "flash:w:$HEX:i" >>"$LOG" 2>&1; then
