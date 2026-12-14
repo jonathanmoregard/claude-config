@@ -6,7 +6,7 @@
 // the session side, not this file.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -180,7 +180,7 @@ function fakeTty(): { devDir: string; sysTty: string; plug: (name: string, id: s
   return { devDir, sysTty, plug };
 }
 
-type Halves = { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[]; unwatch: () => void };
+type Halves = { child: ReturnType<typeof spawn>; out: () => string[]; written: () => string[]; unwatch: () => void; events: string };
 
 /**
  * Starts flash-halves.sh on a fake tty tree. The avrdude stub records the port it was given and unplugs it, as a
@@ -208,7 +208,7 @@ while [ $# -gt 0 ]; do [ "$1" = -P ] && { echo "$2" >> ${JSON.stringify(written)
   child.stdout!.on("data", (d: Buffer) => { buf += d.toString(); });
   child.on("exit", unwatch);
   const read = (): string[] => (existsSync(written) ? readFileSync(written, "utf8").trim().split("\n") : []);
-  return { child, out: () => buf.trim().split("\n"), written: read, unwatch };
+  return { child, out: () => buf.trim().split("\n"), written: read, unwatch, events };
 }
 
 function ended(child: ReturnType<typeof spawn>): Promise<number | null> {
@@ -271,6 +271,17 @@ test("flash-halves.sh: with nobody following, never writes, and ends itself afte
   assert.equal(await ended(child), 1);
   assert.deepEqual(written(), []);
   assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
+});
+
+test("flash-halves.sh: a lease check that errors is not taken for a watcher", async () => {
+  const tty = fakeTty();
+  const h = flashHalves("30", tty);
+  await until(() => h.out()[0] === "👉 Cable in LEFT half, press reset.");
+  chmodSync(h.events, 0);   // flock can no longer open the lease file (the watcher keeps its lock)
+  tty.plug("ttyACM0", "1b4f:9205");
+  assert.equal(await ended(h.child), 1);
+  assert.deepEqual(h.written(), []);
+  assert.match(h.out()[h.out().length - 1]!, /^❌ can't check who follows this flash/);
 });
 
 test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the next write", async () => {

@@ -37,13 +37,18 @@ LOSS_GRACE_S=${LOSS_GRACE_S:-5}        # once it has: how long it may be gone
 # fails exactly while someone watches. Nothing is written unwatched, and a run
 # nobody follows (a start that was never watched, a stopped Monitor) ends here.
 seen_watcher=0; last_watched=$SECONDS
+# flock exits 75 (-E) only when the lock is held; any other failure is not
+# taken for a watcher.
 watched() {
-  if flock -n -x "$EVENTS" true 2>/dev/null; then
-    (( SECONDS - last_watched < (seen_watcher ? LOSS_GRACE_S : ATTACH_GRACE_S) )) \
-      || failed "nobody is following this flash, stopped"
-    return 1
-  fi
-  seen_watcher=1; last_watched=$SECONDS
+  local rc=0
+  flock -n -E 75 -x "$EVENTS" true 2>>"$LOG" || rc=$?
+  case $rc in
+    75) seen_watcher=1; last_watched=$SECONDS; return 0 ;;
+    0) (( SECONDS - last_watched < (seen_watcher ? LOSS_GRACE_S : ATTACH_GRACE_S) )) \
+         || failed "nobody is following this flash, stopped"
+       return 1 ;;
+    *) failed "can't check who follows this flash (flock exit $rc), stopped" ;;
+  esac
 }
 # The Caterina bootloader's USB ids, as QMK lists them (lib/python/qmk/constants.py).
 CATERINA=" 1209:2302 1b4f:9203 1b4f:9205 1b4f:9207 1ffb:0101 2341:0036 2341:0037 239a:000c 239a:000d 239a:000e 2a03:0036 2a03:0037 "
