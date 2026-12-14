@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Registers broker_stub.py under each server name given (agent_e2e_broker,
-# jobs_broker) in RUN/mcp.json, through the dev-MCP dispatcher; calls land in
+# jobs_broker, flash_broker) in RUN/mcp.json, through the dev-MCP dispatcher; calls land in
 # RUN/broker-calls.jsonl.
 # Copied into $E2E_BIN because a broker-run campaign keeps its scenarios under
 # /tmp, which the harness hides from the agent.
