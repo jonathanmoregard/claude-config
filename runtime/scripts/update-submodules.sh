@@ -3,9 +3,10 @@
 #
 # The dev repository (~/Repos/claude-config) is bare: it has no working tree
 # to commit from. So a bump is proposed the same way every other change is: in
-# a throwaway linked worktree off freshly fetched origin/master, committed
-# there, pushed as its own branch, and opened as a PR. The repository itself is
-# only READ (origin/master's .gitmodules as a blob, and the shared object
+# a throwaway detached worktree off freshly fetched origin/master, committed
+# there, pushed straight to its own branch on origin, and opened as a PR. No
+# local branch is ever made, so none can be left behind. The repository itself
+# is only READ (origin/master's .gitmodules as a blob, and the shared object
 # store). Once the PR merges, the deploy unit's puller fast-forwards the served
 # clone and runs `git submodule update --init`, which moves the submodule
 # itself.
@@ -121,12 +122,6 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
   # bash ignores `set -e`; every step below therefore checks its own status.
   # Without that, a commit blocked by the gitleaks pre-commit would fall
   # through to pushing an empty branch.
-
-  # A local branch of that name is a leftover of an earlier failed run (its
-  # worktree went with that run's exit trap); drop it whichever way this run
-  # goes, so a bump that is already on origin leaves nothing behind either.
-  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
-
   if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
     # The branch alone does not prove a PR exists: an earlier run may have
     # pushed it and then failed at `gh pr create`. Skipping on the branch
@@ -150,10 +145,12 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     return 1
   fi
 
-  # Throwaway linked worktree off fresh origin/master.
+  # Throwaway detached worktree off fresh origin/master. Detached, so the push
+  # below names the branch on origin only: nothing in the repository has to be
+  # deleted afterwards, whichever way the run ends.
   local wt
   wt=$(mktemp -d "$WT_PARENT/claude-submodule-bump.XXXXXX") || return 1   # empty dir: worktree add accepts it
-  if ! git -C "$REPO_DIR" worktree add --quiet --no-track -b "$branch" "$wt" origin/master; then
+  if ! git -C "$REPO_DIR" worktree add --quiet --detach "$wt" origin/master; then
     log "  could not create the throwaway worktree $wt"
     rmdir "$wt" 2>/dev/null || true
     return 1
@@ -167,7 +164,7 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     log "  could not commit the bump in $wt — nothing pushed"
     return 1
   fi
-  if ! git -C "$wt" push --quiet -u origin "$branch"; then
+  if ! git -C "$wt" push --quiet origin "HEAD:refs/heads/$branch"; then
     log "  could not push $branch"
     return 1
   fi
@@ -182,7 +179,6 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
 
   git -C "$REPO_DIR" worktree remove --force "$wt"
   CREATED_WT=()
-  git -C "$REPO_DIR" branch -D "$branch" >/dev/null 2>&1 || true
 }
 
 log "====== Submodule update run ======"

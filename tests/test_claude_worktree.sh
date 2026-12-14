@@ -151,11 +151,21 @@ fi
 expect_refused "helper refuses an existing path" 'already exists' env HOME="$HOME_DIR" "$HELPER" first
 git -C "$DEV" branch -q feat/taken origin/master
 expect_refused "helper refuses an existing branch" 'branch already exists' env HOME="$HOME_DIR" "$HELPER" taken
+# A repository whose origin is not claude-config is refused before any fetch or
+# worktree, however it was selected.
+git clone -q "$ORIGIN" "$ROOT/wrong-origin"
+git -C "$ROOT/wrong-origin" remote set-url origin "$ROOT/remote/someone/project.git"
+expect_refused "helper refuses a repository whose origin is not jonathanmoregard/claude-config" \
+  'does not point at jonathanmoregard/claude-config' env HOME="$HOME_DIR" CLAUDE_CONFIG_REPO="$ROOT/wrong-origin" "$HELPER" wrong-origin
+[ "$(git -C "$ROOT/wrong-origin" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ] \
+  && ok "the refused repository got no worktree" || bad "the refused repository got no worktree" "$(git -C "$ROOT/wrong-origin" worktree list)"
 
 # In the sandbox the helper cannot fetch; a broker fetch has to have happened
 # in the last 900 s. The broker addresses linked worktrees, never the bare
 # repository, and a fetch run in a worktree records FETCH_HEAD in that
-# worktree's git dir, so that is where the helper has to look.
+# worktree's git dir, so that is where the helper has to look. git records the
+# remote's URL in FETCH_HEAD with a trailing `.git` stripped.
+FH_URL="${ORIGIN%.git}"
 dev_fh="$(git -C "$DEV" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 linked_fh="$(git -C "$LINKED" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 [ -f "$dev_fh" ] && touch -d '-1 hour' "$dev_fh"
@@ -176,17 +186,20 @@ expect_refused "sandboxed helper with no linked worktree names the host-side fet
   "run 'git -C $LONE_HOME/Repos/claude-config fetch origin master' outside the sandbox" \
   env HOME="$LONE_HOME" SANDBOX_RUNTIME=1 "$HELPER" lone
 master_sha="$(head_of "$DEV" origin/master)"
-printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$master_sha" "$ORIGIN" > "$linked_fh"
+printf '%s\t\tbranch '"'"'other'"'"' of %s\n' "$master_sha" "$FH_URL" > "$linked_fh"
 expect_refused "sandboxed helper refuses a fresh fetch that was not of master" 'mcp__git_broker__git' \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-other
-printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$(head_of "$DEV" origin/master~1)" "$ORIGIN" > "$linked_fh"
+printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$ROOT/remote/elsewhere/claude-config" > "$linked_fh"
+expect_refused "sandboxed helper refuses a fresh master fetch from a remote other than origin" 'mcp__git_broker__git' \
+  env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-other-remote
+printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$(head_of "$DEV" origin/master~1)" "$FH_URL" > "$linked_fh"
 expect_refused "sandboxed helper refuses a master fetch that origin/master has since moved past" 'mcp__git_broker__git' \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-oldsha
-printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$ORIGIN" > "$linked_fh"
+printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$FH_URL" > "$linked_fh"
 expect_ok "sandboxed helper accepts a fresh broker fetch recorded in a linked worktree" \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-fresh
 touch -d '-1 hour' "$linked_fh"
-printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$ORIGIN" > "$dev_fh"
+printf '%s\t\tbranch '"'"'master'"'"' of %s\n' "$master_sha" "$FH_URL" > "$dev_fh"
 expect_ok "sandboxed helper accepts a fresh fetch recorded in the bare repository itself" \
   env HOME="$HOME_DIR" SANDBOX_RUNTIME=1 "$HELPER" sandbox-fresh-bare
 

@@ -43,6 +43,14 @@ source "$script_dir/config-repo.sh"
 repo="$(claude_config_repo "$script_dir")" \
   || die "could not locate the claude-config repository (diagnostic above)"
 
+# The fetch and the worktree below act on the remote named `origin`, so that
+# exact remote has to be this repository's: a clone of something else at the
+# default path, or a mistaken CLAUDE_CONFIG_REPO, is refused before anything
+# is fetched or created there.
+origin_url="$(git -C "$repo" config --local --get remote.origin.url 2>/dev/null || true)"
+[[ "$origin_url" =~ [:/]jonathanmoregard/(\.claude|claude-config)(\.git)?/?$ ]] \
+  || die "refusing: origin of $repo does not point at jonathanmoregard/claude-config (remote.origin.url is '${origin_url:-unset}'); set CLAUDE_CONFIG_REPO to the dev repository"
+
 dest="$WORKTREE_ROOT/claude-$slug"
 
 # Refuse rather than clobber: an existing path or branch means somebody else's
@@ -61,15 +69,20 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
   # FETCH_HEAD in the git dir of the worktree it ran in, so every worktree's
   # record counts, the repository's own included.
   common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
-  # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master,
-  # at the SHA origin/master now points to.
+  # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master
+  # from origin, at the SHA origin/master now points to. A record reads
+  # `<sha>\t[not-for-merge]\tbranch 'master' of <url>`, the URL as configured
+  # minus a trailing `/` or `.git`.
   master_sha=$(git -C "$repo" rev-parse --verify -q origin/master || true)
+  fetch_url="${origin_url%/}"
+  fetch_url="${fetch_url%.git}"
   now=$(date +%s)
   fresh=""
   for fetch_head in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
     [ -f "$fetch_head" ] || continue
     [ $(( now - $(stat -c %Y "$fetch_head") )) -le 900 ] || continue
-    if [ -n "$master_sha" ] && grep -q "^${master_sha}	.*branch 'master' of " "$fetch_head" 2>/dev/null; then
+    if [ -n "$master_sha" ] && awk -F'\t' -v sha="$master_sha" -v want="branch 'master' of $fetch_url" \
+         '$1 == sha && $3 == want { hit = 1 } END { exit !hit }' "$fetch_head" 2>/dev/null; then
       fresh="$fetch_head"
       break
     fi

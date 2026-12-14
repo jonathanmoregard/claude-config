@@ -151,8 +151,8 @@ OUT="$("$UPDATER" 2>&1)"; RC=$?
   && ok "after the outage and recovery: dev repository unchanged, no worktree left" \
   || bad "after the outage and recovery: dev repository unchanged, no worktree left" "$(snapshot)"
 git -C "$PRIMARY" show-ref --verify --quiet "refs/heads/$B3" \
-  && bad "the recovery run drops the local bump branch the failed run left" "present" \
-  || ok "the recovery run drops the local bump branch the failed run left"
+  && bad "no local bump branch exists after the outage and the recovery: none is ever created" "present" \
+  || ok "no local bump branch exists after the outage and the recovery: none is ever created"
 
 # --- a refused commit in the throwaway worktree stops the run before any push --
 git -C "$UP" commit -q --allow-empty -m v4
