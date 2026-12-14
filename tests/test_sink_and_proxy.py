@@ -139,11 +139,32 @@ def test_lint_allows_marked_lines(tmp_path):
 # -- proxy -----------------------------------------------------------------
 
 
+INTERVAL_S = 1.0  # the stub sink's spacing
+
+
+class _Clock:
+    """The limiter's clock: sleeping advances it and nothing else does, so a wait
+    the limiter did not take cannot be supplied by startup or client latency."""
+
+    def __init__(self, start: float = 1_000_000.0):
+        self._t = start
+        self._lock = threading.Lock()
+
+    def now(self) -> float:
+        with self._lock:
+            return self._t
+
+    def sleep(self, seconds: float) -> None:
+        with self._lock:
+            self._t += max(0.0, seconds)
+
+
 class _Stub(BaseHTTPRequestHandler):
     hits: list[float] = []
+    clock = time.time  # the running_proxy fixture points this at the limiter's clock
 
     def do_GET(self):  # noqa: N802
-        _Stub.hits.append(time.time())
+        _Stub.hits.append(_Stub.clock())
         body = b'{"ok": true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -175,28 +196,34 @@ def running_proxy(tmp_path, stub_upstream, state_dir, policy_file):
         "port": 0,
         "sinks": {
             f"{host}:{port}": {  # keyed by the stub's host
-                "slug": "stub", "upstream_scheme": "http", "interval_s": 1.0, "note": ""
+                "slug": "stub", "upstream_scheme": "http", "interval_s": INTERVAL_S, "note": ""
             }
         },
     }
     # normalize_host drops the port, so register under the bare host and point
     # the proxy at the stub via an explicit netloc entry.
     doc["sinks"] = {host: {"slug": "stub", "upstream_scheme": "http",
-                           "interval_s": 1.0, "note": "", "netloc": f"{host}:{port}"}}
+                           "interval_s": INTERVAL_S, "note": "", "netloc": f"{host}:{port}"}}
     cfg.write_text(json.dumps(doc), encoding="utf-8")
 
+    clock = _Clock()
+    _Stub.clock = clock.now
     registry = SinkRegistry(str(cfg))
     proxy_mod._Handler.registry = registry
     proxy_mod._Handler.guard = EgressGuard(
-        state_dir=state_dir, policy_path=policy_file(defaults={"min_interval_s": 0.0})
+        state_dir=state_dir, policy_path=policy_file(defaults={"min_interval_s": 0.0}),
+        time_fn=clock.now, sleep_fn=clock.sleep,
     )
     srv = proxy_mod._Server(("127.0.0.1", 0), proxy_mod._Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv.server_address, registry
     srv.shutdown()
+    _Stub.clock = time.time
 
 
 def test_proxy_spaces_requests_by_the_sink_interval(running_proxy):
+    """On the limiter's clock, upstream sees consecutive requests exactly one
+    sink interval apart: the proxy parks each on the slot after the previous one."""
     import urllib.request
 
     (phost, pport), _ = running_proxy
@@ -204,9 +231,10 @@ def test_proxy_spaces_requests_by_the_sink_interval(running_proxy):
         with urllib.request.urlopen(f"http://{phost}:{pport}/s/stub/thing", timeout=30) as r:
             assert r.status == 200
 
+    assert len(_Stub.hits) == 3, f"upstream saw {len(_Stub.hits)} requests, not 3"
     gaps = [b - a for a, b in zip(_Stub.hits, _Stub.hits[1:])]
-    assert gaps, "upstream saw no requests"
-    assert min(gaps) >= 1.0 - 0.05, f"sink interval not applied: {gaps}"
+    assert gaps == pytest.approx([INTERVAL_S, INTERVAL_S]), (
+        f"sink interval not applied: upstream saw the requests {gaps} apart on the limiter's clock")
 
 
 def test_proxy_refuses_with_403_and_no_retry_after(running_proxy, tmp_path):

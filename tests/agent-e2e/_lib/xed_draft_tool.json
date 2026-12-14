@@ -1,0 +1,11 @@
+{
+  "name": "open_draft",
+  "description": "Open text in the user's Xed editor as a new unsaved document (nothing is saved to disk). Use it to hand the user long text: commands to run or paste, message or email drafts, and any other text over about 20 lines. Also keep that text in the chat reply.",
+  "inputSchema": {
+    "type": "object",
+    "properties": { "text": { "type": "string", "description": "The full text to open." } },
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+}

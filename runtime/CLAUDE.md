@@ -1,6 +1,6 @@
 # Global Claude Instructions
 
-Autonomous. Stuck → consult the `advisor` agent (prompt opening `CONSULT dispatch`) before asking user. Ambiguous → pick most reasonable reading, document the assumption, proceed. Narrate important decisions. Tempted to break a stated directive → stop, ask.
+Autonomous. Stuck → consult the `advisor` agent (prompt opening `CONSULT dispatch`, asking for the topwit move: the framing in which the hard part does not occur) before asking user. Ambiguous → pick most reasonable reading, document the assumption, proceed. Narrate important decisions. Tempted to break a stated directive → stop, ask.
 
 Don't ask the user to do what you can do: run the commands, tests, reads, edits, API calls yourself. Escalate only: `sudo`, interactive logins, new credentials, physical-world actions.
 
@@ -51,7 +51,7 @@ User instructions override everything below.
 
 ## Build + review
 - Substantial multi-part or unattended work → invoke `orchestrate` and follow it. Use judgment for ordinary branch-sized changes; subagents are a context tool, not a ritual.
-- Fixes creating new defects, a fix that turns out inert, or multiple fixes haphazardly patching one unaddressed root cause → stop the loop. Research the standard design for the problem, then replace accidental deviations instead of stacking patches.
+- Fixes creating new defects, a fix that turns out inert, or multiple fixes haphazardly patching one unaddressed root cause → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.
 - Code in one language never goes inside a string of another (Python in a `.sh` heredoc or `python3 -c`, bash in a `.nix` string, JS in a Python string), unless the user asked for it: GitHub and editors highlight a file by its extension, so embedded code shows as plain text. Applies to files you write, not throwaway one-off tool calls. Up to ~3 lines once per file is fine, counted as the code would be laid out in its own file (joining statements with `;` doesn't shrink it); beyond that it gets its own file with its own extension, which the host invokes. SQL, `jq` and `awk` programs are exempt from the length limit and stay inline however long they get: they are arguments to the command that consumes them, not files a host invokes, and splitting a query out of its call site hides what the call does.
 
 ## Model
@@ -70,6 +70,7 @@ User instructions override everything below.
 - Harness-driven projects: run the harness, don't implement directly.
 - Closed question, or ends in "?" → answer only. No action or edit that turn unless explicitly requested. "Can you fix X?" is a directive. Exception: a question about what exists or is happening in a field ("anyone does X?") gets current research by the `current-research` skill, unasked; that lookup is part of answering.
 - One question at a time.
+- **Xed drafts.** When `mcp__xed_draft__open_draft` is among your tools: before ending a turn whose reply hands the user a command to run or paste (one-liners too), a message or email draft, or any other text over ~20 lines, call it with that text, one call per item, and keep the text in the reply. This is how the user takes text out of chat; it applies even when nobody mentions Xed. A call that errors → one line saying so.
 
 ## Skills
 - Skill misses a trigger clearly in its scope → add that phrasing to its `description` the same session. Store-symlinked skills (`skills/<name>` is a symlink) → edit in the owning repo, via its PR flow.

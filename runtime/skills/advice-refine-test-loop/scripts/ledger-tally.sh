@@ -6,7 +6,8 @@
 # Prints one tab-separated line per check:
 #   check runs findings reproduced fixed refuted advice_taken propose
 # where propose is drop, reword or -, from the thresholds in ledger.md. Then
-# one line per fp_reason that meets the exclusion threshold:
+# one line per fp_reason, read from refuted rows only, that meets the
+# exclusion threshold:
 #   exclude? reason rows runs
 # Named checks restrict the per-check lines only. No ledger files: prints
 # nothing, exits 0. --root defaults to ~/.local/state/claude-tasks.
@@ -40,7 +41,7 @@ NF != 10 {                                          # not a ledger row: say so
   fixd[check] += (fixed == "yes")
   refuted[check] += (outcome == "refuted")
   advice[check] += (outcome == "advisory" && fixed == "yes")
-  if (reason != "-" && reason != "") {
+  if (outcome == "refuted" && reason != "-" && reason != "") {  # notes on other rows are not reasons
     rows[reason]++
     if (!((reason, run) in rseen)) { rseen[reason, run] = 1; rruns[reason]++ }
   }

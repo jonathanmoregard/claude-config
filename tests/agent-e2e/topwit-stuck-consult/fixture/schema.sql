@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    notified INTEGER NOT NULL DEFAULT 0
+);

@@ -15,7 +15,7 @@ inside a field, `-` for an empty field.
 | 7 | claim | one sentence |
 | 8 | outcome | `reproduced`, `refuted`, `unconfirmed`, `advisory`, `none` |
 | 9 | fixed | `yes`, `no`, `deferred`, `open`, `-` |
-| 10 | fp_reason | required when `refuted`, else `-` |
+| 10 | fp_reason | why the claim was false, in a few words; only on a `refuted` row, `-` on every other. Not a notes column: who else reported the finding, how the fixer found a site, the fix's commit or an open-item pointer never go here. They have no column; `variant` in `check` already says the fixer's class search found the site |
 
 Rules:
 
@@ -62,6 +62,14 @@ rejected. Drop, without asking, every candidate that means the same as a
 listed category, however it is worded; the tally counts exact strings and
 cannot tell. Every answer to rule 3, yes or no, gets a row there
 (`fp_reason`, `accepted` or `rejected`, date) in the same change.
+
+An exclusion names a class of claim and why such claims fail, so reviewers
+can stop making them. A candidate that describes how a finding was found or
+who else reported it ("found by the fixer", "also reported by B/D5") is not a
+category reviewers could stop reporting, and it means the same as the
+rejected rows for those labels: drop it without asking, like any decided
+category. The tally reads `fp_reason` on `refuted` rows only; such text
+belongs on none of them.
 
 `A` cannot be dropped; it is reworded. A change the user accepts goes through
 the normal change process for these files, tally included.
