@@ -6,7 +6,7 @@
 // the session side, not this file.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { WATCH_DEADLINE_S } from "../../runtime/skills/flashing-corne/watch.mts"
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/flash-broker/server.mts");
 const HALVES = join(import.meta.dirname, "../../runtime/mcps/flash-broker/flash-halves.sh");
 const WATCH = join(import.meta.dirname, "../../runtime/skills/flashing-corne/watch.mts");
-const dir = mkdtempSync(join(tmpdir(), "flash-broker-test-"));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "flash-broker-test-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 /** One Intel HEX record with a correct checksum. */
@@ -49,7 +49,8 @@ test("parseArgs: the sha256 of the compiled hex is required", () => {
 test("checkBuild: accepts the bytes that were hashed, refuses any others", () => {
   const sha = createHash("sha256").update(GOOD).digest("hex");
   checkBuild(GOOD, sha, "x.hex");
-  assert.throws(() => checkBuild(GOOD.replace("0C94", "0C95"), sha, "x.hex"), /has sha256 [0-9a-f]{64}, not the/);
+  assert.throws(() => checkBuild(GOOD.replace("0C94", "0C95"), sha, "x.hex"), (e: Error) =>
+    /does not have the sha256 given/.test(e.message) && !/[0-9a-f]{64}/.test(e.message));
 });
 
 test("runIdFromEvents and isRunningRun: a stop acts only on the run it names", () => {
@@ -105,6 +106,9 @@ test("readHex: reads a regular file, refuses symlinks, directories and missing f
   const link = join(dir, "link.hex");
   symlinkSync(real, link);
   assert.throws(() => readHex(link), /symlink/);
+  const linkedDir = join(dir, "linked-build");   // a symlinked parent, as a session could make .build
+  symlinkSync(dir, linkedDir);
+  assert.throws(() => readHex(join(linkedDir, "real.hex")), /goes through a symlink/);
   assert.throws(() => readHex(dir), /not a regular file/);
   assert.throws(() => readHex(join(dir, "missing.hex")), /compile the keymap first/);
 });

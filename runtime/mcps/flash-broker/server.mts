@@ -24,7 +24,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -126,7 +126,7 @@ export function isRunningRun(show: string, runId: string): boolean {
 /** Refuses a hex whose bytes are not the ones the session hashed after its compile. */
 export function checkBuild(hex: string, sha256: string, built: string): void {
   const got = createHash("sha256").update(Buffer.from(hex, "latin1")).digest("hex");
-  if (got !== sha256) throw new Error(`${built} has sha256 ${got}, not the ${sha256} given: compile again and pass its sha256sum`);
+  if (got !== sha256) throw new Error(`${built} does not have the sha256 given: compile again and pass its sha256sum`);
 }
 
 function runDescription(runId: string): string {
@@ -193,6 +193,10 @@ export function readHex(path: string): string {
     throw new Error(`can't open ${path}: ${code}`);
   }
   try {
+    // The path the kernel opened: a symlinked parent (the session can write
+    // ~/Repos) would lead this unsandboxed read elsewhere. Checked on the open
+    // descriptor, so nothing can be swapped in between.
+    if (readlinkSync(`/proc/self/fd/${fd}`) !== path) throw new Error(`${path} goes through a symlink; refusing it`);
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error(`${path} is not a regular file`);
     if (st.size > MAX_HEX_FILE_BYTES) throw new Error(`${path} is ${st.size} bytes, more than any crkbd hex`);
@@ -314,8 +318,8 @@ function toolFlash(args: Args): string {
   const hex = readHex(built);
   // The bytes the session hashed right after its compile, not whatever a later
   // build or an older one left at the shared path.
-  checkBuild(hex, sha256, built);
   checkIntelHex(hex);
+  checkBuild(hex, sha256, built);
 
   // An early, friendlier answer only. What keeps two flashes apart is
   // systemd-run refusing a second unit under the same name, and each run
