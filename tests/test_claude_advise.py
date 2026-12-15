@@ -305,6 +305,9 @@ def test_the_advisor_runs_read_only_under_the_verdict_schema(rig):
     assert arg(argv, "--permission-mode") == "dontAsk"
     assert "bypassPermissions" not in argv
     assert "--strict-mcp-config" in argv and "-p" in argv
+    # It runs outside the sandbox with no prompt: the checkout's own hooks must
+    # not start with it (CodeRabbit r2). Only the user's settings load.
+    assert arg(argv, "--setting-sources") == "user"
     assert arg(argv, "--output-format") == "stream-json" and "--verbose" in argv
     assert int(arg(argv, "--max-turns")) > 0
     assert arg(argv, "--model") == "claude-fable-5-2"
@@ -542,3 +545,31 @@ def test_an_out_that_is_a_directory_is_refused_before_launch(rig, tmp_path):
     proc = rig.launch("Review the change.", "--out", str(target))
     assert proc.returncode == 2 and "--out" in proc.stderr
     assert rig.calls() == []
+
+
+def test_an_evidence_ledger_it_cannot_write_is_refused_before_launch(rig):
+    # CodeRabbit r1 and r2. Break: the preflight probes sibling directories,
+    # not the ledger record() appends to, so a blocked ledger burns the advisor
+    # run and then fails to file the evidence.
+    rig.state.mkdir(parents=True)
+    (rig.state / "records").write_text("a file where the records directory goes\n")
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.")
+    assert proc.returncode == 2 and "whole command" in proc.stderr
+    assert rig.calls() == []
+
+
+def test_the_advisor_is_pointed_at_the_checkouts_claude_md(rig):
+    # The advisor loads user settings only, which also drops the checkout's
+    # CLAUDE.md (measured on CLI 2.1.347). Break: the review loses the
+    # project's rules without a word.
+    (rig.work / "CLAUDE.md").write_text("# Rules\n")
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Review the change.").returncode == 0
+    assert str(rig.work / "CLAUDE.md") in rig.sent() or os.path.realpath(rig.work / "CLAUDE.md") in rig.sent()
+
+
+def test_no_claude_md_means_no_pointer(rig):
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    assert rig.launch("Review the change.").returncode == 0
+    assert "CLAUDE.md" not in rig.sent()

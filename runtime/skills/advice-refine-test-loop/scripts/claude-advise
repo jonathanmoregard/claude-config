@@ -175,7 +175,7 @@ def run_once(model: str, prompt: str, resume: str | None, args, cwd: str) -> dic
     status ok | usage_limit | stalled | failed."""
     cmd = [claude_bin(), "-p", "--agent", "advisor", "--model", model,
            "--tools", TOOLS, "--allowedTools", TOOLS, "--permission-mode", "dontAsk",
-           "--strict-mcp-config", "--max-turns", str(args.max_turns),
+           "--strict-mcp-config", "--setting-sources", "user", "--max-turns", str(args.max_turns),
            "--json-schema", schema_arg(), "--output-format", "stream-json", "--verbose"]
     if resume:
         cmd += ["--resume", resume]
@@ -237,10 +237,18 @@ def review(prompt: str, resume: str | None, args, cwd: str) -> dict:
     return run
 
 
-def record(where: dict, verdict: dict, meta: dict) -> None:
+def checkout_info(path: str) -> dict | None:
+    """{"top", "repo"} for the checkout at PATH; None when PATH is not one."""
+    top = g.git(path, "rev-parse", "--show-toplevel")
+    common = g.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return {"top": top, "repo": os.path.realpath(common)} if top and common else None
+
+
+def record(ledger: Path, where: dict, verdict: dict, meta: dict) -> None:
     # Filed by the checkout, not the launch directory: the Bash tool does not
     # export CLAUDE_PROJECT_DIR, and the gate reads records named for the top.
-    g.append_jsonl(g.session_records({"cwd": where["top"]}) / g.EVIDENCE_FILE, {
+    # main() computes the ledger once and probes it before the advisor runs.
+    g.append_jsonl(ledger, {
         "ts": time.time(), **meta, "verdict": verdict["verdict"],
         "verdict_sha256": g.sha256(json.dumps(verdict, sort_keys=True)), **where})
 
@@ -266,8 +274,6 @@ def main(argv: list[str]) -> int:
     # -C names the checkout, so no `cd` need be chained to the launch (a chained
     # command stays in the Bash sandbox). --prompt-file and --out stay relative
     # to the real cwd.
-    if args.checkout and not os.path.isdir(args.checkout):
-        die(2, f"-C {args.checkout}: not a directory")
     cwd = os.path.abspath(args.checkout) if args.checkout else os.getcwd()
     prev: dict = {}
     if args.resume is not None:
@@ -275,7 +281,9 @@ def main(argv: list[str]) -> int:
         prev = (g.read_json(advisors_dir() / f"{sid}.json") or {}) if sid else {}
         if not prev:
             die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
-    info = g.repo_info(cwd)
+    # -C is resolved by git itself, with no walk up to an existing parent: a
+    # missing path fails, so a removed worktree never yields its container.
+    info = checkout_info(cwd) if args.checkout else g.repo_info(cwd)
     if not info:
         die(2, f"{cwd} is not inside a git checkout; name the checkout under "
                f"review with -C, or run claude-advise from it")
@@ -290,14 +298,19 @@ def main(argv: list[str]) -> int:
                      or (Path(args.out).exists() and not os.access(args.out, os.W_OK))):
         die(2, f"--out {args.out}: not a writable file")
     out_dir = Path(args.out).parent if args.out else VERDICTS_DIR
-    for where_to in (advisors_dir(), out_dir):
-        try:
+    # The ledger is the exact file record() appends to, opened the same way; the
+    # other two hold files named by the session id, so their directories are tried.
+    ledger = g.session_records({"cwd": top}) / g.EVIDENCE_FILE
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        open(ledger, "a").close()
+        for where_to in (advisors_dir(), out_dir):
             where_to.mkdir(parents=True, exist_ok=True)
             tempfile.TemporaryFile(dir=where_to).close()
-        except OSError as e:
-            die(2, f"cannot record the verdict in {where_to} ({e.strerror}); in a "
-                   f"sandboxed shell run claude-advise as the whole command, nothing "
-                   f"chained to it (name the checkout with -C)")
+    except OSError as e:
+        die(2, f"cannot record the verdict ({e.strerror}: {e.filename}); in a "
+               f"sandboxed shell run claude-advise as the whole command, nothing "
+               f"chained to it (name the checkout with -C)")
     if prev and args.start:
         die(2, "--resume starts where the session's last round ended; it takes no --from")
     if prev and prev.get("repo") != info["repo"]:
@@ -315,7 +328,11 @@ def main(argv: list[str]) -> int:
              "from": prev.get("from") or start, "to": end,
              "diff": "full" if shown == "full" and prev.get("diff", "full") == "full"
              else "summary"}
-    prompt = capsule + section
+    # User settings only (run_once) also drops the checkout's CLAUDE.md, so
+    # the advisor is pointed at it instead.
+    rules = Path(top) / "CLAUDE.md"
+    prompt = capsule + (f"\n\nThe project's rules are in {rules}; Read it.\n"
+                        if rules.is_file() else "") + section
     meta = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
             "round": int(prev.get("round", 0)) + 1,
             "prompt_sha256": g.sha256(prompt),
@@ -346,7 +363,7 @@ def main(argv: list[str]) -> int:
     if not isinstance(verdict, dict):
         die(5, "the run ended without a structured verdict")
 
-    record(where, verdict, {**meta, "agent_id": session})
+    record(ledger, where, verdict, {**meta, "agent_id": session})
     save(where)
     out = Path(args.out) if args.out else VERDICTS_DIR / f"{session}.r{meta['round']}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
