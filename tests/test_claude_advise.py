@@ -475,3 +475,50 @@ def test_a_resume_from_another_repository_is_refused(rig, tmp_path):
     proc = rig.launch("Round 2.", "--resume", "sess-1", cwd=other)
     assert proc.returncode == 2 and "checkout" in proc.stderr
     assert len(rig.calls()) == 1 and len(rig.records()) == 1
+
+
+# --- -C names the checkout, so the launch is a whole command -------------------
+# In a sandboxed session claude-advise runs outside the sandbox only as a whole
+# command; a `cd` chained to it keeps it inside, where it cannot record.
+# Break: -C ignored (the cwd is reviewed), or a run that cannot record is only
+# found out after the advisor run it burned.
+
+def test_dash_c_reviews_that_checkout_from_anywhere(rig, tmp_path):
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    elsewhere = tmp_path / "not-a-checkout"
+    elsewhere.mkdir()
+    proc = rig.launch("Review the change.", "-C", str(rig.work), cwd=elsewhere)
+    assert proc.returncode == 0, proc.stderr
+    assert os.path.realpath(json.loads(proc.stdout)["top"]) == os.path.realpath(rig.work)
+    assert len(rig.records()) == 1
+
+
+def test_a_state_dir_it_cannot_write_is_refused_before_launch(rig, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, so nothing can be made beneath it\n")
+    rig.state = blocker / "state"
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.")
+    assert proc.returncode == 2 and "whole command" in proc.stderr
+    assert rig.calls() == []
+
+
+def test_an_out_path_it_cannot_write_is_refused_before_launch(rig, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x\n")
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.", "--out", str(blocker / "verdict.json"))
+    assert proc.returncode == 2 and "whole command" in proc.stderr
+    assert rig.calls() == []
+
+
+def test_a_resume_from_a_sibling_worktree_is_refused_before_launch(rig, tmp_path):
+    # Same repository, other checkout: the advisor's session lives with the
+    # first checkout, so a resume elsewhere would burn a run and then fail.
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    rig.launch("Review the change.")
+    sibling = tmp_path / "sibling"
+    git(rig.work, "worktree", "add", "-q", "-b", "feat/y", str(sibling))
+    proc = rig.launch("Round 2.", "--resume", "sess-1", "-C", str(sibling))
+    assert proc.returncode == 2 and "checkout" in proc.stderr
+    assert len(rig.calls()) == 1

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Run one advisor review headless and record it as ARTL evidence.
 
-    claude-advise --prompt-file <path> [--from <commit>] [--to <commit>]
+    claude-advise [-C <checkout>] --prompt-file <path> [--from <commit>] [--to <commit>]
                   [--resume <session_id>] [--out <path>]
                   [--timeout <secs>] [--model <id>] [--max-turns <n>]
 
-Run it from the checkout under review: the review counts for exactly that
-checkout's branch, never for one the prompt names or the advisor reads in.
-Outside any checkout it refuses. It reviews the commit range from..to
+Name the checkout under review with -C, or run it from that checkout: the
+review counts for exactly that checkout's branch, never for one the prompt
+names or the advisor reads in. Outside any checkout it refuses. -C beats a
+chained `cd`: in a sandboxed session claude-advise leaves the sandbox (which
+recording needs) only as a whole command, and a launch that cannot record is
+refused before the advisor runs. --prompt-file and --out stay relative to the
+real cwd. It reviews the commit range from..to
 (default: where the branch leaves its base, to HEAD) and puts that range's
 diff in the prompt itself, after the capsule: `git diff --submodule=log`, so
 a deletion and a binary show like any change and a submodule pin move shows
@@ -90,6 +94,9 @@ VERDICT_RULES = {
 def die(code: int, message: str) -> "None":
     print(f"claude-advise: {message}", file=sys.stderr)
     sys.exit(code)
+
+
+VERDICTS_DIR = Path.home() / ".local" / "state" / "artl-verdicts"
 
 
 def advisors_dir() -> Path:
@@ -248,6 +255,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--timeout", type=int, default=1200)
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--max-turns", type=int, default=100)
+    ap.add_argument("-C", dest="checkout", help="the checkout under review (default: cwd)")
     args = ap.parse_args(argv)
     try:
         capsule = Path(args.prompt_file).read_text(encoding="utf-8")
@@ -255,7 +263,10 @@ def main(argv: list[str]) -> int:
         die(2, f"cannot read prompt file: {e}")
     if not g.is_review_prompt(capsule):
         die(2, "CONSULT and VALIDATION dispatches are not reviews; use the Agent tool")
-    cwd = os.getcwd()
+    # -C names the checkout, so no `cd` need be chained to the launch (a chained
+    # command stays in the Bash sandbox). --prompt-file and --out stay relative
+    # to the real cwd.
+    cwd = os.path.abspath(args.checkout) if args.checkout else os.getcwd()
     prev: dict = {}
     if args.resume is not None:
         sid = g.safe_id(args.resume)
@@ -264,9 +275,24 @@ def main(argv: list[str]) -> int:
             die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
     info = g.repo_info(cwd)
     if not info:
-        die(2, f"{cwd} is not inside a git checkout; run claude-advise from the "
-               f"checkout under review")
+        die(2, f"{cwd} is not inside a git checkout; name the checkout under "
+               f"review with -C, or run claude-advise from it")
     top = info["top"]
+    if prev and prev.get("top") and os.path.realpath(prev["top"]) != os.path.realpath(top):
+        die(2, f"advisor session {args.resume!r} reviewed the checkout at "
+               f"{prev.get('top')}; resume it from that checkout")
+    # Fail now, not after the advisor run, when the verdict cannot be recorded:
+    # a launch with anything chained to it stays in the Bash sandbox, which
+    # cannot write these. mkdir succeeds on a read-only mount; the file tells.
+    out_dir = Path(args.out).parent if args.out else VERDICTS_DIR
+    for where_to in (advisors_dir(), out_dir):
+        try:
+            where_to.mkdir(parents=True, exist_ok=True)
+            tempfile.TemporaryFile(dir=where_to).close()
+        except OSError as e:
+            die(2, f"cannot record the verdict in {where_to} ({e.strerror}); in a "
+                   f"sandboxed shell run claude-advise as the whole command, nothing "
+                   f"chained to it (name the checkout with -C)")
     if prev and args.start:
         die(2, "--resume starts where the session's last round ended; it takes no --from")
     if prev and prev.get("repo") != info["repo"]:
@@ -291,7 +317,7 @@ def main(argv: list[str]) -> int:
             "suspect": bool(prev.get("suspect")) or g.suspect_prompt(
                 capsule, g.quotable_lines(top, start, end))}
 
-    run = review(prompt, args.resume, args, cwd)
+    run = review(prompt, args.resume, args, top)
     session = run["session_id"]
     seen = {k: prev[k] for k in ("from", "to", "diff") if k in prev}
 
@@ -317,8 +343,7 @@ def main(argv: list[str]) -> int:
 
     record(where, verdict, {**meta, "agent_id": session})
     save(where)
-    out = Path(args.out) if args.out else (Path.home() / ".local" / "state" / "artl-verdicts"
-                                           / f"{session}.r{meta['round']}.json")
+    out = Path(args.out) if args.out else VERDICTS_DIR / f"{session}.r{meta['round']}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verdict_file": str(out), "session_id": session,
