@@ -79,6 +79,8 @@
       "Bash(/home/jonathan/.claude/scripts/unit-read *)",
       "Bash(~/.claude/scripts/wait-for unit *)",
       "Bash(/home/jonathan/.claude/scripts/wait-for unit *)",
+      "Bash(~/.claude/skills/advice-refine-test-loop/scripts/claude-advise *)",
+      "Bash(/home/jonathan/.claude/skills/advice-refine-test-loop/scripts/claude-advise *)",
       "Glob",
       "Grep",
       "Skill",
