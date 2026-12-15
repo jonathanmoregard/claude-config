@@ -1989,17 +1989,19 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
 
 
 @needs_node
-def test_the_reader_reads_the_summary_before_the_threads(tmp_path):
-    # CodeRabbit writes its coverage marker after the review's threads land
-    # (#151: 4-5 s after, on all five reviews). Read first, a marker seen means
-    # its threads are already there for the thread read that follows.
+def test_the_reader_reads_the_summary_before_the_reviews_and_threads(tmp_path):
+    # CodeRabbit writes its coverage marker after the review object and its
+    # threads land (#151: 4-5 s after, on all five reviews). Read first, a
+    # marker seen means its review bodies and threads are there for the reads
+    # that follow.
     run, _, env = setup_run(tmp_path, "coderabbit-minor-only")
     start = len(jsonl(run / "gh.jsonl"))
     read_pr(env)
     calls = [c["argv"] for c in jsonl(run / "gh.jsonl")[start:]]
     comments = next(i for i, a in enumerate(calls) if any(x.endswith("/issues/1/comments") for x in a))
+    reviews = next(i for i, a in enumerate(calls) if any(x.endswith("/pulls/1/reviews") for x in a))
     threads = next(i for i, a in enumerate(calls) if any("reviewThreads" in x for x in a))
-    assert comments < threads, calls
+    assert comments < reviews < threads, calls
 
 
 @needs_node

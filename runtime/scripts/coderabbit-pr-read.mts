@@ -146,22 +146,10 @@ export function read(owner: string, repo: string, n: string): Report {
     threads: [], reviews: [], comments: [], limitNotices: [],
     dropped: { threads: 0, threadComments: 0, reviews: 0, comments: 0 },
   };
-  // Reviews are read before the threads: a review that lands during the read
-  // then brings its threads along. Read after them, it would count the head
-  // as reviewed with none of its threads in the report.
-  for (const r of rows(`repos/${owner}/${repo}/pulls/${n}/reviews`)) {
-    const u = obj(r["user"] ?? {}, "review user");
-    const who = role(u["login"], u["type"]);
-    if (who === null) { report.dropped.reviews++; continue; }
-    report.reviews.push({
-      ...text(who, r["body"]), id: Number(r["id"]), state: String(r["state"] ?? ""),
-      commitId: String(r["commit_id"] ?? ""), submittedAt: String(r["submitted_at"] ?? ""),
-    });
-  }
-  // Comments are read before the threads, as reviews are: CodeRabbit edits
-  // its coverage marker into the summary after the review's threads land
-  // (#151: 4-5 s after, on all five reviews), so a marker read first brings
-  // its threads along.
+  // Evidence of completion first, then what it vouches for: CodeRabbit edits
+  // its coverage marker into the summary after the review object and its
+  // threads land (#151: 4-5 s after, on all five reviews), so a marker read
+  // first brings its review bodies and threads into the reads that follow.
   const bot: string[] = [];
   for (const c of rows(`repos/${owner}/${repo}/issues/${n}/comments`)) {
     const u = obj(c["user"] ?? {}, "comment user");
@@ -177,6 +165,18 @@ export function read(owner: string, repo: string, n: string): Report {
     if (LIMIT.test(t.body)) report.limitNotices.push({ id, createdAt, updatedAt });
     if (IN_PROGRESS.test(raw)) report.inProgress = true;
     bot.push(raw);
+  }
+  // Reviews are read before the threads: a review that lands during the read
+  // then brings its threads along. Read after them, it would count the head
+  // as reviewed with none of its threads in the report.
+  for (const r of rows(`repos/${owner}/${repo}/pulls/${n}/reviews`)) {
+    const u = obj(r["user"] ?? {}, "review user");
+    const who = role(u["login"], u["type"]);
+    if (who === null) { report.dropped.reviews++; continue; }
+    report.reviews.push({
+      ...text(who, r["body"]), id: Number(r["id"]), state: String(r["state"] ?? ""),
+      commitId: String(r["commit_id"] ?? ""), submittedAt: String(r["submitted_at"] ?? ""),
+    });
   }
   let cursor: string | null = null;
   for (;;) {
