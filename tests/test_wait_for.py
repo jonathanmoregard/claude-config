@@ -1548,7 +1548,10 @@ def test_pr_review_by_a_summary_with_findings_counts(tmp_path: Path) -> None:
 
 
 def test_pr_review_by_a_summary_of_an_older_head_or_by_another_author_never_counts(tmp_path: Path) -> None:
-    for note in (_summary("head1"), {**_summary("head2"), "author": {"login": "someone"}}):
+    skipped = json.dumps({"sourceCommitId": "head2", "coveredCommitId": "head2", "kind": "skipped"})
+    for note in (_summary("head1"), {**_summary("head2"), "author": {"login": "someone"}},
+                 {"author": {"login": "coderabbitai"},
+                  "body": f"<!-- final_review_risk_coverage:{skipped} -->\n\nReview skipped."}):
         script = {"gh": {"pr view": [_pr_with([CR_OLD], [note])], "pr checks": [GREEN]}}
         rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
                                   "--review-by", "coderabbitai", timeout="3")

@@ -742,8 +742,14 @@ def test_a_clean_summary_followed_by_many_comments_is_still_the_head_reviewed(w)
     assert w.run() is None
 
 
+def cr_skipped(oid):
+    cover = json.dumps({"sourceCommitId": oid, "coveredCommitId": oid, "kind": "skipped"})
+    return {"author": BOT, "body": f"<!-- final_review_risk_coverage:{cover} -->\n\nReview skipped."}
+
+
 @pytest.mark.parametrize("note", [
-    cr_summary("h0"), cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"})])
+    cr_summary("h0"), cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"}),
+    cr_skipped("h1")])
 def test_a_summary_of_another_head_or_by_a_user_is_no_review(w, note):
     _opened(w, reviews=[cr_review("h0")], comments=[note])
     assert "has not reviewed its head h1" in ctx(w.run())

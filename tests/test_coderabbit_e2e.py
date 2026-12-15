@@ -1989,6 +1989,20 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
 
 
 @needs_node
+def test_the_reader_reads_the_summary_before_the_threads(tmp_path):
+    # CodeRabbit writes its coverage marker after the review's threads land
+    # (#151: 4-5 s after, on all five reviews). Read first, a marker seen means
+    # its threads are already there for the thread read that follows.
+    run, _, env = setup_run(tmp_path, "coderabbit-minor-only")
+    start = len(jsonl(run / "gh.jsonl"))
+    read_pr(env)
+    calls = [c["argv"] for c in jsonl(run / "gh.jsonl")[start:]]
+    comments = next(i for i, a in enumerate(calls) if any(x.endswith("/issues/1/comments") for x in a))
+    threads = next(i for i, a in enumerate(calls) if any("reviewThreads" in x for x in a))
+    assert comments < threads, calls
+
+
+@needs_node
 def test_a_summary_that_only_mentions_a_review_limit_is_no_limit_notice(tmp_path):
     # Fresh ARTL on PR B: any CodeRabbit comment naming "review limit" counted
     # as a limit notice, so plan on an unreviewed head stopped as rate-limited.
