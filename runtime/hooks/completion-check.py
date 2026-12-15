@@ -101,9 +101,9 @@ HELPERS = {"claude-worktree.sh": "claude-", "klaffat-worktree.sh": "klaffat-"}
 BROKER_TOOL = "mcp__git_broker__git"  # the server is registered as git_broker
 TOOL_RESULT_ID_RE = re.compile(r'"tool_use_id":\s*"([^"]+)"')
 CREATE_FAILED_RE = re.compile(r"already exists|^fatal:|^error:", re.M | re.I)
-# The broker ends every completed operation's text with its exit status; a
-# refusal it answers in prose carries no such line, and a timeout says 124.
-BROKER_SUCCEEDED_RE = re.compile(r"^--- exit 0 ---$", re.M)
+# The broker ends every operation it ran with its exit status; a refusal it
+# answers in prose has no such line, a timeout says 124. Anchored to the end.
+BROKER_SUCCEEDED_RE = re.compile(r"^--- exit 0 ---\s*\Z", re.M)
 
 
 class Touched(NamedTuple):
@@ -283,9 +283,9 @@ def touched_by(paths: list[pathlib.Path], home: str) -> Touched:
     call refused by a hook or permission rule, a failing command, or one with
     no result yet claims nothing. A worktree counts as created by this session
     only when, in addition, the output carries no creation failure (a
-    `…; echo done` compound exits 0 after `fatal: '<path>' already exists`);
-    for a broker call, only when its text ends in the broker's `--- exit 0 ---`
-    (a refusal answered in prose has no exit line, a timeout says 124).
+    `…; echo done` compound exits 0 after `fatal: '<path>' already exists`).
+    A broker call counts at all, and its worktree as created, only when its
+    text ends in `--- exit 0 ---`: a prose refusal has none, a timeout says 124.
     """
     t = Touched([], set())
     pending: dict[str, Touched] = {}
@@ -311,11 +311,11 @@ def touched_by(paths: list[pathlib.Path], home: str) -> Touched:
                         claim = pending.pop(item.get("tool_use_id"), None)
                         if claim is None or item.get("is_error"):
                             continue
-                        t.dirs.extend(claim.dirs)
                         text = _result_text(item.get("content"))
-                        created = BROKER_SUCCEEDED_RE.search(text) if claim.broker \
-                            else not CREATE_FAILED_RE.search(text)
-                        if created:
+                        if claim.broker and not BROKER_SUCCEEDED_RE.search(text):
+                            continue
+                        t.dirs.extend(claim.dirs)
+                        if claim.broker or not CREATE_FAILED_RE.search(text):
                             t.created.update(claim.created)
     return t
 

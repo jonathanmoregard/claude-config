@@ -504,18 +504,27 @@ def test_git_broker_worktree_add_that_exited_0_claims(w):
     assert "uncommitted changes in a worktree this session created" in ctx(w.run())
 
 
-def test_git_broker_worktree_add_refused_in_prose_does_not_claim(w):
-    """The broker answers a refusal as plain text with no exit line; that is
-    not a shell failure, and it is not a creation either."""
+def _others_unpushed_worktree(w, repo):
+    """A worktree another session made, holding a commit it never pushed: a
+    gap the hook reports for any directory it inspects, created or not."""
+    wt = w.tmp / "wt-other"
+    sh(repo, "worktree", "add", "-q", "-b", "feat/other", str(wt))
+    sh(wt, "commit", "-q", "--allow-empty", "-m", "theirs")
+    return wt
+
+
+def test_git_broker_worktree_add_refused_in_prose_touches_nothing(w):
+    """The broker answers a refusal as plain text with no exit line: not a
+    shell failure, not a creation, and not a touch of the path either."""
     repo = w.repo()
-    wt = _others_dirty_worktree(w, repo)
+    wt = _others_unpushed_worktree(w, repo)
     _broker_worktree_add(w, repo, wt, f"[git-broker] {wt} already checked out elsewhere")
     assert w.run() is None
 
 
-def test_git_broker_worktree_add_that_timed_out_does_not_claim(w):
+def test_git_broker_worktree_add_that_timed_out_touches_nothing(w):
     repo = w.repo()
-    wt = _others_dirty_worktree(w, repo)
+    wt = _others_unpushed_worktree(w, repo)
     _broker_worktree_add(
         w, repo, wt,
         "--- stderr ---\n[git-broker] Git operation exceeded timeout of 120000 ms. "
@@ -523,6 +532,27 @@ def test_git_broker_worktree_add_that_timed_out_does_not_claim(w):
         "\n--- exit 124 ---",
     )
     assert w.run() is None
+
+
+def test_git_broker_push_refused_in_prose_touches_nothing(w):
+    repo = w.repo()
+    w.feature(repo, push=False)
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "push"}, "/",
+           output="[git-broker] refusing push: the worktree is not under a policy root")
+    assert w.run() is None
+
+
+def test_git_broker_commit_that_exited_0_keeps_its_repository_inspected(w):
+    """Only the exit line decides: a commit that ran counts, so the push that
+    failed after it leaves the branch reported as never pushed."""
+    repo = w.repo()
+    w.feature(repo, push=False)
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "commit",
+                                    "message": "work"}, "/",
+           output="[feat/x 1a2b3c4] work\n--- exit 0 ---")
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "push"}, "/",
+           output="--- stderr ---\nfatal: could not read from remote repository\n--- exit 1 ---")
+    assert "never pushed" in ctx(w.run())
 
 
 def _inherited_upstream_worktree(w):
@@ -634,7 +664,7 @@ def test_git_broker_mcp_push_counts(w):
     w.feature(repo)
     w.gh(visibility="PUBLIC")
     w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "push",
-                                    "branch": "feat/x"}, "/")
+                                    "branch": "feat/x"}, "/", output="--- exit 0 ---")
     assert "has no PR" in ctx(w.run())
 
 

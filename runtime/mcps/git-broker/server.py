@@ -2388,14 +2388,33 @@ def _locked_local_config_write(
         os.close(fd)
 
 
+def _branch_refs_before(
+    identity: _GitIdentity, request: dict, policy: dict
+) -> tuple[bool, bool]:
+    """Whether the request's branch, and a rename's target, exist before git runs."""
+    new = request.get("new_branch")
+    return (
+        _branch_exists(identity, request["branch"], policy),
+        new is not None and _branch_exists(identity, new, policy),
+    )
+
+
 def _finish_branch_operation(
     identity: _GitIdentity,
     request: dict,
     policy: dict,
     rc: int,
     stderr: str,
+    before: tuple[bool, bool],
 ) -> tuple[int, str]:
-    """Reconcile config only after refs prove delete or rename succeeded."""
+    """Reconcile config only when the refs prove this run deleted or renamed
+    the branch: it existed before, a rename's target did not, and the refs
+    moved. Post-state alone cannot tell this run's rename from an earlier
+    one, so a failed `git branch` over an orphaned section would move it.
+    """
+    old_existed, new_existed = before
+    if not old_existed or new_existed:
+        return rc, stderr
     action = request["action"]
     old = request["branch"]
     if action == "delete":
@@ -4002,6 +4021,9 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
                 return _compose_output(rc, stdout, stderr)
             if backup_created:
                 backup_note = "[git-broker] worktree_remove backup: stash@{0}"
+        before = None
+        if operation == "branch":
+            before = _branch_refs_before(identity, request, policy)
         if operation == "restore":
             rc, stdout, stderr = _run_restore_with_backup(
                 request, identity, policy, rec, bind_fds
@@ -4031,7 +4053,7 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
                 stderr = (stderr + "\n" + backup_note).strip()
         elif operation == "branch":
             rc, stderr = _finish_branch_operation(
-                identity, request, policy, rc, stderr
+                identity, request, policy, rc, stderr, before
             )
         completed = rc == 0
         if completed and operation == "push" and request["set_upstream"]:

@@ -421,7 +421,8 @@ def test_branch_delete_reconciliation_clears_the_placeholder_and_notes_it(tmp_pa
     _set_branch_section(repo, "feat/y")
     _placeholder(repo / ".git" / "config.lock")
     rc, err = server._finish_branch_operation(
-        _identity(repo / ".git"), {"action": "delete", "branch": "feat/y"}, POLICY, 0, ""
+        _identity(repo / ".git"), {"action": "delete", "branch": "feat/y"}, POLICY, 0, "",
+        (True, False),  # feat/y existed when git ran
     )
     assert rc == 0, err
     assert NOTE in err
@@ -438,11 +439,51 @@ def test_branch_rename_reconciliation_clears_the_placeholder_and_notes_it(tmp_pa
     rc, err = server._finish_branch_operation(
         _identity(repo / ".git"),
         {"action": "rename", "branch": "feat/old", "new_branch": "feat/new"},
-        POLICY, 0, "",
+        POLICY, 0, "", (True, False),  # feat/old existed, feat/new did not; git moved the ref
     )
     assert rc == 0, err
     assert NOTE in err
     assert _branch_keys(repo, "feat/old") == []
     assert _branch_keys(repo, "feat/new") == [
         "branch.feat/new.remote", "origin", "branch.feat/new.merge", "refs/heads/feat/old",
+    ]
+
+
+def test_a_failed_rename_over_an_orphaned_section_is_not_reconciled(tmp_path):
+    """feat/old has no ref, only a stale config section, and feat/new exists.
+    git refuses the rename, and the refs afterwards (old absent, new present)
+    look exactly like a rename that worked. Only the state before the run
+    tells them apart: the orphan stays where it is and git's status stands."""
+    repo = _repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "root"], check=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "feat/new"], check=True)
+    _set_branch_section(repo, "feat/old")
+    request = {"action": "rename", "branch": "feat/old", "new_branch": "feat/new"}
+    before = server._branch_refs_before(_identity(repo / ".git"), request, POLICY)
+    assert before == (False, True)
+    rc, err = server._finish_branch_operation(
+        _identity(repo / ".git"), request, POLICY, 128,
+        "fatal: a branch named 'feat/new' already exists", before,
+    )
+    assert rc == 128
+    assert "branch renamed" not in err
+    assert _branch_keys(repo, "feat/new") == []
+    assert _branch_keys(repo, "feat/old") == [
+        "branch.feat/old.remote", "origin", "branch.feat/old.merge", "refs/heads/feat/old",
+    ]
+
+
+def test_deleting_a_branch_that_never_existed_keeps_gits_failure(tmp_path):
+    repo = _repo(tmp_path)
+    _set_branch_section(repo, "feat/y")
+    request = {"action": "delete", "branch": "feat/y"}
+    before = server._branch_refs_before(_identity(repo / ".git"), request, POLICY)
+    assert before == (False, False)
+    rc, err = server._finish_branch_operation(
+        _identity(repo / ".git"), request, POLICY, 1, "error: branch 'feat/y' not found", before
+    )
+    assert rc == 1
+    assert "branch deleted" not in err
+    assert _branch_keys(repo, "feat/y") == [
+        "branch.feat/y.remote", "origin", "branch.feat/y.merge", "refs/heads/feat/y",
     ]
