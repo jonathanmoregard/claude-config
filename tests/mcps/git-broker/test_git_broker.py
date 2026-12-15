@@ -1249,6 +1249,13 @@ class OutputRedactionTests(unittest.TestCase):
         self.assertIn("[REDACTED:openai-project:", output)
         self.assertIn("[REDACTED:private-key:", output)
 
+    def test_long_output_is_cut_but_still_ends_with_its_exit_line(self) -> None:
+        limit = self.server.OUTPUT_LIMIT_CHARS
+        output = self.server._compose_output(0, "x" * (limit + 5_000), "")
+        self.assertTrue(output.endswith("--- exit 0 ---"), output[-80:])
+        self.assertIn("[git-broker] output truncated", output)
+        self.assertLess(len(output), limit + 100)
+
 
 class GitArgvTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -2658,6 +2665,8 @@ class ParityOperationSchemaTests(unittest.TestCase):
             {"action": "rename", "branch": "feat/x", "new_branch": "main"},
             {"action": "rename", "branch": "feat/x"},
             {"action": "set_upstream", "new_branch": "feat/y"},
+            {"action": "set_upstream", "branch": "feat/x"},  # acts on the current branch only
+            {"action": "set_upstream", "branch": "master"},
             {"action": "force-delete", "branch": "feat/x"},
         ):
             with self.subTest(fields=fields), self.assertRaises(RuntimeError):

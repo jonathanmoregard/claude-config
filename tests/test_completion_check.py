@@ -504,6 +504,17 @@ def test_git_broker_worktree_add_that_exited_0_claims(w):
     assert "uncommitted changes in a worktree this session created" in ctx(w.run())
 
 
+def test_git_broker_worktree_path_is_taken_literally(w):
+    """The broker takes an absolute path as written, so a segment that looks
+    like a shell variable names a directory; the hook must not expand it."""
+    repo = w.repo()
+    wt = w.tmp / "$HOME" / "wt-other"
+    sh(repo, "worktree", "add", "-q", "-b", "feat/other", str(wt))
+    (wt / "their-wip.txt").write_text("not ours\n")
+    _broker_worktree_add(w, repo, wt, "Preparing worktree (new branch 'feat/y')\n--- exit 0 ---")
+    assert "uncommitted changes in a worktree this session created" in ctx(w.run())
+
+
 def _others_unpushed_worktree(w, repo):
     """A worktree another session made, holding a commit it never pushed: a
     gap the hook reports for any directory it inspects, created or not."""

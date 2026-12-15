@@ -771,10 +771,11 @@ def _validate_branch_request(args: dict, request: dict) -> None:
         request["branch"] = branch
         request["new_branch"] = new_branch
     else:
-        if "new_branch" in args:
-            raise RuntimeError("branch set_upstream takes no new_branch")
-        if "branch" in args:
-            request["branch"] = _validate_branch(args["branch"])
+        named = sorted({"branch", "new_branch"} & set(args))
+        if named:
+            raise RuntimeError(
+                "branch set_upstream acts on the current branch and takes no " + ", ".join(named)
+            )
 
 
 def _validate_commit_request(args: dict, request: dict) -> None:
@@ -3290,11 +3291,14 @@ def _compose_output(rc: int, stdout: str, stderr: str) -> str:
         parts.append(stdout.rstrip())
     if stderr:
         parts.append("--- stderr ---\n" + stderr.rstrip())
+    body = "\n".join(parts)
+    if len(body) > OUTPUT_LIMIT_CHARS:
+        body = body[:OUTPUT_LIMIT_CHARS] + "\n[git-broker] output truncated"
+    # The exit line ends every result, however long the output: readers such
+    # as the completion-check hook decide by it, so truncation never eats it.
+    parts = [body] if body else []
     parts.append(f"--- exit {rc} ---")
-    combined = "\n".join(parts)
-    if len(combined) > OUTPUT_LIMIT_CHARS:
-        combined = combined[:OUTPUT_LIMIT_CHARS] + "\n[git-broker] output truncated"
-    return _redact_secrets(combined)
+    return _redact_secrets("\n".join(parts))
 
 
 def _auxiliary_git_argv(
@@ -3625,7 +3629,7 @@ TOOLS = [
             "action=continue. worktree_add create defaults true; detach conflicts "
             "with branch/create. switch create, force_create and detach are exclusive. "
             "restore stores tracked changes before replacing paths; side selects ours "
-            "or theirs for unmerged paths. branch action: delete|rename|set_upstream. "
+            "or theirs for unmerged paths. branch action: delete|rename|set_upstream (set_upstream acts on the current branch). "
             "merge ff_mode: default|ff_only|no_ff. reset mode: soft|mixed (no hard)."
         ),
         "inputSchema": {
@@ -4087,7 +4091,7 @@ def _prepare_existing_operation(
         _check_removable_worktree(identity, request["worktree_path"], policy)
     remote_url, current_branch = _network_git_context(request, identity, policy)
     if operation == "branch" and request["action"] == "set_upstream":
-        current_branch = request.get("branch") or _discover_current_branch(
+        current_branch = _discover_current_branch(
             _resolve_required_executable(policy, "gitExecutable"),
             identity,
             policy,

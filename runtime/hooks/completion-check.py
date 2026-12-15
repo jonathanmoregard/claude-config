@@ -253,7 +253,7 @@ def scan_entry(entry: dict, home: str) -> list[tuple[str, Touched]]:
             if op in ("commit", "push", "pr_create"):
                 t.dirs.append(repo)
             if op == "worktree_add" and isinstance(inp.get("worktree_path"), str):
-                new = _resolve(inp["worktree_path"], repo, home)
+                new = os.path.normpath(inp["worktree_path"])  # the broker takes it literally
                 t.created.add(new)
                 t.dirs.append(new)
         if t.dirs:
