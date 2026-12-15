@@ -323,6 +323,33 @@ def test_a_broker_waits_for_the_one_holding_the_repository(tmp_path):
     ]
 
 
+def test_a_holder_that_never_lets_go_costs_a_bounded_wait_not_a_hang(tmp_path):
+    """Only a broker should hold the directory, for one bounded git run. A
+    holder past that bound is frozen or foreign: the broker stops waiting,
+    leaves the placeholder and lets the write report."""
+    repo = _repo(tmp_path)
+    common = repo / ".git"
+    lock = common / "config.lock"
+    # The write then meets the placeholder; git's own one-second retry would
+    # outlast the short git timeout this test runs with, so it is off here.
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "--local", "core.configLockTimeout", "0"],
+        check=True,
+    )
+    _placeholder(lock)
+    held = os.open(common, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        ok, note = server._set_upstream(_identity(common), "feat/x", {**POLICY, "discoveryTimeoutMs": 200})
+    finally:
+        os.close(held)
+    assert not ok
+    assert "repository not locked for the config write (waited 0.2s" in note
+    assert "recording upstream failed" in note
+    assert lock.exists()
+    assert _branch_keys(repo, "feat/x") == []
+
+
 def test_without_the_lock_the_placeholder_stays_and_the_write_reports(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     lock = repo / ".git" / "config.lock"

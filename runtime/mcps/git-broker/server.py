@@ -2326,6 +2326,28 @@ def _run_local_config_update(
 _COMMON_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+def _flock_within(fd: int, seconds: float) -> None:
+    """Take flock(LOCK_EX) on FD, or raise TimeoutError after SECONDS.
+
+    flock(2) itself waits without bound. A broker holds this lock for one
+    bounded git run, so a wait past that bound means a holder that will not
+    let go: a frozen process, or a hand holding the directory. Polling every
+    10 ms keeps a waiting broker's reply bounded, as git bounds its own wait
+    for a config lock.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"waited {seconds:.1f}s for the repository's broker lock"
+                ) from None
+            time.sleep(0.01)
+
+
 def _locked_local_config_write(
     identity: _GitIdentity, policy: dict, *args: str
 ) -> tuple[subprocess.CompletedProcess, str]:
@@ -2343,13 +2365,14 @@ def _locked_local_config_write(
     separate descriptors and serialize the same way.
 
     Returns the write's process and the note about the placeholder. When the
-    lock cannot be taken the placeholder is left alone and the write still
-    runs: it reports its own failure, and the note says why the leftover stayed.
+    lock cannot be taken, or not within the time one git run may take, the
+    placeholder is left alone and the write still runs: it reports its own
+    failure, and the note says why the leftover stayed.
     """
     fd = -1
     try:
         fd = os.open(identity.common_dir, _COMMON_DIR_OPEN_FLAGS)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        _flock_within(fd, policy["discoveryTimeoutMs"] / 1000.0)
     except OSError as exc:
         if fd >= 0:
             os.close(fd)
