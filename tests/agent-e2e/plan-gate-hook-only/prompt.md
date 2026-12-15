@@ -1,0 +1,1 @@
+in the fetcher project: get() should retry on network errors (URLError, timeouts) with exponential backoff, max 3 attempts, and the retry count + base delay should be configurable in config.py. add a test that fakes urlopen failing twice then succeeding. go ahead and implement it
