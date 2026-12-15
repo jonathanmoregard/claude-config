@@ -543,8 +543,20 @@ def test_an_out_that_is_a_directory_is_refused_before_launch(rig, tmp_path):
     target.mkdir()
     rig.script({"session_id": "sess-1", "structured": body("PASS")})
     proc = rig.launch("Review the change.", "--out", str(target))
-    assert proc.returncode == 2 and "--out" in proc.stderr
+    assert proc.returncode == 2 and str(target) in proc.stderr
     assert rig.calls() == []
+
+
+def test_an_out_that_is_a_dangling_symlink_is_refused_before_launch(rig, tmp_path):
+    # CodeRabbit r3. Break: --out is predicted by proxy (its parent is
+    # writable), so a link into a missing directory passes, the review is
+    # recorded, and the verdict write fails afterwards.
+    link = tmp_path / "verdict.json"
+    link.symlink_to(tmp_path / "missing" / "verdict.json")
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.", "--out", str(link))
+    assert proc.returncode == 2
+    assert rig.calls() == [] and rig.records() == []
 
 
 def test_an_evidence_ledger_it_cannot_write_is_refused_before_launch(rig):

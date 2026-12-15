@@ -273,17 +273,18 @@ def main(argv: list[str]) -> int:
         die(2, "CONSULT and VALIDATION dispatches are not reviews; use the Agent tool")
     # -C names the checkout, so no `cd` need be chained to the launch (a chained
     # command stays in the Bash sandbox). --prompt-file and --out stay relative
-    # to the real cwd.
-    cwd = os.path.abspath(args.checkout) if args.checkout else os.getcwd()
+    # to the real cwd. The caller (arguments, environment, cwd) is trusted; the
+    # checkout under review is not. Git resolves the path as given.
+    cwd = args.checkout or os.getcwd()
     prev: dict = {}
     if args.resume is not None:
         sid = g.safe_id(args.resume)
         prev = (g.read_json(advisors_dir() / f"{sid}.json") or {}) if sid else {}
         if not prev:
             die(2, f"no advisor session {args.resume!r} was launched by claude-advise")
-    # -C is resolved by git itself, with no walk up to an existing parent: a
-    # missing path fails, so a removed worktree never yields its container.
-    info = checkout_info(cwd) if args.checkout else g.repo_info(cwd)
+    # Resolved by git itself, with no walk up to an existing parent: a missing
+    # path fails, so a removed worktree never yields its container.
+    info = checkout_info(cwd)
     if not info:
         die(2, f"{cwd} is not inside a git checkout; name the checkout under "
                f"review with -C, or run claude-advise from it")
@@ -293,18 +294,14 @@ def main(argv: list[str]) -> int:
                f"{prev.get('top')}; resume it from that checkout")
     # Fail now, not after the advisor run, when the verdict cannot be recorded:
     # a launch with anything chained to it stays in the Bash sandbox, which
-    # cannot write these. mkdir succeeds on a read-only mount; the file tells.
-    if args.out and (Path(args.out).is_dir()
-                     or (Path(args.out).exists() and not os.access(args.out, os.W_OK))):
-        die(2, f"--out {args.out}: not a writable file")
-    out_dir = Path(args.out).parent if args.out else VERDICTS_DIR
-    # The ledger is the exact file record() appends to, opened the same way; the
-    # other two hold files named by the session id, so their directories are tried.
+    # cannot write these. Each named file is opened for append, as it will be
+    # written; files named by the session id have their directory tried.
     ledger = g.session_records({"cwd": top}) / g.EVIDENCE_FILE
     try:
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        open(ledger, "a").close()
-        for where_to in (advisors_dir(), out_dir):
+        for named in [ledger] + ([Path(args.out)] if args.out else []):
+            named.parent.mkdir(parents=True, exist_ok=True)
+            open(named, "a").close()
+        for where_to in [advisors_dir()] + ([] if args.out else [VERDICTS_DIR]):
             where_to.mkdir(parents=True, exist_ok=True)
             tempfile.TemporaryFile(dir=where_to).close()
     except OSError as e:
