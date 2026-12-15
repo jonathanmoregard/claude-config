@@ -323,24 +323,23 @@ def test_a_broker_waits_for_the_one_holding_the_repository(tmp_path):
     ]
 
 
-def test_a_holder_that_never_lets_go_costs_a_bounded_wait_not_a_hang(tmp_path):
+def test_a_holder_that_never_lets_go_costs_a_bounded_wait_not_a_hang(tmp_path, monkeypatch):
     """Only a broker should hold the directory, for one bounded git run. A
     holder past that bound is frozen or foreign: the broker stops waiting,
     leaves the placeholder and lets the write report."""
     repo = _repo(tmp_path)
     common = repo / ".git"
     lock = common / "config.lock"
-    # The write then meets the placeholder; git's own one-second retry would
-    # outlast the short git timeout this test runs with, so it is off here.
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "--local", "core.configLockTimeout", "0"],
-        check=True,
-    )
     _placeholder(lock)
+    # The bound is the policy's git timeout; shortening that here would also
+    # cap the git run and fail the test on a slow machine, so only the wait is
+    # shortened, and git keeps its whole timeout.
+    real_wait = server._flock_within
+    monkeypatch.setattr(server, "_flock_within", lambda fd, seconds: real_wait(fd, 0.2))
     held = os.open(common, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(held, fcntl.LOCK_EX)
     try:
-        ok, note = server._set_upstream(_identity(common), "feat/x", {**POLICY, "discoveryTimeoutMs": 200})
+        ok, note = server._set_upstream(_identity(common), "feat/x", POLICY)
     finally:
         os.close(held)
     assert not ok
