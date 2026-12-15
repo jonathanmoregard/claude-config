@@ -1125,7 +1125,9 @@
       "~/.claude/scripts/unit-read *",
       "/home/jonathan/.claude/scripts/unit-read *",
       "~/.claude/scripts/wait-for unit *",
-      "/home/jonathan/.claude/scripts/wait-for unit *"
+      "/home/jonathan/.claude/scripts/wait-for unit *",
+      "~/.claude/skills/advice-refine-test-loop/scripts/claude-advise *",
+      "/home/jonathan/.claude/skills/advice-refine-test-loop/scripts/claude-advise *"
     ],
     "network": {
       "allowAllUnixSockets": true,
