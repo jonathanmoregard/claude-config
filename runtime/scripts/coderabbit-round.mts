@@ -419,6 +419,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
   }
 
   let pushed = false;
+  let before: Report | null = null;
   if (head !== p.head) {
     // Only to the repository holding the PR's head branch: a fix pushed
     // elsewhere leaves the PR as it was while its replies say "fixed". The URL
@@ -429,6 +430,9 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       refuse("other-origin", `origin (${to}) is not the PR's head repository (` +
         `${(p.headRepoUrls ?? []).join(", ") || "gone"}): point origin at it, then apply again`);
     }
+    // Read before the push: right after it, GitHub's head flips mid-read and the
+    // read fails. Nothing read here depends on the pushed commit.
+    before = gh.read();
     git(cwd, "push", "origin", `HEAD:refs/heads/${p.branch}`);
     pushed = true;
   }
@@ -450,7 +454,7 @@ export function applyRound(p: RoundPlan, v: Verdicts, cwd: string, gh: Gh, state
       ...p.threads.filter((t) => unfixed(v.threads[t.id]?.verdict)).flatMap((t) => t.path ?? []),
       ...body.filter((b) => unfixed(b.verdict)).flatMap((b) => b.path ?? [])])].sort());
   }
-  const now = gh.read();
+  const now = before ?? gh.read();
   const tag = `Round ${p.round}:`;
   // Already sent = a comment carries this text's key in its signature. Not the
   // round tag (it repeats when a round lands no commit and is planned again),

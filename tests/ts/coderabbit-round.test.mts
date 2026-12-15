@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
 import type { Report, Thread } from "../../runtime/scripts/coderabbit-pr-read.mts";
-import { keyOf, text } from "../../runtime/scripts/coderabbit-pr-read.mts";
+import { Incomplete, keyOf, text } from "../../runtime/scripts/coderabbit-pr-read.mts";
 import {
   applyRound, makePlan, parseVerdicts, RoundError, sameRepo, severityOf, stateDir,
   type BodyVerdict, type Gh, type RoundPlan, type Verdicts,
@@ -247,6 +247,25 @@ test("apply: a fix that removes round code passes: push, reply, then resolve", (
   const sent = gh.state.threads[0]?.comments.at(-1);
   assert.ok(sent?.signed);
   assert.match(sent?.body ?? "", new RegExp(`^Round 2: fixed in ${fix.slice(0, 7)}`));
+  assert.deepEqual(out.resolved, ["T1"]);
+});
+
+test("apply: reads the PR before its own push, so the push never moves the head mid-read", () => {
+  // Every apply this session died after its push with "head moved during the
+  // read": GitHub's headRefOid flips to the pushed commit partway through a
+  // read. Here any read once origin has moved fails the same way.
+  const { work, state } = fixture();
+  roundCommit(work, 1, { "app.py": GUARDED });
+  const { p, gh } = planned(work, state, [thread("T1", { line: 7, startLine: 6 })]);
+  const settled = gh.read.bind(gh);
+  gh.read = () => {
+    if (git(work, "rev-parse", "origin/feat/x") !== p.head) throw new Incomplete("head moved during the read");
+    return settled();
+  };
+  const fix = roundCommit(work, 2, { "app.py": ORIGINAL }, false);
+  const out = applyRound(p, { threads: { T1: { verdict: "fixed", reply: "Removed the guard round 1 added.", reframe: REFRAME } } }, work, gh);
+  assert.equal(git(work, "rev-parse", "origin/feat/x"), fix);
+  assert.deepEqual(gh.calls.filter((c) => c !== "read"), ["reply 100", "resolve T1"]);
   assert.deepEqual(out.resolved, ["T1"]);
 });
 
