@@ -522,3 +522,23 @@ def test_a_resume_from_a_sibling_worktree_is_refused_before_launch(rig, tmp_path
     proc = rig.launch("Round 2.", "--resume", "sess-1", "-C", str(sibling))
     assert proc.returncode == 2 and "checkout" in proc.stderr
     assert len(rig.calls()) == 1
+
+
+def test_a_dash_c_that_is_not_a_directory_is_refused_before_launch(rig):
+    # CodeRabbit r1. Break: a missing -C path is walked up to a containing
+    # checkout, which is reviewed and recorded instead of refused.
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.", "-C", str(rig.work / "gone" / "worktree"))
+    assert proc.returncode == 2 and "-C" in proc.stderr
+    assert rig.calls() == [] and rig.records() == []
+
+
+def test_an_out_that_is_a_directory_is_refused_before_launch(rig, tmp_path):
+    # CodeRabbit r1. Break: only --out's parent is probed, so a directory
+    # target burns the advisor run and then fails to write.
+    target = tmp_path / "a-dir"
+    target.mkdir()
+    rig.script({"session_id": "sess-1", "structured": body("PASS")})
+    proc = rig.launch("Review the change.", "--out", str(target))
+    assert proc.returncode == 2 and "--out" in proc.stderr
+    assert rig.calls() == []

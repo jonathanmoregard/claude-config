@@ -44,13 +44,9 @@ The reviewer chooses which files to inspect. Inspection depth is the
 reviewer's judgment. Never restrict inspection to changed hunks: misses hide in
 unchanged code.
 
-Run each review as background Bash from the checkout:
+Run each review as background Bash, unchained and unpiped:
 `~/.claude/skills/advice-refine-test-loop/scripts/claude-advise -C <checkout> --prompt-file <capsule> [--from <commit>]`.
-Run it as the whole command: no pipe, redirect, `&&`, `;`, `cd` or variable
-prefix (`-C` names the checkout instead of a `cd`). Only then does it run outside
-the Bash sandbox without a prompt, which recording the verdict needs; its output
-is one JSON line. It adds the commit range's diff and records it; Read the verdict file it
-prints. `--resume <session_id>` continues a reviewer. Too big: review each
+It adds the range's diff and records it; Read its printed verdict file. `--resume <session_id>` continues a reviewer. Too big: review each
 commit, then the branch.
 
 ## Round 1: Review Twice, Blind

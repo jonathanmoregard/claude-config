@@ -266,6 +266,8 @@ def main(argv: list[str]) -> int:
     # -C names the checkout, so no `cd` need be chained to the launch (a chained
     # command stays in the Bash sandbox). --prompt-file and --out stay relative
     # to the real cwd.
+    if args.checkout and not os.path.isdir(args.checkout):
+        die(2, f"-C {args.checkout}: not a directory")
     cwd = os.path.abspath(args.checkout) if args.checkout else os.getcwd()
     prev: dict = {}
     if args.resume is not None:
@@ -284,6 +286,9 @@ def main(argv: list[str]) -> int:
     # Fail now, not after the advisor run, when the verdict cannot be recorded:
     # a launch with anything chained to it stays in the Bash sandbox, which
     # cannot write these. mkdir succeeds on a read-only mount; the file tells.
+    if args.out and (Path(args.out).is_dir()
+                     or (Path(args.out).exists() and not os.access(args.out, os.W_OK))):
+        die(2, f"--out {args.out}: not a writable file")
     out_dir = Path(args.out).parent if args.out else VERDICTS_DIR
     for where_to in (advisors_dir(), out_dir):
         try:
