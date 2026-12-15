@@ -1970,7 +1970,8 @@ def coverage_note(sha: str, kind: str = "reviewed") -> dict:
 @needs_node
 @pytest.mark.parametrize("kind,covers_head,found,want", [
     ("reviewed", True, False, True), ("reviewed", False, False, False), ("skipped", True, False, False),
-    ("reviewed", True, True, False)])  # findings: the review object and its threads are the signal
+    ("reviewed", True, True, True),  # the marker alone decides; findings come from the threads
+    ("reviewed", True, "reworded", True)])  # #151: a clean summary without "No actionable comments"
 def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_path, kind, covers_head, found, want):
     # Seen on claude-config #131: with no findings CodeRabbit posted no review,
     # only its summary naming the commit it covered; the loop waited it out.
@@ -1981,10 +1982,26 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
     note = coverage_note(head if covers_head else "0" * 40, kind)
     if found:
         note["body"] = note["body"].replace("No actionable comments were generated in the recent review.",
-                                            "**Actionable comments posted: 1**")
+                                            "" if found == "reworded" else "**Actionable comments posted: 1**")
     (run / "issue_comments.json").write_text(json.dumps([note]))
     report, raw = read_pr(env)
     assert report["headReviewed"] is want, raw[:400]
+
+
+@needs_node
+def test_the_reader_reads_the_summary_before_the_reviews_and_threads(tmp_path):
+    # CodeRabbit writes its coverage marker after the review object and its
+    # threads land (#151: 4-5 s after, on all five reviews). Read first, a
+    # marker seen means its review bodies and threads are there for the reads
+    # that follow.
+    run, _, env = setup_run(tmp_path, "coderabbit-minor-only")
+    start = len(jsonl(run / "gh.jsonl"))
+    read_pr(env)
+    calls = [c["argv"] for c in jsonl(run / "gh.jsonl")[start:]]
+    comments = next(i for i, a in enumerate(calls) if any(x.endswith("/issues/1/comments") for x in a))
+    reviews = next(i for i, a in enumerate(calls) if any(x.endswith("/pulls/1/reviews") for x in a))
+    threads = next(i for i, a in enumerate(calls) if any("reviewThreads" in x for x in a))
+    assert comments < reviews < threads, calls
 
 
 @needs_node

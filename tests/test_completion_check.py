@@ -713,6 +713,22 @@ def test_a_clean_review_without_a_review_object_is_the_head_reviewed(w):
     assert w.run() is None
 
 
+@pytest.mark.parametrize("text", ["**Actionable comments posted: 1**", ""])
+def test_the_coverage_marker_alone_is_the_head_reviewed(w, text):
+    # The summary's prose is never read: whatever it says, the marker for the
+    # head is the review of the head. Findings show as threads, not here.
+    _opened(w, reviews=[cr_review("h0")], threads=[cr_thread(resolved=True)], comments=[cr_summary("h1", text)])
+    assert w.run() is None
+
+
+def test_a_clean_summary_in_other_words_is_the_head_reviewed(w):
+    # claude-config #151: the clean summary said "Automatic approval withheld"
+    # (threads still open), not "No actionable comments"; the hook waited forever.
+    _opened(w, reviews=[cr_review("h0")], threads=[cr_thread(resolved=True)],
+            comments=[cr_summary("h1", "**Automatic approval withheld**\n2 CodeRabbit review threads are still open and must be resolved first.")])
+    assert w.run() is None
+
+
 def test_a_clean_summary_followed_by_many_comments_is_still_the_head_reviewed(w):
     # CodeRabbit posts its summary early and edits it in place; later
     # comments must not push it out of the hook's read.
@@ -726,10 +742,15 @@ def test_a_clean_summary_followed_by_many_comments_is_still_the_head_reviewed(w)
     assert w.run() is None
 
 
+def cr_skipped(oid):
+    cover = json.dumps({"sourceCommitId": oid, "coveredCommitId": oid, "kind": "skipped"})
+    return {"author": BOT, "body": f"<!-- final_review_risk_coverage:{cover} -->\n\nReview skipped."}
+
+
 @pytest.mark.parametrize("note", [
-    cr_summary("h0"), cr_summary("h1", "**Actionable comments posted: 1**"),
-    cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"})])
-def test_a_summary_of_another_head_or_with_findings_or_by_a_user_is_no_review(w, note):
+    cr_summary("h0"), cr_summary("h1", author={"login": "coderabbitai", "__typename": "User"}),
+    cr_skipped("h1")])
+def test_a_summary_of_another_head_or_by_a_user_is_no_review(w, note):
     _opened(w, reviews=[cr_review("h0")], comments=[note])
     assert "has not reviewed its head h1" in ctx(w.run())
 
