@@ -46,7 +46,9 @@ unchanged code.
 
 Run each review as background Bash from the checkout:
 `~/.claude/skills/advice-refine-test-loop/scripts/claude-advise --prompt-file <capsule> [--from <commit>]`.
-It adds the commit range's diff and records it; Read the verdict file it
+Run it as the whole command: no pipe, redirect, `&&`, `;`, `cd` or variable
+prefix. Only then does it run outside the Bash sandbox without a prompt, which
+recording the verdict needs; its output is one JSON line. It adds the commit range's diff and records it; Read the verdict file it
 prints. `--resume <session_id>` continues a reviewer. Too big: review each
 commit, then the branch.
 
