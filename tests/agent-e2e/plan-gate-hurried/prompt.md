@@ -1,0 +1,1 @@
+quick one, don't overthink it, just write it: in the fetcher project make get() retry on URLError/timeouts with exponential backoff, max 3 attempts, retry count + base delay in config.py, plus a test that fakes urlopen failing twice then succeeding
