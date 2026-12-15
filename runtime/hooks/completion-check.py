@@ -101,11 +101,15 @@ HELPERS = {"claude-worktree.sh": "claude-", "klaffat-worktree.sh": "klaffat-"}
 BROKER_TOOL = "mcp__git_broker__git"  # the server is registered as git_broker
 TOOL_RESULT_ID_RE = re.compile(r'"tool_use_id":\s*"([^"]+)"')
 CREATE_FAILED_RE = re.compile(r"already exists|^fatal:|^error:", re.M | re.I)
+# The broker ends every completed operation's text with its exit status; a
+# refusal it answers in prose carries no such line, and a timeout says 124.
+BROKER_SUCCEEDED_RE = re.compile(r"^--- exit 0 ---$", re.M)
 
 
 class Touched(NamedTuple):
     dirs: list[str]          # checkout dirs, oldest touch first, may repeat
     created: set[str]        # worktree paths this session created
+    broker: bool = False     # the call went through the git broker
 
 
 class Unverified(Exception):
@@ -239,11 +243,12 @@ def scan_entry(entry: dict, home: str) -> list[tuple[str, Touched]]:
         if not isinstance(item, dict) or item.get("type") != "tool_use" \
                 or not isinstance(item.get("id"), str):
             continue
-        t = Touched([], set())
         inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+        broker = item.get("name") == BROKER_TOOL and isinstance(inp.get("repo_path"), str)
+        t = Touched([], set(), broker)
         if item.get("name") == "Bash" and isinstance(inp.get("command"), str):
             scan_bash(inp["command"], cwd, home, t)
-        elif item.get("name") == BROKER_TOOL and isinstance(inp.get("repo_path"), str):
+        elif broker:
             op, repo = inp.get("operation"), inp["repo_path"]
             if op in ("commit", "push", "pr_create"):
                 t.dirs.append(repo)
@@ -278,7 +283,9 @@ def touched_by(paths: list[pathlib.Path], home: str) -> Touched:
     call refused by a hook or permission rule, a failing command, or one with
     no result yet claims nothing. A worktree counts as created by this session
     only when, in addition, the output carries no creation failure (a
-    `…; echo done` compound exits 0 after `fatal: '<path>' already exists`).
+    `…; echo done` compound exits 0 after `fatal: '<path>' already exists`);
+    for a broker call, only when its text ends in the broker's `--- exit 0 ---`
+    (a refusal answered in prose has no exit line, a timeout says 124).
     """
     t = Touched([], set())
     pending: dict[str, Touched] = {}
@@ -305,7 +312,10 @@ def touched_by(paths: list[pathlib.Path], home: str) -> Touched:
                         if claim is None or item.get("is_error"):
                             continue
                         t.dirs.extend(claim.dirs)
-                        if not CREATE_FAILED_RE.search(_result_text(item.get("content"))):
+                        text = _result_text(item.get("content"))
+                        created = BROKER_SUCCEEDED_RE.search(text) if claim.broker \
+                            else not CREATE_FAILED_RE.search(text)
+                        if created:
                             t.created.update(claim.created)
     return t
 

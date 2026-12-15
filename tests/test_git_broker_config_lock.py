@@ -68,6 +68,9 @@ def _git_lock(lock: pathlib.Path, content: str = "") -> None:
 def _repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    # The rename case commits; a CI runner has no identity of its own.
+    for key, value in (("user.name", "test"), ("user.email", "test@example.invalid")):
+        subprocess.run(["git", "-C", str(repo), "config", "--local", key, value], check=True)
     return repo
 
 

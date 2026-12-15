@@ -491,6 +491,40 @@ def test_git_broker_worktree_add_does_not_claim_the_anchor(w):
     assert w.run() is None
 
 
+def _broker_worktree_add(w, repo, wt, output):
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "worktree_add",
+                                    "branch": "feat/y", "worktree_path": str(wt)}, "/",
+           output=output)
+
+
+def test_git_broker_worktree_add_that_exited_0_claims(w):
+    repo = w.repo()
+    wt = _others_dirty_worktree(w, repo)  # stands in for the worktree the broker made
+    _broker_worktree_add(w, repo, wt, "Preparing worktree (new branch 'feat/y')\n--- exit 0 ---")
+    assert "uncommitted changes in a worktree this session created" in ctx(w.run())
+
+
+def test_git_broker_worktree_add_refused_in_prose_does_not_claim(w):
+    """The broker answers a refusal as plain text with no exit line; that is
+    not a shell failure, and it is not a creation either."""
+    repo = w.repo()
+    wt = _others_dirty_worktree(w, repo)
+    _broker_worktree_add(w, repo, wt, f"[git-broker] {wt} already checked out elsewhere")
+    assert w.run() is None
+
+
+def test_git_broker_worktree_add_that_timed_out_does_not_claim(w):
+    repo = w.repo()
+    wt = _others_dirty_worktree(w, repo)
+    _broker_worktree_add(
+        w, repo, wt,
+        "--- stderr ---\n[git-broker] Git operation exceeded timeout of 120000 ms. "
+        "Timeout or cancellation is not rollback; inspect repository state before retrying."
+        "\n--- exit 124 ---",
+    )
+    assert w.run() is None
+
+
 def _inherited_upstream_worktree(w):
     """A worktree branched from origin/main: its upstream is origin/main, not origin/feat/x."""
     repo = w.repo()
