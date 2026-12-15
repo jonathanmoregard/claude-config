@@ -2142,25 +2142,49 @@ def _finish_worktree_remove(
     return 0, "[git-broker] worktree removed"
 
 
-def _is_sandbox_lock_placeholder(lock: Path) -> bool:
+_NO_WRITE_BIT = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+
+
+def _a_live_lock_could_look_unwritable(config: Path) -> bool:
+    """git would hand a live ``config.lock`` the same unwritable mode CONFIG has.
+
+    ``git config`` creates its lock writable, then copies the config file's mode
+    onto it, and only then writes the new contents in. A repository whose
+    ``.git/config`` nobody may write therefore has a window in which its live
+    lock is an empty file with no write bit: the placeholder's signature
+    exactly. Where that window exists the signature proves nothing, so the
+    leftover stays and the config write fails loudly instead. A missing config
+    is no such repository: with no mode to copy, git's lock keeps the 0666 it
+    was created with, less the umask.
+    """
+    try:
+        st = config.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not (st.st_mode & _NO_WRITE_BIT)
+
+
+def _is_sandbox_lock_placeholder(lock: Path, config: Path) -> bool:
     """LOCK is the read-only placeholder the Bash sandbox leaves behind.
 
     The sandbox creates the mount target for its read-only ``config.lock`` as
     an empty regular file that nobody may write (mode 0444). git creates every
     lock it holds writable by its owner (0666 less the umask) and fills it in
     the same call, so an empty ``config.lock`` without a write bit is nobody's
-    live lock. Anything else, a lock with content, a writable empty one, a
-    symlink, a directory, is somebody's and stays. The file is read through
-    lstat, never through a symlink.
+    live lock, unless CONFIG is itself unwritable and git is about to copy that
+    mode onto its own lock. Anything else, a lock with content, a writable empty
+    one, a symlink, a directory, is somebody's and stays. The file is read
+    through lstat, never through a symlink.
     """
     try:
         st = lock.lstat()
-    except FileNotFoundError:
+    except OSError:
         return False
     return (
         stat.S_ISREG(st.st_mode)
         and st.st_size == 0
-        and not (st.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+        and not (st.st_mode & _NO_WRITE_BIT)
+        and not _a_live_lock_could_look_unwritable(config)
     )
 
 
@@ -2173,14 +2197,24 @@ def _drop_sandbox_lock_placeholder(identity: _GitIdentity) -> str:
     never removes it, so every later host-side ``git config`` write, this
     broker's included, fails with "File exists". Called right before each config
     write: any sandboxed command, in any session, puts the leftover back.
+
+    Called only from ``_locked_local_config_write``, with the repository's
+    broker lock held, so no other broker clears the placeholder and takes the
+    name with its own live lock between the check and the unlink. The lock is
+    advisory and brokers are its only takers: a hand that removes the
+    placeholder in the user's own shell and starts a git write in that same
+    instant is not serialized, and neither is a git run under a umask that
+    strips every write bit (0222), whose empty lock carries the signature for
+    the instant before git fills it. Either costs that writer one failed,
+    reported config write; nothing the broker can hold closes them.
     """
     lock = identity.common_dir / "config.lock"
-    if not _is_sandbox_lock_placeholder(lock):
+    if not _is_sandbox_lock_placeholder(lock, identity.common_dir / "config"):
         return ""
     try:
         lock.unlink()
     except FileNotFoundError:
-        return ""  # another broker cleared it first
+        return ""  # removed by hand in between; nothing left to clear
     except OSError as exc:
         return f"[git-broker] config.lock placeholder left by the sandbox not removed: {exc}"
     return "[git-broker] removed the config.lock placeholder the sandbox left behind"
@@ -2196,20 +2230,16 @@ def _set_upstream(
     validated branch name are written.
     """
     branch = _validate_branch(branch, "current branch")
-    git = _resolve_required_executable(policy, "gitExecutable")
     notes: list[str] = []
     for key, value in (
         (f"branch.{branch}.remote", "origin"),
         (f"branch.{branch}.merge", f"refs/heads/{branch}"),
     ):
-        cleared = _drop_sandbox_lock_placeholder(identity)
+        proc, cleared = _locked_local_config_write(
+            identity, policy, "--replace-all", key, value
+        )
         if cleared:
             notes.append(cleared)
-        proc = _run_git_discovery(
-            [git, "-c", "core.hooksPath=/dev/null", "-C", str(identity.worktree),
-             "config", "--local", "--replace-all", key, value],
-            policy,
-        )
         if proc.returncode != 0:
             notes.append(
                 "[git-broker] push succeeded but recording upstream failed: "
@@ -2293,6 +2323,48 @@ def _run_local_config_update(
     )
 
 
+_COMMON_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _locked_local_config_write(
+    identity: _GitIdentity, policy: dict, *args: str
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run one local config write, the sandbox's placeholder cleared first.
+
+    Clearing and writing happen under the lock every broker process takes
+    around its config writes: flock(2) on the common git directory itself. That
+    directory holds ``config`` and ``config.lock`` and outlives git's commit
+    rename, so there is no lock file to name or clean up, and the kernel drops
+    the lock with the descriptor when its holder dies. Held from the placeholder
+    check through the write, it keeps another broker from clearing the
+    placeholder and taking the name with its own live lock in between: the file
+    this broker judged is the file it unlinks, and its write never trips over
+    another broker's lock. git never takes it; threads of one broker lock
+    separate descriptors and serialize the same way.
+
+    Returns the write's process and the note about the placeholder. When the
+    lock cannot be taken the placeholder is left alone and the write still
+    runs: it reports its own failure, and the note says why the leftover stayed.
+    """
+    fd = -1
+    try:
+        fd = os.open(identity.common_dir, _COMMON_DIR_OPEN_FLAGS)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as exc:
+        if fd >= 0:
+            os.close(fd)
+        return (
+            _run_local_config_update(identity, policy, *args),
+            f"[git-broker] repository not locked for the config write ({exc}); "
+            "a config.lock placeholder left by the sandbox stays",
+        )
+    try:
+        note = _drop_sandbox_lock_placeholder(identity)
+        return _run_local_config_update(identity, policy, *args), note
+    finally:
+        os.close(fd)
+
+
 def _finish_branch_operation(
     identity: _GitIdentity,
     request: dict,
@@ -2307,12 +2379,11 @@ def _finish_branch_operation(
         if _branch_exists(identity, old, policy):
             return rc, stderr
         if _branch_config_section_exists(identity, old, policy):
-            cleared = _drop_sandbox_lock_placeholder(identity)
-            if cleared:
-                stderr = (stderr + "\n" + cleared).strip()
-            update = _run_local_config_update(
+            update, cleared = _locked_local_config_write(
                 identity, policy, "--remove-section", f"branch.{old}"
             )
+            if cleared:
+                stderr = (stderr + "\n" + cleared).strip()
             if update.returncode != 0:
                 detail = (update.stderr or "git config failed").strip()[:300]
                 return 1, (stderr + "\n" + detail).strip()
@@ -2322,16 +2393,15 @@ def _finish_branch_operation(
     if _branch_exists(identity, old, policy) or not _branch_exists(identity, new, policy):
         return rc, stderr
     if _branch_config_section_exists(identity, old, policy):
-        cleared = _drop_sandbox_lock_placeholder(identity)
-        if cleared:
-            stderr = (stderr + "\n" + cleared).strip()
-        update = _run_local_config_update(
+        update, cleared = _locked_local_config_write(
             identity,
             policy,
             "--rename-section",
             f"branch.{old}",
             f"branch.{new}",
         )
+        if cleared:
+            stderr = (stderr + "\n" + cleared).strip()
         if update.returncode != 0:
             detail = (update.stderr or "git config failed").strip()[:300]
             return 1, (stderr + "\n" + detail).strip()
