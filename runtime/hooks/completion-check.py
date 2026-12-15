@@ -425,16 +425,16 @@ def push_target(top: str, branch: str) -> tuple[str, str, str]:
 
 CODERABBIT = "coderabbitai"
 # A review with no findings posts no review object (claude-config #131): its
-# summary comment names the commit it reviewed and says it found nothing.
+# summary comment's coverage marker names the commit it reviewed. The marker
+# is a typed record; the prose around it varies (#151) and is never read.
 _COVERAGE = re.compile(r"<!-- final_review_risk_coverage:(\{[^<>]*\}) -->")
-_NOTHING_FOUND = "No actionable comments were generated in the recent review"
 _HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 _IN_PROGRESS = re.compile(r"review in progress by coderabbit\.ai|currently processing new changes", re.I)
 
 
-def _clean_review_of(body: str) -> str | None:
+def _covered_by(body: str) -> str | None:
     m = _COVERAGE.search(body)
-    if m is None or _NOTHING_FOUND not in body:
+    if m is None:
         return None
     try:
         cover = json.loads(m.group(1))
@@ -495,7 +495,7 @@ def coderabbit_gap(top: str, gh: str, nwo: str, pr: dict) -> tuple[str, str] | N
         _is_coderabbit(r.get("author")) and (r.get("commit") or {}).get("oid") == head
         and (r.get("state") != "COMMENTED" or _HTML_COMMENT.sub("", r.get("body") or "").strip() != "")
         for r in reviews) or any(
-        _is_coderabbit(c.get("author")) and _clean_review_of(c.get("body") or "") == head for c in comments))
+        _is_coderabbit(c.get("author")) and _covered_by(c.get("body") or "") == head for c in comments))
     open_threads = sum(
         1 for t in threads if not t.get("isResolved")
         and _is_coderabbit((((t.get("comments") or {}).get("nodes") or [{}])[0] or {}).get("author")))
