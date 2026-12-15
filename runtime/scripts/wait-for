@@ -343,8 +343,8 @@ wait_pr() {
     # progress" notice from the reviewer means it is not done with the head.
     # A review with no findings posts no review object at all (claude-config
     # #131): then the reviewer's summary comment counts when it names the head
-    # as the commit it reviewed (`final_review_risk_coverage`) and says it
-    # found nothing.
+    # as the commit it reviewed (`final_review_risk_coverage`), a typed
+    # record: its prose varies (#151) and is never read.
     # Anything unreadable keeps waiting, to the timeout. The match is on the
     # login alone (`gh pr view` gives no account type): for coderabbitai that
     # is unambiguous, since github.com/coderabbitai is CodeRabbit's
@@ -357,7 +357,6 @@ wait_pr() {
          ([.reviews[] | select(by and .commit.oid == $h and .state != "PENDING"
                                and (.state != "COMMENTED" or said))] | length)
          + ([(.comments // [])[] | select(by) | .body
-             | select(test("No actionable comments were generated in the recent review"))
              | capture("<!-- final_review_risk_coverage:(?<j>\\{[^<>]*\\}) -->") | .j | fromjson?
              | select(.kind == "reviewed" and .coveredCommitId == $h)] | length) as $n
          | ([(.comments // [])[] | select(by) | .body // ""

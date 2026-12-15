@@ -1531,9 +1531,27 @@ def test_pr_review_by_a_clean_review_without_a_review_object_counts(tmp_path: Pa
     assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
 
 
-def test_pr_review_by_a_summary_of_an_older_head_or_with_findings_never_counts(tmp_path: Path) -> None:
-    for note in (_summary("head1"), _summary("head2", "**Actionable comments posted: 1**"),
-                 {**_summary("head2"), "author": {"login": "someone"}}):
+def test_pr_review_by_a_clean_summary_in_other_words_counts(tmp_path: Path) -> None:
+    # claude-config #151: "Automatic approval withheld", no "No actionable comments".
+    note = _summary("head2", "**Automatic approval withheld**\n2 CodeRabbit review threads are still open and must be resolved first.")
+    script = {"gh": {"pr view": [_pr_with([CR_OLD], [note])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_a_summary_with_findings_counts(tmp_path: Path) -> None:
+    # The marker decides; the summary's prose is never read.
+    note = _summary("head2", "**Actionable comments posted: 1**")
+    script = {"gh": {"pr view": [_pr_with([CR_OLD], [note])], "pr checks": [GREEN]}}
+    rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r", "--review-by", "coderabbitai")
+    assert rc == 0 and "review-by=coderabbitai:reviewed" in out, out
+
+
+def test_pr_review_by_a_summary_of_an_older_head_or_by_another_author_never_counts(tmp_path: Path) -> None:
+    skipped = json.dumps({"sourceCommitId": "head2", "coveredCommitId": "head2", "kind": "skipped"})
+    for note in (_summary("head1"), {**_summary("head2"), "author": {"login": "someone"}},
+                 {"author": {"login": "coderabbitai"},
+                  "body": f"<!-- final_review_risk_coverage:{skipped} -->\n\nReview skipped."}):
         script = {"gh": {"pr view": [_pr_with([CR_OLD], [note])], "pr checks": [GREEN]}}
         rc, out, _ = run_wait_for(tmp_path, script, "pr", "7", "-R", "o/r",
                                   "--review-by", "coderabbitai", timeout="3")
