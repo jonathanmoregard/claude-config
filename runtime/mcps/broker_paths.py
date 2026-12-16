@@ -80,12 +80,13 @@ def _pointer_text(path: Path, what: str) -> str | None:
         data = os.read(fd, MAX_PATH_CHARS + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
     finally:
         os.close(fd)
-    if data is not None and len(data) <= MAX_PATH_CHARS:
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-    raise RuntimeError(f"{what} is not a plain file holding a path; refused")
+    refused = RuntimeError(f"{what} is not a plain file holding a path; refused")
+    if data is None or len(data) > MAX_PATH_CHARS:
+        raise refused
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise refused from None
 
 
 def _checked_dir(path: Path, what: str, home: Path, within: list[Path] | None) -> tuple:

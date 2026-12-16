@@ -224,6 +224,20 @@ class RepoPathTests(Home):
         self.assertFalse([r for r in read if r.endswith("commondir")], read)
         self.assertNotIn("SECRET", str(caught.exception))
 
+    def test_a_commondir_that_is_no_plain_path_file_is_refused_without_reading_it_out(self) -> None:
+        for kind in ("oversize", "not-utf8", "fifo"):
+            with self.subTest(kind=kind):
+                wt, admin = self._worktree_admin()
+                target = admin / "commondir"
+                if kind == "fifo":
+                    os.mkfifo(target)  # an open that blocked would hang here
+                else:
+                    target.write_bytes(b"/SECRET" * 1000 if kind == "oversize" else b"/\xffSECRET")
+                with self.assertRaises(RuntimeError) as caught:
+                    self.job(repo=str(wt))
+                self.assertNotIn("SECRET", str(caught.exception))
+                shutil.rmtree(admin)
+
     def test_a_valid_worktree_still_binds_its_admin_and_common_dirs(self) -> None:
         wt, admin = self._worktree_admin()
         (admin / "commondir").write_text("../..\n")
