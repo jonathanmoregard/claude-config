@@ -9,7 +9,7 @@ call itself depend on evidence the parent cannot write through its tools:
     headless on a commit range whose diff it puts in the prompt itself, and
     records one line per verdict: branch, the range (from, to), the verdict
     and a hash of the prompt. Here it runs against
-    tests/stubs/claude-stream-fake.py on PATH.
+    tests/agent-e2e/_lib/claude-stream-fake.py on PATH.
   * pr-open-gate.py (PreToolUse) denies `gh pr create`, a POST to
     `gh api .../pulls` and mcp__github__create_pull_request unless the change
     is computed-exempt, or the latest verdict for the branch passes and the
@@ -41,7 +41,7 @@ RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 HOOKS = RUNTIME / "hooks"
 GATE = HOOKS / "pr-open-gate.py"
 LAUNCHER = RUNTIME / "skills" / "advice-refine-test-loop" / "scripts" / "claude-advise"
-FAKE_CLAUDE = REPO / "tests" / "stubs" / "claude-stream-fake.py"
+FAKE_CLAUDE = REPO / "tests" / "agent-e2e" / "_lib" / "claude-stream-fake.py"
 
 _spec = importlib.util.spec_from_file_location("artl_gate", HOOKS / "artl_gate.py")
 artl_gate = importlib.util.module_from_spec(_spec)

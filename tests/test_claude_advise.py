@@ -7,7 +7,7 @@ the range, size and resume rules are tested once, against the broker, in
 tests/test_artl_broker.py. These cases cover what the CLI adds: its flags,
 the checkout it resolves, and where it records.
 
-A fake `claude` on PATH (tests/stubs/claude-stream-fake.py) replays scripted
+A fake `claude` on PATH (tests/agent-e2e/_lib/claude-stream-fake.py) replays scripted
 stream-json runs and logs each argv and stdin, never a model.
 
 Each test names the production change that would make it fail.
@@ -33,7 +33,7 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
 FINDING = {"autofix_class": "manual", "file": "/abs/x.sh", "line": 1,
            "rationale": "r", "unverifiable": False}
 
-FAKE_CLAUDE = REPO / "tests" / "stubs" / "claude-stream-fake.py"
+FAKE_CLAUDE = REPO / "tests" / "agent-e2e" / "_lib" / "claude-stream-fake.py"
 
 
 def git(cwd: Path, *args: str) -> str:

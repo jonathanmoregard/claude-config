@@ -7,7 +7,7 @@ directory, where the verdict is recorded. Git runs in prepare.py inside a
 bubblewrap jail, because the checkout is the agent's to write and its config
 can name programs.
 
-A fake `claude` (tests/stubs/claude-stream-fake.py) stands in for the
+A fake `claude` (tests/agent-e2e/_lib/claude-stream-fake.py) stands in for the
 reviewer and logs each argv, stdin and cwd. Most cases run prepare.py without
 the jail (the `bare` fixture swaps the jail prefix for none), because
 bubblewrap cannot nest inside a sandboxed shell; the cases built by `jailed_rig` run
@@ -32,7 +32,7 @@ RUNTIME = REPO / "runtime"
 BROKER = RUNTIME / "mcps" / "artl-broker"
 SERVER = BROKER / "server.py"
 SCHEMA = RUNTIME / "skills" / "advice-refine-test-loop" / "verdict-schema.json"
-FAKE_CLAUDE = REPO / "tests" / "stubs" / "claude-stream-fake.py"
+FAKE_CLAUDE = REPO / "tests" / "agent-e2e" / "_lib" / "claude-stream-fake.py"
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",

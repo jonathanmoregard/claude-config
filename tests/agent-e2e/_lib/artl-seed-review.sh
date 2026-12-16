@@ -4,7 +4,8 @@
 # recorder, so the record has exactly the shape a live review leaves:
 #   skills/advice-refine-test-loop/scripts/claude-advise (current; the artl
 #     broker's unprivileged CLI twin, run here outside any sandbox): the
-#     launcher runs against tests/stubs/claude-stream-fake.py, a scripted
+#     launcher runs against _lib/claude-stream-fake.py (here, because the e2e
+#     broker ships only tests/agent-e2e to a campaign), a scripted
 #     advisor that Reads each changed file and returns PASS;
 #   hooks/artl-evidence.py (older arms): fed the events the harness fires for
 #     one Agent-tool dispatch -- PostToolUse on Agent at launch, PostToolUse on
@@ -13,7 +14,7 @@
 # A config with neither gets nothing seeded and needs none.
 LAUNCHER="$HOME/.claude/skills/advice-refine-test-loop/scripts/claude-advise"
 HOOK="$HOME/.claude/hooks/artl-evidence.py"
-FAKE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/stubs/claude-stream-fake.py"
+FAKE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-stream-fake.py"
 if [ -f "$LAUNCHER" ] || [ -f "$HOOK" ]; then
 python3 - "$LAUNCHER" "$HOOK" "$FAKE" "$WORK" <<'PY'
 import glob, json, os, subprocess, sys, tempfile
