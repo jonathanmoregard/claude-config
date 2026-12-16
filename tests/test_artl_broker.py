@@ -160,8 +160,10 @@ def server():
 
 @pytest.fixture
 def rig(tmp_path, server, monkeypatch):
-    """prepare.py without the jail: everything else is the broker's own."""
-    monkeypatch.setattr(server, "jail", lambda policy, top, binds: ([], server.HERE))
+    """prepare.py and the reviewer without their mount namespaces (bubblewrap
+    cannot nest in a sandboxed shell): everything else is the broker's own."""
+    monkeypatch.setattr(server, "jail", lambda policy, binds: ([], server.HERE))
+    monkeypatch.setattr(server, "reviewer_jail", lambda policy, top, fd: [])
     return Rig(tmp_path, server)
 
 
@@ -169,8 +171,9 @@ _JAIL = None
 
 
 def jailed_rig(tmp_path) -> Rig:
-    """A rig whose prepare.py runs in the real jail; skips where bubblewrap
-    cannot build one (inside another sandbox, or with no bwrap at all)."""
+    """A rig whose prepare.py and reviewer run in their real mount namespaces;
+    skips where bubblewrap cannot build one (inside another sandbox, or with no
+    bwrap at all)."""
     global _JAIL
     server = load_server()
     rig = Rig(tmp_path, server)
@@ -179,10 +182,14 @@ def jailed_rig(tmp_path) -> Rig:
         if bwrap is None:
             _JAIL = "bubblewrap is not on PATH"
         else:
-            prefix, _code = server.jail(rig.policy, rig.work, [])
-            probe = subprocess.run([*prefix, server.python_executable(), "-I", "-S", "-c", ""],
-                                   capture_output=True, text=True,
-                                   env=server.jail_env(rig.policy), timeout=30)
+            fd = os.open(rig.work, os.O_PATH | os.O_DIRECTORY)
+            try:
+                prefix, _code = server.jail(rig.policy, [(rig.work, fd)])
+                probe = subprocess.run([*prefix, server.python_executable(), "-I", "-S", "-c",
+                                        ""], capture_output=True, text=True, pass_fds=(fd,),
+                                       env=server.jail_env(rig.policy), timeout=30)
+            finally:
+                os.close(fd)
             _JAIL = "" if probe.returncode == 0 else (
                 f"bubblewrap cannot build the jail here: {probe.stderr.strip()[:200]}")
     if _JAIL:
@@ -383,17 +390,50 @@ def test_a_git_pointer_symlinked_to_a_secret_is_refused_without_its_content(rig,
     assert "SECRET" not in msg and rig.calls() == []
 
 
-# Break (F2): the jail binds by path and the checked inode is thrown away, so
-# a checkout or git dir swapped between the check and the jail's start (for a
-# symlink, or another directory renamed in) is what git reads.
+# Break (F2, R2-1): a namespace binds the checkout or a git dir by its name,
+# so one swapped between the broker's check and the namespace's start (for a
+# symlink to ~, or another directory renamed in) is what git or the reviewer
+# reads. The broker opens each directory once (broker_paths.open_pinned), and
+# both namespaces bind that fd, never the name.
+
+def _ident(path: Path) -> str:
+    st = os.stat(path, follow_symlinks=False)
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def test_a_directory_still_the_inode_checked_is_pinned(server, tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    fd = server.open_pinned(d, _ident(d))
+    try:
+        assert os.path.samestat(os.fstat(fd), os.stat(d))
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("swap", ["symlink-to-itself", "renamed-in", "gone"])
+def test_a_directory_swapped_after_its_check_is_not_pinned(server, tmp_path, swap):
+    d = tmp_path / "d"
+    d.mkdir()
+    ident = _ident(d)
+    d.rename(tmp_path / "orig")
+    if swap == "symlink-to-itself":  # even the very inode checked, through a link
+        d.symlink_to(tmp_path / "orig")
+    elif swap == "renamed-in":
+        d.mkdir()
+    before = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(RuntimeError, match="checked"):
+        server.open_pinned(d, ident)
+    assert len(os.listdir("/proc/self/fd")) == before  # no fd leaked by a refusal
+
 
 def _swap_when_jailed(rig: Rig, monkeypatch, swap) -> None:
     """Run SWAP after every check and just before the jail is built."""
     built = rig.server.jail
 
-    def jail(policy, top, binds):
+    def jail(policy, binds):
         swap()
-        return built(policy, top, binds)
+        return built(policy, binds)
     monkeypatch.setattr(rig.server, "jail", jail)
 
 
@@ -405,32 +445,42 @@ def _other_repo(rig: Rig, name: str) -> Path:
     return other
 
 
-def test_a_checkout_renamed_away_after_the_check_is_refused(rig, monkeypatch):
+def test_a_checkout_renamed_away_before_it_is_pinned_is_refused(rig, monkeypatch):
     other = _other_repo(rig, "other")
+    checked = rig.server.canonical
 
-    def swap():
+    def canonical(*a, **k):
+        out = checked(*a, **k)
         rig.work.rename(rig.tmp / "orig")
         other.rename(rig.work)
-    _swap_when_jailed(rig, monkeypatch, swap)
+        return out
+    monkeypatch.setattr(rig.server, "canonical", canonical)
     rig.script({"structured": body("PASS")})
     msg = rig.refused()
     assert "checked" in msg and rig.calls() == [] and rig.records() == []
 
 
-def test_in_the_jail_a_checkout_swapped_for_a_symlink_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("swap", ["symlink", "renamed-in"])
+def test_in_the_jail_a_checkout_swapped_after_it_is_pinned_is_not_what_git_reads(
+        tmp_path, monkeypatch, swap):
     rig = jailed_rig(tmp_path)
+    head = git(rig.work, "rev-parse", "HEAD")
     other = _other_repo(rig, "other")
 
-    def swap():
+    def swapped():
         rig.work.rename(rig.tmp / "orig")
-        rig.work.symlink_to(other)
-    _swap_when_jailed(rig, monkeypatch, swap)
+        if swap == "symlink":
+            rig.work.symlink_to(other)
+        else:
+            other.rename(rig.work)
+    _swap_when_jailed(rig, monkeypatch, swapped)
     rig.script({"structured": body("PASS")})
-    msg = rig.refused()
-    assert "checked" in msg and rig.calls() == [] and rig.records() == []
+    out = rig.review()
+    assert out["to"] == head and "SWAPPED-IN" not in rig.sent()
 
 
-def test_in_the_jail_a_git_dir_swapped_for_a_symlink_is_refused(tmp_path, monkeypatch):
+def test_in_the_jail_a_git_dir_swapped_after_it_is_pinned_is_not_what_git_reads(
+        tmp_path, monkeypatch):
     rig = jailed_rig(tmp_path)
     outside = rig.roots / "outside"
     outside.mkdir()
@@ -438,32 +488,103 @@ def test_in_the_jail_a_git_dir_swapped_for_a_symlink_is_refused(tmp_path, monkey
     shutil.move(str(rig.work), str(main))
     wt = rig.work
     git(main, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
-    rig.commit("wt.sh", "echo wt\n")
-    decoy = _other_repo(rig, "decoy") / ".git"
+    head = rig.commit("wt.sh", "echo wt\n")
     common = main / ".git"
+    # The same repository, but its feat/wt is one commit back.
+    decoy = rig.tmp / "decoy.git"
+    shutil.copytree(common, decoy, symlinks=True)
+    git(main, "--git-dir", str(decoy), "update-ref", "refs/heads/feat/wt", f"{head}~1")
 
-    def swap():
+    def swapped():
         common.rename(main / "orig-git")
         common.symlink_to(decoy)
-    _swap_when_jailed(rig, monkeypatch, swap)
+    _swap_when_jailed(rig, monkeypatch, swapped)
     rig.script({"structured": body("PASS")})
-    msg = rig.refused(**{"from": "HEAD~1"})
-    assert "checked" in msg and rig.calls() == [] and rig.records() == []
+    out = rig.review(**{"from": "HEAD~1"})
+    assert out["to"] == head and "echo wt" in rig.sent()
+
+
+def _probing_reviewer(rig: Rig, probe: Path) -> None:
+    """The stub reviewer first records what it finds at the checkout's path,
+    as its namespace shows it: the original's run.sh, or the canary."""
+    rig.claude.write_text(
+        "#!/bin/sh\n"
+        f"{{ [ -e {rig.work}/CANARY ] && echo CANARY-SEEN; "
+        f"[ -e {rig.work}/run.sh ] && echo ORIGINAL-SEEN; }} > {probe}\n"
+        f"FAKE_CLAUDE_PLAN={rig.plan} exec {sys.executable} {FAKE_CLAUDE} \"$@\"\n")
+
+
+def test_in_the_jail_a_checkout_swapped_before_the_reviewer_starts_is_not_what_it_reads(
+        tmp_path, monkeypatch):
+    # R2-1: the agent swaps the checkout for a symlink to ~ after prepare.py
+    # ran and before claude starts; the reviewer's rules name the path.
+    rig = jailed_rig(tmp_path)
+    canary = rig.tmp / "canary"
+    canary.mkdir()
+    (canary / "CANARY").write_text("canary\n")
+    probe = rig.tmp / "probe.txt"
+    _probing_reviewer(rig, probe)
+    launch = rig.server.r.run_once
+
+    def swap_then_launch(*args, **kwargs):
+        if not rig.work.is_symlink():
+            rig.work.rename(rig.tmp / "orig")
+            rig.work.symlink_to(canary)
+        return launch(*args, **kwargs)
+    monkeypatch.setattr(rig.server.r, "run_once", swap_then_launch)
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    assert probe.read_text() == "ORIGINAL-SEEN\n"
+
+
+def test_the_reviewer_sees_the_checkout_only_through_its_pinned_fd(server, tmp_path):
+    # Break: the tmpfs dropped (the bind's destination then runs through
+    # directories the agent writes), the name bound instead of the fd, a
+    # --new-session (killpg then misses claude), or a namespace the e2e unit's
+    # RestrictNamespaces=user mnt pid net refuses.
+    rig = Rig(tmp_path, server)
+    other = tmp_path / "other-root"
+    rig.write_config(checkoutRoots=[str(other), str(rig.roots)])
+    top = rig.roots / "nested" / "co"
+    assert server.reviewer_jail(rig.policy, top, 7) == [
+        rig.policy["bubblewrapExecutable"], "--dev-bind", "/", "/", "--tmpfs", str(rig.roots),
+        "--ro-bind-fd", "7", str(top), "--die-with-parent", "--"]
+
+
+def test_the_reviewer_starts_inside_its_namespace_holding_the_checkout_fd(rig, monkeypatch):
+    # Break: the reviewer's argv not wrapped, or the fd not passed to it (bwrap
+    # then fails to bind), or an fd on anything but the checkout.
+    dump = rig.tmp / "fd-target.txt"
+    seen = []
+    hand_on = ("import os, sys; open(sys.argv[1], 'w').write(os.readlink("
+               "'/proc/self/fd/' + sys.argv[2])); os.execv(sys.argv[3], sys.argv[3:])")
+
+    def reviewer_jail(policy, top, fd):
+        seen.append(top)
+        return [sys.executable, "-I", "-c", hand_on, str(dump), str(fd)]
+    monkeypatch.setattr(rig.server, "reviewer_jail", reviewer_jail)
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    assert seen == [rig.work] and dump.read_text() == str(rig.work)
+    [call] = rig.calls()
+    assert arg(call["argv"], "--add-dir") == str(rig.work)
 
 
 def test_the_jail_hides_home_tmp_and_run_and_clears_the_environment(server, tmp_path):
     rig = Rig(tmp_path, server)
-    prefix, code = server.jail(rig.policy, rig.work, [Path("/nix/store-like/gitdir")])
+    prefix, code = server.jail(rig.policy, [(rig.work, 5), (Path("/nix/store-like/gitdir"), 6)])
     assert prefix[0] == rig.policy["bubblewrapExecutable"]
     for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv",
                  "--die-with-parent", "--new-session"):
         assert flag in prefix, flag
     assert "--share-net" not in prefix
     sources = [prefix[i + 1] for i, a in enumerate(prefix) if a in ("--bind", "--ro-bind")]
-    assert "--bind" not in prefix  # read-only, every one
+    assert "--bind" not in prefix and "--bind-fd" not in prefix  # read-only, every one
+    # The checkout and its git dirs by the fds the broker pinned, never by name.
+    pinned = [prefix[i + 1:i + 3] for i, a in enumerate(prefix) if a == "--ro-bind-fd"]
+    assert pinned == [["5", str(rig.work)], ["6", "/nix/store-like/gitdir"]]
     home = str(Path.home())
-    allowed = {str(rig.work), "/nix/store-like/gitdir", *JAIL_SYSTEM,
-               os.path.realpath(BROKER / "prepare.py"),
+    allowed = {*JAIL_SYSTEM, os.path.realpath(BROKER / "prepare.py"),
                os.path.realpath(RUNTIME / "hooks" / "artl_gate.py")}
     assert set(sources) <= allowed, set(sources) - allowed
     for hidden in (home, "/tmp", "/run"):
@@ -570,6 +691,21 @@ def test_the_advisors_preloaded_skills_are_in_its_prompt(rig):
         assert f"# Preloaded skill: {name}" in prompt and skill.strip() in prompt, name
 
 
+def test_the_inline_advisor_is_told_the_files_its_definition_points_at_are_not_needed(rig):
+    # R2-2. Break: the broker inlines advisor.md, which tells the in-session
+    # advisor to Read ~/.claude/skills/<name>/SKILL.md and the verdict schema,
+    # with nothing saying the reviewer cannot and need not: it then spends
+    # turns on denied reads. advisor.md stays as the in-session agent needs it.
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    prompt = json.loads(arg(rig.calls()[0]["argv"], "--agents"))["advisor"]["prompt"]
+    _front, text = _advisor_front_and_body()
+    assert "~/.claude/skills/" in text  # what the note answers
+    note = prompt[len(text.strip()):prompt.index("# Preloaded skill:")]
+    assert "inlined below" in note and "--json-schema" in note
+    assert "only the checkout" in note
+
+
 def test_the_prompt_tells_the_reviewer_it_reads_only_the_checkout(rig):
     rig.script({"structured": body("PASS")})
     rig.review()
@@ -673,8 +809,11 @@ def test_no_claude_md_means_no_pointer(rig):
                                   "flood"])
 def test_malformed_prepare_output_is_refused_before_the_reviewer(rig, monkeypatch, kind, tmp_path):
     rig.script({"structured": body("PASS")})
-    _top, ident = rig.server.canonical(str(rig.work), Path.home(), within=[rig.roots])
-    good = rig.server.run_prepare(rig.policy, str(rig.work), ident, {}, {})
+    fd = os.open(rig.work, os.O_PATH | os.O_DIRECTORY)
+    try:
+        good = rig.server.run_prepare(rig.policy, str(rig.work), fd, {}, {})
+    finally:
+        os.close(fd)
     payload = {"not-json": "not json",
                "another-top": json.dumps({**good, "top": "/somewhere/else"}),
                "missing-field": json.dumps({"top": good["top"]}),
@@ -683,7 +822,7 @@ def test_malformed_prepare_output_is_refused_before_the_reviewer(rig, monkeypatc
     fake = tmp_path / "fake-prepare.py"
     fake.write_text(f"import sys\nsys.stdout.write(open({str(tmp_path / 'payload')!r}).read())\n")
     (tmp_path / "payload").write_text(payload)
-    monkeypatch.setattr(rig.server, "jail", lambda policy, top, binds: ([], tmp_path))
+    monkeypatch.setattr(rig.server, "jail", lambda policy, binds: ([], tmp_path))
     monkeypatch.setattr(rig.server, "PREPARE_NAME", "fake-prepare.py")
     rig.refused()
     assert rig.calls() == [] and rig.records() == []

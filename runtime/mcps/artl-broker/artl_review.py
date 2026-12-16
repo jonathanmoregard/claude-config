@@ -38,7 +38,7 @@ Glob outside it, symlinks out of it included. With no user settings, `--agent
 advisor` finds no agent file, so the definition goes inline (`--agents`),
 built from this code's own runtime/agents/advisor.md: its description, tools
 and body, plus the skills its front matter preloads (the reviewer can read
-no ~/.claude/skills). Measured on 2.1.332: --agent drops StructuredOutput
+no ~/.claude/skills) and REVIEWER_NOTE, which tells it so. Measured on 2.1.332: --agent drops StructuredOutput
 unless the agent lists it; the CLI rejects a `$schema` key and top-level
 allOf/oneOf/anyOf. One retry on claude-opus-5-5 on a usage limit
 (--fallback-model only fires on model_not_found).
@@ -121,6 +121,16 @@ def _front_matter(path: Path) -> tuple[dict[str, str], str]:
     return fields, parts[2]
 
 
+# advisor.md is also the in-session advisor's, so it points at files under
+# ~/.claude; this reviewer can read none of them, and needs none.
+REVIEWER_NOTE = (
+    "\n\n# Where this review runs\n\n"
+    "You run headless for the ARTL broker and can read only the checkout under review; "
+    "a Read, Grep or Glob anywhere else is denied, ~/.claude included. You need nothing "
+    "there: the skills this definition preloads are inlined below, and the verdict schema "
+    "is enforced by --json-schema, so answer through StructuredOutput without reading it.")
+
+
 def advisor_agent() -> str:
     """The --agents JSON defining `advisor` from AGENT: its description, tools
     and body, then each skill it preloads that is installed here. Model and
@@ -132,7 +142,7 @@ def advisor_agent() -> str:
     except (KeyError, ValueError):
         raise Failure(2, f"{AGENT}: description, and tools and skills as JSON lists, "
                          f"are required") from None
-    prompt = body.strip()
+    prompt = body.strip() + REVIEWER_NOTE
     for name in skills:
         skill = SKILLS / name / "SKILL.md"
         if skill.is_file():
@@ -158,13 +168,14 @@ def advisor_argv(claude: str, model: str, max_turns: int, resume: str | None,
 
 
 def run_once(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int,
-             started: Callable[[subprocess.Popen], None] | None = None) -> dict:
-    """One `claude -p` run. Returns {session_id, structured, status} with
-    status ok | usage_limit | stalled | failed."""
+             started: Callable[[subprocess.Popen], None] | None = None,
+             pass_fds: tuple[int, ...] = ()) -> dict:
+    """One `claude -p` run (PASS_FDS left open in it). Returns {session_id,
+    structured, status} with status ok | usage_limit | stalled | failed."""
     with tempfile.TemporaryFile("w+") as out:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out,
                                 stderr=subprocess.DEVNULL, cwd=cwd, env=env, text=True,
-                                start_new_session=True)
+                                start_new_session=True, pass_fds=pass_fds)
         if started is not None:
             started(proc)
         stalled = False

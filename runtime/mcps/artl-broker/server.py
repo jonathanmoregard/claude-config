@@ -18,6 +18,12 @@ reviewer's working directory (a private directory of the broker's, never the
 checkout, so the checkout's git config and project files do not act on it),
 the gate's state dir, the verdict files, the caps.
 
+The checkout is resolved by name once: canonical() checks it, open_pinned()
+opens it and proves the fd is that inode, and from then on both namespaces
+bind the fd at the checkout's path (prepare.py's jail, and the reviewer's,
+reviewer_jail). A checkout swapped for a symlink to ~ after the check is not
+what git or the reviewer reads.
+
 Git runs only in prepare.py, inside a bubblewrap jail: no network, a cleared
 environment, and nothing mounted but the nix store (policy jailReadOnly), the
 checkout and its git dirs outside it, read-only. The checkout is the agent's
@@ -54,7 +60,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parents[1] / "hooks")]
 import artl_gate as g  # noqa: E402
 import artl_review as r  # noqa: E402
 from artl_review import Failure  # noqa: E402
-from broker_paths import canonical, outside_git_dirs  # noqa: E402
+from broker_paths import canonical, open_pinned, outside_git_dirs  # noqa: E402
 
 CONFIG_PATH = HERE / "config.json"
 TAG = "[artl-broker]"
@@ -136,10 +142,11 @@ def jail_env(policy: dict) -> dict[str, str]:
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
 
-def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
+def jail(policy: dict, binds: list[tuple[Path, int]]) -> tuple[list[str], Path]:
     """(the bwrap argv that runs a command in the jail, where the broker's
-    code sits inside it). Read-only: the policy's system dirs, the checkout,
-    BINDS (its git dirs outside it) and the two files prepare.py runs."""
+    code sits inside it). Read-only: the policy's system dirs, BINDS (the
+    checkout and its git dirs outside it, each (path, fd from open_pinned),
+    bound from the fd at the path) and the two files prepare.py runs."""
     # user, pid and net (mount comes with them), not --unshare-all: ipc, uts
     # and cgroup isolate nothing a git read needs, and asking for them fails
     # under RestrictNamespaces=user mnt pid net, as the e2e broker's unit sets.
@@ -148,8 +155,8 @@ def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
             "--new-session", "--clearenv", "--dev", "/dev", "--proc", "/proc"]
     for path in policy["jailReadOnly"]:
         argv += ["--ro-bind", path, path]
-    for path in [top, *binds]:
-        argv += ["--ro-bind", str(path), str(path)]
+    for path, fd in binds:
+        argv += ["--ro-bind-fd", str(fd), str(path)]
     argv += ["--ro-bind", os.path.realpath(HERE / PREPARE_NAME), str(JAIL_CODE / PREPARE_NAME),
              "--ro-bind", os.path.realpath(Path(g.__file__)), str(JAIL_CODE / "artl_gate.py")]
     for key, value in jail_env(policy).items():
@@ -157,29 +164,51 @@ def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
     return argv + ["--chdir", "/", "--"], JAIL_CODE
 
 
-def run_prepare(policy: dict, top: str, ident: str, req: dict, prev: dict) -> dict:
-    """prepare.py's typed output for TOP (whose "dev:ino" canonical() saw is
-    IDENT), run in the jail. bwrap binds by path, so prepare.py first proves
-    each bound directory is the inode that was checked (--verify)."""
+def run_prepare(policy: dict, top: str, top_fd: int, req: dict, prev: dict) -> dict:
+    """prepare.py's typed output for TOP (pinned as TOP_FD), run in the jail,
+    which binds the checkout and its git dirs from fds the broker pinned."""
+    fds = []
     try:
-        binds = outside_git_dirs(Path(top), _home(), within=policy["checkoutRoots"])
-    except RuntimeError as e:
-        raise Failure(2, f"checkout: {e}") from None
-    prefix, code = jail(policy, Path(top), [p for p, _ in binds])
-    verify = [a for p, i in [(top, ident), *binds] for a in ("--verify", str(p), i)]
-    argv = [*prefix, python_executable(), "-I", "-S", str(code / PREPARE_NAME), top, *verify,
-            *r.prepare_args(req.get("from"), req.get("to"), prev, bool(prev))]
-    try:
-        proc = subprocess.run(argv, capture_output=True, env=jail_env(policy),
-                              stdin=subprocess.DEVNULL, timeout=policy["prepareTimeoutSec"])
-    except subprocess.TimeoutExpired:
-        raise Failure(2, f"preparing the range took over {policy['prepareTimeoutSec']}s") from None
-    except OSError as e:
-        raise Failure(2, f"BROKEN safety boundary: cannot start the jail: {e}") from None
+        try:
+            for path, ident in outside_git_dirs(Path(top), _home(),
+                                                within=policy["checkoutRoots"]):
+                fds.append((path, open_pinned(path, ident)))
+        except RuntimeError as e:
+            raise Failure(2, f"checkout: {e}") from None
+        prefix, code = jail(policy, [(Path(top), top_fd), *fds])
+        argv = [*prefix, python_executable(), "-I", "-S", str(code / PREPARE_NAME), top,
+                *r.prepare_args(req.get("from"), req.get("to"), prev, bool(prev))]
+        try:
+            proc = subprocess.run(argv, capture_output=True, env=jail_env(policy),
+                                  stdin=subprocess.DEVNULL, timeout=policy["prepareTimeoutSec"],
+                                  pass_fds=[top_fd, *(fd for _, fd in fds)])
+        except subprocess.TimeoutExpired:
+            raise Failure(2, f"preparing the range took over {policy['prepareTimeoutSec']}s") \
+                from None
+        except OSError as e:
+            raise Failure(2, f"BROKEN safety boundary: cannot start the jail: {e}") from None
+    finally:
+        for _, fd in fds:
+            os.close(fd)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()[-2000:]
         raise Failure(2, err.removeprefix("prepare: ") or f"prepare.py exited {proc.returncode}")
     return r.parse_prepared(proc.stdout, top)
+
+
+def reviewer_jail(policy: dict, top: Path, fd: int) -> list[str]:
+    """The bwrap argv the reviewer runs under: the host as it is, but the
+    checkout root holding TOP is a fresh tmpfs with only TOP in it, bound
+    read-only from FD (open_pinned). The reviewer's rules, --add-dir and
+    prompt name TOP by path, and the agent can swap that path for a symlink
+    to ~ before claude starts; here it can only be the inode checked, and the
+    bind's destination runs through no directory the agent writes. User and
+    mount namespaces only (the e2e unit's RestrictNamespaces allows those);
+    no --new-session, so killpg on the run still reaches claude."""
+    root = min((r for r in policy["checkoutRoots"] if r in top.parents),
+               key=lambda r: len(r.parts))
+    return [policy["bubblewrapExecutable"], "--dev-bind", "/", "/", "--tmpfs", str(root),
+            "--ro-bind-fd", str(fd), str(top), "--die-with-parent", "--"]
 
 
 def _private_dir(path: Path) -> Path:
@@ -232,21 +261,30 @@ def review(args: object, policy: dict, started=None) -> dict:
     except RuntimeError as e:
         raise Failure(2, f"checkout: {e}") from None
     prev = r.previous(policy["stateDir"] / "advisors", req["resume"], req["from"], str(top))
-    prepared = run_prepare(policy, str(top), ident, req, prev)
-    cwd = str(_private_dir(policy["workDir"]))
-    env = reviewer_env(policy)
+    # From here on the checkout is this fd, never its name (reviewer_jail).
+    try:
+        fd = open_pinned(top, ident)
+    except RuntimeError as e:
+        raise Failure(2, f"checkout: {e}") from None
+    try:
+        prepared = run_prepare(policy, str(top), fd, req, prev)
+        cwd = str(_private_dir(policy["workDir"]))
+        env = reviewer_env(policy)
 
-    def launch(model: str, prompt: str) -> dict:
-        argv = r.advisor_argv(policy["claudeExecutable"], model, policy["maxTurns"],
-                              req["resume"], prepared["top"])
-        run = r.run_once(argv, prompt, cwd, env, policy["timeoutSec"], started)
-        if run["status"] == "stalled":
-            print(f"{TAG} reviewer timed out after {policy['timeoutSec']}s", file=sys.stderr)
-        return run
+        def launch(model: str, prompt: str) -> dict:
+            argv = r.advisor_argv(policy["claudeExecutable"], model, policy["maxTurns"],
+                                  req["resume"], prepared["top"])
+            run = r.run_once([*reviewer_jail(policy, top, fd), *argv], prompt, cwd, env,
+                             policy["timeoutSec"], started, pass_fds=(fd,))
+            if run["status"] == "stalled":
+                print(f"{TAG} reviewer timed out after {policy['timeoutSec']}s", file=sys.stderr)
+            return run
 
-    return r.conduct(capsule=req["capsule"], prepared=prepared, prev=prev,
-                     resume=req["resume"], state=policy["stateDir"],
-                     verdicts=policy["verdictsDir"], model=req["model"], launch=launch)
+        return r.conduct(capsule=req["capsule"], prepared=prepared, prev=prev,
+                         resume=req["resume"], state=policy["stateDir"],
+                         verdicts=policy["verdictsDir"], model=req["model"], launch=launch)
+    finally:
+        os.close(fd)
 
 
 def tools_list() -> list[dict]:

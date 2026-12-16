@@ -65,6 +65,23 @@ def canonical(raw: object, home: Path, kind: str = "dir", git_ok: bool = False,
     return real, f"{st.st_dev}:{st.st_ino}"
 
 
+def open_pinned(path: Path | str, ident: str) -> int:
+    """An O_PATH fd on PATH, a directory canonical() returned as IDENT
+    ("dev:ino"), only while PATH is still that inode and no symlink. The name
+    is resolved here once: a mount made from the fd (bwrap --ro-bind-fd)
+    shows the checked directory whatever the name is swapped for later."""
+    refused = RuntimeError(f"{path} is not the directory that was checked; refused")
+    try:
+        fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise refused from None
+    st = os.fstat(fd)
+    if f"{st.st_dev}:{st.st_ino}" != ident:
+        os.close(fd)
+        raise refused
+    return fd
+
+
 def _pointer_text(path: Path, what: str) -> str | None:
     """The text of PATH, a small file git reads to find a directory; None
     when there is none. Never followed through a symlink, and never quoted
