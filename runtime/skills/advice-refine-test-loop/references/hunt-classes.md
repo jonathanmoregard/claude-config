@@ -179,3 +179,19 @@ such systems handle it, and say what the new part does that the smaller
 option cannot. If you can name nothing, or it only guards against a failure
 nobody has observed, report it as over-built. A measured need or a cited standard
 justifies the part: say so and report nothing. Advisory.
+
+### G13 — Hand-rolled what already exists
+
+**When:** the diff adds infrastructure-shaped code — a runner, parser,
+matcher, retry or backoff loop, scheduler, date or duration handling,
+argument parsing, cache, serializer, test harness, or process or IO
+plumbing — or a later commit on the branch patches edge cases in code an
+earlier commit on the same branch added.
+**Hunt:** Name what already does this job: a standard-library module, a
+feature of a framework the project uses, a dependency it already has, or
+else a mature package. Say what the hand-rolled code does that it cannot;
+if nothing, report the code and name the replacement. A measured need, or a
+project rule the replacement would break, justifies the code: say so and
+report nothing. An input on which the code and the replacement disagree,
+where the change needs the replacement's answer, is a defect: report it in
+that bucket with the input as its reproducer.
