@@ -4,7 +4,7 @@ usage: confined_python.py TREE SCRIPT [ARG...]
 
 check.sh runs on the host, outside the sandbox the agent ran in, so code the
 agent wrote must not run there unconfined (CodeRabbit on claude-config #140).
-The profile is coderabbit_grade.sandbox_argv's: only the interpreter's runtime
+The profile: only the interpreter's runtime
 paths read-only, TREE read-only as the working directory, a private /tmp, no
 network, a clean environment, user and pid namespaces of its own.
 

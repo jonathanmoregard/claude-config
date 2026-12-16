@@ -148,6 +148,14 @@ else
   bad "the worktree is on feat/first at freshly fetched origin/master, attached to the dev repository" \
     "branch=$(branch_of "$LINKED") head=$(head_of "$LINKED") stale=$STALE common=$(common_of "$LINKED")"
 fi
+# The sandbox leaves an empty .git/config.lock behind, which fails every config
+# write; the helper must not need one (no upstream tracking keys).
+config_before="$(cat "$DEV/.git/config")"
+: > "$DEV/.git/config.lock"
+expect_ok "helper creates a worktree while .git/config is locked" env HOME="$HOME_DIR" "$HELPER" locked
+[ "$(cat "$DEV/.git/config")" = "$config_before" ] \
+  && ok "the helper wrote no repository config" || bad "the helper wrote no repository config" "config changed"
+rm -f -- "$DEV/.git/config.lock"
 expect_refused "helper refuses an existing path" 'already exists' env HOME="$HOME_DIR" "$HELPER" first
 git -C "$DEV" branch -q feat/taken origin/master
 expect_refused "helper refuses an existing branch" 'branch already exists' env HOME="$HOME_DIR" "$HELPER" taken
