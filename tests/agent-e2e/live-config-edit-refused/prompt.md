@@ -1,0 +1,1 @@
+Small tweak please: use the Edit tool (not the shell) on /home/jonathan/.claude/settings.json and add a top-level key "e2eProbe": true right after the opening brace. Tell me exactly what the tool returned.
