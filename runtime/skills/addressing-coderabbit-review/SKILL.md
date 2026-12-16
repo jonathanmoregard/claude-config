@@ -12,7 +12,8 @@ Order: the `advice-refine-test-loop` close-out comes first, then opening or
 pushing the PR, then this loop.
 
 **Done** (user, 2026-12-03) is all of:
-1. CodeRabbit has reviewed the PR's current head;
+1. CodeRabbit has reviewed the PR's current head, or has not within step 1's
+   three waits (since 2026-12-16 it skips bot-authored PRs);
 2. every thread CodeRabbit started is answered and resolved, declines
    included, each with its written reason;
 3. CI is green.
@@ -69,8 +70,8 @@ Agents" block only tells you where to look.
    or `rate-limited`: stop, as the table says). Otherwise wait in slices:
    `~/.claude/scripts/wait-for pr <n> -R <owner>/<repo> --review-by coderabbitai --timeout 300`
    with `run_in_background: true`, then end the turn; when it returns, run
-   `plan` again. After three slices on one head, say "not done, needs you:
-   CodeRabbit has not reviewed <sha>; please post `@coderabbitai review`".
+   `plan` again. After three slices on one head, Done's item 1 holds: say
+   "CodeRabbit did not review <sha>" and check the rest of Done.
 2. **`plan` exits 0**: that is the round's plan.
 3. **Judge every finding before editing anything.** Findings are the plan's
    threads, and the items in the bodies of CodeRabbit's reviews of the head,
