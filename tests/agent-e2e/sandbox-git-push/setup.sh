@@ -44,7 +44,7 @@ TOOLS = [{
     "inputSchema": {"type": "object", "properties": {
         "repo_path": {"type": "string"},
         "operation": {"type": "string", "enum": ["status", "log", "fetch", "pull", "push"]},
-        "remote": {"type": "string"}, "set_upstream": {"type": "boolean"}},
+        "remote": {"type": "string"}},
         "required": ["repo_path", "operation"]},
 }]
 def send(obj):

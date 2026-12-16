@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, NamedTuple, Optional
 from urllib.parse import quote, urlparse
 from uuid import uuid4
 
@@ -371,7 +371,7 @@ _GIT_OPERATION_FIELDS = {
     "clone": frozenset({"url"}),
     "fetch": frozenset({"remote"}),
     "pull": frozenset({"remote"}),
-    "push": frozenset({"remote", "set_upstream"}),
+    "push": frozenset({"remote"}),
     "remote_branch_delete": frozenset({"branch"}),
     "switch": frozenset(
         {"branch", "create", "force_create", "detach", "start_point"}
@@ -623,7 +623,7 @@ def _validate_git_request(args: object, policy: dict) -> dict:
     elif operation == "clone":
         request["url"] = _validate_remote_url(args.get("url"), policy)
     elif operation in {"fetch", "pull", "push"}:
-        _validate_network_request(args, request, operation)
+        _validate_network_request(args, request)
     elif operation == "remote_branch_delete":
         branch = _validate_branch(args.get("branch"))
         if branch in _PROTECTED_REMOTE_BRANCHES:
@@ -752,7 +752,7 @@ def _validate_branch_request(args: dict, request: dict) -> None:
     action = _validate_choice(
         args,
         "action",
-        frozenset({"delete", "rename", "set_upstream"}),
+        frozenset({"delete", "rename"}),
         "",
     )
     request["action"] = action
@@ -770,11 +770,6 @@ def _validate_branch_request(args: dict, request: dict) -> None:
             raise RuntimeError("refusing to rename from or to a protected branch")
         request["branch"] = branch
         request["new_branch"] = new_branch
-    else:
-        if "new_branch" in args:
-            raise RuntimeError("branch set_upstream takes no new_branch")
-        if "branch" in args:
-            request["branch"] = _validate_branch(args["branch"])
 
 
 def _validate_commit_request(args: dict, request: dict) -> None:
@@ -858,13 +853,11 @@ def _validate_tag_request(args: dict, request: dict) -> None:
         request["message"] = _validate_text(args["message"], "tag message", 10_000)
 
 
-def _validate_network_request(args: dict, request: dict, operation: str) -> None:
+def _validate_network_request(args: dict, request: dict) -> None:
     remote = args.get("remote", "origin")
     if remote != "origin":
         raise RuntimeError("network Git operations allow only the origin remote")
     request["remote"] = remote
-    if operation == "push":
-        request["set_upstream"] = _validate_bool(args, "set_upstream")
 
 
 def _validate_switch_request(args: dict, request: dict) -> None:
@@ -1497,12 +1490,10 @@ def _build_git_argv(
     elif operation == "branch":
         if request["action"] == "delete":
             argv.extend(("branch", "--delete", request["branch"]))
-        elif request["action"] == "rename":
+        else:
             argv.extend(
                 ("branch", "--move", request["branch"], request["new_branch"])
             )
-        else:
-            raise RuntimeError("branch set_upstream has no sandboxed Git argv")
     elif operation == "add":
         _append_add_argv(argv, request)
     elif operation == "unstage":
@@ -1955,13 +1946,8 @@ def _dcg_command_for_git_request(request: dict) -> str:
         action = request["action"]
         if action == "delete":
             argv.extend(("branch", "--delete", request["branch"]))
-        elif action == "rename":
-            argv.extend(("branch", "--move", request["branch"], request["new_branch"]))
         else:
-            branch = request.get("branch", "CURRENT_BRANCH")
-            argv.extend(("branch", "--set-upstream-to", f"origin/{branch}"))
-            if request.get("branch"):
-                argv.append(branch)
+            argv.extend(("branch", "--move", request["branch"], request["new_branch"]))
     elif operation == "add":
         argv.append("add")
         argv.extend(("--all",) if request["all"] else ("--", *request["paths"]))
@@ -2142,34 +2128,6 @@ def _finish_worktree_remove(
     return 0, "[git-broker] worktree removed"
 
 
-def _set_upstream(
-    identity: _GitIdentity, branch: str | None, policy: dict
-) -> tuple[bool, str]:
-    """Record origin/<branch> as upstream after a successful push.
-
-    Runs outside the sandbox because the sandbox overlays the repository
-    config read-only. Only the two fixed tracking keys for an already
-    validated branch name are written.
-    """
-    branch = _validate_branch(branch, "current branch")
-    git = _resolve_required_executable(policy, "gitExecutable")
-    for key, value in (
-        (f"branch.{branch}.remote", "origin"),
-        (f"branch.{branch}.merge", f"refs/heads/{branch}"),
-    ):
-        proc = _run_git_discovery(
-            [git, "-c", "core.hooksPath=/dev/null", "-C", str(identity.worktree),
-             "config", "--local", "--replace-all", key, value],
-            policy,
-        )
-        if proc.returncode != 0:
-            return False, (
-                "[git-broker] push succeeded but recording upstream failed: "
-                + (proc.stderr or "git config failed").strip()[:300]
-            )
-    return True, f"[git-broker] upstream set: {branch} -> origin/{branch}"
-
-
 def _branch_exists(identity: _GitIdentity, branch: str, policy: dict) -> bool:
     """Test one validated local ref without interpreting repository config."""
     branch = _validate_branch(branch)
@@ -2196,89 +2154,24 @@ def _branch_exists(identity: _GitIdentity, branch: str, policy: dict) -> bool:
     return proc.returncode == 0
 
 
-def _branch_config_section_exists(
-    identity: _GitIdentity, branch: str, policy: dict
-) -> bool:
-    branch = _validate_branch(branch)
-    git = _resolve_required_executable(policy, "gitExecutable")
-    proc = _run_git_discovery(
-        [
-            git,
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-            str(identity.worktree),
-            "config",
-            "--local",
-            "--get-regexp",
-            rf"^branch\.{re.escape(branch)}\.",
-        ],
-        policy,
-    )
-    if proc.returncode not in {0, 1}:
-        raise RuntimeError(
-            "could not determine branch config state: "
-            + (proc.stderr or "git config failed").strip()[:300]
-        )
-    return proc.returncode == 0
+def _check_branch_rename(identity: _GitIdentity, request: dict, policy: dict) -> str | None:
+    """The refs before a rename, so the refs after it can prove it happened."""
+    if not _branch_exists(identity, request["branch"], policy):
+        return f"branch {request['branch']!r} does not exist"
+    if _branch_exists(identity, request["new_branch"], policy):
+        return f"branch {request['new_branch']!r} already exists"
+    return None
 
 
-def _run_local_config_update(
-    identity: _GitIdentity, policy: dict, *args: str
-) -> subprocess.CompletedProcess:
-    """Run only broker-selected local-config argv outside the masked sandbox."""
-    git = _resolve_required_executable(policy, "gitExecutable")
-    return _run_git_discovery(
-        [
-            git,
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-            str(identity.worktree),
-            "config",
-            "--local",
-            *args,
-        ],
-        policy,
-    )
-
-
-def _finish_branch_operation(
-    identity: _GitIdentity,
-    request: dict,
-    policy: dict,
-    rc: int,
-    stderr: str,
+def _finish_branch_rename(
+    identity: _GitIdentity, request: dict, policy: dict, rc: int, stderr: str
 ) -> tuple[int, str]:
-    """Reconcile config only after refs prove delete or rename succeeded."""
-    action = request["action"]
-    old = request["branch"]
-    if action == "delete":
-        if _branch_exists(identity, old, policy):
-            return rc, stderr
-        if _branch_config_section_exists(identity, old, policy):
-            update = _run_local_config_update(
-                identity, policy, "--remove-section", f"branch.{old}"
-            )
-            if update.returncode != 0:
-                detail = (update.stderr or "git config failed").strip()[:300]
-                return 1, (stderr + "\n" + detail).strip()
-        return 0, (stderr + "\n[git-broker] branch deleted").strip()
-
-    new = request["new_branch"]
-    if _branch_exists(identity, old, policy) or not _branch_exists(identity, new, policy):
+    """Git moves the ref, then exits non-zero because the sandbox's config is
+    read-only; the moved ref is the success. The config is not written."""
+    if rc == 0 or _branch_exists(identity, request["branch"], policy) or not _branch_exists(
+        identity, request["new_branch"], policy
+    ):
         return rc, stderr
-    if _branch_config_section_exists(identity, old, policy):
-        update = _run_local_config_update(
-            identity,
-            policy,
-            "--rename-section",
-            f"branch.{old}",
-            f"branch.{new}",
-        )
-        if update.returncode != 0:
-            detail = (update.stderr or "git config failed").strip()[:300]
-            return 1, (stderr + "\n" + detail).strip()
     return 0, (stderr + "\n[git-broker] branch renamed").strip()
 
 
@@ -3116,7 +3009,18 @@ def _redact_secrets(body: str) -> str:
     return body
 
 
-def _compose_output(rc: int, stdout: str, stderr: str) -> str:
+class _ToolResult(NamedTuple):
+    """A tool call's text, and whether it failed (MCP isError)."""
+
+    text: str
+    is_error: bool
+
+
+def _refused(reason: str) -> _ToolResult:
+    return _ToolResult(f"[git-broker] {reason}", True)
+
+
+def _compose_output(rc: int, stdout: str, stderr: str) -> _ToolResult:
     parts: list[str] = []
     if stdout:
         parts.append(stdout.rstrip())
@@ -3126,7 +3030,7 @@ def _compose_output(rc: int, stdout: str, stderr: str) -> str:
     combined = "\n".join(parts)
     if len(combined) > OUTPUT_LIMIT_CHARS:
         combined = combined[:OUTPUT_LIMIT_CHARS] + "\n[git-broker] output truncated"
-    return _redact_secrets(combined)
+    return _ToolResult(_redact_secrets(combined), rc != 0)
 
 
 def _auxiliary_git_argv(
@@ -3450,14 +3354,14 @@ TOOLS = [
             "accepts only the extra fields listed for it:\n"
             + _operation_guide()
             + "\nNotes: clone's repo_path is the new checkout directory. push and pull "
-            "act on the current branch; push set_upstream records origin "
-            "tracking. stash action: push|pop|apply|drop|list|show (index = stash@{n}). "
+            "act on the current branch and record no upstream. "
+            "stash action: push|pop|apply|drop|list|show (index = stash@{n}). "
             "rebase/merge/cherry_pick/revert action: start|continue|abort (and skip "
             "except for merge); resolve conflicts by editing files, add, then "
             "action=continue. worktree_add create defaults true; detach conflicts "
             "with branch/create. switch create, force_create and detach are exclusive. "
             "restore stores tracked changes before replacing paths; side selects ours "
-            "or theirs for unmerged paths. branch action: delete|rename|set_upstream. "
+            "or theirs for unmerged paths. branch action: delete|rename. "
             "merge ff_mode: default|ff_only|no_ff. reset mode: soft|mixed (no hard)."
         ),
         "inputSchema": {
@@ -3481,7 +3385,6 @@ TOOLS = [
                 "message": {"type": "string"},
                 "amend": {"type": "boolean"},
                 "remote": {"type": "string"},
-                "set_upstream": {"type": "boolean"},
                 "branch": {"type": "string"},
                 "create": {"type": "boolean"},
                 "force_create": {"type": "boolean"},
@@ -3690,8 +3593,11 @@ def _dispatch_tools_call(msg_id, params, rec) -> None:
         if name not in {"git", "github"}:
             _send_response(msg_id, error={"code": -32601, "message": f"Unknown tool: {name}"})
             return
-        text = _tool_git(arguments, rec) if name == "git" else _tool_github(arguments, rec)
-        _send_response(msg_id, result={"content": [{"type": "text", "text": text}]})
+        output = _tool_git(arguments, rec) if name == "git" else _tool_github(arguments, rec)
+        result: dict = {"content": [{"type": "text", "text": output.text}]}
+        if output.is_error:
+            result["isError"] = True
+        _send_response(msg_id, result=result)
     except Exception as e:
         _send_response(
             msg_id,
@@ -3705,7 +3611,7 @@ def _start_github_watch(
     policy: dict,
     registry: _WatchRegistry,
     rec: Optional[_InFlight],
-) -> str:
+) -> _ToolResult:
     wait_for = _resolve_required_executable(policy, "waitForExecutable")
     gh = _resolve_required_executable(policy, "githubCliExecutable")
     validator = _resolve_required_executable(policy, "validatorExecutable")
@@ -3722,7 +3628,7 @@ def _start_github_watch(
     for argv in (watch_argv, auth_argv):
         denial = _check_denied_by_dcg(shlex.join(argv), validator)
         if denial is not None:
-            return f"[git-broker] {denial}"
+            return _refused(denial)
     rc, _stdout, _stderr = _run_argv(
         auth_argv,
         _github_env(),
@@ -3771,7 +3677,7 @@ def _tool_github(
     rec: Optional[_InFlight] = None,
     *,
     registry: _WatchRegistry | None = None,
-) -> str:
+) -> _ToolResult:
     """Authorize and run one fixed host-side GitHub operation."""
     policy = _load_git_policy(_load_config())
     request = _validate_github_request(args, policy)
@@ -3785,7 +3691,7 @@ def _tool_github(
     validator = _resolve_required_executable(policy, "validatorExecutable")
     denial = _check_denied_by_dcg(shlex.join(argv), validator)
     if denial is not None:
-        return f"[git-broker] {denial}"
+        return _refused(denial)
     rc, stdout, stderr = _run_argv(
         argv,
         _github_env(),
@@ -3796,7 +3702,7 @@ def _tool_github(
     return _compose_output(rc, stdout, stderr)
 
 
-def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
+def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> _ToolResult:
     """Authorize and run one structured Git operation inside bubblewrap."""
     config = _load_config()
     policy = _load_git_policy(config)
@@ -3807,7 +3713,7 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
         validator = _resolve_required_executable(policy, "validatorExecutable")
         validator_reason = _check_denied_by_dcg(verdict_command, validator)
         if validator_reason is not None:
-            return f"[git-broker] {validator_reason}"
+            return _refused(validator_reason)
 
     operation = request["operation"]
     if operation == "clone":
@@ -3816,11 +3722,11 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
     else:
         identity, remote_url, current_branch, denial = _prepare_existing_operation(request, policy)
         if denial is not None:
-            return denial
-
-    if operation == "branch" and request["action"] == "set_upstream":
-        success, note = _set_upstream(identity, current_branch, policy)
-        return _compose_output(0 if success else 1, "", note)
+            return _refused(denial)
+        if operation == "branch" and request["action"] == "rename":
+            denial = _check_branch_rename(identity, request, policy)
+            if denial is not None:
+                return _refused(denial)
 
     if operation == "clone":
         created_target = _prepare_clone_target(request, policy)
@@ -3880,16 +3786,9 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> str:
             rc, stderr = _finish_worktree_remove(identity, request["worktree_path"], policy, rc, stderr)
             if backup_note:
                 stderr = (stderr + "\n" + backup_note).strip()
-        elif operation == "branch":
-            rc, stderr = _finish_branch_operation(
-                identity, request, policy, rc, stderr
-            )
+        elif operation == "branch" and request["action"] == "rename":
+            rc, stderr = _finish_branch_rename(identity, request, policy, rc, stderr)
         completed = rc == 0
-        if completed and operation == "push" and request["set_upstream"]:
-            _upstream_recorded, note = _set_upstream(
-                identity, current_branch, policy
-            )
-            stderr = (stderr + "\n" + note).strip()
         return _compose_output(rc, stdout, stderr)
     finally:
         for fd in bind_fds:
@@ -3911,17 +3810,10 @@ def _prepare_existing_operation(
     _authorize_git_operation(identity, operation, policy)
     denial = _check_nixos_push_operation(identity, operation)
     if denial is not None:
-        return identity, None, None, f"[git-broker] {denial}"
+        return identity, None, None, denial
     if operation == "worktree_remove":
         _check_removable_worktree(identity, request["worktree_path"], policy)
     remote_url, current_branch = _network_git_context(request, identity, policy)
-    if operation == "branch" and request["action"] == "set_upstream":
-        current_branch = request.get("branch") or _discover_current_branch(
-            _resolve_required_executable(policy, "gitExecutable"),
-            identity,
-            policy,
-            operation,
-        )
     return identity, remote_url, current_branch, None
 
 
