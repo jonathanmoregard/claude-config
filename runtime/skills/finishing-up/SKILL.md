@@ -54,9 +54,7 @@ Ready means: tree clean, branch pushed, PR `OPEN`, `headRefOid` equals local
 (`reporting-pr-state`). No CI in a repository is not a blocker; existing CI
 that did not run is. Fix branch-caused failures.
 
-A CodeRabbit review is not part of done, and its absence or a "Review skipped"
-notice is no blocker. Exception: claude-config's
-required `honeypot` stays Expected until the user enables auto-merge, which
+claude-config's required `honeypot` stays Expected until the user enables auto-merge, which
 runs it — so with auto-merge off, a missing or pending `honeypot` is ready.
 
 A PR-gated repo with no PR is not a fix-it-now blocker. A PR there costs

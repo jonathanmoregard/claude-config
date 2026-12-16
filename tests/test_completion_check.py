@@ -605,17 +605,6 @@ def test_scan_bash(command, cwd, dirs, created):
     assert t.dirs == dirs and sorted(t.created) == created
 
 
-# CodeRabbit reviews only on request now (decision 2026-12-16: it skips
-# bot-authored PRs since the trial ended), so its history on a repo is no gap.
-def test_coderabbit_history_without_a_review_of_the_head_is_finished(w):
-    repo = w.repo()
-    w.feature(repo)
-    w.bash("gh pr create --fill", repo)
-    (repo / ".coderabbit.yaml").write_text("reviews: {}\n")
-    w.gh(prs={"feat/x": [pr("OPEN", [("tests", "SUCCESS"), ("CodeRabbit", "SUCCESS")])]})
-    assert w.run() is None
-
-
 def test_gaps_found_before_a_failed_read_are_kept(w):
     repo = w.repo()
     wt = w.tmp / "wt"
