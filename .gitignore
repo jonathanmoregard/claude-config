@@ -78,11 +78,6 @@ usage-data/
 logs/*.log
 !logs/review-agent.log
 
-# Permission-ledger raw dumps: timestamped runtime output, a new file per run.
-# Deliberately NOT `logs/*.txt` — the crontab-backup-*.txt files in here are
-# hand-made safety copies and are tracked on purpose.
-logs/permission-ledger-raw-*.txt
-
 # Externally cloned skill repos (each has its own .git; track upstream
 # as submodules later if pinning becomes useful)
 skills/caveman/

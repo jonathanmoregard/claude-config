@@ -9,19 +9,16 @@ names kept alive as absolute compatibility symlinks FOR READERS ONLY — every
 writer resolves the sink directly, because a writer that depends on a symlink
 existing is a writer that fails silently when it does not.
 
-This suite covers the five things the relocation can break silently:
+This suite covers the things the relocation can break silently:
 
   * symlink resolution — both legacy names resolve to the sink, absolute;
   * gate spine resolution — the intake gate finds, walks and logs the sink;
   * the on-decision callback containment trap — `run_callback` refuses any
     callback realpath-resolving outside `~/.claude`, so a callback living at
     `~/.claude/proposals/permissions/on-decision` DIES the moment `proposals/`
-    becomes a symlink into the sink, taking the permission-ledger decision
-    drain with it;
+    becomes a symlink into the sink;
   * dedup — `rejected` counts as settled, and the reviewer still reads the
-    rejected corpus so it does not regenerate what was already turned down;
-  * atomic write — a crashed run must never leave a truncated proposal that
-    triage reads as evidence.
+    rejected corpus so it does not regenerate what was already turned down.
 
 Everything runs against throwaway fixture trees. Nothing here touches the real
 `~/.claude`, the real sink, or the real permission ledger.
@@ -59,15 +56,12 @@ SINK_LITERAL = "~/.local/state/claude-proposals"
 SINK_ABS = "/home/jonathan/.local/state/claude-proposals"
 
 GATE_PATH = os.path.join(RUNTIME, "scripts", "proposal-intake-gate.py")
-SINK_PY_PATH = os.path.join(RUNTIME, "permission-ledger", "proposal-sink.py")
 RSI_CONFIG_PATH = os.path.join(
     RUNTIME, "recursive-self-improvement", "config", "config.json")
 RSI_PROMPT_PATH = os.path.join(
     RUNTIME, "recursive-self-improvement", "config", "prompt.md")
 PUSH_SCRIPT = os.path.join(RUNTIME, "push-proposals.sh")
 PUSHER_PATH = os.path.join(RUNTIME, "scripts", "claude-proposals-push.sh")
-ON_DECISION = os.path.join(RUNTIME, "permission-ledger", "on-decision")
-RUN_EVALUATE = os.path.join(RUNTIME, "permission-ledger", "run-evaluate.sh")
 
 
 def load_module(name, path):
@@ -78,7 +72,6 @@ def load_module(name, path):
 
 
 gate = load_module("proposal_intake_gate", GATE_PATH)
-psink = load_module("permission_ledger_proposal_sink", SINK_PY_PATH)
 
 
 def read(path):
@@ -172,11 +165,7 @@ class FixtureHome:
         # after the cutover" is tested against what actually ships.
         shutil.copy2(os.path.join(REPO_ROOT, ".gitignore"),
                      os.path.join(self.claude, ".gitignore"))
-        if os.path.exists(ON_DECISION):
-            dst = os.path.join(self.claude, "permission-ledger", "on-decision")
-            shutil.copy2(ON_DECISION, dst)
-            os.chmod(dst, 0o755)
-        self.write_record_decision_shim()
+        self.write_callback_stub()
         if rsi_config:
             self.write_rsi_config()
 
@@ -258,11 +247,10 @@ class FixtureHome:
                       fh, indent=2)
         return path
 
-    def write_record_decision_shim(self):
-        """A record-decision.py that records its argv instead of touching a
-        real ledger. The drain 'firing' is exactly this file appearing."""
-        path = os.path.join(self.claude, "permission-ledger",
-                            "record-decision.py")
+    def write_callback_stub(self):
+        """An on_decision callback that records its argv. The callback
+        'firing' is exactly the drain marker appearing."""
+        path = os.path.join(self.claude, "permission-ledger", "on-decision")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("#!/usr/bin/env python3\n"
                      "import json, os, sys\n"
@@ -526,18 +514,9 @@ class TestSymlinkResolution(FixtureCase):
 # 4. The on-decision containment trap.
 # --------------------------------------------------------------------------
 class TestCallbackContainment(FixtureCase):
-    def test_callback_file_exists_and_is_executable(self):
-        self.assertTrue(os.path.isfile(ON_DECISION), ON_DECISION)
-        self.assertFalse(os.path.islink(ON_DECISION))
-        mode = os.stat(ON_DECISION).st_mode
-        self.assertTrue(mode & stat.S_IXUSR, "on-decision must be executable")
-        self.assertFalse(mode & 0o022, "on-decision must not be group/other "
-                                       "writable — run_callback refuses it")
-
-    def test_drain_fires_end_to_end_after_the_cutover(self):
-        """The acceptance test for A18: not that the path exists, that the
-        permission-ledger drain actually runs with the right arguments while
-        proposals/ is a symlink into the sink."""
+    def test_a_trusted_callback_runs_after_the_cutover(self):
+        """Not that the path exists: that the callback actually runs with the
+        right arguments while proposals/ is a symlink into the sink."""
         self.fx.build()
         self.fx.cut_over()
         proposal = self.fx.write_proposal(
@@ -551,10 +530,9 @@ class TestCallbackContainment(FixtureCase):
         rc = self._run_callback_as_trusted(cfg_path, proposal)
         self.assertEqual(rc, 0, "callback refused")
         marker = self.fx.drain_marker()
-        self.assertTrue(os.path.exists(marker),
-                        "the permission-ledger drain never fired")
+        self.assertTrue(os.path.exists(marker), "the callback never fired")
         self.assertEqual(json.loads(read(marker)),
-                         ["Bash:git status", "implemented", "--count", "42"])
+                         [os.path.realpath(proposal), "implemented"])
 
     def _run_callback_as_trusted(self, cfg_path, proposal):
         old_env = dict(os.environ)
@@ -678,7 +656,7 @@ class TestCallbackContainment(FixtureCase):
                       "the refusal must name the containment rule and the "
                       "remedy, so the next person is not debugging a bare 1; "
                       "got:\n%s" % out)
-        self.assertIn("permission-ledger", out,
+        self.assertIn("~/.claude/scripts/", out,
                       "the refusal should point at the supported location for "
                       "a callback")
 
@@ -739,126 +717,6 @@ class TestDedupCoversRejected(unittest.TestCase):
 
 # --------------------------------------------------------------------------
 # 6. Atomic proposal write in the permission-ledger sink.
-# --------------------------------------------------------------------------
-class _BrokenWriter:
-    """A file object whose write() fails, standing in for a crash / ENOSPC
-    part-way through persisting a proposal body."""
-
-    def __init__(self, real):
-        self._real = real
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self._real.close()
-        return False
-
-    def write(self, data):
-        raise OSError("simulated write failure")
-
-    def flush(self):
-        pass
-
-    def fileno(self):
-        return self._real.fileno()
-
-    def close(self):
-        self._real.close()
-
-
-class TestAtomicProposalWrite(FixtureCase):
-    BODY = ("===PROPOSAL: 2026-08-30-example.md===\n"
-            "---\nstatus: pending\npattern_key: Bash:ls\n---\n\nbody line\n"
-            "===END PROPOSAL===\n")
-
-    def _run_sink(self, dest, stdin_text, fdopen=None):
-        argv = ["proposal-sink.py", dest]
-        old_argv, old_stdin, old_stdout = sys.argv, sys.stdin, sys.stdout
-        old_fdopen = os.fdopen
-        sys.argv = argv
-        sys.stdin = io.TextIOWrapper(
-            io.BytesIO(stdin_text.encode("utf-8")), encoding="utf-8")
-        sys.stdout = io.StringIO()
-        if fdopen is not None:
-            os.fdopen = fdopen
-        try:
-            try:
-                rc = psink.main()
-            except OSError:
-                rc = None
-            return rc, sys.stdout.getvalue()
-        finally:
-            os.fdopen = old_fdopen
-            sys.argv, sys.stdin, sys.stdout = old_argv, old_stdin, old_stdout
-
-    def test_writes_a_complete_proposal(self):
-        dest = os.path.join(self._tmp, "permissions")
-        rc, out = self._run_sink(dest, self.BODY)
-        self.assertEqual(rc, 0, out)
-        written = os.path.join(dest, "2026-08-30-example.md")
-        self.assertIn("body line", read(written))
-        self.assertEqual(stat.S_IMODE(os.stat(written).st_mode), 0o600)
-
-    def test_existing_proposal_is_never_overwritten(self):
-        dest = os.path.join(self._tmp, "permissions")
-        os.makedirs(dest)
-        keep = os.path.join(dest, "2026-08-30-example.md")
-        with open(keep, "w", encoding="utf-8") as fh:
-            fh.write("ORIGINAL\n")
-        rc, out = self._run_sink(dest, self.BODY)
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(read(keep), "ORIGINAL\n")
-        self.assertIn("skipped existing", out)
-
-    def test_cap_of_five_survives(self):
-        dest = os.path.join(self._tmp, "permissions")
-        blocks = "".join(
-            "===PROPOSAL: 2026-08-30-p%d.md===\nbody\n===END PROPOSAL===\n" % i
-            for i in range(8))
-        rc, out = self._run_sink(dest, blocks)
-        self.assertEqual(rc, 2, out)  # anomaly: cap reached
-        self.assertEqual(
-            len([f for f in os.listdir(dest) if f.endswith(".md")]), 5, out)
-
-    def test_a_failed_write_leaves_no_partial_proposal(self):
-        """O_EXCL makes the create race-safe; it does NOT make the body write
-        crash-safe. A crash between create and write used to leave an empty
-        file at the destination that the next run skips as 'already there' and
-        triage reads as truncated evidence."""
-        dest = os.path.join(self._tmp, "permissions")
-        real_fdopen = os.fdopen
-
-        def broken(*args, **kwargs):
-            return _BrokenWriter(real_fdopen(*args, **kwargs))
-
-        rc, out = self._run_sink(dest, self.BODY, fdopen=broken)
-        final = os.path.join(dest, "2026-08-30-example.md")
-        self.assertFalse(
-            os.path.exists(final),
-            "a failed body write left %s behind; the destination must only "
-            "ever hold a complete proposal (tmp file + os.replace)" % final)
-        leftovers = [f for f in os.listdir(dest)] if os.path.isdir(dest) else []
-        self.assertEqual(leftovers, [],
-                         "temp files leaked into the proposals dir: %r"
-                         % leftovers)
-        self.assertNotEqual(rc, 0,
-                            "a failed write must be reported as an anomaly")
-
-
-class TestPermissionLedgerWritesDirectly(unittest.TestCase):
-    def test_run_evaluate_targets_the_sink_not_the_symlink(self):
-        text = read(RUN_EVALUATE)
-        self.assertIn(".local/state/claude-proposals", text,
-                      "run-evaluate.sh must resolve the sink directly — a "
-                      "writer that depends on a ~/.claude symlink existing is "
-                      "a writer that fails silently when it does not")
-        self.assertNotIn('PROPOSALS_DIR="$CLAUDE_HOME/proposals/permissions"',
-                         text)
-
-
-# --------------------------------------------------------------------------
-# 7. push-proposals.sh — its job moved to the sink repo.
 # --------------------------------------------------------------------------
 class TestPushProposals(FixtureCase):
     def test_commits_in_the_sink_and_never_stages_through_a_symlink(self):

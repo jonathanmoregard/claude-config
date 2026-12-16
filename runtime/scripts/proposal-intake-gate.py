@@ -135,7 +135,7 @@ CALLBACK_CONTAINMENT_RULE = (
     "%(root)s), and be executable. This is a security boundary: proposals are written by "
     "unattended agents, and a callback path is an executable a data file gets "
     "to name. Do NOT widen the check — move the callback instead. Callbacks "
-    "belong in ~/.claude/permission-ledger/ (beside record-decision.py), not "
+    "belong in a code directory under ~/.claude (e.g. ~/.claude/scripts/), not "
     "under the proposals spine: the spine now lives in "
     "~/.local/state/claude-proposals and ~/.claude/proposals is only a "
     "symlink to it, so anything there resolves outside %(root)s. Repoint "
@@ -885,7 +885,7 @@ def dispatch_scorer(prompt, cfg):
         # offered, so the scorer still had the globally allowed Bash and every
         # MCP server while reading agent-written proposal text. `--tools`
         # (validated against SCORER_TOOL_ALLOWLIST) is the closure and
-        # `--strict-mcp-config` drops MCP — same rail as run-evaluate.sh.
+        # `--strict-mcp-config` drops MCP.
         cmd = ["claude", "--model", model, "--print",
                "--tools", scorer["allowed_tools"],
                "--allowedTools", scorer["allowed_tools"],

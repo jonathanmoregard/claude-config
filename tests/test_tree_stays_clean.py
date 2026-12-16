@@ -78,12 +78,6 @@ IDENT_BYTE = re.compile(rb'[\w$]')
 # state-dir root the file must name, substrings those lines must NOT contain).
 RELOCATED_WRITERS = [
     (
-        "permission-ledger/run-evaluate.sh",
-        "permission-ledger-raw-",
-        "$HOME/.local/state/permission-ledger",
-        ("LOG_DIR", ".claude/logs"),
-    ),
-    (
         "scripts/proposal-intake-gate.py",
         "gate-scorer-raw-",
         "~/.local/state/proposal-intake-gate",
@@ -100,17 +94,7 @@ RELOCATED_WRITERS = [
 # Shapes that legitimately land inside the repo and therefore need a rule.
 # Representative filenames, not globs: check-ignore answers about paths.
 MUST_BE_IGNORED = [
-    # Same-directory tmp file of an atomic rename — it cannot move out of the
-    # repo without breaking the rename, so here gitignore IS the fix.
-    RT + "permission-ledger/decided.json.tmp",
-    # run-evaluate.sh's per-process scratch. The EXIT trap removes these on
-    # every path except the ones that matter (SIGKILL, OOM, reboot).
-    RT + "permission-ledger/.digest-latest.json.12345",
-    RT + "permission-ledger/.digest-prev.json.12345",
-    RT + "permission-ledger/.digest-latest.err.12345",
-    RT + "permission-ledger/.agent-raw.12345",
     # Runtime logs the cron entries append to.
-    "logs/permission-ledger.log",
     "logs/habit-tracker.log",
     # claude-cl-sync's staging tree. Nothing in it is ours to relocate — the
     # nix unit declares this path — and its two sibling ReadWritePaths
