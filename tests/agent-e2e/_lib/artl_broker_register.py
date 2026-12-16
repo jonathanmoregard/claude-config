@@ -11,7 +11,8 @@ The dev-MCP dispatcher runs only a stub that lies under E2E_RUN, so the
 broker's files are copied into RUN/artl/runtime/ in the layout they have in
 runtime/ (server.py finds broker_paths, artl_gate and the verdict schema by
 that layout). The copied config.json is the arm's, with one change:
-checkoutRoots is WORK alone, the checkout the scenario reviews. Every other
+checkoutRoots is the run dir, which holds WORK, the checkout the scenario
+reviews, as ~/Repos holds checkouts (a root is never itself one). Every other
 path stays the arm's: the state, verdict and work dirs under
 /home/jonathan/.local/state are the staged HOME inside the harness (RUN/home
 on the host, where the graders read them), and the claude, bwrap and git
@@ -45,7 +46,8 @@ def stage(arm: Path, dest: Path, work: Path) -> Path:
         shutil.copyfile(arm / rel, target)  # follows a staged symlink
     config_path = dest / "mcps/artl-broker/config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["artlBroker"]["checkoutRoots"] = [str(work)]
+    # A root holds checkouts below it, as ~/Repos does; WORK itself is one.
+    config["artlBroker"]["checkoutRoots"] = [str(work.parent)]
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return dest / "mcps/artl-broker/server.py"
 
