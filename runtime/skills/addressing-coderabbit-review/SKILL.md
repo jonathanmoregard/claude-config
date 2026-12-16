@@ -1,6 +1,6 @@
 ---
 name: addressing-coderabbit-review
-description: Use when a pull request you own has CodeRabbit (coderabbitai) review threads, review-body findings or a CodeRabbit CHANGES_REQUESTED review — "go through the CodeRabbit comments", "address the review", "fix the bot comments", "wrap it up" or "get it ready to merge" on a PR CodeRabbit reviews — after opening a PR or pushing to one in a repo that uses CodeRabbit (a .coderabbit.yaml, a CodeRabbit check or review on it or on recent PRs), before calling such a PR done, ready or finished; when a session working such a PR was interrupted mid-round; and whenever CI settling or a PR state report turns up unanswered CodeRabbit threads.
+description: Use when a pull request you own has CodeRabbit (coderabbitai) review threads, review-body findings or a CodeRabbit CHANGES_REQUESTED review — "go through the CodeRabbit comments", "address the review", "fix the bot comments", "wrap it up" or "get it ready to merge" on a PR CodeRabbit reviewed; when a session working such a PR was interrupted mid-round; and whenever CI settling or a PR state report turns up unanswered CodeRabbit threads.
 ---
 
 # Addressing CodeRabbit review
