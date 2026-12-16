@@ -12,10 +12,10 @@ Bash gets two things more:
   output. It is redacted in place when it sits in the harness's own
   tool-results tree and can be scanned; otherwise the pointer is withheld,
   since a path to bytes nobody inspected is the same leak with one step.
-- Output of an untrusted-ingress command (``hooks/bash-guard-config.json``:
-  curl, gh fetches, git clone, package installs) is wrapped once in
-  ``<untrusted_external_content>``. A command that cannot be tokenised, or a
-  vocabulary that cannot be read, wraps rather than passes.
+- Output of a command that names an untrusted-ingress program anywhere
+  (``hooks/bash-guard-config.json``: curl, gh fetches, git clone, package
+  installs) is wrapped once in ``<untrusted_external_content>``. A vocabulary
+  that cannot be read wraps rather than passes.
 
 Why the rewrite must keep the original's exact shape: the CLI checks
 ``updatedToolOutput`` against the tool's own output schema and runs its result
@@ -40,7 +40,6 @@ import itertools
 import json
 import os
 import re
-import shlex
 import signal
 import sys
 import time
@@ -156,13 +155,9 @@ PERSISTED_ROOT = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.exp
 INGRESS_CONFIG = os.environ.get("BASH_GUARD_CONFIG") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "bash-guard-config.json")
 UNANALYSED = "unanalysed-command"
-_PUNCT = frozenset(";&|()")
-# Words that precede the command a segment runs: wrappers and shell keywords.
-_WRAPPERS = frozenset({"sudo", "env", "timeout", "nohup", "time", "command", "exec", "nice", "stdbuf",
-                       "{", "}", "!", "if", "then", "elif", "else", "while", "until", "do"})
-# Command substitutions, which run even inside double quotes.
-_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
-_SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+# A run of program-name characters; everything else (quotes, operators, `#`,
+# `=`, `$(`, newlines) separates words.
+_WORD = re.compile(r"[\w.+/-]+")
 
 
 def _bash(result: dict, tool_input, redact) -> dict:
@@ -221,41 +216,29 @@ def _scrub_file(path: str, redact) -> tuple[str | None, int]:
     return None, len(data)
 
 
-def _ingress_label(command: str, depth: int = 0) -> str | None:
-    """The ingress label of the first segment that runs one, else None."""
+def _ingress_label(command: str) -> str | None:
+    """The label of the first ingress program named anywhere in ``command``, else None.
+
+    No shell parsing: a word counts wherever it stands (quoted, commented, behind
+    flags or wrappers, inside a substitution), and a multi-word entry matches when
+    its later words follow its program in order, anywhere after it. Tagging local
+    output by mistake is harmless; a shape a parser misreads must never hide ingress.
+    """
     try:
         with open(INGRESS_CONFIG, encoding="utf-8") as fh:
             config = json.load(fh)
         single = dict(config["untrusted_ingress_single"])
         multi = [(tuple(m["prefix"]), m["label"]) for m in config["untrusted_ingress_multi"]]
-        tokens = list(shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True))
     except (OSError, ValueError, KeyError, TypeError):
         return UNANALYSED
-    if depth < 2:
-        for inner in _SUBSTITUTION.findall(command):
-            label = _ingress_label(inner[0] or inner[1], depth + 1)
-            if label:
+    words = [os.path.basename(w) for w in _WORD.findall(command)]
+    for i, word in enumerate(words):
+        if word in single:
+            return single[word]
+        for prefix, label in multi:
+            later = iter(words[i + 1:])
+            if word == prefix[0] and all(p in later for p in prefix[1:]):
                 return label
-    segment: list[str] = []
-    for token in [*tokens, ";"]:
-        if not (token and set(token) <= _PUNCT):
-            segment.append(token)
-            continue
-        words = [w for w in segment if not re.fullmatch(r"[A-Za-z_]\w*=.*", w)]
-        segment = []
-        while words and (os.path.basename(words[0]) in _WRAPPERS or words[0].startswith("-")
-                         or re.fullmatch(r"\d+(\.\d+)?[smhd]?", words[0])):
-            words.pop(0)
-        if not words:
-            continue
-        head, rest = os.path.basename(words[0]), [w for w in words[1:] if not w.startswith("-")]
-        if head in _SHELLS and "-c" in words[:-1] and depth < 2:
-            label = _ingress_label(words[words.index("-c") + 1], depth + 1)
-        else:
-            label = single.get(head) or next(
-                (lbl for prefix, lbl in multi if tuple([head, *rest][:len(prefix)]) == prefix), None)
-        if label:
-            return label
     return None
 
 

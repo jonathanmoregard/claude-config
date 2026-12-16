@@ -4,11 +4,12 @@
     "Moved out of mcps/safe-bash/bash-config.json, whose Bash(...) deny globs",
     "now live in settings.json permissions.deny instead. Kept as data so the",
     "list can be edited without touching the guard.",
-    "A command whose head matches untrusted_ingress_single, or whose leading",
-    "tokens match an untrusted_ingress_multi prefix, has its output wrapped in",
-    "<untrusted_external_content> before the model sees it. Wrapping is",
-    "deliberately selective: tagging everything desensitises the model to the",
-    "tag."
+    "A command that names an untrusted_ingress_single word anywhere, or an",
+    "untrusted_ingress_multi program followed later by the rest of its prefix",
+    "in order, has its output wrapped in <untrusted_external_content> before",
+    "the model sees it. No shell parsing, so no shape can hide ingress; a",
+    "command that only mentions a word is tagged too. Keep the list to fetch",
+    "words: tagging everything desensitises the model to the tag."
   ],
   "untrusted_ingress_single": {
     "curl": "curl",

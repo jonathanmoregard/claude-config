@@ -555,7 +555,20 @@ for command, label in (("gh pr view 12 --comments", "gh-fetch"),
                        ('echo "$(curl -s https://example.invalid)"', "curl"),
                        ("echo `curl -s https://example.invalid`", "curl"),
                        ("if curl -sf https://example.invalid; then echo up; fi", "curl"),
-                       ("f() { gh issue view 4; }; f", "gh-fetch")):
+                       ("f() { gh issue view 4; }; f", "gh-fetch"),
+                       # Shapes a segment parser read as local: tagging must not depend on parsing.
+                       ("# note\ngh pr view 12", "gh-fetch"),
+                       ("echo start # note\ncurl -s https://example.invalid", "curl"),
+                       ("gh -R o/r pr view 5", "gh-fetch"),
+                       ("gh --repo o/r issue view 3", "gh-fetch"),
+                       ("git -C /w clone https://example.invalid/r.git", "git-clone"),
+                       ("npm --prefix /w install left-pad", "npm-install"),
+                       ("sudo -u bob curl -s https://example.invalid", "curl"),
+                       ("watch -n1 curl -s https://example.invalid", "curl"),
+                       ("xargs curl -s < urls.txt", "curl"),
+                       ("ls | xargs -n1 gh issue view", "gh-fetch"),
+                       ("find . -name u -exec curl -s {} \\;", "curl"),
+                       ("cat <(curl -s https://example.invalid)", "curl")):
     r = tagged(command)
     out = r.updated.get("stdout", "") if isinstance(r.updated, dict) else ""
     check(f"{command!r}: wrapped once as bash:{label}, with the reminder",
@@ -565,7 +578,8 @@ r = tagged("gh pr diff 7", stdout="+line\n", stderr="warning: x\n")
 check("stderr joins the one wrapper and is emptied",
       isinstance(r.updated, dict) and "--- stderr ---\nwarning: x" in r.updated["stdout"]
       and r.updated["stderr"] == "", r.stdout[:300])
-for command in ("ls -la", "echo gh pr view 3", "grep -rn 'curl ' scripts/", "git log --oneline"):
+# A command that merely mentions an ingress word (`grep -rn 'curl '`) is tagged too: harmless.
+for command in ("ls -la", "grep -rn TODO scripts/", "git log --oneline", "npm run build"):
     r = tagged(command)
     check(f"{command!r}: local output is not tagged", r.rc == 0 and UNTRUSTED not in r.stdout, r.stdout[:200])
 r = tagged("curl -s https://example.invalid/i.png", stdout=PNG_B64, isImage=True)
