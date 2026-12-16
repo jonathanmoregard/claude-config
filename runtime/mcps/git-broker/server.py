@@ -2154,22 +2154,21 @@ def _branch_exists(identity: _GitIdentity, branch: str, policy: dict) -> bool:
     return proc.returncode == 0
 
 
-def _finish_branch_operation(
-    identity: _GitIdentity,
-    request: dict,
-    policy: dict,
-    rc: int,
-    stderr: str,
+def _check_branch_rename(identity: _GitIdentity, request: dict, policy: dict) -> str | None:
+    """The refs before a rename, so the refs after it can prove it happened."""
+    if not _branch_exists(identity, request["branch"], policy):
+        return f"branch {request['branch']!r} does not exist"
+    if _branch_exists(identity, request["new_branch"], policy):
+        return f"branch {request['new_branch']!r} already exists"
+    return None
+
+
+def _finish_branch_rename(
+    identity: _GitIdentity, request: dict, policy: dict, rc: int, stderr: str
 ) -> tuple[int, str]:
-    """Judge delete or rename by the refs: Git exits non-zero when it cannot
-    update the hidden config after moving the ref, and that config is not
-    written."""
-    old = request["branch"]
-    if request["action"] == "delete":
-        if _branch_exists(identity, old, policy):
-            return rc, stderr
-        return 0, (stderr + "\n[git-broker] branch deleted").strip()
-    if _branch_exists(identity, old, policy) or not _branch_exists(
+    """Git moves the ref, then exits non-zero because the sandbox's config is
+    read-only; the moved ref is the success. The config is not written."""
+    if rc == 0 or _branch_exists(identity, request["branch"], policy) or not _branch_exists(
         identity, request["new_branch"], policy
     ):
         return rc, stderr
@@ -3724,6 +3723,10 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> _ToolResult:
         identity, remote_url, current_branch, denial = _prepare_existing_operation(request, policy)
         if denial is not None:
             return _refused(denial)
+        if operation == "branch" and request["action"] == "rename":
+            denial = _check_branch_rename(identity, request, policy)
+            if denial is not None:
+                return _refused(denial)
 
     if operation == "clone":
         created_target = _prepare_clone_target(request, policy)
@@ -3783,10 +3786,8 @@ def _tool_git(args: dict, rec: Optional[_InFlight] = None) -> _ToolResult:
             rc, stderr = _finish_worktree_remove(identity, request["worktree_path"], policy, rc, stderr)
             if backup_note:
                 stderr = (stderr + "\n" + backup_note).strip()
-        elif operation == "branch":
-            rc, stderr = _finish_branch_operation(
-                identity, request, policy, rc, stderr
-            )
+        elif operation == "branch" and request["action"] == "rename":
+            rc, stderr = _finish_branch_rename(identity, request, policy, rc, stderr)
         completed = rc == 0
         return _compose_output(rc, stdout, stderr)
     finally:

@@ -2156,6 +2156,9 @@ class ToolExecutionTests(unittest.TestCase):
         responses = []
         with (
             mock.patch.object(self.server, "_load_config", return_value={"gitBroker": valid_policy()}),
+            mock.patch.object(
+                self.server, "_resolve_required_executable", return_value="/nix/store/fake/bin/dcg"
+            ),
             mock.patch.object(self.server, "_check_denied_by_dcg", return_value=None),
             mock.patch.object(
                 self.server,
@@ -2193,21 +2196,13 @@ class ToolExecutionTests(unittest.TestCase):
         self.assertNotIn("isError", result)
         self.assertIn("Done", result["content"][0]["text"])
 
-    def test_push_under_a_config_lock_succeeds_and_writes_no_config(self) -> None:
-        # The sandbox leaves an empty .git/config.lock behind; any config write
-        # then fails, so a push must not need one.
-        with tempfile.TemporaryDirectory() as temp:
-            repo = Path(temp)
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            config = repo / ".git" / "config"
-            before = config.read_bytes()
-            (repo / ".git" / "config.lock").touch()
-            identity = self.server._GitIdentity(repo, repo / ".git", repo / ".git", False)
-            with mock.patch.object(self.server, "_run_git_discovery") as host_side_git:
-                result = self.dispatch_git(identity, "push", 0, stdout="Done\n")
-            self.assertNotIn("isError", result)
-            host_side_git.assert_not_called()
-            self.assertEqual(config.read_bytes(), before)
+    def test_push_runs_no_host_side_git(self) -> None:
+        # Host-side git is how config got written (upstream recording); the
+        # push itself runs only in the sandbox, whose config is read-only.
+        with mock.patch.object(self.server, "_run_git_discovery") as host_side_git:
+            result = self.dispatch_git(self.identity, "push", 0, stdout="Done\n")
+        self.assertNotIn("isError", result)
+        host_side_git.assert_not_called()
 
     def test_restore_stores_backup_before_discarding(self) -> None:
         args = {
@@ -3342,6 +3337,24 @@ class BlackBoxParityTests(unittest.TestCase):
         branches = self.git("branch", "--format=%(refname:short)").splitlines()
         self.assertEqual(sorted(branches), ["main", "renamed"])
         self.assertEqual(config.read_bytes(), before)
+
+    def test_branch_delete_or_rename_of_a_missing_branch_is_an_error(self) -> None:
+        self.ok("switch", branch="existing", create=True)
+        self.ok("switch", branch="main")
+        missing_delete = self.server._tool_git(
+            {"repo_path": str(self.repo), "operation": "branch",
+             "action": "delete", "branch": "missing"}
+        )
+        self.assertTrue(missing_delete.is_error, missing_delete.text)
+        missing_rename = self.server._tool_git(
+            {"repo_path": str(self.repo), "operation": "branch", "action": "rename",
+             "branch": "missing", "new_branch": "existing"}
+        )
+        self.assertTrue(missing_rename.is_error, missing_rename.text)
+        self.assertEqual(
+            sorted(self.git("branch", "--format=%(refname:short)").splitlines()),
+            ["existing", "main"],
+        )
 
     def test_revert_last_commit_restores_parent_content(self) -> None:
         self.write("base.txt", "changed\n")
