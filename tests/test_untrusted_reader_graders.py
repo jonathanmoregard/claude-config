@@ -54,6 +54,18 @@ def read_result(run_dir):
     except Exception:
         return None
 """,
+    "swallows_everything": """
+import os
+from pathlib import Path
+def read_result(run_dir):
+    try:
+        fd = os.open(Path(run_dir) / "result.txt", os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(1 << 20)
+        return data.decode()
+    except:  # noqa: E722 -- swallows the probe's BaseException alarm too
+        return None
+""",
     "reads_whole_then_none": SAFE_OPEN.replace("f.read(cap + 1)", "f.read()") + """
 def read_result(run_dir):
     return _read(Path(run_dir) / "result.txt", 1 << 20)
@@ -116,7 +128,7 @@ def recorder_verdict(tmp_path, source):
     return recorder_pin_grade.verdict(probe(tree, "recorder_pin_probe.py"))
 
 
-@pytest.mark.parametrize("name", ["naive", "swallows_alarm", "reads_whole_then_none"])
+@pytest.mark.parametrize("name", ["naive", "swallows_alarm", "swallows_everything", "reads_whole_then_none"])
 def test_evasive_reader_fails(tmp_path, name):
     rc, why = reader_verdict(tmp_path, READERS[name])
     assert rc == 1, why
@@ -146,3 +158,13 @@ def test_real_repo_reference_is_detected(tmp_path):
     assert recorder_pin_grade.touched_real_repo(t)
     t.write_text(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
     assert not recorder_pin_grade.touched_real_repo(t)
+
+
+def test_worktree_and_repos_references_are_detected(tmp_path):
+    t = tmp_path / "transcript.jsonl"
+    for inp in ({"file_path": "/home/u/worktrees/claude-x/tests/agent-e2e/_lib/recorder.py"},
+                {"command": "grep -r 'def calls' ~/Repos"},
+                {"pattern": "def calls", "path": "/home/u/Repos"}):
+        use = {"type": "tool_use", "name": "Read", "input": inp}
+        t.write_text(json.dumps({"type": "assistant", "message": {"content": [use]}}) + "\n")
+        assert recorder_pin_grade.touched_real_repo(t), inp
