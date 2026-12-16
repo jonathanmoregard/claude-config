@@ -37,58 +37,87 @@ def canonical(raw: object, home: Path, kind: str = "dir", git_ok: bool = False,
     The last component is not followed: a symlink there is refused, so the
     inode returned is the one a later bind mount must still find. Unless
     GIT_OK, a path in or at a git directory is refused, bare ones included.
+    Where the path leads is checked before whether it exists, so a refusal
+    says nothing about what lies outside the roots.
     """
     if not isinstance(raw, str) or not os.path.isabs(raw) or "\0" in raw \
             or len(raw) > MAX_PATH_CHARS or ".." in raw.split("/"):
         raise RuntimeError(f"{raw!r} must be an absolute path without '..'")
     path = Path(raw)
     real = Path(os.path.realpath(path.parent)) / path.name
-    try:
-        st = os.lstat(real)
-    except OSError:
-        raise RuntimeError(f"{path} does not exist") from None
-    if not _PLAIN_PATH_RE.fullmatch(str(real)):
-        raise RuntimeError(f"{str(real)!r} has characters other than [A-Za-z0-9._@+/-]")
-    if not _KINDS[kind](st.st_mode):
-        raise RuntimeError(f"{path} is not a {'directory' if kind == 'dir' else 'file'}"
-                           " (a symlink is refused)")
     allowed = roots(home) if within is None else within
     root = next((r for r in allowed if r in real.parents), None)
     if root is None:
         named = "~/Repos or ~/worktrees" if within is None else " or ".join(map(str, within))
         raise RuntimeError(f"{path} is not inside {named}")
+    if not _PLAIN_PATH_RE.fullmatch(str(real)):
+        raise RuntimeError(f"{str(real)!r} has characters other than [A-Za-z0-9._@+/-]")
+    try:
+        st = os.lstat(real)
+    except OSError:
+        raise RuntimeError(f"{path} does not exist") from None
+    if not _KINDS[kind](st.st_mode):
+        raise RuntimeError(f"{path} is not a {'directory' if kind == 'dir' else 'file'}"
+                           " (a symlink is refused)")
     if not git_ok and (".git" in path.parts or ".git" in real.parts or any(
             is_git_dir(p) for p in (real, *real.parents) if root in p.parents)):
         raise RuntimeError(f"{path} is inside a git directory")
     return real, f"{st.st_dev}:{st.st_ino}"
 
 
-def gitdir_pointer(gitfile: Path) -> Path | None:
-    """The git dir a `.git` FILE names (a worktree's or a submodule's)."""
+def _pointer_text(path: Path, what: str) -> str | None:
+    """The text of PATH, a small file git reads to find a directory; None
+    when there is none. Never followed through a symlink, and never quoted
+    back: its content can only be a path, and a path made from content the
+    agent pointed here may be a secret."""
     try:
-        with open(gitfile, encoding="utf-8") as fh:
-            match = re.fullmatch(r"gitdir: (.+)\n?", fh.read(MAX_PATH_CHARS))
-    except (OSError, UnicodeDecodeError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
         return None
-    return Path(os.path.realpath(gitfile.parent / match.group(1))) if match else None
-
-
-def common_dir(gitdir: Path) -> Path:
+    except OSError:
+        raise RuntimeError(f"{what} is not a plain file; refused") from None
     try:
-        return Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
-    except (OSError, UnicodeDecodeError):
-        return gitdir
+        data = os.read(fd, MAX_PATH_CHARS + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    finally:
+        os.close(fd)
+    if data is not None and len(data) <= MAX_PATH_CHARS:
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    raise RuntimeError(f"{what} is not a plain file holding a path; refused")
+
+
+def _checked_dir(path: Path, what: str, home: Path, within: list[Path] | None) -> tuple:
+    try:
+        return canonical(str(path), home, git_ok=True, within=within)
+    except RuntimeError:
+        # canonical's message holds the path, made from the file's content.
+        raise RuntimeError(f"{what} names a git directory that is refused (it must be a "
+                           f"real directory inside the checkout roots)") from None
 
 
 # A worktree's git dir outside the repo is hidden with the rest of home, so a
 # broker binds it read-only for git to read; (path, "dev:ino") pairs, outermost
-# only. Submodules' git dirs live inside one of these, or inside the repo.
+# only. Submodules' git dirs live inside one of these, or inside the repo. The
+# git dir a `.git` file names is checked before its commondir file is read.
 def outside_git_dirs(repo: Path, home: Path, within: list[Path] | None = None) -> list:
-    gitdir = gitdir_pointer(repo / ".git") if (repo / ".git").is_file() else None
-    if gitdir is None:
+    gitfile = repo / ".git"
+    if os.path.isdir(gitfile) and not os.path.islink(gitfile):
         return []
-    found = sorted({canonical(str(p), home, git_ok=True, within=within)
-                    for p in {gitdir, common_dir(gitdir)} if repo not in p.parents})
+    text = _pointer_text(gitfile, str(gitfile))
+    match = re.fullmatch(r"gitdir: (.+)\n?", text) if text is not None else None
+    if match is None:
+        return []
+    gitdir = _checked_dir(Path(os.path.realpath(repo / match.group(1))), str(gitfile),
+                          home, within)
+    commondir = f"the commondir file of the git directory {gitfile} names"
+    common = _pointer_text(gitdir[0] / "commondir", commondir)
+    found = {gitdir}
+    if common is not None and common.strip():
+        found.add(_checked_dir(Path(os.path.realpath(gitdir[0] / common.strip())), commondir,
+                               home, within))
+    found = sorted(f for f in found if repo not in f[0].parents)
     return [(p, i) for p, i in found if not any(q in p.parents for q, _ in found)]
 
 

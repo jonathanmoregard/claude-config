@@ -358,6 +358,31 @@ def test_the_jail_reviews_a_worktree_with_a_submodule(tmp_path):
     assert "lib commit 1" in rig.sent() and out["branch"] == "feat/wt"
 
 
+# Break (C1): the broker reads the checkout's `.git` file or its git dir's
+# commondir following symlinks, unsandboxed, and echoes what it read in the
+# refusal the agent sees.
+
+@pytest.mark.parametrize("planted", ["dot-git", "commondir"])
+def test_a_git_pointer_symlinked_to_a_secret_is_refused_without_its_content(rig, tmp_path,
+                                                                            planted):
+    secret = tmp_path / "denied" / "id_test"
+    secret.parent.mkdir()
+    wt = rig.roots / "widget-wt"
+    git(rig.work, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
+    if planted == "dot-git":
+        secret.write_text(f"gitdir: /SECRET-{'X' * 8}\n")
+        (wt / ".git").unlink()
+        (wt / ".git").symlink_to(secret)
+    else:
+        secret.write_text("/SECRET-KEY-MATERIAL\n")
+        admin = rig.work / ".git" / "worktrees" / "widget-wt"
+        (admin / "commondir").unlink()
+        (admin / "commondir").symlink_to(secret)
+    rig.script({"structured": body("PASS")})
+    msg = rig.refused(checkout=str(wt))
+    assert "SECRET" not in msg and rig.calls() == []
+
+
 def test_the_jail_hides_home_tmp_and_run_and_clears_the_environment(server, tmp_path):
     rig = Rig(tmp_path, server)
     prefix, code = server.jail(rig.policy, rig.work, [Path("/nix/store-like/gitdir")])

@@ -159,7 +159,11 @@ def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
 
 def run_prepare(policy: dict, top: str, req: dict, prev: dict) -> dict:
     """prepare.py's typed output for TOP, run in the jail."""
-    binds = [p for p, _ in outside_git_dirs(Path(top), _home(), within=policy["checkoutRoots"])]
+    try:
+        binds = [p for p, _ in outside_git_dirs(Path(top), _home(),
+                                                within=policy["checkoutRoots"])]
+    except RuntimeError as e:
+        raise Failure(2, f"checkout: {e}") from None
     prefix, code = jail(policy, Path(top), binds)
     argv = [*prefix, python_executable(), "-I", "-S", str(code / PREPARE_NAME), top,
             *r.prepare_args(req.get("from"), req.get("to"), prev, bool(prev))]
