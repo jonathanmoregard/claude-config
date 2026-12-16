@@ -56,7 +56,6 @@ PROJECTED = (
     "settings-patch.json", "upstream-drift.json",
     # loose entrypoints, each named by a hook or run by hand
     "aggregator-recall-hook.py", "aggregator-transcript-guard.py",
-    "context-baggage.py", "context_usage.py",
     "date-check.sh", "date-reminder-hook.py", "date-reset.sh", "fable-warn.sh",
     "gcal-auth.py", "gcal-check.py",
     "nixos-reminder-hook.sh", "no-tell-run.py", "push-proposals.sh",

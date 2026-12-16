@@ -931,10 +931,6 @@
           },
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/context-baggage.py\" ] || exit 0; python3 \"$HOME/.claude/context-baggage.py\""
-          },
-          {
-            "type": "command",
             "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/date-reminder-hook.py\" ] || exit 0; python3 \"$HOME/.claude/date-reminder-hook.py\""
           },
           {

@@ -775,15 +775,6 @@ A session idle for `IDLE_HANDOFF_MIN_SECONDS` (45 min) is resumed by an unattend
 mattered enough to fix: the leaf write grant was narrow while the inherited
 permission set was the whole machine.
 
-**A reading with an unknown context window cannot spend money.** `context_usage.py`
-reports `window_known: false` when the model family is in neither of its prefix
-tables and observed usage has not exceeded the 200k base — the window is then a
-lower bound, and a 1M session measured against it reads ~5× high. `--fill-pct`
-refuses such a reading and the trigger refuses to fire on it, logging loudly, so
-the table gets updated rather than drifting. Adding a model family means editing
-`ONE_M_MODEL_PREFIXES` or `KNOWN_BASE_MODEL_PREFIXES` — leaving it out is a
-disabled feature, not a wrong number.
-
 ## Inspecting artifacts
 
 ```bash
