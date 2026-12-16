@@ -1,0 +1,22 @@
+{
+  "artlBroker": {
+    "version": 1,
+    "claudeExecutable": "/home/jonathan/.local/bin/claude",
+    "bubblewrapExecutable": "/etc/profiles/per-user/jonathan/bin/bwrap",
+    "gitExecutable": "/run/current-system/sw/bin/git",
+    "path": [
+      "/home/jonathan/.local/bin",
+      "/etc/profiles/per-user/jonathan/bin",
+      "/run/current-system/sw/bin"
+    ],
+    "jailReadOnly": ["/nix/store"],
+    "checkoutRoots": ["/home/jonathan/Repos", "/home/jonathan/worktrees"],
+    "stateDir": "/home/jonathan/.local/state/claude-pr-open-gate",
+    "verdictsDir": "/home/jonathan/.local/state/artl-verdicts",
+    "workDir": "/home/jonathan/.local/state/artl-broker",
+    "models": ["claude-fable-5-2", "claude-opus-5-5"],
+    "timeoutSec": 1200,
+    "prepareTimeoutSec": 120,
+    "maxTurns": 100
+  }
+}
