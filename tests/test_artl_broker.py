@@ -350,7 +350,7 @@ def test_the_jail_reviews_a_worktree_with_a_submodule(tmp_path):
     git(rig.work, "commit", "-qam", "bump lib")
     wt = rig.roots / "widget-wt"
     git(rig.work, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
-    git(wt, "submodule", "update", "-q", "--init")
+    git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
     rig.script({"structured": body("PASS")})
     out = rig.review(checkout=str(wt), **{"from": "HEAD~1"})
     assert "lib commit 1" in rig.sent() and out["branch"] == "feat/wt"

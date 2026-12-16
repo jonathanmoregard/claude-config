@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parents[1] / "hooks")]
+sys.path[:0] = [str(HERE), str(HERE.parent.parent / "hooks")]  # /artl in the jail has no grandparent
 import artl_gate as g  # noqa: E402
 
 # About 50k tokens of diff, leaving the reviewer room to read around it.
