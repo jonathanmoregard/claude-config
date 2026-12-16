@@ -1256,6 +1256,27 @@ class OutputRedactionTests(unittest.TestCase):
         self.assertIn("[git-broker] output truncated", output)
         self.assertLess(len(output), limit + 100)
 
+    def test_one_sided_private_key_header_does_not_eat_the_exit_line(self) -> None:
+        unterminated = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA\n"
+
+        output = self.server._compose_output(0, unterminated, "")
+
+        self.assertNotIn("b3BlbnNzaA", output)
+        self.assertIn("[REDACTED:private-key:", output)
+        self.assertTrue(output.endswith("--- exit 0 ---"), output[-80:])
+
+    def test_a_secret_split_by_truncation_is_still_redacted(self) -> None:
+        limit = self.server.OUTPUT_LIMIT_CHARS
+        token = "sk-proj-" + "A" * 32
+        # The cut lands 27 chars into the token, leaving a prefix too short
+        # for the pattern to match: cutting first would leak those bytes.
+        filler = "x" * (limit - 27)
+
+        output = self.server._compose_output(0, filler + token, "")
+
+        self.assertNotIn("sk-proj-", output)
+        self.assertTrue(output.endswith("--- exit 0 ---"), output[-80:])
+
 
 class GitArgvTests(unittest.TestCase):
     def setUp(self) -> None:

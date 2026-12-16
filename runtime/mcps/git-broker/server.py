@@ -3291,14 +3291,19 @@ def _compose_output(rc: int, stdout: str, stderr: str) -> str:
         parts.append(stdout.rstrip())
     if stderr:
         parts.append("--- stderr ---\n" + stderr.rstrip())
-    body = "\n".join(parts)
+    # Redact before truncating, so that a cut never splits a secret out of
+    # the shape its pattern matches.
+    body = _redact_secrets("\n".join(parts))
     if len(body) > OUTPUT_LIMIT_CHARS:
         body = body[:OUTPUT_LIMIT_CHARS] + "\n[git-broker] output truncated"
-    # The exit line ends every result, however long the output: readers such
-    # as the completion-check hook decide by it, so truncation never eats it.
+    # The exit line ends every result, however long the output and whatever
+    # redaction swallowed: readers such as the completion-check hook decide by
+    # it, so it is appended last. A one-sided key header redacts to the end of
+    # the body, which would otherwise eat the line. The line is broker-written
+    # fixed text, so it carries nothing redaction needs to see.
     parts = [body] if body else []
     parts.append(f"--- exit {rc} ---")
-    return _redact_secrets("\n".join(parts))
+    return "\n".join(parts)
 
 
 def _auxiliary_git_argv(
