@@ -9,9 +9,10 @@ claude-advise call) gets nothing registered, and this exits 0.
 
 The dev-MCP dispatcher runs only a stub that lies under E2E_RUN, so the
 broker's files are copied into RUN/artl/runtime/ in the layout they have in
-runtime/ (server.py finds broker_paths, artl_gate and the verdict schema by
-that layout). The copied config.json is the arm's, with one change:
-checkoutRoots is the run dir, which holds WORK, the checkout the scenario
+runtime/ (server.py finds broker_paths, artl_gate, the verdict schema and the
+advisor's definition by that layout; the skills that definition preloads are
+copied where the arm has them). The copied config.json is the arm's, with one
+change: checkoutRoots is the run dir, which holds WORK, the checkout the scenario
 reviews, as ~/Repos holds checkouts (a root is never itself one). Every other
 path stays the arm's: the state, verdict and work dirs under
 /home/jonathan/.local/state are the staged HOME inside the harness (RUN/home
@@ -36,11 +37,26 @@ FILES = (
     "mcps/broker_paths.py",
     "hooks/artl_gate.py",
     "skills/advice-refine-test-loop/verdict-schema.json",
+    "agents/advisor.md",
 )
 
 
+def preloaded_skills(arm: Path) -> list[str]:
+    """The SKILL.md files ARM's advisor.md preloads that ARM has: a vendor/
+    one is absent from an arm without its submodules, and the broker inlines
+    only those it finds. Read with the broker's own parser."""
+    sys.path.insert(0, str(arm / "mcps" / "artl-broker"))
+    try:
+        import artl_review
+    finally:
+        sys.path.pop(0)
+    fields, _ = artl_review._front_matter(arm / "agents" / "advisor.md")
+    rels = [f"skills/{name}/SKILL.md" for name in json.loads(fields.get("skills", "[]"))]
+    return [rel for rel in rels if (arm / rel).is_file()]
+
+
 def stage(arm: Path, dest: Path, work: Path) -> Path:
-    for rel in FILES:
+    for rel in (*FILES, *preloaded_skills(arm)):
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(arm / rel, target)  # follows a staged symlink

@@ -201,13 +201,16 @@ def test_the_advisor_runs_read_only_under_the_verdict_schema(rig):
     argv = call["argv"]
     assert arg(argv, "--agent") == "advisor"
     assert arg(argv, "--tools") == "Read,Grep,Glob"
-    assert arg(argv, "--allowedTools") == "Read,Grep,Glob"
+    co = str(rig.work)
+    assert arg(argv, "--allowedTools") == f"Read(/{co}/**),Grep(/{co}/**),Glob(/{co}/**)"
     assert arg(argv, "--permission-mode") == "dontAsk"
     assert "bypassPermissions" not in argv
     assert "--strict-mcp-config" in argv and "-p" in argv
-    # The checkout's own settings and hooks must not start with it
-    # (CodeRabbit r2): only the user's settings load.
-    assert arg(argv, "--setting-sources") == "user"
+    # Project settings only, from a private directory of the CLI's own: the
+    # user's bare Grep/Glob allows would reach outside the checkout, and the
+    # checkout's own settings and hooks must not start with it (CodeRabbit r2).
+    assert arg(argv, "--setting-sources") == "project"
+    assert json.loads(arg(argv, "--agents"))["advisor"]["tools"][:3] == ["Read", "Grep", "Glob"]
     assert arg(argv, "--output-format") == "stream-json" and "--verbose" in argv
     assert int(arg(argv, "--max-turns")) > 0
     assert arg(argv, "--model") == "claude-fable-5-2"
@@ -217,7 +220,10 @@ def test_the_advisor_runs_read_only_under_the_verdict_schema(rig):
     want.pop("$schema")
     sent = json.loads(arg(argv, "--json-schema"))
     assert {k: v for k, v in sent.items() if k not in ("if", "then", "else")} == want
-    assert call["stdin"].startswith("Review the change.") and call["cwd"] == str(rig.work)
+    assert call["stdin"].startswith("Review the change.")
+    cwd = Path(call["cwd"])
+    assert cwd != rig.work and rig.work not in cwd.parents
+    assert cwd.stat().st_mode & 0o077 == 0
 
 
 def test_a_consult_is_refused_and_never_launched(rig):

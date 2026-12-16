@@ -475,7 +475,7 @@ def test_the_jail_hides_home_tmp_and_run_and_clears_the_environment(server, tmp_
 
 # --- the reviewer -------------------------------------------------------------
 # Break: the reviewer started in the checkout (whose git config and project
-# files then act on it), or loosened: a write tool, project settings, MCP.
+# files then act on it), or loosened: a write tool, the user's settings, MCP.
 
 def test_the_reviewer_runs_in_the_brokers_own_directory_not_the_checkout(rig):
     rig.script({"session_id": "sess-1", "structured": body("PASS")})
@@ -497,12 +497,10 @@ def test_the_reviewer_runs_read_only_under_the_verdict_schema(rig):
     assert rig.exe_dump.read_text().strip() == rig.policy["claudeExecutable"]
     assert arg(argv, "--agent") == "advisor"
     assert arg(argv, "--tools") == "Read,Grep,Glob"
-    assert arg(argv, "--allowedTools") == "Read,Grep,Glob"
     assert arg(argv, "--permission-mode") == "dontAsk"
     # arftl-allow: permission-widened (asserts the mode is absent)
     assert "bypassPermissions" not in argv
     assert "--strict-mcp-config" in argv and "-p" in argv
-    assert arg(argv, "--setting-sources") == "user"
     assert arg(argv, "--output-format") == "stream-json" and "--verbose" in argv
     assert int(arg(argv, "--max-turns")) == 100
     assert arg(argv, "--model") == "claude-fable-5-2"
@@ -511,6 +509,95 @@ def test_the_reviewer_runs_read_only_under_the_verdict_schema(rig):
     sent = json.loads(arg(argv, "--json-schema"))
     assert {k: v for k, v in sent.items() if k not in ("if", "then", "else")} == want
     assert sent["then"] == {"properties": {"findings": {"maxItems": 0}}}
+
+
+# Break (F1): the reviewer loads the user's settings, whose bare Grep/Glob
+# allows and unscoped Read reach every path no deny rule covers; or its
+# allow rules name the checkout without `//` (relative, so nothing); or the
+# advisor's definition comes from somewhere the caller can write.
+
+ADVISOR_MD = RUNTIME / "agents" / "advisor.md"
+
+
+def _advisor_front_and_body() -> tuple[str, str]:
+    _, front, body = ADVISOR_MD.read_text().split("---\n", 2)
+    return front, body
+
+
+def test_the_reviewer_can_read_only_the_checkout(rig):
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    argv = rig.calls()[0]["argv"]
+    # Measured (claude 2.x): user settings' bare Grep allow outranks scoped
+    # allowedTools; project settings from the reviewer's empty cwd do not.
+    assert arg(argv, "--setting-sources") == "project"
+    co = str(rig.work)
+    assert co.startswith("/") and arg(argv, "--allowedTools") == (
+        f"Read(/{co}/**),Grep(/{co}/**),Glob(/{co}/**)")
+
+
+def test_the_advisor_is_defined_inline_from_the_brokers_own_copy(rig):
+    rig.commit(".claude/agents/advisor.md",
+               "---\nname: advisor\ndescription: x\ntools: [\"Bash\"]\n---\nPLANTED\n")
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    argv = rig.calls()[0]["argv"]
+    assert arg(argv, "--agent") == "advisor"
+    agents = json.loads(arg(argv, "--agents"))
+    assert set(agents) == {"advisor"}
+    advisor = agents["advisor"]
+    # model and permissionMode stay the broker's: --model and dontAsk.
+    assert set(advisor) == {"description", "prompt", "tools"}
+    assert advisor["tools"] == ["Read", "Grep", "Glob", "StructuredOutput"]
+    _front, text = _advisor_front_and_body()
+    assert advisor["prompt"].startswith(text.strip()) and "PLANTED" not in advisor["prompt"]
+
+
+def test_the_advisors_preloaded_skills_are_in_its_prompt(rig):
+    # Project settings load no user skills, and the reviewer cannot read
+    # ~/.claude/skills, so the skills its front matter preloads go inline.
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    prompt = json.loads(arg(rig.calls()[0]["argv"], "--agents"))["advisor"]["prompt"]
+    front, _ = _advisor_front_and_body()
+    [line] = [l for l in front.splitlines() if l.startswith("skills:")]
+    names = json.loads(line.split(":", 1)[1])
+    # vendor/ skills are absent from a checkout without its submodules (CI).
+    present = [n for n in names if (RUNTIME / "skills" / n / "SKILL.md").is_file()]
+    assert present
+    for name in present:
+        skill = (RUNTIME / "skills" / name / "SKILL.md").read_text().split("---\n", 2)[2]
+        assert f"# Preloaded skill: {name}" in prompt and skill.strip() in prompt, name
+
+
+def test_the_prompt_tells_the_reviewer_it_reads_only_the_checkout(rig):
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    assert f"read only files under {rig.work}." in rig.sent()
+
+
+@pytest.mark.parametrize("top", ["/r/a*b", "/r/a?b", "/r/[ab]", "/r/a b", "r/rel"])
+def test_a_checkout_a_permission_rule_cannot_name_exactly_is_refused(server, top):
+    with pytest.raises(server.Failure):
+        server.r.advisor_argv("/bin/claude", "m", 5, None, top)
+
+
+def test_the_e2e_staging_carries_what_the_inline_advisor_is_built_from(tmp_path):
+    # Break: the e2e harness's copy of the broker lacks agents/advisor.md, so
+    # every staged review fails before the reviewer starts.
+    sys.path.insert(0, str(REPO / "tests" / "agent-e2e" / "_lib"))
+    try:
+        import artl_broker_register as reg
+    finally:
+        sys.path.pop(0)
+    (tmp_path / "work").mkdir()
+    server = reg.stage(RUNTIME, tmp_path / "staged", tmp_path / "work")
+    probe = ("import json, sys; sys.path.insert(0, sys.argv[1]); import artl_review as r; "
+             "print(r.advisor_agent())")
+    out = subprocess.run([sys.executable, "-I", "-c", probe, str(server.parent)],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr[-500:]
+    assert "# Preloaded skill: fix-the-producer" in json.loads(out.stdout)["advisor"]["prompt"]
 
 
 def test_a_model_from_the_policy_is_used(rig):

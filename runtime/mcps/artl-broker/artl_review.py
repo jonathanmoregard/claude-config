@@ -7,9 +7,10 @@ typed output to conduct(), and says how to launch the reviewer; conduct()
 builds the prompt, runs the reviewer with the one sanctioned retry, and
 records.
 
-The prompt is the capsule, a line naming the checkout, a pointer to the
-checkout's CLAUDE.md when it has one (the reviewer loads user settings only,
-which drops it), then prepare.py's section: the range's log and diff.
+The prompt is the capsule, a line naming the checkout (the only tree the
+reviewer can read), a pointer to the checkout's CLAUDE.md when it has one (the
+reviewer loads no CLAUDE.md of its own), then prepare.py's section: the
+range's log and diff.
 
 hooks/pr-open-gate.py lets a PR open only when the latest verdict passes and
 reviewed ranges chain from the merge base to the tip (artl_gate.py). The
@@ -26,10 +27,19 @@ round of the same reviewer, shown the commits since its last round; the range
 it records starts where its first round's did, since the session has every
 round's diff in its context.
 
-Locked down (skills/locked-down-headless-agent): Read/Grep/Glob only,
-dontAsk (measured: beats the agent's frontmatter), no MCP, user settings
-only, turn and time caps. Measured on 2.1.332: --agent drops StructuredOutput
-unless advisor.md lists it; the CLI rejects a `$schema` key and top-level
+Locked down (skills/locked-down-headless-agent): Read/Grep/Glob only, each
+allowed under the checkout alone (`Read(//<checkout>/**)`), dontAsk (measured:
+beats the agent's frontmatter), no MCP, turn and time caps. Settings load
+from `project` only, and the caller runs the reviewer in an empty private
+directory, so no settings file widens that: measured with claude 2.x, the
+user's bare Grep/Glob allows let a reviewer read outside the checkout even
+with scoped allowedTools, while project-only settings denied Read, Grep and
+Glob outside it, symlinks out of it included. With no user settings, `--agent
+advisor` finds no agent file, so the definition goes inline (`--agents`),
+built from this code's own runtime/agents/advisor.md: its description, tools
+and body, plus the skills its front matter preloads (the reviewer can read
+no ~/.claude/skills). Measured on 2.1.332: --agent drops StructuredOutput
+unless the agent lists it; the CLI rejects a `$schema` key and top-level
 allOf/oneOf/anyOf. One retry on claude-opus-5-5 on a usage limit
 (--fallback-model only fires on model_not_found).
 
@@ -57,6 +67,11 @@ MODEL = "claude-fable-5-2"
 FALLBACK_MODEL = "claude-opus-5-5"
 TOOLS = "Read,Grep,Glob"
 SCHEMA = HERE.parents[1] / "skills" / "advice-refine-test-loop" / "verdict-schema.json"
+AGENT = HERE.parents[1] / "agents" / "advisor.md"
+SKILLS = HERE.parents[1] / "skills"
+# A permission rule's path is a gitignore-style pattern: a checkout path is
+# put in one only when no character in it is special there.
+_RULE_PATH = re.compile(r"/[A-Za-z0-9._@+/-]+")
 PREPARE = HERE / "prepare.py"
 # prepare.py's output: a 200k diff plus up to 3 MB of quotable lines, as JSON.
 MAX_PREPARED_BYTES = 8_000_000
@@ -93,12 +108,51 @@ def schema_arg() -> str:
     return json.dumps({**schema, **VERDICT_RULES})
 
 
+def _front_matter(path: Path) -> tuple[dict[str, str], str]:
+    """(front matter as key -> raw value, body) of a Markdown file of ours."""
+    parts = path.read_text(encoding="utf-8").split("---\n", 2)
+    if len(parts) != 3 or parts[0]:
+        raise Failure(2, f"{path} has no front matter")
+    fields = {}
+    for line in parts[1].splitlines():
+        key, sep, value = line.partition(":")
+        if sep and not key.startswith((" ", "\t")):
+            fields[key] = value.strip()
+    return fields, parts[2]
+
+
+def advisor_agent() -> str:
+    """The --agents JSON defining `advisor` from AGENT: its description, tools
+    and body, then each skill it preloads that is installed here. Model and
+    permission mode are left out: --model and dontAsk decide them."""
+    fields, body = _front_matter(AGENT)
+    try:
+        tools, skills = json.loads(fields["tools"]), json.loads(fields.get("skills", "[]"))
+        description = fields["description"]
+    except (KeyError, ValueError):
+        raise Failure(2, f"{AGENT}: description, and tools and skills as JSON lists, "
+                         f"are required") from None
+    prompt = body.strip()
+    for name in skills:
+        skill = SKILLS / name / "SKILL.md"
+        if skill.is_file():
+            prompt += f"\n\n# Preloaded skill: {name}\n\n" + _front_matter(skill)[1].strip()
+    return json.dumps({"advisor": {"description": description, "prompt": prompt,
+                                   "tools": tools}})
+
+
 def advisor_argv(claude: str, model: str, max_turns: int, resume: str | None,
                  checkout: str) -> list[str]:
-    cmd = [claude, "-p", "--agent", "advisor", "--model", model,
-           "--tools", TOOLS, "--allowedTools", TOOLS, "--permission-mode", "dontAsk",
-           "--strict-mcp-config", "--setting-sources", "user", "--max-turns", str(max_turns),
-           "--add-dir", checkout,
+    """The reviewer's argv. Run it in an empty directory of the caller's own:
+    project settings load from there."""
+    if not _RULE_PATH.fullmatch(checkout):
+        raise Failure(2, f"{checkout!r} cannot be named exactly in a permission rule; "
+                         f"only [A-Za-z0-9._@+/-] are allowed in a checkout path")
+    scoped = ",".join(f"{tool}(/{checkout}/**)" for tool in TOOLS.split(","))
+    cmd = [claude, "-p", "--agents", advisor_agent(), "--agent", "advisor", "--model", model,
+           "--tools", TOOLS, "--allowedTools", scoped, "--permission-mode", "dontAsk",
+           "--strict-mcp-config", "--setting-sources", "project",
+           "--max-turns", str(max_turns), "--add-dir", checkout,
            "--json-schema", schema_arg(), "--output-format", "stream-json", "--verbose"]
     return cmd + (["--resume", resume] if resume else [])
 
@@ -247,7 +301,7 @@ def conduct(*, capsule: str, prepared: dict, prev: dict, resume: str | None, sta
              else "summary"}
     rules = Path(top) / "CLAUDE.md"
     prompt = (capsule + f"\n\nThe checkout under review is {top}; read its files by "
-              f"absolute path.\n"
+              f"absolute path. You can read only files under {top}.\n"
               + (f"The project's rules are in {rules}; Read it.\n" if prepared["claude_md"]
                  else "") + prepared["section"])
     meta = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID"),

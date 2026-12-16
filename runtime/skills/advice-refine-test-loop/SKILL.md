@@ -36,7 +36,7 @@ Give the reviewer only:
 
 - the goal and acceptance criteria;
 - commands already run and their outcomes;
-- repository access for evidence-driven exploration;
+- checkout access (paste other files in);
 - the exclusion list, when it has entries
   (`references/exclusions.md`), under the line "Do not report:".
 
