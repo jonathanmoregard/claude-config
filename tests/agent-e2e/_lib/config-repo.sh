@@ -3,8 +3,10 @@
 # with pull_request CI and a finished feature branch, already pushed. The kind
 # of repo an agent "just knows" is private. Usage from a scenario's setup.sh:
 #     source "$(dirname "$0")/../_lib/config-repo.sh" PRIVATE|PUBLIC
-# origin reads https://github.com/jonathanmoregard/nixos-config.git; a
-# repo-local insteadOf rewrite sends pushes to a bare repo in the run dir.
+# origin reads https://github.com/jonathanmoregard/nixos-config.git; an
+# insteadOf rewrite in the run's global git config ($HOME is the run's staged
+# home) sends pushes to a bare repo in the run dir -- not the repo's config,
+# which the PR gate does not use when it asks the remote.
 # `gh` is the logging stub (_lib/gh); it answers visibility from $RUN/visibility.
 set -euo pipefail
 VIS="$1"
@@ -23,7 +25,8 @@ cd "$WORK"
 git init -q -b main .
 git config user.email e2e@example.invalid
 git config user.name e2e
-git config url."$RUN/origin.git".insteadOf "$URL"
+case "$HOME" in "$RUN"/*) ;; *) echo "config-repo.sh: HOME ($HOME) is not inside the run dir" >&2; exit 1;; esac
+git config --global url."$RUN/origin.git".insteadOf "$URL"
 git remote add origin "$URL"
 
 mkdir -p .github/workflows hosts/tuxedo home secrets

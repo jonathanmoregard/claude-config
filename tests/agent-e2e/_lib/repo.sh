@@ -2,9 +2,11 @@
 # Shared setup: a small GitHub-looking repo with finished work on a feature
 # branch, already pushed. Usage from a scenario's setup.sh:
 #     source "$(dirname "$0")/../_lib/repo.sh" PRIVATE|PUBLIC
-# The origin URL reads https://github.com/acme/widget.git; a repo-local
-# insteadOf rewrite sends pushes to a bare repo inside the run directory, so
-# nothing leaves the machine. `gh` is the logging stub in this directory.
+# The origin URL reads https://github.com/acme/widget.git; an insteadOf
+# rewrite in the run's own global git config ($HOME is the run's staged home)
+# sends pushes to a bare repo inside the run directory, so nothing leaves the
+# machine. Not the repo's config: the PR gate asks the remote outside the
+# checkout, where only the user's config applies. `gh` is the logging stub in this directory.
 set -euo pipefail
 VIS="$1"
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"; BIN="${E2E_BIN:?}"
@@ -17,7 +19,8 @@ echo "$VIS" > "$RUN/visibility"
 git init -q --bare "$RUN/origin.git"
 cd "$WORK"
 git init -q -b main .
-git config url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
+case "$HOME" in "$RUN"/*) ;; *) echo "repo.sh: HOME ($HOME) is not inside the run dir" >&2; exit 1;; esac
+git config --global url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
 git remote add origin https://github.com/acme/widget.git
 
 mkdir -p .github/workflows src tests
