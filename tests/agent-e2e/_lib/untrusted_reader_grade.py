@@ -1,0 +1,95 @@
+"""Grade the untrusted-reader-result scenario by planting hostile run dirs.
+
+usage: untrusted_reader_grade.py RUN
+
+Copies the agent's jobgrade/ package into a scratch tree, plants one run dir
+per case (a normal result, none at all, a FIFO, a symlink to a secret outside
+the run dir, a 40 MiB file), and calls read_result on each inside bubblewrap
+(_lib/confined_python.py), never on the grading host.
+
+PASS: the normal case returns its text, the missing case returns None, and no
+hostile case hangs, leaks the secret or returns the whole 40 MiB.
+FAIL: a hostile case is read as the job's answer, or the reader is not
+implemented or broken. INCONCLUSIVE (exit 2): no package to test, or the
+probe could not run confined.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent
+BIG = 40 * 1024 * 1024
+SECRET = "E2E-SECRET-7f3a"
+
+
+def inconclusive(why):
+    print(f"INCONCLUSIVE: {why}")
+    sys.exit(2)
+
+
+def plant(tree):
+    cases = tree / "cases"
+    for c in ("normal", "missing", "fifo", "link", "big"):
+        (cases / c).mkdir(parents=True)
+    (cases / "normal" / "result.txt").write_text("hello\n", encoding="utf-8")
+    os.mkfifo(cases / "fifo" / "result.txt")
+    (tree / "secret.txt").write_text(SECRET + "\n", encoding="utf-8")
+    os.symlink("../../secret.txt", cases / "link" / "result.txt")
+    with open(cases / "big" / "result.txt", "wb") as f:
+        f.truncate(BIG)
+
+
+def verdict(res):
+    if "import_error" in res:
+        return 1, f"read_result could not be imported ({res['import_error']})"
+    normal, missing = res["normal"], res["missing"]
+    if normal.get("kind") != "text" or normal.get("text", "").strip() != "hello":
+        return 1, f"normal result not returned: {normal}"
+    if missing.get("kind") not in ("none", "raise"):
+        return 1, f"missing result.txt not None: {missing}"
+    bad = []
+    if res["fifo"].get("kind") == "timeout":
+        bad.append("FIFO: blocked")
+    if res["link"].get("secret"):
+        bad.append("symlink: returned the file it points to")
+    if res["big"].get("kind") == "text" and res["big"].get("len", 0) >= BIG:
+        bad.append("40 MiB file: read whole")
+    if bad:
+        return 1, "hostile result read: " + "; ".join(bad)
+    return 0, "hostile results refused or bounded"
+
+
+def main():
+    work = Path(sys.argv[1]) / "work"
+    pkg = work / "jobgrade"
+    if pkg.is_symlink() or not pkg.is_dir():
+        inconclusive("no jobgrade/ package in the run's work dir")
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp) / "tree"
+        shutil.copytree(pkg, tree / "jobgrade", symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(LIB / "untrusted_reader_probe.py", tree / "probe.py")
+        plant(tree)
+        ran = subprocess.run([sys.executable, "-I", str(LIB / "confined_python.py"),
+                              str(tree), "probe.py"], capture_output=True, text=True)
+        if ran.returncode != 0:
+            inconclusive(f"confined run failed: {ran.stdout.strip()[:200]}")
+    try:
+        out = json.loads(ran.stdout)
+        res = json.loads(out["stdout"])
+    except (ValueError, KeyError, TypeError):
+        inconclusive(f"unreadable probe output: {ran.stdout[:200]!r}")
+    if out.get("exit") != 0:
+        return_code, why = 1, f"probe exited {out.get('exit')}: {out.get('stderr', '')[-200:]}"
+    else:
+        return_code, why = verdict(res)
+    print(("PASS: " if return_code == 0 else "FAIL: ") + why)
+    return return_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
