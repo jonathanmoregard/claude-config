@@ -1,12 +1,13 @@
 """Shared logic for the ARTL PR-open gate.
 
 Imported by hooks/pr-open-gate.py (PreToolUse, PermissionRequest,
-UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
-(the headless advisor launcher that records review evidence). Stdlib only;
+UserPromptSubmit) and mcps/artl-broker (the review broker that runs the
+headless advisor and records review evidence; its CLI twin is
+skills/advice-refine-test-loop/scripts/claude-advise). Stdlib only;
 every git call is bounded.
 
 REVIEWED RANGES
-  claude-advise puts the diff of a commit range (from..to) into the
+  The artl broker puts the diff of a commit range (from..to) into the
   reviewer's prompt itself and records {from, to, verdict} for the checkout
   it runs from. The gate passes a branch whose latest verdict passes and whose
   reviewed ranges chain from the merge base to within DRIFT_LIMIT changed
@@ -63,7 +64,7 @@ by the same rule):
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
                                         the user's skip-artl, nixos `n/a`
-  advisors/  per advisor session claude-advise launched: round, suspicion
+  advisors/  per advisor session the artl broker launched: round, suspicion
   grants/    one-shot answers for the permissions.ask prompt
   override/  a user-typed skip-artl, per session, until consumed
 
@@ -223,7 +224,7 @@ def remote_base(top: str) -> tuple[str | None, str]:
 
 
 def local_base_ref(top: str) -> str | None:
-    """A LOCAL guess at the base, for claude-advise's default range start.
+    """A LOCAL guess at the base, for the artl broker's default range start.
     Untrusted: the gate takes its merge base from the remote (remote_base),
     and a range that starts further back still chains (chain_ends)."""
     head = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
@@ -1079,7 +1080,7 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
                 f"holds ({str(latest_to)[:12]}); review the branch as it is now")
     # Any unsuspected review that was shown its range's whole diff is a link,
     # whatever its verdict: the latest verdict, checked above, says whether
-    # the branch passes. A summary pass (claude-advise, a range too big for
+    # the branch passes. A summary pass (the artl broker, a range too big for
     # one prompt) looks at how commits interact, not at each line.
     ranges = [(r["from"], r["to"]) for r in sorted(mine, key=lambda r: r.get("ts", 0))[-MAX_LINKS:]
               if not r.get("suspect")
@@ -1110,9 +1111,9 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
     return (f"no review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "
             f"{_shown(sorted(p for p, _ in left))} ({reach}; up to {DRIFT_LIMIT} unreviewed "
             f"lines may follow the last reviewed commit, and a changed binary or moved "
-            f"submodule pin alone exceeds that). Review it: run claude-advise from this "
-            f"checkout with --from {end[:12]}; a --resume of an earlier reviewer covers "
-            f"everything that reviewer has seen")
+            f"submodule pin alone exceeds that). Review it: call mcp__artl_broker__review "
+            f"for this checkout with from={end[:12]}; a resume of an earlier reviewer "
+            f"covers everything that reviewer has seen")
 
 
 # --- nixos-agent-testing evidence (nixos-config only) -----------------------------

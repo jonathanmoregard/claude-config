@@ -4,8 +4,8 @@
 WHY. The parent agent kept opening PRs without running the ARTL close-out
 review. Prose in CLAUDE.md and the skill did not change that, so the PR-open
 call itself now depends on evidence: advisor verdicts recorded by
-skills/advice-refine-test-loop/scripts/claude-advise, the headless advisor
-launcher, under a directory the agent's file tools cannot write (see
+the artl broker (mcp__artl_broker__review, mcps/artl-broker), which runs
+the headless advisor, under a directory the agent's file tools cannot write (see
 artl_gate.py for where they live and how far that holds).
 
 WHAT IT IS. Friction, not a security boundary: the goal is that an honest
@@ -41,7 +41,7 @@ EVENTS (one script, dispatched on hook_event_name):
          or a submodule pin is never that small) -- logged; OR
       3. the latest advisor verdict recorded for the branch is PASS or
          PASS_WITH_FIXES and not from a suspect prompt, and the commit ranges
-         that reviews saw whole (claude-advise puts each range's diff in the
+         that reviews saw whole (the artl broker puts each range's diff in the
          prompt) chain from the merge base to within 20 changed lines of the
          tip. A changed binary or a moved submodule pin alone exceeds those
          20 lines, so each ships as a review saw it; OR
@@ -119,7 +119,7 @@ AGENT_CHANNEL = re.compile(
 
 REMEDY = (
     "\nWhat clears it: the advice-refine-test-loop skill run on the finished diff "
-    "(its scripts/claude-advise, run from this checkout, shows the advisor a commit "
+    "(its mcp__artl_broker__review tool, named this checkout, shows the advisor a commit "
     "range's diff and records that range for this checkout's branch), its findings "
     "fixed, then the same PR open again, as its own command. Up to 20 changed lines "
     "after the last reviewed commit still count. "

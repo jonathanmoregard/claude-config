@@ -44,10 +44,10 @@ The reviewer chooses which files to inspect. Inspection depth is the
 reviewer's judgment. Never restrict inspection to changed hunks: misses hide in
 unchanged code.
 
-Run each review as background Bash, unchained and unpiped:
-`~/.claude/skills/advice-refine-test-loop/scripts/claude-advise -C <checkout> --prompt-file <capsule> [--from <commit>]`.
-It adds the range's diff and records it; Read its printed verdict file. `--resume <session_id>` continues a reviewer. Too big: review each
-commit, then the branch.
+Run each review with `mcp__artl_broker__review`: `checkout` (its top
+directory), `capsule` (the prompt text), optional `from`. It adds the range's
+diff, records the verdict and returns it; `resume` with its `session_id`
+continues a reviewer. Too big: review each commit, then the branch.
 
 ## Round 1: Review Twice, Blind
 
