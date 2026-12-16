@@ -43,17 +43,9 @@ import artl_gate as g  # noqa: E402
 # About 50k tokens of diff, leaving the reviewer room to read around it.
 MAX_DIFF_CHARS = 200_000
 MAX_LOG_LINES = 200
-# Command-line config beats every file git reads, so none of these can be
-# turned back on by the checkout. The jail contains whatever is missed here.
-GIT_OVERRIDES = {
-    "core.fsmonitor": "false",
-    "core.hooksPath": "/dev/null",
-    "core.pager": "cat",
-    "log.showSignature": "false",
-    "gc.auto": "0",
-    "maintenance.auto": "false",
-    "protocol.allow": "never",
-}
+# The hook's overrides (artl_gate.GIT_OVERRIDES) plus no transport at all:
+# prepare.py never talks to a remote. The jail contains whatever is missed.
+GIT_OVERRIDES = {**g.GIT_OVERRIDES, "protocol.allow": "never"}
 
 
 class Refused(Exception):

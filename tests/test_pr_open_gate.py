@@ -90,6 +90,10 @@ class Sandbox:
         self.work.mkdir()
         git(self.work, "init", "-q", "-b", "main")
         git(self.work, "config", f"url.{self.origin}.insteadOf", remote)
+        # The gate asks the remote outside the checkout, so the rewrite to the
+        # local origin is the user's (global) config there, not the repo's.
+        self.gitconfig = tmp / "gitconfig"
+        self.gitconfig.write_text(f'[url "{self.origin}"]\n\tinsteadOf = {remote}\n')
         git(self.work, "remote", "add", "origin", remote)
         write(self.work / "README.md", "# widget\n")
         write(self.work / "src" / "app.py", "x = 1\n")
@@ -107,7 +111,7 @@ class Sandbox:
     def env(self) -> dict:
         return {**os.environ, **GIT_ENV, "CLAUDE_TASKS_ROOT": str(self.notes_root),
                 "CLAUDE_PR_OPEN_GATE_DIR": str(self.state),
-                "CLAUDE_PROJECT_DIR": str(self.work)}
+                "CLAUDE_PROJECT_DIR": str(self.work), "GIT_CONFIG_GLOBAL": str(self.gitconfig)}
 
     def run(self, script: Path, payload: dict | str) -> tuple[int, str]:
         data = payload if isinstance(payload, str) else json.dumps(payload)
@@ -1373,11 +1377,52 @@ def test_f8_moving_a_local_base_ref_does_not_empty_the_diff(sb, move):
 
 def test_f8_an_unreachable_remote_is_a_deny(sb):
     sb.commit("docs/guide.md", "hello\n")          # exempt if the base resolved
-    git(sb.work, "config", "--unset-all", f"url.{sb.origin}.insteadOf")
-    git(sb.work, "config", f"url.{sb.tmp / 'gone.git'}.insteadOf",
-        "https://github.com/acme/widget.git")
+    sb.gitconfig.write_text(f'[url "{sb.tmp / "gone.git"}"]\n'
+                            f'\tinsteadOf = https://github.com/acme/widget.git\n')
     out = sb.gate()
     assert is_deny(out) and grant_files(sb) == []
+
+
+# --- the hook runs git unsandboxed in a checkout the agent shapes ------------
+# Break: asking the remote through the checkout's config, or a diff that runs
+# the checkout's diff drivers.
+
+def test_the_checkout_config_cannot_pick_what_ls_remote_runs_or_asks(sb):
+    marker = sb.tmp / "uploadpack-ran"
+    sb.commit("docs/guide.md", "hello\n")          # exempt once the base resolves
+    git(sb.work, "config", "remote.origin.uploadpack", f"touch {marker}; git-upload-pack")
+    git(sb.work, "config", "core.sshCommand", f"touch {marker}; ssh")
+    # A fake remote the checkout points at: its base would be the PR's tip.
+    git(sb.work, "config", f"url.{sb.tmp / 'fake.git'}.insteadOf",
+        "https://github.com/acme/widget.git")
+    assert sb.gate() is None
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("url", ["ext::sh -c touch% /tmp/x", "/tmp/fake.git",
+                                 "file:///tmp/fake.git", "--upload-pack=x"])
+def test_a_remote_url_the_gate_cannot_ask_safely_is_a_deny(sb, url):
+    sb.commit("docs/guide.md", "hello\n")
+    git(sb.work, "config", "remote.origin.url", url)
+    out = sb.gate()
+    assert is_deny(out) and "origin" in reason(out) and grant_files(sb) == []
+
+
+def test_diffs_ignore_the_checkouts_diff_drivers(sb):
+    marker = sb.tmp / "driver-ran"
+    git(sb.work, "config", "diff.external", f"sh -c 'touch {marker}'")
+    git(sb.work, "config", "diff.probe.textconv", f"sh -c 'touch {marker}; cat \"$1\"' -")
+    git(sb.work, "config", "filter.probe.clean", f"touch {marker}; cat")
+    write(sb.work / ".gitattributes", "* diff=probe filter=probe\n")
+    sb.commit("notes/lib.txt", "".join(f"y{i}\n" for i in range(5)))
+    marker.unlink(missing_ok=True)
+    sb.review("PASS")
+    sb.gate()
+    # The smoke check reads a patch (only for nixos-config, so called here).
+    changes = artl_gate.numstat(str(sb.work), sb.head("HEAD~1"), sb.head())
+    assert artl_gate.smoke_triggers(str(sb.work), sb.head("HEAD~1"), sb.head(),
+                                    changes) is not None
+    assert not marker.exists()
 
 
 # --- finding 9: a resumed advisor inherited its launch-time dispatch ---------

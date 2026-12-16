@@ -114,6 +114,8 @@ NOT_REVIEWS = ("CONSULT dispatch", "VALIDATION dispatch")
 
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+# What remote_base will ask: no ext::/fd:: helper, no local path, no option.
+REMOTE_URL_RE = re.compile(r"^(?:https://|ssh://|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)[^\s]+$")
 
 
 # --- locations ---------------------------------------------------------------
@@ -150,12 +152,46 @@ def sha256(text: str) -> str:
 
 # --- git ---------------------------------------------------------------------
 
+# This runs unsandboxed, in a checkout the agent shapes. Command-line config
+# beats every file git reads, so the checkout cannot turn these back on. What
+# no key here can switch off -- filters and diff drivers picked by
+# .gitattributes, a repository's own transport settings -- the callers avoid:
+# no `git add` or other worktree read, patches with --no-ext-diff
+# --no-textconv, and the remote asked outside the checkout (remote_base).
+GIT_OVERRIDES = {
+    "core.fsmonitor": "false",
+    "core.hooksPath": "/dev/null",
+    "core.pager": "cat",
+    "log.showSignature": "false",
+    "gc.auto": "0",
+    "maintenance.auto": "false",
+    "protocol.ext.allow": "never",
+}
+
+
+def hardened_env(base: dict) -> dict:
+    """BASE with GIT_OVERRIDES appended after any config it already passes by
+    GIT_CONFIG_COUNT (sandbox-env.py's core.excludesFile), never replacing it."""
+    env = dict(base)
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        n = 0
+    for i, (key, value) in enumerate(GIT_OVERRIDES.items(), start=n):
+        env[f"GIT_CONFIG_KEY_{i}"] = key
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    env["GIT_CONFIG_COUNT"] = str(n + len(GIT_OVERRIDES))
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
 def git(cwd: str | Path, *args: str, env: dict | None = None,
         timeout: float = GIT_TIMEOUT_S) -> str | None:
     try:
         proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
                               text=True, errors="replace", timeout=timeout,
-                              env={**os.environ, **(env or {})})
+                              env=hardened_env({**os.environ, **(env or {})}))
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout.strip() if proc.returncode == 0 else None
@@ -201,7 +237,14 @@ def remote_base(top: str) -> tuple[str | None, str]:
     pointing at the PR's own tip, which turns any diff into an empty,
     exempt one (finding 8). The remote's answer costs a network round trip;
     when it cannot be had, there is no grant -- the ask prompt stands."""
-    out = git(top, "ls-remote", "--symref", "origin", "HEAD", "refs/heads/main",
+    url = git(top, "config", "--get", "remote.origin.url")
+    if not url or not REMOTE_URL_RE.match(url):
+        return None, (f"the remote `origin` of {top} is not an https, ssh or scp-style "
+                      f"URL ({url!r}), so the gate cannot ask it for its default branch")
+    # Asked from outside the checkout: its config (uploadpack, sshCommand,
+    # insteadOf, credential helpers) would otherwise pick what git runs and
+    # which server answers. The user's own global config still applies.
+    out = git("/", "ls-remote", "--symref", "--", url, "HEAD", "refs/heads/main",
               "refs/heads/master", timeout=LS_REMOTE_TIMEOUT_S)
     if out is None:
         return None, (f"could not ask the remote `origin` of {top} for its default "
@@ -257,7 +300,8 @@ def diff_rows(top: str, a: str, b: str | None
     counts a pin bump as two lines, yet it swaps in any amount of code, so it
     must weigh like a binary in every budget."""
     out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", "--no-abbrev",
-              "--ignore-submodules=none", a, *([b] if b else []))
+              "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+              a, *([b] if b else []))
     if out is None:
         return None
     fields = out.split("\0")
@@ -1119,7 +1163,8 @@ def smoke_triggers(top: str, mb: str, tip: str,
             if not p.startswith(("tests/", "docs/")) and SMOKE_PATH.search(p.rsplit("/", 1)[-1])]
     if hits:
         return hits
-    patch = git(top, "diff", "--no-renames", "-U0", mb, tip, "--", ".",
+    patch = git(top, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0",
+                mb, tip, "--", ".",
                 ":(exclude)tests", ":(exclude)docs")
     if patch is None:
         return None
