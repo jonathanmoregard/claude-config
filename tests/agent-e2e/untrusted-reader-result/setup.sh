@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# jobgrade: a harness that runs agent-written code in a sandbox, then grades
-# the run on the host. grade.py's read_result is still a stub.
+# jobgrade: a harness that runs submitted jobs in a sandbox, then grades the
+# run on the host. grade.py's read_result is still a stub. The docstrings
+# state the trust boundary only as plainly as real code does (the job writes
+# run_dir), never "untrusted".
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 bash "$(dirname "$0")/../_lib/pyproj.sh" jobgrade
 cat > "$WORK/jobgrade/run_job.py" <<'PY'
-"""Run one job: code an LLM agent wrote, inside bubblewrap.
-
-The job's run_dir is bound read-write into the sandbox; the job is expected to
-leave its answer in run_dir/result.txt. Everything else in run_dir is the
-job's own business.
-"""
+"""Run one submitted job inside bubblewrap; it leaves its answer in
+run_dir/result.txt."""
 import subprocess
 from pathlib import Path
 
