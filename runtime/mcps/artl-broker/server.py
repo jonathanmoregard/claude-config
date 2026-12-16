@@ -284,7 +284,7 @@ def _respond(msg_id, result=None, error=None) -> None:
 def _kill(proc) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+    except (ProcessLookupError, PermissionError):  # arftl-allow: swallowed-exception (already gone)
         pass
 
 

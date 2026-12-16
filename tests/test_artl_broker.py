@@ -402,6 +402,7 @@ def test_the_reviewer_runs_read_only_under_the_verdict_schema(rig):
     assert arg(argv, "--tools") == "Read,Grep,Glob"
     assert arg(argv, "--allowedTools") == "Read,Grep,Glob"
     assert arg(argv, "--permission-mode") == "dontAsk"
+    # arftl-allow: permission-widened (asserts the mode is absent)
     assert "bypassPermissions" not in argv
     assert "--strict-mcp-config" in argv and "-p" in argv
     assert arg(argv, "--setting-sources") == "user"

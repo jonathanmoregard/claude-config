@@ -120,7 +120,7 @@ def run_once(argv: list[str], prompt: str, cwd: str, env: dict, timeout: int,
             stalled = True
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
+            except OSError:  # arftl-allow: swallowed-exception (the group already exited)
                 pass
             proc.wait()
         out.seek(0)
