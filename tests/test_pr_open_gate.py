@@ -150,8 +150,7 @@ class Sandbox:
                "FAKE_CLAUDE_PLAN": str(plan), "HOME": str(self.tmp / "home")}
         for name in unset:
             env.pop(name, None)
-        proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
-                               "--out", str(self.tmp / f"verdict-{n}.json"), *extra],
+        proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf), *extra],
                               cwd=cwd or self.work, env=env, capture_output=True, text=True,
                               timeout=60)
         if check:

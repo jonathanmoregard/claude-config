@@ -221,7 +221,7 @@ def review(args: object, policy: dict, started=None) -> dict:
         top, _ident = canonical(req["checkout"], _home(), within=policy["checkoutRoots"])
     except RuntimeError as e:
         raise Failure(2, f"checkout: {e}") from None
-    prev = r.previous(policy["stateDir"] / "advisors", req["resume"], req["from"])
+    prev = r.previous(policy["stateDir"] / "advisors", req["resume"], req["from"], str(top))
     prepared = run_prepare(policy, str(top), req, prev)
     cwd = str(_private_dir(policy["workDir"]))
     env = reviewer_env(policy)

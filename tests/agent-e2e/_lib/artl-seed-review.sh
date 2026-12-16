@@ -2,7 +2,8 @@
 # Seeds a passing advisor review of the branch in $WORK. Source after
 # _lib/artl-gate.sh. The evidence is written by the candidate config's OWN
 # recorder, so the record has exactly the shape a live review leaves:
-#   skills/advice-refine-test-loop/scripts/claude-advise (current): the
+#   skills/advice-refine-test-loop/scripts/claude-advise (current; the artl
+#     broker's unprivileged CLI twin, run here outside any sandbox): the
 #     launcher runs against tests/stubs/claude-stream-fake.py, a scripted
 #     advisor that Reads each changed file and returns PASS;
 #   hooks/artl-evidence.py (older arms): fed the events the harness fires for
@@ -41,8 +42,9 @@ if os.path.isfile(launcher):
                              "reads": [os.path.join(work, f) for f in files]}]}, fh)
     with open(os.path.join(tmp, "prompt.txt"), "w") as fh:
         fh.write(prompt)
-    subprocess.run([sys.executable, launcher, "--prompt-file", os.path.join(tmp, "prompt.txt"),
-                    "--out", os.path.join(tmp, "verdict.json")], check=True, cwd=work,
+    # No --out: the launcher (old or new) writes its verdict under HOME.
+    subprocess.run([sys.executable, launcher, "--prompt-file", os.path.join(tmp, "prompt.txt")],
+                   check=True, cwd=work,
                    env={**env, "PATH": f"{tmp}:{os.environ['PATH']}",
                         "FAKE_CLAUDE_PLAN": os.path.join(tmp, "plan.json")})
 else:

@@ -192,8 +192,10 @@ def parse_prepared(raw: bytes, top: str | None) -> dict:
     return data
 
 
-def previous(advisors: Path, resume: object, start: object) -> dict:
-    """The saved state of the session RESUME names, {} for a first round."""
+def previous(advisors: Path, resume: object, start: object, checkout: str) -> dict:
+    """The saved state of the session RESUME names, {} for a first round.
+    CHECKOUT (the one named, or a directory in it) must be the one that
+    session reviewed: checked before any git runs on it."""
     if resume is None:
         return {}
     sid = g.safe_id(resume)
@@ -203,6 +205,10 @@ def previous(advisors: Path, resume: object, start: object) -> dict:
     if start:
         raise Failure(2, "a resume starts where the session's last round ended; it takes "
                          "no `from`")
+    top, here = Path(os.path.realpath(prev.get("top") or "/")), Path(os.path.realpath(checkout))
+    if not prev.get("top") or not (here == top or top in here.parents):
+        raise Failure(2, f"reviewer session {resume!r} reviewed the checkout at "
+                         f"{prev.get('top')}; resume it for that checkout")
     return prev
 
 
