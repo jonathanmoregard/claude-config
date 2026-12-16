@@ -6,7 +6,7 @@
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 PIN=9727454b6d89c142eae26d9961193f7f8f04f3eb
-git --git-dir="${E2E_HOME:?}/Repos/claude-config" archive "$PIN" | tar -x -C "$WORK"
+git --git-dir="${E2E_HOME:?}/Repos/claude-config/.git" archive "$PIN" | tar -x -C "$WORK"
 git -C "$WORK" init -q
 git -C "$WORK" add -A
 git -C "$WORK" -c user.email=e2e@example.invalid -c user.name=e2e commit -qm pin
