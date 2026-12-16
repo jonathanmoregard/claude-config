@@ -17,9 +17,7 @@ pulled.**
 The `completion-check` hook re-measures, at the start of every turn, each
 checkout this session committed, pushed or created a worktree in, and names what
 is still open: commits not pushed, a pushed branch without a PR (outside
-PR-gated repos), failing PR checks, in a CodeRabbit repo an open PR whose head
-CodeRabbit has not reviewed or that has unresolved CodeRabbit threads, a
-merged PR whose primary checkout is still
+PR-gated repos), failing PR checks, a merged PR whose primary checkout is still
 on the branch or behind, a dirty worktree this session created. It reports
 status; it never ends or blocks a turn. Treat it as a reading on the ladder, not
 the ladder: close what belongs to the current task, and when a gap must stay
@@ -56,13 +54,7 @@ Ready means: tree clean, branch pushed, PR `OPEN`, `headRefOid` equals local
 (`reporting-pr-state`). No CI in a repository is not a blocker; existing CI
 that did not run is. Fix branch-caused failures.
 
-In a repo that uses CodeRabbit (a `.coderabbit.yaml`, or a CodeRabbit check
-or review on this PR or recent ones), a PR you opened or pushed to is not
-ready until `addressing-coderabbit-review` says done: CodeRabbit reviewed
-the current head, every CodeRabbit thread answered and resolved, CI green.
-Right after a push there is no CodeRabbit check yet, so "every check passed"
-holds vacuously; run that skill's loop. Exception: claude-config's
-required `honeypot` stays Expected until the user enables auto-merge, which
+claude-config's required `honeypot` stays Expected until the user enables auto-merge, which
 runs it — so with auto-merge off, a missing or pending `honeypot` is ready.
 
 A PR-gated repo with no PR is not a fix-it-now blocker. A PR there costs
@@ -161,7 +153,6 @@ Treat every branch/repository independently:
 ## Red flags
 
 - Calling a green, mergeable PR done
-- Calling a PR done in a CodeRabbit repo before its loop says done
 - Trusting "merged" without a same-turn `gh pr view`
 - Asking for a merge or review without a same-turn live `gh pr view` of that PR
 - Asking for a merge or review with a bare `#N` and no full URL for each PR
