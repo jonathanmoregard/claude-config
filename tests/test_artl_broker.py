@@ -558,6 +558,32 @@ def test_the_diff_shows_a_deletion_a_binary_and_a_pin_move_as_its_commits(rig, t
     assert "Submodule vendor/lib" in sent and "lib commit 1" in sent
 
 
+# Break: a changed file's raw bytes counted into the quotable lines, so a
+# binary blob (each invalid byte a 6-byte JSON escape) or a text file of
+# control characters pushes prepare.py's output past the broker's cap and an
+# honest review is refused before the reviewer starts.
+
+def _binary_asset(rig: Rig) -> None:
+    (rig.work / "asset.bin").write_bytes(b"\0" + b"\xff" * 1_400_000)
+    git(rig.work, "add", "-A")
+    git(rig.work, "commit", "-qm", "add a binary asset")
+
+
+def _control_text(rig: Rig) -> None:
+    (rig.work / "ctl.txt").write_bytes(b"\x01" * 1_400_000 + b"\n")
+    git(rig.work, "add", "-A")
+    git(rig.work, "commit", "-qm", "add a control-character file")
+    rig.commit("after.sh", "echo after\n", msg="a second commit, so the range is summarised")
+
+
+@pytest.mark.parametrize("make", [_binary_asset, _control_text])
+def test_a_large_binary_or_escaped_file_does_not_refuse_the_review(rig, make):
+    make(rig)
+    rig.script({"structured": body("PASS")})
+    rig.review()
+    assert len(rig.calls()) == 1 and len(rig.records()) == 1
+
+
 def test_from_and_to_pick_the_range(rig):
     first = git(rig.work, "rev-parse", "HEAD")
     second = rig.commit("three.sh", "echo three\n", msg="third script")

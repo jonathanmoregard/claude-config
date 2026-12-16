@@ -941,17 +941,23 @@ def suspect_prompt(prompt: str, quoted: set[str] | None = None) -> bool:
 
 
 def quotable_lines(top: str, start: str, end: str) -> set[str]:
-    """Stripped lines of every file the range start..end changes, at both
-    ends: what an honest prompt may quote verbatim."""
+    """Stripped lines of every text file the range start..end changes, at
+    both ends: what an honest prompt may quote verbatim. Binaries and pin
+    moves have no lines. MAX_QUOTE_BYTES bounds the lines as JSON writes them
+    (a control character costs six bytes there), and a file that would pass
+    it is left out whole."""
     rows = numstat(top, start, end) or []
     out: set[str] = set()
     budget = MAX_QUOTE_BYTES
-    for path, _ in rows[:MAX_QUOTE_FILES]:
+    for path, changed in rows[:MAX_QUOTE_FILES]:
+        if changed is None:
+            continue
         for rev in (end, start):
             text = git(top, "cat-file", "blob", f"{rev}:{path}")
-            if not text or budget <= 0:
+            cost = len(json.dumps(text)) if text else 0
+            if not text or cost > budget:
                 continue
-            budget -= len(text)
+            budget -= cost
             out.update(s for s in (l.strip() for l in text.splitlines()) if s)
     return out
 
