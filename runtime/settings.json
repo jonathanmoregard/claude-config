@@ -120,7 +120,6 @@
       "Read(~/.claude/bin/**)",
       "Read(~/.claude/commands/**)",
       "Read(~/.claude/dev-container/**)",
-      "Read(~/.claude/ecc/**)",
       "Read(~/.claude/egress_guard/**)",
       "Read(~/.claude/mcp-configs/**)",
       "Read(~/.claude/mcps/**)",

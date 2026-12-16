@@ -252,10 +252,9 @@ SPINE_MISMATCH_REMEDY = (
     "push-proposals.sh commits that same directory. A %(key)s pointing "
     "elsewhere means the gate scores one tree while the commit ships another, "
     "and the shipped one goes out ungated with nothing saying so. This is the "
-    "pre-move value: run ~/.claude/scripts/cutover-proposals.sh, which absorbs "
-    "the live content into the sink and rewrites spine_root, gate_log and "
-    "on_decision.permissions in one place. Do not hand-edit one key past this "
-    "check — the other two are stale too."
+    "pre-move value: point spine_root and gate_log in this gate-config.json at "
+    "the sink directory it sits in, both together — one fixed past this check "
+    "leaves the other stale."
 )
 
 
