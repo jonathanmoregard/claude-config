@@ -242,12 +242,10 @@ jobs:
       # land here.
       #
       #   test_tool_output_redact   `secret-redact`. Absent, the suite exits 1
-      #   test_bash_guards           and in two of the three also dies on an
-      #   test_bash_guard_post       uncaught traceback -- the guard reports
-      #                              itself BROKEN, correctly, and the suite is
+      #   test_bash_guards           and can also die on an uncaught
+      #                              traceback -- the guard reports itself
+      #                              BROKEN, correctly, and the suite is
       #                              measuring a guard that cannot run.
-      #                              test_bash_guard_post additionally resolves
-      #                              a sibling hook through `agent-activity`.
       #   git-broker (12 entries)    `dcg`, for 37 cases: the broker refuses to
       #                              build a sandbox without its validator --
       #                              "BROKEN safety boundary", server.py:949 --
@@ -340,7 +338,6 @@ jobs:
             --ignore=tests/test_arftl_gate_cascade.py \
             --ignore=tests/test_tool_output_redact.py \
             --ignore=tests/test_bash_guards.py \
-            --ignore=tests/test_bash_guard_post.py \
             --deselect "$GB::BlackBoxBrokerTests" \
             --deselect "$GB::BlackBoxParityTests" \
             --deselect "$GB::ContainmentArgvTests" \

@@ -268,7 +268,7 @@ unset CODEX_HOME
 
 t_begin "D9: machine sessions are excluded before dispatch, permanently"
 # The live backlog is headless pipeline runs (homunculus observer, drift
-# analyzer, ledger evaluator, RSI review); reflecting them feeds the review its
+# analyzer, RSI review); reflecting them feeds the review its
 # own telemetry. Interactive sessions are the ones worth recovering.
 reset_root; set_quota 40 0
 SLEEPS="$SCRATCH/sleeps"; : > "$SLEEPS"

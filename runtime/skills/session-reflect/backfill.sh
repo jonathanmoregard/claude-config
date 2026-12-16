@@ -165,7 +165,7 @@ backfill_candidates() {
 # machine (pipeline) run, or nothing for an interactive one. Read off the
 # transcript the same way the dispatcher's eligibility rule reads the payload:
 #   * entrypoint `sdk-cli` — a headless `claude -p` run (homunculus observer,
-#     drift analyzer, ledger evaluator, RSI review); interactive sessions are `cli`;
+#     drift analyzer, RSI review); interactive sessions are `cli`;
 #   * cwd under a machine-owned state dir (step-back classifier, homunculus).
 # Reflecting these feeds the daily review its own pipeline telemetry.
 backfill_machine_session() {

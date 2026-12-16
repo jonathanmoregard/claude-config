@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Central intake gate for the proposals spine.
 
-Every unattended agent on this machine (RSI daily reviewer, permission-ledger
-evaluator, router, clv2, ...) drops proposal files into subdirs of one spine
+Every unattended agent on this machine (RSI daily reviewer, router, clv2, ...)
+drops proposal files into subdirs of one spine
 (default ~/.local/state/claude-proposals — its own git repo, moved out of the
 live ~/.claude checkout on 2026-08-31). Empirically (2026-08-01), proposers score their
 own homework badly: the 03:00 RSI run produced two proposals that duplicated
@@ -420,7 +420,7 @@ def has_settled_status(fm):
     file is then out of gate scope. Any other value — `pending`, quoted
     `"pending"`, `pending  # note`, unknown strings — and a missing status
     field are pending-equivalent: producers with their own frontmatter
-    shapes (e.g. the permissions evaluator) still get gated."""
+    shapes still get gated."""
     m = re.search(r"(?m)^status:(.*)$", fm)
     if not m:
         return False
@@ -582,7 +582,7 @@ def collect_candidates(cfg, repair=True):
     Coverage matches what push-proposals.sh ships: EVERY allowlisted .md in a
     discovered subdir is a candidate unless it opts out. Files with no
     frontmatter at all, or frontmatter with no status field (producers with
-    their own formats, e.g. the permissions evaluator), are pending-equivalent
+    their own formats), are pending-equivalent
     and get gated; only a status normalizing into SETTLED_STATUSES or a
     reconciled gate block excludes a file.
 
