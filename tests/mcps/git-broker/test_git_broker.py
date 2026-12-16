@@ -134,8 +134,12 @@ class ToolSurfaceTests(unittest.TestCase):
         server = load_server()
         responses = []
         with (
-            mock.patch.object(server, "_tool_git", return_value="git") as git,
-            mock.patch.object(server, "_tool_github", return_value="github") as github,
+            mock.patch.object(
+                server, "_tool_git", return_value=server._ToolResult("git", False)
+            ) as git,
+            mock.patch.object(
+                server, "_tool_github", return_value=server._ToolResult("github", False)
+            ) as github,
             mock.patch.object(
                 server,
                 "_send_response",
@@ -147,6 +151,7 @@ class ToolSurfaceTests(unittest.TestCase):
             server._dispatch_tools_call(3, {"name": "exec", "arguments": {}}, server._InFlight())
         git.assert_called_once()
         github.assert_called_once()
+        self.assertEqual(responses[0][1]["result"], {"content": [{"type": "text", "text": "git"}]})
         self.assertEqual(responses[-1][1]["error"]["code"], -32601)
 
 
@@ -222,20 +227,15 @@ class PolicySchemaTests(unittest.TestCase):
             self.server._load_git_policy({"gitBroker": policy})
 
     def test_real_policy_reaches_claude_and_nixos_worktree_roots(self) -> None:
+        # ~/.claude is a projection with no .git since the runtime cutover;
+        # claude-config worktrees live under ~/worktrees.
         policy = self.server._load_git_policy(self.server._load_config())
-        self.assertIn(Path("/home/jonathan/.claude"), policy["repositoryRoots"])
+        self.assertIn(Path("/home/jonathan/worktrees"), policy["repositoryRoots"])
+        self.assertIn(Path("/home/jonathan/worktrees"), policy["worktreeCreationRoots"])
         self.assertIn(
             Path("/home/jonathan/Repos/nixos-config-worktrees"),
             policy["worktreeCreationRoots"],
         )
-
-        identity = self.server._discover_git_identity(
-            Path("/home/jonathan/.claude"), policy
-        )
-        self.assertEqual(identity.worktree, Path("/home/jonathan/.claude"))
-        self.server._authorize_git_operation(identity, "fetch", policy)
-        with self.assertRaisesRegex(RuntimeError, "protected primary"):
-            self.server._authorize_git_operation(identity, "commit", policy)
 
 
 class RequestSchemaTests(unittest.TestCase):
@@ -300,10 +300,11 @@ class RequestSchemaTests(unittest.TestCase):
     def test_remote_operations_accept_only_origin(self) -> None:
         self.assertEqual(self.validate(operation="fetch")["remote"], "origin")
         self.assertEqual(self.validate(operation="push")["remote"], "origin")
-        self.assertFalse(self.validate(operation="push")["set_upstream"])
-        self.assertTrue(self.validate(operation="push", set_upstream=True)["set_upstream"])
-        with self.assertRaisesRegex(RuntimeError, "unexpected.*accepts: remote"):
-            self.validate(operation="fetch", set_upstream=True)
+        for operation in ("fetch", "push"):
+            with self.subTest(operation=operation), self.assertRaisesRegex(
+                RuntimeError, "unexpected.*accepts: remote"
+            ):
+                self.validate(operation=operation, set_upstream=True)
         for remote in ("upstream", "https://github.com/x/y", "-f", "origin\x00evil"):
             with self.subTest(remote=remote), self.assertRaisesRegex(RuntimeError, "origin"):
                 self.validate(operation="push", remote=remote)
@@ -669,7 +670,7 @@ class GithubArgvAndExecutionTests(unittest.TestCase):
         ):
             output = self.server._tool_github(
                 {"repo_path": str(self.identity.worktree), **fields}
-            )
+            ).text
         self.assertIn("--- exit 0 ---", output)
         argv = run.call_args.args[0]
         self.assertEqual(argv, ["/host/githubCliExecutable", *expected])
@@ -708,7 +709,7 @@ class GithubArgvAndExecutionTests(unittest.TestCase):
         ):
             output = self.server._tool_github(
                 {"repo_path": str(self.identity.worktree), "operation": "rerun", "run_id": 1}
-            )
+            ).text
         self.assertIn("denied", output)
         run.assert_not_called()
 
@@ -834,7 +835,7 @@ class GithubWatcherTests(unittest.TestCase):
                     "timeout_s": 60,
                 },
                 registry=registry or self.registry,
-            )
+            ).text
 
     def status(self, number: int = 1) -> dict:
         path = self.status_root / "owner" / "repo" / f"pr-{number}.json"
@@ -1243,7 +1244,7 @@ class OutputRedactionTests(unittest.TestCase):
             "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----"
         )
 
-        output = self.server._compose_output(0, token + "\n" + private_key, "")
+        output = self.server._compose_output(0, token + "\n" + private_key, "").text
 
         self.assertNotIn(token, output)
         self.assertNotIn("secret", output)
@@ -1706,7 +1707,7 @@ class DestructiveOperationSafetyTests(unittest.TestCase):
                     "worktree_path": str(self.target),
                     "force": force,
                 }
-            )
+            ).text
 
     def test_remove_prerequisites_name_trusted_admin_dir_not_target_discovery(self) -> None:
         admin_dirs = list((self.repo / ".git" / "worktrees").iterdir())
@@ -1811,7 +1812,7 @@ class IgnoredWorktreeRemovalTests(unittest.TestCase):
                     "worktree_path": str(self.target),
                     "force": force,
                 }
-            )
+            ).text
 
     def test_forced_remove_refuses_ignored_file_before_stashing_tracked_edit(self) -> None:
         (self.target / "tracked.txt").write_text("edited\n", encoding="utf-8")
@@ -1902,7 +1903,7 @@ class RestoreSafetyTests(unittest.TestCase):
                     "operation": "restore",
                     **fields,
                 }
-            )
+            ).text
         return output, seen
 
     def test_side_restore_refuses_path_without_unmerged_index_entry(self) -> None:
@@ -2061,7 +2062,7 @@ class ToolExecutionTests(unittest.TestCase):
             ) as build_sandbox,
             mock.patch.object(self.server, "_run_argv", return_value=(0, "done\n", "")) as run,
         ):
-            output = self.server._tool_git(args)
+            output = self.server._tool_git(args).text
         self.assertIn("done", output)
         self.assertIn("--- exit 0 ---", output)
         dcg.assert_called_once()
@@ -2149,89 +2150,64 @@ class ToolExecutionTests(unittest.TestCase):
         with mock.patch.object(self.server, "_run_git_discovery", return_value=broken):
             with self.assertRaisesRegex(RuntimeError, "branch ref state"):
                 self.server._branch_exists(self.identity, "feat/x", self.policy)
-            with self.assertRaisesRegex(RuntimeError, "branch config state"):
-                self.server._branch_config_section_exists(
-                    self.identity, "feat/x", self.policy
-                )
 
-    def test_branch_set_upstream_config_failure_exits_one(self) -> None:
-        args = {
-            "repo_path": str(self.identity.worktree),
-            "operation": "branch",
-            "action": "set_upstream",
-        }
-        failed = subprocess.CompletedProcess(
-            ["git", "config"], 1, "", "could not lock config"
-        )
+    def dispatch_git(self, identity, operation: str, rc: int, stdout: str = "", stderr: str = ""):
+        """One git tools/call through the MCP dispatcher, the sandboxed Git stubbed."""
+        responses = []
         with (
-            mock.patch.object(
-                self.server,
-                "_load_config",
-                return_value={"gitBroker": valid_policy()},
-            ),
+            mock.patch.object(self.server, "_load_config", return_value={"gitBroker": valid_policy()}),
             mock.patch.object(self.server, "_check_denied_by_dcg", return_value=None),
             mock.patch.object(
                 self.server,
                 "_prepare_existing_operation",
-                return_value=(self.identity, None, "feat/test", None),
+                return_value=(identity, "https://github.com/owner/repo.git", "feat/test", None),
             ),
+            mock.patch.object(self.server, "_build_git_argv", return_value=["git", operation]),
             mock.patch.object(
-                self.server, "_run_git_discovery", return_value=failed
-            ) as run_config,
+                self.server, "_build_git_sandbox", return_value=(["bwrap", "--", "git"], {})
+            ),
+            mock.patch.object(self.server, "_run_argv", return_value=(rc, stdout, stderr)),
+            mock.patch.object(
+                self.server, "_send_response", side_effect=lambda *a, **k: responses.append(k)
+            ),
         ):
-            output = self.server._tool_git(args)
+            self.server._dispatch_tools_call(
+                1,
+                {
+                    "name": "git",
+                    "arguments": {"repo_path": str(self.identity.worktree), "operation": operation},
+                },
+                self.server._InFlight(),
+            )
+        return responses[0]["result"]
 
-        self.assertIn("--- exit 1 ---", output)
-        self.assertIn("recording upstream failed", output)
-        run_config.assert_called_once()
-
-    def test_push_keeps_success_when_recording_upstream_fails(self) -> None:
-        args = {
-            "repo_path": str(self.identity.worktree),
-            "operation": "push",
-            "set_upstream": True,
-        }
-        failed = subprocess.CompletedProcess(
-            ["git", "config"], 1, "", "could not lock config"
+    def test_nonzero_git_exit_is_an_mcp_error(self) -> None:
+        result = self.dispatch_git(
+            self.identity, "push", 1, stderr="! [rejected] feat/test (non-fast-forward)"
         )
-        with (
-            mock.patch.object(
-                self.server,
-                "_load_config",
-                return_value={"gitBroker": valid_policy()},
-            ),
-            mock.patch.object(self.server, "_check_denied_by_dcg", return_value=None),
-            mock.patch.object(
-                self.server,
-                "_prepare_existing_operation",
-                return_value=(
-                    self.identity,
-                    "https://github.com/owner/repo.git",
-                    "feat/test",
-                    None,
-                ),
-            ),
-            mock.patch.object(
-                self.server, "_build_git_argv", return_value=["git", "push"]
-            ),
-            mock.patch.object(
-                self.server,
-                "_build_git_sandbox",
-                return_value=(["bwrap", "--", "git", "push"], {}),
-            ),
-            mock.patch.object(
-                self.server, "_run_argv", return_value=(0, "pushed\n", "")
-            ),
-            mock.patch.object(
-                self.server, "_run_git_discovery", return_value=failed
-            ) as run_config,
-        ):
-            output = self.server._tool_git(args)
+        self.assertIs(result.get("isError"), True)
+        self.assertIn("non-fast-forward", result["content"][0]["text"])
 
-        self.assertIn("pushed", output)
-        self.assertIn("recording upstream failed", output)
-        self.assertIn("--- exit 0 ---", output)
-        run_config.assert_called_once()
+    def test_zero_git_exit_is_not_an_mcp_error(self) -> None:
+        result = self.dispatch_git(self.identity, "push", 0, stdout="Done\n")
+        self.assertNotIn("isError", result)
+        self.assertIn("Done", result["content"][0]["text"])
+
+    def test_push_under_a_config_lock_succeeds_and_writes_no_config(self) -> None:
+        # The sandbox leaves an empty .git/config.lock behind; any config write
+        # then fails, so a push must not need one.
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            config = repo / ".git" / "config"
+            before = config.read_bytes()
+            (repo / ".git" / "config.lock").touch()
+            identity = self.server._GitIdentity(repo, repo / ".git", repo / ".git", False)
+            with mock.patch.object(self.server, "_run_git_discovery") as host_side_git:
+                result = self.dispatch_git(identity, "push", 0, stdout="Done\n")
+            self.assertNotIn("isError", result)
+            host_side_git.assert_not_called()
+            self.assertEqual(config.read_bytes(), before)
 
     def test_restore_stores_backup_before_discarding(self) -> None:
         args = {
@@ -2263,7 +2239,7 @@ class ToolExecutionTests(unittest.TestCase):
                 ],
             ),
         ):
-            output = self.server._tool_git(args)
+            output = self.server._tool_git(args).text
 
         dcg.assert_not_called()
         commands = [argv[argv.index(str(self.identity.worktree)) + 1 :] for argv in seen]
@@ -2306,7 +2282,8 @@ class ToolExecutionTests(unittest.TestCase):
             mock.patch.object(self.server, "_run_argv") as run,
         ):
             output = self.server._tool_git(args)
-        self.assertIn("validator unavailable", output)
+        self.assertIn("validator unavailable", output.text)
+        self.assertTrue(output.is_error)
         build_sandbox.assert_not_called()
         run.assert_not_called()
 
@@ -2407,7 +2384,7 @@ class BlackBoxBrokerTests(unittest.TestCase):
     def tool(self, operation: str, **fields) -> str:
         return self.server._tool_git(
             {"repo_path": str(self.repo), "operation": operation, **fields}
-        )
+        ).text
 
     def test_add_and_commit_are_contained_and_ignore_repo_hook(self) -> None:
         local_filter_marker = self.repo / ".git" / "filter-executed"
@@ -2550,14 +2527,14 @@ class BlackBoxBrokerTests(unittest.TestCase):
         (target / "linked.txt").write_text("linked\n", encoding="utf-8")
         linked_add = self.server._tool_git(
             {"repo_path": str(target), "operation": "add", "all": True}
-        )
+        ).text
         linked_commit = self.server._tool_git(
             {
                 "repo_path": str(target),
                 "operation": "commit",
                 "message": "Commit in linked worktree",
             }
-        )
+        ).text
         self.assertIn("--- exit 0 ---", linked_add)
         self.assertIn("--- exit 0 ---", linked_commit)
 
@@ -2646,19 +2623,15 @@ class ParityOperationSchemaTests(unittest.TestCase):
             new_branch="feat/new",
         )
         self.assertEqual(renamed["new_branch"], "feat/new")
-        self.assertEqual(
-            self.validate(operation="branch", action="set_upstream")["action"],
-            "set_upstream",
-        )
         for fields in (
             {},
+            {"action": "set_upstream"},
             {"action": "delete"},
             {"action": "delete", "branch": "main"},
             {"action": "delete", "branch": "feat/x", "new_branch": "feat/y"},
             {"action": "rename", "branch": "master", "new_branch": "feat/y"},
             {"action": "rename", "branch": "feat/x", "new_branch": "main"},
             {"action": "rename", "branch": "feat/x"},
-            {"action": "set_upstream", "new_branch": "feat/y"},
             {"action": "force-delete", "branch": "feat/x"},
         ):
             with self.subTest(fields=fields), self.assertRaises(RuntimeError):
@@ -3065,7 +3038,7 @@ class CloneDispatchTests(unittest.TestCase):
                 "repo_path": str(target),
                 "operation": "clone",
                 "url": "https://github.com/owner/project.git",
-            })
+            }).text
         self.assertIn("--- exit 0 ---", output)
         argv = seen["argv"]
         self.assertIn("--share-net", argv)
@@ -3135,7 +3108,7 @@ class BlackBoxParityTests(unittest.TestCase):
     def tool(self, operation: str, repo: Path | None = None, **fields) -> str:
         return self.server._tool_git(
             {"repo_path": str(repo or self.repo), "operation": operation, **fields}
-        )
+        ).text
 
     def ok(self, operation: str, **fields) -> str:
         output = self.tool(operation, **fields)
@@ -3352,40 +3325,23 @@ class BlackBoxParityTests(unittest.TestCase):
         output = self.ok("reflog", ref="HEAD", max_count=1)
         self.assertIn("commit (initial): base", output)
 
-    def test_branch_delete_and_rename_reconcile_local_config(self) -> None:
-        self.ok("switch", branch="delete-me", create=True)
+    def test_branch_delete_and_rename_succeed_under_a_config_lock(self) -> None:
+        # Sections an older broker recorded stay as they are: the sandbox's
+        # empty .git/config.lock makes every config write fail.
+        for branch in ("delete-me", "rename-me"):
+            self.ok("switch", branch=branch, create=True)
+            self.git("config", f"branch.{branch}.remote", "origin")
         self.ok("switch", branch="main")
-        subprocess.run(
-            ["git", "-C", str(self.repo), "config", "branch.delete-me.remote", "origin"],
-            check=True,
-        )
+        config = self.repo / ".git" / "config"
+        before = config.read_bytes()
+        (self.repo / ".git" / "config.lock").touch()
+
         self.ok("branch", action="delete", branch="delete-me")
-        self.assertNotIn("delete-me", self.git("branch", "--format=%(refname:short)"))
-        self.assertNotEqual(
-            subprocess.run(
-                ["git", "-C", str(self.repo), "config", "--get", "branch.delete-me.remote"],
-                check=False,
-            ).returncode,
-            0,
-        )
-
-        self.ok("switch", branch="rename-me", create=True)
-        self.ok("switch", branch="main")
-        subprocess.run(
-            ["git", "-C", str(self.repo), "config", "branch.rename-me.remote", "origin"],
-            check=True,
-        )
         self.ok("branch", action="rename", branch="rename-me", new_branch="renamed")
-        branches = self.git("branch", "--format=%(refname:short)").splitlines()
-        self.assertIn("renamed", branches)
-        self.assertNotIn("rename-me", branches)
-        self.assertEqual(self.git("config", "branch.renamed.remote"), "origin")
 
-    def test_branch_set_upstream_uses_current_branch_host_side(self) -> None:
-        output = self.ok("branch", action="set_upstream")
-        self.assertIn("main -> origin/main", output)
-        self.assertEqual(self.git("config", "branch.main.remote"), "origin")
-        self.assertEqual(self.git("config", "branch.main.merge"), "refs/heads/main")
+        branches = self.git("branch", "--format=%(refname:short)").splitlines()
+        self.assertEqual(sorted(branches), ["main", "renamed"])
+        self.assertEqual(config.read_bytes(), before)
 
     def test_revert_last_commit_restores_parent_content(self) -> None:
         self.write("base.txt", "changed\n")
@@ -3559,18 +3515,6 @@ class BlackBoxParityTests(unittest.TestCase):
 
             after = sorted(path.name for path in (self.repo / ".git").iterdir())
             self.assertEqual(after, before)
-
-    def test_set_upstream_writes_only_fixed_tracking_keys(self) -> None:
-        identity = self.server._discover_git_identity(
-            self.repo, self.server._load_git_policy(self.server._load_config())
-        )
-        success, note = self.server._set_upstream(
-            identity, "main", self.server._load_git_policy(self.server._load_config())
-        )
-        self.assertTrue(success)
-        self.assertIn("upstream set", note)
-        self.assertEqual(self.git("config", "branch.main.remote"), "origin")
-        self.assertEqual(self.git("config", "branch.main.merge"), "refs/heads/main")
 
 
 if __name__ == "__main__":

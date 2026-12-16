@@ -117,7 +117,8 @@ else
 fi
 
 mkdir -p "$WORKTREE_ROOT"
-git -C "$repo" worktree add -b "$branch" "$dest" origin/master
+# --no-track: no config write, which the sandbox's leftover .git/config.lock would fail.
+git -C "$repo" worktree add --no-track -b "$branch" "$dest" origin/master
 
 cat <<EOF
 

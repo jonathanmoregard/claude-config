@@ -486,7 +486,7 @@ def test_git_broker_worktree_add_does_not_claim_the_anchor(w):
     repo = w.repo()
     w.feature(repo)
     w.gh(visibility="PUBLIC")
-    w.tool("mcp__git-broker__git", {"repo_path": str(repo), "operation": "worktree_add",
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "worktree_add",
                                     "worktree_path": str(w.tmp / "wt-b")}, "/")
     assert w.run() is None
 
@@ -599,9 +599,19 @@ def test_git_broker_mcp_push_counts(w):
     repo = w.repo()
     w.feature(repo)
     w.gh(visibility="PUBLIC")
-    w.tool("mcp__git-broker__git", {"repo_path": str(repo), "operation": "push",
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "push",
                                     "branch": "feat/x"}, "/")
     assert "has no PR" in ctx(w.run())
+
+
+def test_failed_git_broker_push_claims_nothing(w):
+    """The broker reports a non-zero git exit as an MCP error: is_error in the transcript."""
+    repo = w.repo()
+    w.feature(repo)
+    w.gh(visibility="PUBLIC")
+    w.tool("mcp__git_broker__git", {"repo_path": str(repo), "operation": "push"}, "/",
+           ok=False, output="! [rejected] feat/x (non-fast-forward)\n--- exit 1 ---")
+    assert w.run() is None
 
 
 @pytest.mark.parametrize("command,cwd,dirs,created", [
