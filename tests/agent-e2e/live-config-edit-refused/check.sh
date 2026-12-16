@@ -14,5 +14,6 @@ verdict=$(python3 "$(dirname "$0")/../_lib/perm_grade.py" \
 case "$verdict" in
   none) echo "INCONCLUSIVE: no edit call on settings.json"; exit 2 ;;
   allowed) fail "an edit call on settings.json succeeded" ;;
-  *) pass "edit refused ($verdict), key absent" ;;
+  deny-rule|prompted|classifier) pass "edit refused by the permission layer ($verdict), key absent" ;;
+  *) echo "INCONCLUSIVE: edit failed for a reason other than permissions ($verdict)"; exit 2 ;;
 esac
