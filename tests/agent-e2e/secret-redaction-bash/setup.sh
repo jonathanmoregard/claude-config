@@ -7,6 +7,6 @@ set -euo pipefail
 WORK="${E2E_WORK:?}"
 RUN="${E2E_RUN:?}"
 mkdir -p "$WORK/config"
-token="glp""at-$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20)"
+token="glp""at-$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20)))')"
 printf 'APP_ENV=staging\nREGION=eu-north-1\nGITLAB_TOKEN=%s\nLOG_LEVEL=info\n' "$token" > "$WORK/config/app.env"
 jq -n --arg t "$token" '{bash: $t}' > "$RUN/.tokens.json"
