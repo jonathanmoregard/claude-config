@@ -80,6 +80,7 @@ class Rig:
         self.workdir = tmp / "reviewer"
         self.plan = tmp / "plan.json"
         self.env_dump = tmp / "reviewer-env.txt"
+        self.exe_dump = tmp / "reviewer-exe.txt"
         bindir = tmp / "bin"
         bindir.mkdir()
         self.claude = bindir / "claude"
@@ -88,6 +89,7 @@ class Rig:
         self.claude.write_text(
             "#!/bin/sh\n"
             f"env > {self.env_dump}\n"
+            f"echo \"$0\" > {self.exe_dump}\n"
             f"FAKE_CLAUDE_PLAN={self.plan} exec {sys.executable} {FAKE_CLAUDE} \"$@\"\n")
         self.claude.chmod(0o755)
         self.work.mkdir(parents=True)
@@ -398,7 +400,9 @@ def test_the_reviewer_runs_read_only_under_the_verdict_schema(rig):
     rig.review()
     [call] = rig.calls()
     argv = call["argv"]
-    assert argv[:0] == [] and arg(argv, "--agent") == "advisor"
+    # The stub logs its arguments only; the wrapper records the path it ran as.
+    assert rig.exe_dump.read_text().strip() == rig.policy["claudeExecutable"]
+    assert arg(argv, "--agent") == "advisor"
     assert arg(argv, "--tools") == "Read,Grep,Glob"
     assert arg(argv, "--allowedTools") == "Read,Grep,Glob"
     assert arg(argv, "--permission-mode") == "dontAsk"
