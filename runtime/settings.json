@@ -79,8 +79,6 @@
       "Bash(/home/jonathan/.claude/scripts/unit-read *)",
       "Bash(~/.claude/scripts/wait-for unit *)",
       "Bash(/home/jonathan/.claude/scripts/wait-for unit *)",
-      "Bash(~/.claude/skills/advice-refine-test-loop/scripts/claude-advise *)",
-      "Bash(/home/jonathan/.claude/skills/advice-refine-test-loop/scripts/claude-advise *)",
       "Glob",
       "Grep",
       "Skill",
@@ -171,6 +169,7 @@
       "mcp__git_broker__*",
       "mcp__xed_draft__open_draft",
       "mcp__agent_e2e_broker__run",
+      "mcp__artl_broker__review",
       "mcp__jobs_broker__*",
       "mcp__flash_broker__*",
       "mcp__github__*",
@@ -1127,9 +1126,7 @@
       "~/.claude/scripts/unit-read *",
       "/home/jonathan/.claude/scripts/unit-read *",
       "~/.claude/scripts/wait-for unit *",
-      "/home/jonathan/.claude/scripts/wait-for unit *",
-      "~/.claude/skills/advice-refine-test-loop/scripts/claude-advise *",
-      "/home/jonathan/.claude/skills/advice-refine-test-loop/scripts/claude-advise *"
+      "/home/jonathan/.claude/scripts/wait-for unit *"
     ],
     "network": {
       "allowAllUnixSockets": true,

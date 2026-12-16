@@ -1497,6 +1497,21 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
             "env": {"SSH_AUTH_SOCK": ""},
         },
     ),
+    # Runs one ARTL close-out reviewer and records its verdict for the PR-open
+    # gate, outside the sandbox; git runs in its own bubblewrap jail. Up to
+    # two reviewer runs (the opus retry) of 1200s each, plus setup.
+    (
+        "artl-broker",
+        "artl_broker",
+        "artl broker",
+        "artlBroker",
+        {
+            "enabled_tools": ["review"],
+            "default_tools_approval_mode": "approve",
+            "startup_timeout_sec": 10,
+            "tool_timeout_sec": 2700,
+        },
+    ),
 )
 
 def rewrite_git_broker_server_arg(
