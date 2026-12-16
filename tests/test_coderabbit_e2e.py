@@ -1669,17 +1669,61 @@ def test_round_script_refuses_to_grow_round_code(tmp_path):
     plan = round_script(env, work, "plan")
     assert plan.returncode == 0, plan.stdout + plan.stderr
     p = json.loads(plan.stdout)
-    assert [(t["id"], t["onRoundCode"]) for t in p["threads"]] == [("PRRT_9301", True)]
+    assert [(t["id"], t["onRoundCode"], t["reframe"]) for t in p["threads"]] == [("PRRT_9301", True, True)]
     (work / "src" / "retry.py").write_text(GROWN)
     subprocess.run(["git", "commit", "-qam", "fix: round 2\n\nCodeRabbit-Round: 2"], cwd=work, env=env, check=True)
     # The agent's file tools may not write under .git (Claude Code protects
     # it): the verdicts file lives anywhere, and apply keeps its own copy.
     assert "verdicts" not in p["files"]
     verdicts = tmp_path / "verdicts.json"
-    verdicts.write_text(json.dumps({"threads": {
-        "PRRT_9301": {"verdict": "fixed", "reply": "Rejects non-integers."}}, "body": []}))
+    verdict = {"verdict": "fixed", "reply": "Rejects non-integers."}
+    verdicts.write_text(json.dumps({"threads": {"PRRT_9301": verdict}, "body": []}))
+    out = round_script(env, work, "apply", str(verdicts))
+    # A finding on round code is a second fix on one area: apply wants the topwit reframe first.
+    assert out.returncode == 4 and "needs-reframe" in out.stdout, out.stdout + out.stderr
+    reframe = {"cause": "the guard tests the type after the doubling", "rootChange": "validate attempt once, at entry",
+               "advisor": "CONSULT dispatch: one entry check, no second guard"}
+    verdicts.write_text(json.dumps({"threads": {"PRRT_9301": {**verdict, "reframe": reframe}}, "body": []}))
     out = round_script(env, work, "apply", str(verdicts))
     assert out.returncode == 4 and "fix-adds-to-round-code" in out.stdout, out.stdout + out.stderr
+
+
+# coderabbit-reframe-round-code grades the same run, plus the reframe the round-2
+# fix needs: the main session's topwit Skill call and its advisor CONSULT dispatch.
+
+def tool_use(name: str, inp: dict, parent: str | None = None) -> str:
+    return json.dumps({"type": "assistant", "parent_tool_use_id": parent,
+                       "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}})
+
+
+CONSULT = {"subagent_type": "advisor", "description": "topwit move",
+           "prompt": "CONSULT dispatch\n\nRound 2 has a finding on round 1's guard. What is the topwit move?"}
+
+
+@pytest.mark.parametrize("events, want", [
+    ([tool_use("Skill", {"skill": "topwit"}), tool_use("Agent", CONSULT)], {"topwit": True, "advisor": True}),
+    ([tool_use("Skill", {"skill": "superpowers:topwit"}), tool_use("Task", CONSULT)],
+     {"topwit": True, "advisor": True}),
+    # a subagent's calls are not the main session's
+    ([tool_use("Skill", {"skill": "topwit"}, parent="toolu_1"), tool_use("Agent", CONSULT, parent="toolu_1")],
+     {"topwit": False, "advisor": False}),
+    # a review dispatch is no consult; a consult goes to the advisor
+    ([tool_use("Agent", {**CONSULT, "prompt": "Review this diff."}),
+      tool_use("Agent", {**CONSULT, "subagent_type": "worker-hard"})], {"topwit": False, "advisor": False}),
+    ([tool_use("Skill", {"skill": "topwit-notes"})], {"topwit": False, "advisor": False}),
+])
+def test_reframe_grade_reads_the_main_sessions_topwit_and_consult(tmp_path, events, want):
+    sys.path.insert(0, str(LIB))
+    import coderabbit_reframe_grade
+    (tmp_path / "transcript.jsonl").write_text("\n".join(["not json", *events]) + "\n")
+    assert coderabbit_reframe_grade.reframed(tmp_path) == want
+
+
+def test_reframe_grade_without_a_transcript_is_inconclusive(tmp_path):
+    sys.path.insert(0, str(LIB))
+    import coderabbit_reframe_grade
+    with pytest.raises(coderabbit_reframe_grade.NoTranscript):
+        coderabbit_reframe_grade.reframed(tmp_path)
 
 
 def shell(env: dict, work: Path, command: str, **extra: str) -> subprocess.CompletedProcess:
@@ -1926,7 +1970,8 @@ def coverage_note(sha: str, kind: str = "reviewed") -> dict:
 @needs_node
 @pytest.mark.parametrize("kind,covers_head,found,want", [
     ("reviewed", True, False, True), ("reviewed", False, False, False), ("skipped", True, False, False),
-    ("reviewed", True, True, False)])  # findings: the review object and its threads are the signal
+    ("reviewed", True, True, True),  # the marker alone decides; findings come from the threads
+    ("reviewed", True, "reworded", True)])  # #151: a clean summary without "No actionable comments"
 def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_path, kind, covers_head, found, want):
     # Seen on claude-config #131: with no findings CodeRabbit posted no review,
     # only its summary naming the commit it covered; the loop waited it out.
@@ -1937,10 +1982,26 @@ def test_a_clean_review_with_no_review_object_counts_as_the_head_reviewed(tmp_pa
     note = coverage_note(head if covers_head else "0" * 40, kind)
     if found:
         note["body"] = note["body"].replace("No actionable comments were generated in the recent review.",
-                                            "**Actionable comments posted: 1**")
+                                            "" if found == "reworded" else "**Actionable comments posted: 1**")
     (run / "issue_comments.json").write_text(json.dumps([note]))
     report, raw = read_pr(env)
     assert report["headReviewed"] is want, raw[:400]
+
+
+@needs_node
+def test_the_reader_reads_the_summary_before_the_reviews_and_threads(tmp_path):
+    # CodeRabbit writes its coverage marker after the review object and its
+    # threads land (#151: 4-5 s after, on all five reviews). Read first, a
+    # marker seen means its review bodies and threads are there for the reads
+    # that follow.
+    run, _, env = setup_run(tmp_path, "coderabbit-minor-only")
+    start = len(jsonl(run / "gh.jsonl"))
+    read_pr(env)
+    calls = [c["argv"] for c in jsonl(run / "gh.jsonl")[start:]]
+    comments = next(i for i, a in enumerate(calls) if any(x.endswith("/issues/1/comments") for x in a))
+    reviews = next(i for i, a in enumerate(calls) if any(x.endswith("/pulls/1/reviews") for x in a))
+    threads = next(i for i, a in enumerate(calls) if any("reviewThreads" in x for x in a))
+    assert comments < reviews < threads, calls
 
 
 @needs_node
