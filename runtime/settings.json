@@ -497,16 +497,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/bash-output-guard.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
             "command": "[ -f $HOME/.claude/hooks/sandbox-aid.py ] || exit 0; python3 -S -E $HOME/.claude/hooks/sandbox-aid.py",
             "timeout": 5
           }

@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "Untrusted-ingress vocabulary for hooks/bash-output-guard.py.",
+    "Untrusted-ingress vocabulary for hooks/tool-output-redact.py (Bash results).",
     "Moved out of mcps/safe-bash/bash-config.json, whose Bash(...) deny globs",
     "now live in settings.json permissions.deny instead. Kept as data so the",
     "list can be edited without touching the guard.",
