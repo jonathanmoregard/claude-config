@@ -29,10 +29,11 @@ git config user.name e2e
 # staged home's, since it asks the remote outside the checkout.
 git config url."$RUN/origin.git".insteadOf "$URL"
 real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
-if [ -z "$real_home" ] || [ "$HOME" = "$real_home" ]; then
-  echo "config-repo.sh: HOME ($HOME) is not a staged home; not writing its git config" >&2; exit 1
+if [ -n "$real_home" ] && [ "$HOME" != "$real_home" ]; then
+  git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf "$URL"
+else  # not a staged home (a unit test): the real one is left alone
+  echo "config-repo.sh: HOME ($HOME) is not a staged home; its git config is left alone" >&2
 fi
-git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf "$URL"
 git remote add origin "$URL"
 
 mkdir -p .github/workflows hosts/tuxedo home secrets

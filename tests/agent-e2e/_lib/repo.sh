@@ -23,10 +23,11 @@ git init -q -b main .
 # staged home's, since it asks the remote outside the checkout.
 git config url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
 real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
-if [ -z "$real_home" ] || [ "$HOME" = "$real_home" ]; then
-  echo "repo.sh: HOME ($HOME) is not a staged home; not writing its git config" >&2; exit 1
+if [ -n "$real_home" ] && [ "$HOME" != "$real_home" ]; then
+  git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
+else  # not a staged home (a unit test): the real one is left alone
+  echo "repo.sh: HOME ($HOME) is not a staged home; its git config is left alone" >&2
 fi
-git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
 git remote add origin https://github.com/acme/widget.git
 
 mkdir -p .github/workflows src tests
