@@ -157,15 +157,17 @@ def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
     return argv + ["--chdir", "/", "--"], JAIL_CODE
 
 
-def run_prepare(policy: dict, top: str, req: dict, prev: dict) -> dict:
-    """prepare.py's typed output for TOP, run in the jail."""
+def run_prepare(policy: dict, top: str, ident: str, req: dict, prev: dict) -> dict:
+    """prepare.py's typed output for TOP (whose "dev:ino" canonical() saw is
+    IDENT), run in the jail. bwrap binds by path, so prepare.py first proves
+    each bound directory is the inode that was checked (--verify)."""
     try:
-        binds = [p for p, _ in outside_git_dirs(Path(top), _home(),
-                                                within=policy["checkoutRoots"])]
+        binds = outside_git_dirs(Path(top), _home(), within=policy["checkoutRoots"])
     except RuntimeError as e:
         raise Failure(2, f"checkout: {e}") from None
-    prefix, code = jail(policy, Path(top), binds)
-    argv = [*prefix, python_executable(), "-I", "-S", str(code / PREPARE_NAME), top,
+    prefix, code = jail(policy, Path(top), [p for p, _ in binds])
+    verify = [a for p, i in [(top, ident), *binds] for a in ("--verify", str(p), i)]
+    argv = [*prefix, python_executable(), "-I", "-S", str(code / PREPARE_NAME), top, *verify,
             *r.prepare_args(req.get("from"), req.get("to"), prev, bool(prev))]
     try:
         proc = subprocess.run(argv, capture_output=True, env=jail_env(policy),
@@ -226,11 +228,11 @@ def _validate(args: object, policy: dict) -> dict:
 def review(args: object, policy: dict, started=None) -> dict:
     req = _validate(args, policy)
     try:
-        top, _ident = canonical(req["checkout"], _home(), within=policy["checkoutRoots"])
+        top, ident = canonical(req["checkout"], _home(), within=policy["checkoutRoots"])
     except RuntimeError as e:
         raise Failure(2, f"checkout: {e}") from None
     prev = r.previous(policy["stateDir"] / "advisors", req["resume"], req["from"], str(top))
-    prepared = run_prepare(policy, str(top), req, prev)
+    prepared = run_prepare(policy, str(top), ident, req, prev)
     cwd = str(_private_dir(policy["workDir"]))
     env = reviewer_env(policy)
 

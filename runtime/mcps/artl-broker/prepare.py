@@ -2,7 +2,8 @@
 """The git half of an ARTL review: what range is reviewed, and what the
 reviewer is shown of it.
 
-    prepare.py CHECKOUT [--from REV] [--to REV] [--since SHA] [--resume]
+    prepare.py CHECKOUT [--verify DIR DEV:INO]... [--from REV] [--to REV]
+               [--since SHA] [--resume]
 
 Prints one JSON object: {"top", "repo", "branch", "from", "to", "diff"
 (full | summary), "section" (the text that follows the capsule), "quotable"
@@ -18,6 +19,11 @@ any change and a submodule pin move shows as the commits it brings in or
 drops; a checkout lacking those commits is refused (`git submodule update
 --init` first). A diff over MAX_DIFF_CHARS is refused for a single commit
 (split it) and sent as a file-level summary for a range of several.
+
+Each --verify DIR must still be the inode DEV:INO, checked before git runs:
+the broker checked the directories it binds into the jail, but bwrap binds by
+path, so one swapped between that check and the jail's start would be read
+instead (broker_paths.VERIFY_BINDS does the same for the jobs broker).
 
 The checkout is the agent's to write, and git runs programs its config names
 (gpg.program under log.showSignature, a textconv driver, core.fsmonitor). So
@@ -126,6 +132,16 @@ def change_section(top: str, branch: str | None, start: str, end: str) -> tuple[
             "summary")
 
 
+def verify(pairs: list[list[str]]) -> None:
+    for path, ident in pairs:
+        try:
+            st = os.stat(path)
+        except OSError:
+            raise Refused(f"{path} changed after the broker checked it; not run") from None
+        if f"{st.st_dev}:{st.st_ino}" != ident:
+            raise Refused(f"{path} changed after the broker checked it; not run")
+
+
 def prepare(checkout: str, start: str | None, end: str | None, since: str | None,
             resume: bool) -> dict:
     # Resolved by git itself, with no walk up to an existing parent: a missing
@@ -151,6 +167,8 @@ def prepare(checkout: str, start: str | None, end: str | None, since: str | None
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="prepare.py")
     ap.add_argument("checkout")
+    ap.add_argument("--verify", nargs=2, action="append", default=[],
+                    metavar=("DIR", "DEV:INO"))
     ap.add_argument("--from", dest="start")
     ap.add_argument("--to", dest="end")
     ap.add_argument("--since")
@@ -158,6 +176,7 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     harden_git()
     try:
+        verify(args.verify)
         out = prepare(args.checkout, args.start, args.end, args.since, args.resume)
     except Refused as e:
         print(f"prepare: {e}", file=sys.stderr)

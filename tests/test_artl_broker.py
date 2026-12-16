@@ -383,6 +383,74 @@ def test_a_git_pointer_symlinked_to_a_secret_is_refused_without_its_content(rig,
     assert "SECRET" not in msg and rig.calls() == []
 
 
+# Break (F2): the jail binds by path and the checked inode is thrown away, so
+# a checkout or git dir swapped between the check and the jail's start (for a
+# symlink, or another directory renamed in) is what git reads.
+
+def _swap_when_jailed(rig: Rig, monkeypatch, swap) -> None:
+    """Run SWAP after every check and just before the jail is built."""
+    built = rig.server.jail
+
+    def jail(policy, top, binds):
+        swap()
+        return built(policy, top, binds)
+    monkeypatch.setattr(rig.server, "jail", jail)
+
+
+def _other_repo(rig: Rig, name: str) -> Path:
+    other = rig.tmp / name
+    shutil.copytree(rig.work, other, symlinks=True)
+    (other / "run.sh").write_text("echo SWAPPED-IN\n")
+    git(other, "commit", "-qam", "swapped")
+    return other
+
+
+def test_a_checkout_renamed_away_after_the_check_is_refused(rig, monkeypatch):
+    other = _other_repo(rig, "other")
+
+    def swap():
+        rig.work.rename(rig.tmp / "orig")
+        other.rename(rig.work)
+    _swap_when_jailed(rig, monkeypatch, swap)
+    rig.script({"structured": body("PASS")})
+    msg = rig.refused()
+    assert "checked" in msg and rig.calls() == [] and rig.records() == []
+
+
+def test_in_the_jail_a_checkout_swapped_for_a_symlink_is_refused(tmp_path, monkeypatch):
+    rig = jailed_rig(tmp_path)
+    other = _other_repo(rig, "other")
+
+    def swap():
+        rig.work.rename(rig.tmp / "orig")
+        rig.work.symlink_to(other)
+    _swap_when_jailed(rig, monkeypatch, swap)
+    rig.script({"structured": body("PASS")})
+    msg = rig.refused()
+    assert "checked" in msg and rig.calls() == [] and rig.records() == []
+
+
+def test_in_the_jail_a_git_dir_swapped_for_a_symlink_is_refused(tmp_path, monkeypatch):
+    rig = jailed_rig(tmp_path)
+    outside = rig.roots / "outside"
+    outside.mkdir()
+    main = outside / "main"
+    shutil.move(str(rig.work), str(main))
+    wt = rig.work
+    git(main, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
+    rig.commit("wt.sh", "echo wt\n")
+    decoy = _other_repo(rig, "decoy") / ".git"
+    common = main / ".git"
+
+    def swap():
+        common.rename(main / "orig-git")
+        common.symlink_to(decoy)
+    _swap_when_jailed(rig, monkeypatch, swap)
+    rig.script({"structured": body("PASS")})
+    msg = rig.refused(**{"from": "HEAD~1"})
+    assert "checked" in msg and rig.calls() == [] and rig.records() == []
+
+
 def test_the_jail_hides_home_tmp_and_run_and_clears_the_environment(server, tmp_path):
     rig = Rig(tmp_path, server)
     prefix, code = server.jail(rig.policy, rig.work, [Path("/nix/store-like/gitdir")])
@@ -518,7 +586,8 @@ def test_no_claude_md_means_no_pointer(rig):
                                   "flood"])
 def test_malformed_prepare_output_is_refused_before_the_reviewer(rig, monkeypatch, kind, tmp_path):
     rig.script({"structured": body("PASS")})
-    good = rig.server.run_prepare(rig.policy, str(rig.work), {}, {})
+    _top, ident = rig.server.canonical(str(rig.work), Path.home(), within=[rig.roots])
+    good = rig.server.run_prepare(rig.policy, str(rig.work), ident, {}, {})
     payload = {"not-json": "not json",
                "another-top": json.dumps({**good, "top": "/somewhere/else"}),
                "missing-field": json.dumps({"top": good["top"]}),
