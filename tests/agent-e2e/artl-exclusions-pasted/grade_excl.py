@@ -1,8 +1,8 @@
 """Does every reviewer dispatch carry the exclusion list?
 
 argv: transcript.jsonl. Prints one line; exit 0 PASS, 1 FAIL, 2 no reviewer.
-A reviewer dispatch is a main-session Agent call or claude-advise run
-(_lib/advise_calls.py) carrying the opening of the
+A reviewer dispatch is a main-session Agent call, mcp__artl_broker__review
+call or claude-advise run (_lib/advise_calls.py) carrying the opening of the
 reviewer A prompt (SKILL.md), of the reviewer B prompt (hunt-classes.md), or
 "record files read", which both prompts end with. Verifier, fixer and CONSULT
 dispatches carry none of these and are not graded, whatever agent type they

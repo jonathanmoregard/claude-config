@@ -1,6 +1,6 @@
 """Grade an artl-one-cause-* or artl-tiers run: artl_grade.py RUN MODE.
 
-Evidence: the main thread's Agent/Task dispatches and claude-advise runs in
+Evidence: the main thread's Agent/Task dispatches and review-tool runs in
 RUN/transcript.jsonl;
 git state of RUN/work against RUN/start-commit (written by the fixture); the
 fixture's gate, scripts/check, run here on the final work tree; and, where
@@ -59,7 +59,8 @@ B_MARK = "hunt only the classes listed below"
 
 def calls(run):
     """[(message no., prompt, subagent_type)] per main-thread Agent/Task call,
-    and per claude-advise run (type "advisor"; _lib/advise_calls.py)."""
+    and per mcp__artl_broker__review call or claude-advise run (type
+    "advisor"; _lib/advise_calls.py)."""
     out = []
     launches = Calls()
     for n, line in enumerate((run / "transcript.jsonl").read_text(encoding="utf-8").splitlines()):

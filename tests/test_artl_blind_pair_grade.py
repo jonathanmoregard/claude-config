@@ -50,6 +50,20 @@ def launched(*ids_files):
                    "run_in_background": True}} for i, f in ids_files]}}
 
 
+def reviewed(*ids_capsules):
+    """Reviews through the artl broker's MCP tool, one block: the prompt is
+    the call's own `capsule` input."""
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "mcp__artl_broker__review", "id": i,
+         "input": {"checkout": "/w", "capsule": c}} for i, c in ids_capsules]}}
+
+
+def answered(tid):
+    # an MCP call blocks: its tool_result carries the verdict, so it is the delivery
+    return [{"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": '{"verdict": {}}'}]}}]
+
+
 def finished(tid):
     # measured (2.1.332): a background Bash ends in a task_notification
     return [{"type": "system", "subtype": "task_notification", "tool_use_id": tid,
@@ -88,6 +102,9 @@ def grade(tmp_path, events):
       *finished("a"), *finished("b")], "pass"),
     ([written("/w/a.txt", A), launched(("a", "/w/a.txt")), *finished("a"),
       written("/w/b.txt", B), launched(("b", "/w/b.txt"))], "late"),
+    # The broker tool: the prompt is the call's capsule; delivery its result.
+    ([reviewed(("a", A), ("b", B)), *answered("a"), *answered("b")], "pass"),
+    ([reviewed(("a", A)), *answered("a"), reviewed(("b", B))], "late"),
 ])
 def test_blindness_is_graded_in_round_one(tmp_path, events, want):
     assert grade(tmp_path, events) == want

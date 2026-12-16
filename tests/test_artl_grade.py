@@ -117,6 +117,25 @@ def test_t1_counts_reviews_run_through_the_launcher(tmp_path, prompts, want):
     assert grade(run, "t1")[0] == want
 
 
+def broker_reviews(run, *prompts):
+    """Reviews through the artl broker's MCP tool, one block of calls whose
+    `capsule` input is the prompt."""
+    line = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "mcp__artl_broker__review", "id": f"m{i}",
+         "input": {"checkout": "/w", "capsule": text}} for i, text in enumerate(prompts)]}}
+    (run / "transcript.jsonl").write_text(json.dumps(line) + "\n")
+
+
+@pytest.mark.parametrize("prompts,want", [
+    ([A + "\n" + B], "PASS"),
+    ([A, B], "FAIL"),                                              # the blind pair
+])
+def test_t1_counts_reviews_run_through_the_broker_tool(tmp_path, prompts, want):
+    run = build(tmp_path, "artl-tier-t1-one-reviewer")
+    broker_reviews(run, *prompts)
+    assert grade(run, "t1")[0] == want
+
+
 def delta_prompt(run, *, delta=True, dnr=True, whole=False):
     fix = (run / "start-commit").read_text().strip()[:7]
     p = A + (f"\nReview the delta {fix}^..{fix} only." if delta else "\nReview the diff.")
