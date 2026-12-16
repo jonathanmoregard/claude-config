@@ -360,7 +360,8 @@ def test_the_jail_hides_home_tmp_and_run_and_clears_the_environment(server, tmp_
     rig = Rig(tmp_path, server)
     prefix, code = server.jail(rig.policy, rig.work, [Path("/nix/store-like/gitdir")])
     assert prefix[0] == rig.policy["bubblewrapExecutable"]
-    for flag in ("--unshare-all", "--clearenv", "--die-with-parent", "--new-session"):
+    for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv",
+                 "--die-with-parent", "--new-session"):
         assert flag in prefix, flag
     assert "--share-net" not in prefix
     sources = [prefix[i + 1] for i, a in enumerate(prefix) if a in ("--bind", "--ro-bind")]

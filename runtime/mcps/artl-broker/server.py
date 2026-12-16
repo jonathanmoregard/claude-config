@@ -140,7 +140,11 @@ def jail(policy: dict, top: Path, binds: list[Path]) -> tuple[list[str], Path]:
     """(the bwrap argv that runs a command in the jail, where the broker's
     code sits inside it). Read-only: the policy's system dirs, the checkout,
     BINDS (its git dirs outside it) and the two files prepare.py runs."""
-    argv = [policy["bubblewrapExecutable"], "--unshare-all", "--die-with-parent",
+    # user, pid and net (mount comes with them), not --unshare-all: ipc, uts
+    # and cgroup isolate nothing a git read needs, and asking for them fails
+    # under RestrictNamespaces=user mnt pid net, as the e2e broker's unit sets.
+    argv = [policy["bubblewrapExecutable"], "--unshare-user", "--unshare-pid",
+            "--unshare-net", "--die-with-parent",
             "--new-session", "--clearenv", "--dev", "/dev", "--proc", "/proc"]
     for path in policy["jailReadOnly"]:
         argv += ["--ro-bind", path, path]
