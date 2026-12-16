@@ -50,9 +50,10 @@ EVENTS (one script, dispatched on hook_event_name):
          UserPromptSubmit).
     Fail -> permissionDecision "deny" with every reason. Pass -> no output, and
     a one-shot grant for the PermissionRequest below.
-    When the same Bash command runs `git commit` before the PR open, the gate
-    (which runs first) also judges what that commit will add -- tracked edits,
-    and untracked files too when the command runs `git add`.
+    A Bash command that runs `git commit` before the PR open is a deny: the
+    gate runs first, and judging what that commit adds would mean running
+    `git add` in the agent's checkout from this unsandboxed hook, where the
+    checkout's clean filters and fsmonitor execute. Commit, then open.
     Anything the hook cannot pin down is a deny and no grant: a `cd` it cannot
     follow, a detached HEAD, a body it cannot read, another repository, two PR
     opens in one command, an earlier step that could move the branch, an
@@ -286,28 +287,6 @@ def locate(payload: dict, call: dict) -> tuple[dict | None, str | None, str | No
     return info, branch, tip, "" if tip else f"cannot resolve HEAD in {top}"
 
 
-def pending_commit_view(call: dict, info: dict, branch: str,
-                        mb: str) -> tuple[list[tuple[str, list]], str]:
-    """A second view for `git commit ... && gh pr create`: the gate runs before
-    that commit, so the committed tip still looks reviewed. Measured in e2e.
-    The view is the working tree on top of the tip: tracked edits (staged or
-    not), plus untracked files when the command runs `git add` -- the only way
-    an untracked file reaches that commit (finding 7). ([views], problem)."""
-    top = info["top"]
-    if not call.get("commits") or g.current_branch(top) != branch:
-        return [], ""
-    inside = [w for w in call.get("writes") or []
-              if not w.startswith("/") or (w + "/").startswith(top.rstrip("/") + "/")]
-    if inside:
-        return [], (f"this command writes {inside[0]!r} inside the checkout before "
-                    f"committing, so what it commits cannot be judged in advance")
-    work = g.snapshot_tree(top, untracked=bool(call.get("adds")))
-    rows = g.numstat(top, mb, work) if work else None
-    if rows is None:
-        return [], "cannot snapshot the working tree that this command commits"
-    return [(work, rows)], ""
-
-
 def on_pretool(payload: dict) -> None:
     tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
     call = g.pr_open_call(tool, tool_input)
@@ -346,27 +325,14 @@ def on_pretool(payload: dict) -> None:
         return
 
     where = {"repo": info["repo"], "top": top, "branch": branch, "head": tip}
-    pending, problem = pending_commit_view(call, info, branch, mb)
-    if problem:
-        deny([problem], with_remedy=False)
-        return
-    views = [(tip, changes)] + pending
-    exempt = None
-    for _, view_changes in views:
-        exempt = g.computed_exemption(view_changes)
-        if not exempt:
-            break
+    exempt = g.computed_exemption(changes)
     if exempt:
         log_exemption(payload, {"kind": "computed", "why": exempt, **where})
     else:
         records: list[dict] = []
         for d in g.read_records_dirs(payload, info):
             records.extend(g.read_jsonl(d / g.EVIDENCE_FILE))
-        problem = None
-        for view, view_changes in views:
-            problem = g.evidence_problem(records, info, branch, mb, tip, view, view_changes)
-            if problem:
-                break
+        problem = g.evidence_problem(records, info, branch, mb, tip, tip, changes)
         if problem:
             if not take_override(session, now, branch):
                 deny([problem], with_remedy=True)

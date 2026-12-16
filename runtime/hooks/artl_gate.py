@@ -91,9 +91,7 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 GIT_TIMEOUT_S = 5
@@ -303,31 +301,6 @@ def is_ancestor(top: str, a: str, b: str) -> bool:
     return git(top, "merge-base", "--is-ancestor", a, b) is not None
 
 
-def snapshot_tree(top: str, untracked: bool = True) -> str | None:
-    """The tree of the working state: HEAD plus staged and unstaged changes,
-    and untracked (not ignored) files when `untracked`. Written through a
-    throwaway index, so the real index and the stash are never touched.
-    None when the tree cannot be built: a caller must not mistake HEAD for
-    the working state."""
-    index = git(top, "rev-parse", "--path-format=absolute", "--git-path", "index")
-    with tempfile.TemporaryDirectory(prefix="artl-index-") as tmp:
-        tmp_index = os.path.join(tmp, "index")
-        env = {"GIT_INDEX_FILE": tmp_index}
-        seeded = False
-        if index and os.path.isfile(index):
-            try:
-                shutil.copyfile(index, tmp_index)
-                seeded = True
-            except OSError:
-                seeded = False
-        if not seeded and git(top, "read-tree", "HEAD", env=env) is None:
-            return None
-        if git(top, "add", "-A" if untracked else "-u", env=env,
-               timeout=SNAPSHOT_TIMEOUT_S) is None:
-            return None
-        return git(top, "write-tree", env=env)
-
-
 # --- files ---------------------------------------------------------------------
 
 def append_jsonl(path: Path, record: dict) -> None:
@@ -420,14 +393,13 @@ WRAPPERS = {"command", "exec", "nohup", "builtin", "sudo", "doas", "setsid", "ni
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 # Before the PR open, in the same command, only these may run: anything else
-# could move the branch, edit what a same-command commit captures, or
-# retarget gh, and the gate (which runs first) would judge the wrong thing.
+# could move the branch or retarget gh, and the gate (which runs first) would judge the wrong thing.
 PRE_SAFE = {"cd", "git", "gh", "echo", "printf", "true", "false", ":", "sleep",
             "test", "[", "pwd", "ls", "cat", "set", "export", "unset", "wait"}
 GIT_READ = {"status", "log", "diff", "show", "fetch", "rev-parse", "ls-files",
             "ls-remote", "describe", "shortlog", "grep", "blame", "cat-file",
             "merge-base", "tag", "push", "branch", "remote", "config", "version"}
-GIT_STAGE = {"add", "stage", "rm", "mv", "commit"}
+GIT_STAGE = {"add", "stage", "rm", "mv"}
 GH_READ = {("auth", "status"), ("pr", "view"), ("pr", "list"), ("pr", "status"),
            ("pr", "checks"), ("pr", "diff"), ("repo", "view"), ("run", "list"),
            ("run", "view")}
@@ -663,36 +635,42 @@ def _gh_pr_create(args: list[str]) -> dict:
             "repo": flags.get("repo") or None, "input": None, "problem": None}
 
 
-def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
-    """(why this earlier segment makes the PR open unjudgeable, commits, adds)."""
+def _pre_unsafe(seg: dict) -> str | None:
+    """Why this earlier segment makes the PR open unjudgeable, or None."""
     words = seg["words"]
     prog, args = _program(words)
     for w in words:
         m = GH_ENV.match(w)
         if m and m.group(1) != "GH_REPO":      # GH_REPO is read as the target repo
-            return f"it sets {m.group(1)} before opening the PR", False, False
+            return f"it sets {m.group(1)} before opening the PR"
     if prog is None:
-        return None, False, False
+        return None
     if prog not in PRE_SAFE:
-        return f"it runs `{prog}` before opening the PR", False, False
+        return f"it runs `{prog}` before opening the PR"
     if prog == "cd":
-        return None, False, False
+        return None
     if prog == "gh":
         if tuple(a for a in args if not a.startswith("-"))[:2] in GH_READ:
-            return None, False, False
-        return f"it runs `gh {' '.join(args[:2])}` before opening the PR", False, False
+            return None
+        return f"it runs `gh {' '.join(args[:2])}` before opening the PR"
     if prog != "git":
-        return None, False, False
+        return None
     j = 0
     while j < len(args) and args[j].startswith("-"):
         if args[j] in ("--git-dir", "--work-tree") or args[j].startswith(("--git-dir=", "--work-tree=")):
-            return "it points git at another directory before opening the PR", False, False
+            return "it points git at another directory before opening the PR"
         j += 2 if args[j] in ("-C", "-c") else 1
     sub, rest = (args[j], args[j + 1:]) if j < len(args) else (None, [])
+    # A commit before the open would add work the gate (which runs first)
+    # sees only by snapshotting the agent's working tree: `git add` there,
+    # from this unsandboxed hook, runs the checkout's clean filters and
+    # fsmonitor. So the commit goes in its own call.
+    if sub == "commit":
+        return "it runs `git commit` before opening the PR (commit in its own call first)"
     if sub in GIT_STAGE:
-        return None, sub == "commit", sub in ("add", "stage")
+        return None
     if sub not in GIT_READ:
-        return f"it runs `git {sub}` before opening the PR", False, False
+        return f"it runs `git {sub}` before opening the PR"
     positional = [a for a in rest if not a.startswith("-")]
     # `git push origin main:feat/x` publishes a branch other than the one
     # checked out, and the gate judges the checkout. This catches only a
@@ -703,15 +681,15 @@ def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
     if sub == "push" and any(":" in r and r.split(":", 1)[0].lstrip("+") not in ("HEAD", r.split(":", 1)[1])
                              for r in positional[1:]):
         return ("it pushes a ref other than the checked-out HEAD under another name "
-                "before opening, and the gate judges only the checkout"), False, False
+                "before opening, and the gate judges only the checkout")
     if sub == "branch" and positional:
-        return "it runs `git branch` with arguments before opening the PR", False, False
+        return "it runs `git branch` with arguments before opening the PR"
     if sub == "remote" and positional and positional[0] not in ("show", "get-url"):
-        return f"it runs `git remote {positional[0]}` before opening the PR", False, False
+        return f"it runs `git remote {positional[0]}` before opening the PR"
     if sub == "config" and not any(a in ("--get", "--get-all", "--get-regexp", "--list", "-l")
                                    for a in rest):
-        return "it writes git config before opening the PR", False, False
-    return None, False, False
+        return "it writes git config before opening the PR"
+    return None
 
 
 def _open_env(prefix: list[str]) -> tuple[str | None, str | None]:
@@ -744,12 +722,10 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
     except ValueError:
         if re.search(r"gh\W+(?:pr\W+(?:create|new)|api)|createPullRequest", cmd):
             return [{"kind": "unparsed", "cwd": cwd, "head": None, "repo": None,
-                     "input": None, "commits": False, "adds": False, "writes": [],
+                     "input": None,
                      "problem": "the command could not be parsed (unbalanced quoting)"}]
         return []
     opens: list[dict] = []
-    commits = adds = False
-    writes: list[str] = []
     unsafe: str | None = None
     cwd_known = True
     env_repo = None
@@ -793,12 +769,6 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
                 env_repo = m.group(2)
         for hit in found:
             hit.setdefault("cwd", cwd)
-            hit.setdefault("commits", False)
-            hit.setdefault("adds", False)
-            hit.setdefault("writes", [])
-            hit["commits"] = hit["commits"] or commits
-            hit["adds"] = hit["adds"] or adds
-            hit["writes"] = writes + hit["writes"]
             if hit["cwd"] is None:
                 hit["cwd"] = cwd
             if env_repo and not hit.get("repo"):
@@ -824,21 +794,14 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
                 cwd = args[0]
         elif prog in ("pushd", "popd"):
             cwd_known = False
-        why, c, a = _pre_unsafe(seg)
-        unsafe = unsafe or why
-        commits = commits or c
-        adds = adds or a
-        writes.extend(seg["writes"])
+        unsafe = unsafe or _pre_unsafe(seg)
     return opens
 
 
 def pr_open_call(tool_name: str, tool_input: object) -> dict | None:
     """The PR open this tool call makes, or None.
 
-    {"kind", "cwd", "head", "repo", "input", "commits", "adds", "writes",
-     "count", "problem"}. `commits`/`adds`: the same command runs `git commit`
-    / `git add` before the open, so the gate (which runs first) must judge
-    what that commit will add. `problem`: why the call cannot be judged at
+    {"kind", "cwd", "head", "repo", "input", "count", "problem"}. `problem`: why the call cannot be judged at
     all -- the gate denies it and mints no grant. A command with more than
     one PR open is a problem: one grant must cover one judged open."""
     if not isinstance(tool_input, dict):
@@ -848,7 +811,7 @@ def pr_open_call(tool_name: str, tool_input: object) -> dict | None:
         owner, repo = tool_input.get("owner"), tool_input.get("repo")
         return {"kind": "mcp", "cwd": None, "head": head if isinstance(head, str) else None,
                 "repo": f"{owner}/{repo}" if isinstance(owner, str) and isinstance(repo, str)
-                else None, "input": None, "commits": False, "adds": False, "writes": [],
+                else None, "input": None,
                 "count": 1, "problem": None if isinstance(head, str) and head
                 else "the MCP call names no head branch"}
     if tool_name != "Bash":

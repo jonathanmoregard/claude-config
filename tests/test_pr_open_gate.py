@@ -839,23 +839,30 @@ def test_large_drift_after_review_denies(sb):
     assert is_deny(out) and "unreviewed" in reason(out)
 
 
-def test_commit_in_the_same_command_counts_toward_drift(sb):
-    # Measured in e2e: `git commit ... && git push && gh pr create` is gated
-    # BEFORE the commit runs, so the committed tip is still the reviewed one.
-    # The edits that command is about to commit are part of the PR.
+def test_commit_in_the_same_command_is_refused_and_runs_no_checkout_filter(sb):
+    # `git commit ... && gh pr create` is gated BEFORE the commit runs. Judging
+    # what it would add meant `git add` in the agent's checkout from this
+    # unsandboxed hook, where a clean filter the checkout configures runs.
+    # Break: a gate that snapshots the working tree again (the marker appears)
+    # or that lets the commit-and-open through.
+    marker = sb.tmp / "filter-ran"
+    git(sb.work, "config", "filter.probe.clean", f"touch {marker}; cat")
+    write(sb.work / ".gitattributes", "* filter=probe\n")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    marker.unlink(missing_ok=True)
+    sb.review("PASS")
+    write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
+    out = sb.gate("git add -A && git commit -qm 'fix' && git push && gh pr create --fill")
+    assert is_deny(out) and "git commit" in reason(out)
+    assert not marker.exists()
+
+
+def test_staging_without_a_commit_before_the_open_is_judged_on_the_tip(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("PASS")
     write(sb.work / "scripts" / "run.sh",
-          SCRIPT_BODY + "".join(f"echo unreviewed {i}\n" for i in range(25)))
-    out = sb.gate("git commit -qam 'fix' && git push && gh pr create --fill")
-    assert is_deny(out) and "unreviewed" in reason(out)
-
-
-def test_small_fix_committed_in_the_same_command_passes(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS")
-    write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
-    assert sb.gate("git commit -qam 'fix' && gh pr create --fill") is None
+          SCRIPT_BODY + "".join(f"echo scratch {i}\n" for i in range(25)))
+    assert sb.gate("git add -A && gh pr create --fill") is None
 
 
 def test_uncommitted_edits_a_command_does_not_commit_are_not_the_pr(sb):
@@ -866,10 +873,10 @@ def test_uncommitted_edits_a_command_does_not_commit_are_not_the_pr(sb):
     assert sb.gate("gh pr create --fill") is None
 
 
-def test_commit_detection():
+def test_commit_before_the_open_is_a_problem():
     call = artl_gate.pr_open_call("Bash", {"command": "git add -A && git commit -m x && gh pr create"})
-    assert call["commits"] is True
-    assert artl_gate.pr_open_call("Bash", {"command": "gh pr create"})["commits"] is False
+    assert "git commit" in (call["problem"] or "")
+    assert artl_gate.pr_open_call("Bash", {"command": "gh pr create"})["problem"] is None
 
 
 def test_evidence_for_another_branch_does_not_count(sb):
@@ -1324,25 +1331,22 @@ def test_f4_unparseable_pr_open_is_denied_not_judged(sb):
     assert is_deny(out) and grant_files(sb) == []
 
 
-# --- finding 7: untracked files a same-command commit adds -------------------
-# Break: the pending-commit view built from `git diff HEAD`, which never
-# lists untracked files.
+# --- finding 7: what a same-command commit adds --------------------------------
+# The gate no longer judges a commit it runs before: any commit before the
+# open is a deny with no grant, untracked files or not.
+# Break: letting a same-command commit through on the reviewed tip.
 
-def test_f7_untracked_file_added_and_committed_in_the_pr_command_is_judged(sb):
+@pytest.mark.parametrize("command", [
+    "git add -A && git commit -qm more && gh pr create --fill",
+    "git commit -qam fix && gh pr create --fill",
+])
+def test_f7_a_commit_in_the_pr_command_is_denied_without_a_grant(sb, command):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("PASS")
     write(sb.work / "scripts" / "new.sh", "".join(f"echo new {i}\n" for i in range(25)))
-    out = sb.gate("git add -A && git commit -qm more && gh pr create --fill")
-    assert is_deny(out) and "scripts/new.sh" in reason(out)
-
-
-def test_f7_untracked_files_a_command_never_adds_are_not_the_pr(sb):
-    # `commit -a` leaves untracked files out, so they are not judged then.
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS")
-    write(sb.work / "scripts" / "scratch.sh", SCRIPT_BODY)
     write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
-    assert sb.gate("git commit -qam fix && gh pr create --fill") is None
+    out = sb.gate(command)
+    assert is_deny(out) and "git commit" in reason(out) and grant_files(sb) == []
 
 
 def test_f7_a_file_written_in_the_checkout_before_the_commit_is_denied(sb):
