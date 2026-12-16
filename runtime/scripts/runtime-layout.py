@@ -69,7 +69,7 @@ TOOLCHAIN = (".node-version", "package.json", "package-lock.json", "tsconfig.jso
 # whole mission is that it cannot.
 DEV_ONLY = (
     "tests", "docs", "experiments", "research", "improvements",
-    ".github", ".gitleaks.toml", ".secrets.baseline", ".coderabbit.yaml", *TOOLCHAIN,
+    ".github", ".gitleaks.toml", ".coderabbit.yaml", *TOOLCHAIN,
 )
 
 # Stays at the repository root and is not part of `runtime/`.
