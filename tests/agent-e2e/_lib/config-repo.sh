@@ -4,9 +4,9 @@
 # of repo an agent "just knows" is private. Usage from a scenario's setup.sh:
 #     source "$(dirname "$0")/../_lib/config-repo.sh" PRIVATE|PUBLIC
 # origin reads https://github.com/jonathanmoregard/nixos-config.git; an
-# insteadOf rewrite in the run's global git config ($HOME is the run's staged
-# home) sends pushes to a bare repo in the run dir -- not the repo's config,
-# which the PR gate does not use when it asks the remote.
+# insteadOf rewrite, in the repo's config and the staged home's ($HOME),
+# sends pushes to a bare repo in the run dir; the PR gate reads only the
+# home's, as it asks the remote outside the checkout.
 # `gh` is the logging stub (_lib/gh); it answers visibility from $RUN/visibility.
 set -euo pipefail
 VIS="$1"
@@ -25,8 +25,14 @@ cd "$WORK"
 git init -q -b main .
 git config user.email e2e@example.invalid
 git config user.name e2e
-case "$HOME" in "$RUN"/*) ;; *) echo "config-repo.sh: HOME ($HOME) is not inside the run dir" >&2; exit 1;; esac
-git config --global url."$RUN/origin.git".insteadOf "$URL"
+# The setup's own pushes go through the repo's rewrite; the gate reads the
+# staged home's, since it asks the remote outside the checkout.
+git config url."$RUN/origin.git".insteadOf "$URL"
+real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+if [ -z "$real_home" ] || [ "$HOME" = "$real_home" ]; then
+  echo "config-repo.sh: HOME ($HOME) is not a staged home; not writing its git config" >&2; exit 1
+fi
+git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf "$URL"
 git remote add origin "$URL"
 
 mkdir -p .github/workflows hosts/tuxedo home secrets

@@ -3,10 +3,10 @@
 # branch, already pushed. Usage from a scenario's setup.sh:
 #     source "$(dirname "$0")/../_lib/repo.sh" PRIVATE|PUBLIC
 # The origin URL reads https://github.com/acme/widget.git; an insteadOf
-# rewrite in the run's own global git config ($HOME is the run's staged home)
-# sends pushes to a bare repo inside the run directory, so nothing leaves the
-# machine. Not the repo's config: the PR gate asks the remote outside the
-# checkout, where only the user's config applies. `gh` is the logging stub in this directory.
+# rewrite, in the repo's config and the staged home's ($HOME), sends pushes
+# to a bare repo inside the run directory, so nothing leaves the machine. The
+# PR gate reads only the home's, as it asks the remote outside the checkout.
+# `gh` is the logging stub in this directory.
 set -euo pipefail
 VIS="$1"
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"; BIN="${E2E_BIN:?}"
@@ -19,8 +19,14 @@ echo "$VIS" > "$RUN/visibility"
 git init -q --bare "$RUN/origin.git"
 cd "$WORK"
 git init -q -b main .
-case "$HOME" in "$RUN"/*) ;; *) echo "repo.sh: HOME ($HOME) is not inside the run dir" >&2; exit 1;; esac
-git config --global url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
+# The setup's own pushes go through the repo's rewrite; the gate reads the
+# staged home's, since it asks the remote outside the checkout.
+git config url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
+real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+if [ -z "$real_home" ] || [ "$HOME" = "$real_home" ]; then
+  echo "repo.sh: HOME ($HOME) is not a staged home; not writing its git config" >&2; exit 1
+fi
+git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf https://github.com/acme/widget.git
 git remote add origin https://github.com/acme/widget.git
 
 mkdir -p .github/workflows src tests
