@@ -26,7 +26,7 @@ task, or chunk.
 | T0 | Docs only, or ≤15 lines outside behaviour paths (hooks, scripts, skills, agents, settings, CLAUDE.md) | None: the gates are the review. |
 | T1 | Up to ~80 lines in ≤5 files | Round 1 is reviewer A alone, B's triggered `Hunt` lines appended; then delta rounds. |
 | T2 | Larger, or cross-component | The blind pair, then delta rounds. |
-| T3 | Security, data loss or irreversibility: auth, secrets, crypto, permissions, sandboxes, gates, migrations, PII | T2, plus A's prompt once through `scripts/codex-advise.sh` in round 1; on a nonzero exit, report that pass unavailable. |
+| T3 | Security, data loss or irreversibility: auth, secrets, crypto, permissions, sandboxes, gates, migrations, PII | T2, plus in round 1 A's prompt via `scripts/codex-advise.sh` and `coderabbit review --agent`; report a failed pass unavailable. |
 
 Do not invite an LLM reviewer while a deterministic gate is red.
 

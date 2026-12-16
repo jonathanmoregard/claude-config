@@ -19,7 +19,7 @@ CAPTURE = E2E / "capture-insight-add-skill"
 
 
 def _bwrap_usable() -> bool:
-    """bwrap with the namespaces the confined run asks for (see coderabbit_grade.sandbox_argv)."""
+    """bwrap with the namespaces the confined run asks for (see _lib/confined_python.py)."""
     if not shutil.which("bwrap"):
         return False
     probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-user", "--unshare-pid",
