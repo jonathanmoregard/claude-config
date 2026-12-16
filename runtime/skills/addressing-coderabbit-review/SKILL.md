@@ -186,7 +186,9 @@ Unattended, write that question to `<notes>/pending_for_human.md` and report
 Say "done" only when the definition above holds, checked fresh:
 1. `plan` exits 0 on the current head with no open CodeRabbit thread and an
    empty `openBody` (an `unconfirmed` body finding is "not done, needs you"
-   too);
+   too), or, after step 1's three waits on a head CodeRabbit did not review,
+   `node ~/.claude/scripts/coderabbit-pr-read.mts <owner>/<repo> <n>` shows no
+   open CodeRabbit thread;
 2. `wait-for pr` reports every check passed.
 
 Then list, numbered:
