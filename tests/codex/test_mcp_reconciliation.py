@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -651,6 +653,50 @@ def test_publish_mcp_assets_ships_every_broker() -> None:
         }
 
 
+RUNTIME = Path(__file__).resolve().parents[2] / "runtime"
+# What the artl broker imports or reads beside its own directory, in the
+# layout ~/.claude gives it.
+ARTL_LAYOUT = (
+    "mcps/artl-broker",
+    "mcps/broker_paths.py",
+    "hooks/artl_gate.py",
+    "skills/advice-refine-test-loop/verdict-schema.json",
+    "agents/advisor.md",
+)
+
+
+def test_the_artl_broker_codex_registers_starts(tmp_path: Path) -> None:
+    # Break (C3): Codex runs a copy of mcps/artl-broker alone, without the
+    # helpers it imports from beside it, and the server dies on import.
+    claude = tmp_path / ".claude"
+    codex = tmp_path / ".codex"
+    write_git_broker_source(claude)
+    for rel in ARTL_LAYOUT:
+        src, dst = RUNTIME / rel, claude / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copyfile(src, dst)
+    registrations = shared_broker_registrations(claude)
+    registrations["artl_broker"] = {
+        "type": "stdio", "command": "/run/current-system/sw/bin/python3",
+        "args": [str(claude / "mcps" / "artl-broker" / "server.py")], "env": {},
+        "timeout": 2700000}
+
+    rendered, assets = render_codex.prepare_mcp_assets(
+        registrations, claude_root=claude, codex_root=codex)
+    with patch.object(render_codex, "CODEX", codex):
+        render_codex.publish_mcp_assets(assets)
+
+    entry = rendered["artl_broker"]
+    init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    proc = subprocess.run([sys.executable, "-I", *entry["args"]], input=init + "\n",
+                          capture_output=True, text=True, timeout=30)
+    assert proc.stdout, proc.stderr[-400:]
+    assert json.loads(proc.stdout.splitlines()[0])["result"]["serverInfo"]["name"] == "artl-broker"
+
+
 def test_codex_git_broker_table_is_required_and_exec_is_disabled() -> None:
     table = "\n".join(
         render_codex.codex_mcp_table(
@@ -798,6 +844,8 @@ if __name__ == "__main__":
     test_invalid_smarthome_ssh_policy_fails_closed()
     test_publish_mcp_assets_ships_every_broker()
     test_codex_git_broker_table_is_required_and_exec_is_disabled()
+    with tempfile.TemporaryDirectory() as td:
+        test_the_artl_broker_codex_registers_starts(Path(td))
     test_codex_instructions_route_every_git_mutation_through_broker()
     test_orchestrate_adapter_names_dedicated_git_broker()
     test_codex_injects_optional_agent_e2e_broker_with_ssh_agent_for_fetch()
