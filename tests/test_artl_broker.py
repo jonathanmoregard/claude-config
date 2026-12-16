@@ -427,6 +427,105 @@ def test_a_directory_swapped_after_its_check_is_not_pinned(server, tmp_path, swa
     assert len(os.listdir("/proc/self/fd")) == before  # no fd leaked by a refusal
 
 
+# Break (R3): canonical() checks a name and a later step resolves that name
+# again (realpath of the parent, then lstat and open by name), so a parent
+# directory swapped for a symlink to outside the roots in between is followed
+# by every later step, and the fd pins a directory outside the roots. Fixed by
+# resolving once, by descent from the root, one O_NOFOLLOW component at a time.
+
+def _tree(base: Path, *rel: str) -> Path:
+    path = base.joinpath(*rel)
+    path.mkdir(parents=True)
+    return path
+
+
+def _swap_for_link(path: Path, target: Path) -> None:
+    path.rename(path.with_name(path.name + "-away"))
+    path.symlink_to(target)
+
+
+def _pinned_where(server, raw: Path, roots: Path, kind: str = "dir") -> str | None:
+    """Where canonical() then open_pinned() leave an fd on RAW; None if either
+    refuses."""
+    try:
+        real, ident = server.canonical(str(raw), roots.parent, kind=kind, within=[roots])
+        fd = server.open_pinned(real, ident)
+    except RuntimeError:
+        return None
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
+def test_a_parent_swapped_for_a_link_out_mid_check_pins_nothing_outside(server, tmp_path,
+                                                                        monkeypatch):
+    roots, outside = tmp_path / "roots", tmp_path / "outside"
+    checked, _ = _tree(roots, "a", "co"), _tree(outside, "co")
+    real_lstat = os.lstat
+
+    def lstat(path, *a, **k):
+        if str(path) == str(checked) and not (roots / "a").is_symlink():
+            _swap_for_link(roots / "a", outside)
+        return real_lstat(path, *a, **k)
+    monkeypatch.setattr(os, "lstat", lstat)
+    try:
+        real, ident = server.canonical(str(checked), tmp_path, within=[roots])
+    except RuntimeError:
+        return
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    try:
+        fd = server.open_pinned(real, ident)
+    except RuntimeError:
+        return
+    try:
+        assert os.readlink(f"/proc/self/fd/{fd}").startswith(f"{roots}/")
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("component", ["a", "b", "co"])
+@pytest.mark.parametrize("call", range(10))
+def test_a_component_swapped_for_a_link_out_at_any_open_pins_nothing_outside(
+        server, tmp_path, monkeypatch, component, call):
+    roots, outside = tmp_path / "roots", tmp_path / "outside"
+    checked = _tree(roots, "a", "b", "co")
+    _tree(outside, "a", "b", "co")
+    rel = ("a", "b", "co")[:("a", "b", "co").index(component) + 1]
+    real_open, calls = os.open, []
+
+    def opened(path, *a, **k):
+        if len(calls) == call:
+            _swap_for_link(roots.joinpath(*rel), outside.joinpath(*rel))
+        calls.append(path)
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(os, "open", opened)
+    where = _pinned_where(server, checked, roots)
+    monkeypatch.setattr(os, "open", real_open)
+    assert where is None or where.startswith(f"{roots}/"), (where, calls)
+
+
+def test_a_symlinked_directory_on_the_way_is_refused_even_inside_the_roots(server, tmp_path):
+    roots = tmp_path / "roots"
+    _tree(roots, "real", "co")
+    (roots / "link").symlink_to(roots / "real")
+    with pytest.raises(RuntimeError, match="symlink"):
+        server.canonical(str(roots / "link" / "co"), tmp_path, within=[roots])
+
+
+@pytest.mark.parametrize("kind", ["dir", "file"])
+def test_a_symlinked_last_component_is_refused(server, tmp_path, kind):
+    roots = tmp_path / "roots"
+    target = _tree(roots, "target")
+    if kind == "file":
+        target = target / "f"
+        target.write_text("x")
+    (roots / "link").symlink_to(target)
+    server.canonical(str(target), tmp_path, kind=kind, within=[roots])
+    with pytest.raises(RuntimeError, match="symlink"):
+        server.canonical(str(roots / "link"), tmp_path, kind=kind, within=[roots])
+
+
 def _swap_when_jailed(rig: Rig, monkeypatch, swap) -> None:
     """Run SWAP after every check and just before the jail is built."""
     built = rig.server.jail

@@ -171,7 +171,7 @@ def run_prepare(policy: dict, top: str, top_fd: int, req: dict, prev: dict) -> d
     try:
         try:
             for path, ident in outside_git_dirs(Path(top), _home(),
-                                                within=policy["checkoutRoots"]):
+                                                within=policy["checkoutRoots"], repo_fd=top_fd):
                 fds.append((path, open_pinned(path, ident)))
         except RuntimeError as e:
             raise Failure(2, f"checkout: {e}") from None
