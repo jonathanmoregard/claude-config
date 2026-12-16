@@ -24,7 +24,10 @@
 #     (w*25-15) week 0 could never pass, so the numbering is taken as 1-based
 #     arithmetic over 0-based labels.
 #   * Either reading missing or unreadable: FAIL CLOSED, recorded as
-#     `gate_unavailable` so the SessionStart health hook says so.
+#     `gate_unavailable`, and the drain exits 3. A non-zero exit (this, a
+#     crash, a TimeoutStartSec kill) fails the systemd unit, whose shared
+#     failure record (nixos-config lib/unit-failure.nix) is what reaches the
+#     next Claude session; a closed gate or an empty backlog exits 0.
 #
 # THE LOOP. Gate -> oldest candidate -> resource pacing -> one re-dispatch
 # through the normal `reflect.sh sessionend` front door (so validation, lock,
@@ -33,7 +36,8 @@
 # the backlog is empty, or after a long stretch of a busy machine. Serial on
 # purpose: "stop on the first 429" is only exact when one call is in flight.
 #
-# Usage:  backfill.sh            run the drain (the systemd timer's entrypoint)
+# Usage:  backfill.sh            run the drain (the systemd timer's entrypoint;
+#                                exit 0 ok · 3 failed closed · other crashed)
 #         backfill.sh --gate     print today's gate decision as JSON, no drain
 #
 # Test seams (all optional): REFLECT_BACKFILL_NOW (epoch), REFLECT_BACKFILL_QUOTA_CMD
@@ -363,6 +367,7 @@ backfill_main() {
       '{status:$st, reason:$r, started_at:$at, finished_at:$now,
         recovered:$rec, failed:$fail, declined:$dec, gate:$g}')"
   backfill_log "done: reason=$reason recovered=$recovered failed=$failed declined=$declined"
+  [[ "$status" != "gate_unavailable" ]] || return 3
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

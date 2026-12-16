@@ -368,9 +368,11 @@ Fridays, declared in nixos-config):
   with load.
 - **Bounds**: `quota_backfill_attempts` cap 3 per session, each session tried at
   most once per run, missing transcripts skipped, no chaining.
-- **Visibility**: `backfill/last-run.json` (+ `runs.jsonl`); the SessionStart
-  hook `hooks/reflect-backfill-health.py` speaks when a run crashed, failed
-  closed, or hung.
+- **Visibility**: `backfill/last-run.json` (+ `runs.jsonl`). A crash, a
+  fail-closed gate (exit 3) or a hang killed by the unit's `TimeoutStartSec`
+  fails the systemd unit, whose shared failure record
+  (`~/.local/state/claude-unit-failures/`) `hooks/unit-failure-health.py`
+  states at SessionStart.
 
 Tests: `bash tests/session-reflect/backfill.sh`, from the claude-config
 checkout root.

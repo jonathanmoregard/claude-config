@@ -753,16 +753,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -S -E $HOME/.claude/hooks/reflect-backfill-health.py",
-            "timeout": 5,
-            "statusMessage": "Checking reflection backfill health..."
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; [ -f \"$HOME/.claude/hooks/scheduled-workflow-health.mts\" ] || exit 0; node \"$HOME/.claude/hooks/scheduled-workflow-health.mts\"",
             "timeout": 15,
             "statusMessage": "Checking scheduled workflows..."
