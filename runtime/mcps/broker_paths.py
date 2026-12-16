@@ -29,8 +29,10 @@ def is_git_dir(path: Path | str, dir_fd: int | None = None) -> bool:
     return True
 
 
-def canonical(raw: object, home: Path, kind: str = "dir", git_ok: bool = False) -> tuple:
-    """(real path, "dev:ino") of RAW, a KIND under ~/Repos or ~/worktrees.
+def canonical(raw: object, home: Path, kind: str = "dir", git_ok: bool = False,
+              within: list[Path] | None = None) -> tuple:
+    """(real path, "dev:ino") of RAW, a KIND under ~/Repos or ~/worktrees
+    (or under WITHIN, real directories, when a broker's policy names its own).
 
     The last component is not followed: a symlink there is refused, so the
     inode returned is the one a later bind mount must still find. Unless
@@ -50,13 +52,44 @@ def canonical(raw: object, home: Path, kind: str = "dir", git_ok: bool = False) 
     if not _KINDS[kind](st.st_mode):
         raise RuntimeError(f"{path} is not a {'directory' if kind == 'dir' else 'file'}"
                            " (a symlink is refused)")
-    root = next((r for r in roots(home) if r in real.parents), None)
+    allowed = roots(home) if within is None else within
+    root = next((r for r in allowed if r in real.parents), None)
     if root is None:
-        raise RuntimeError(f"{path} is not inside ~/Repos or ~/worktrees")
+        named = "~/Repos or ~/worktrees" if within is None else " or ".join(map(str, within))
+        raise RuntimeError(f"{path} is not inside {named}")
     if not git_ok and (".git" in path.parts or ".git" in real.parts or any(
             is_git_dir(p) for p in (real, *real.parents) if root in p.parents)):
         raise RuntimeError(f"{path} is inside a git directory")
     return real, f"{st.st_dev}:{st.st_ino}"
+
+
+def gitdir_pointer(gitfile: Path) -> Path | None:
+    """The git dir a `.git` FILE names (a worktree's or a submodule's)."""
+    try:
+        with open(gitfile, encoding="utf-8") as fh:
+            match = re.fullmatch(r"gitdir: (.+)\n?", fh.read(MAX_PATH_CHARS))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return Path(os.path.realpath(gitfile.parent / match.group(1))) if match else None
+
+
+def common_dir(gitdir: Path) -> Path:
+    try:
+        return Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
+    except (OSError, UnicodeDecodeError):
+        return gitdir
+
+
+# A worktree's git dir outside the repo is hidden with the rest of home, so a
+# broker binds it read-only for git to read; (path, "dev:ino") pairs, outermost
+# only. Submodules' git dirs live inside one of these, or inside the repo.
+def outside_git_dirs(repo: Path, home: Path, within: list[Path] | None = None) -> list:
+    gitdir = gitdir_pointer(repo / ".git") if (repo / ".git").is_file() else None
+    if gitdir is None:
+        return []
+    found = sorted({canonical(str(p), home, git_ok=True, within=within)
+                    for p in {gitdir, common_dir(gitdir)} if repo not in p.parents})
+    return [(p, i) for p, i in found if not any(q in p.parents for q, _ in found)]
 
 
 # The manager resolves Bind*Paths= only when a unit starts, so a directory
