@@ -1,6 +1,6 @@
 ---
 name: repo-autosync
-description: Set up automatic git sync for a repo via a cron-driven Claude agent. Two modes — (1) push-local auto-commits + pushes local changes to origin; (2) upstream-merge keeps a fork up to date with upstream, vets changes via repo-check, merges, and resolves conflicts via a scoped agent. Use when the user asks to "keep a repo in sync automatically", "auto-commit changes", "keep fork up to date", "auto-merge upstream", "track upstream", or "set up auto-sync".
+description: Set up automatic git sync for a repo via a timer-driven Claude agent. Two modes — (1) push-local auto-commits + pushes local changes to origin; (2) upstream-merge keeps a fork up to date with upstream, vets changes via repo-check, merges, and resolves conflicts via a scoped agent. Use when the user asks to "keep a repo in sync automatically", "auto-commit changes", "keep fork up to date", "auto-merge upstream", "track upstream", or "set up auto-sync".
 user-invocable: true
 ---
 
@@ -21,7 +21,7 @@ Ask the user:
 
 If upstream-merge, also ask:
    2. Pin to a specific upstream SHA (manual bumps only) or scheduled auto-update?
-   3. If scheduled: cron expression (default: `0 */6 * * *`, every 6 hours)
+   3. If scheduled: systemd OnCalendar expression (default: `*-*-* 00/6:00:00`, every 6 hours)
    4. Merge target branch (default: parent's `default_branch` from GitHub API)
 
 Confirm before proceeding.
@@ -57,17 +57,20 @@ chmod +x /path/to/repo/sync-agent.sh
 
 Do NOT inline or rewrite the script body — always copy from the canonical source so script improvements propagate on next copy.
 
-### Step 3: Add a crontab entry
+### Step 3: Declare the timer in nixos-config
 
+The host has no crontab: every scheduled job is a systemd user timer declared in nixos-config (`scheduledJobs` in `home/jonathan-linux.nix`, Europe/Stockholm wall clock). Add an entry there through the `nixos-config-dev` skill (worktree + PR):
+
+```nix
+<repo-name>-sync = {
+  description = "Auto-commit and push <repo-name>";
+  onCalendar = "*-*-* HOUR:MINUTE:00";
+  exec = "/path/to/repo/sync-agent.sh";
+  log = "<repo-name>-sync.log";   # appended under ~/.claude/logs/
+};
 ```
-MINUTE HOUR * * * /path/to/repo/sync-agent.sh >> /path/to/repo/sync.log 2>&1
-```
 
-Use `crontab -e` or `(crontab -l; echo "...") | crontab -`. Add `CRON_TZ=Europe/Stockholm` at top if not present.
-
-### Step 4: Add `sync.log` to `.gitignore`
-
-### Step 5: Test
+### Step 4: Test
 
 ```bash
 /path/to/repo/sync-agent.sh
@@ -172,14 +175,14 @@ failure. Cron inherits no session bus, so the script points
 ```bash
 ~/.claude/skills/repo-autosync/install-upstream-merge.sh \
   --repo /absolute/path/to/fork \
-  [--schedule "0 */6 * * *" | --pin] \
+  [--schedule "*-*-* 00/6:00:00" | --pin] \
   [--branch main]
 ```
 
 Flags:
 - `--repo` (required): absolute path to the fork
-- `--schedule`: cron expression; omit for manual-only
-- `--pin`: record current `upstream/BRANCH` SHA, no cron; re-run to bump
+- `--schedule`: systemd OnCalendar expression (cron syntax is rejected); omit for manual-only
+- `--pin`: record current `upstream/BRANCH` SHA, no schedule; re-run to bump
 - `--branch`: merge target branch; defaults to parent's `default_branch` via `gh api`
 
 What the installer does:
@@ -188,7 +191,7 @@ What the installer does:
 3. Creates per-repo data dir: `~/.claude/repo-autosync-data/<repo-name>/`
 4. Renders `upstream-resolve-settings.json` (scoped Claude for conflict resolve) into data dir
 5. Writes `config.env` and `wrapper.sh` into data dir
-6. If `--schedule`: adds cron entry tagged `<repo-name>-upstream-sync` (replaces existing tag idempotently)
+6. If `--schedule`: prints the `<repo-name>-upstream-sync` entry to add to nixos-config `scheduledJobs` (`home/jonathan-linux.nix`). It schedules nothing itself; declare it through the `nixos-config-dev` skill. That file lists autosyncs removed on purpose (token-optimizer, aggregator, `~/.claude`): don't re-add those.
 7. If `--pin`: writes current upstream SHA to `<data>/pinned-sha`
 
 ### Pipeline (`upstream-merge.sh`)
@@ -216,7 +219,7 @@ What the installer does:
 
 ### Pin mode
 
-No cron. Installer records current `upstream/$BRANCH` SHA to `<data>/pinned-sha`. Re-run installer (same flags) to bump the pin after manually verifying changes.
+No schedule. Installer records current `upstream/$BRANCH` SHA to `<data>/pinned-sha`. Re-run installer (same flags) to bump the pin after manually verifying changes.
 
 ### Data layout per repo
 
@@ -240,7 +243,7 @@ No cron. Installer records current `upstream/$BRANCH` SHA to `<data>/pinned-sha`
 
 ## Canonical files
 
-Keep scripts in skill dir; installer pre-renders per-repo settings into the data dir. Upgrading the canonical scripts propagates on next cron run without re-install.
+Keep scripts in skill dir; installer pre-renders per-repo settings into the data dir. Upgrading the canonical scripts propagates on the next scheduled run without re-install.
 
 - `sync-agent.sh` — push-local pipeline
 - `upstream-merge.sh` — upstream-merge pipeline (canonical, parameterized via env)

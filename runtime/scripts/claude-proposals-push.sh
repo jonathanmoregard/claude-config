@@ -8,7 +8,7 @@
 #
 # WHY "COMMIT WHATEVER IS THERE" IS RIGHT HERE AND WRONG NEXT DOOR.
 # On 2026-08-31 the ~/.claude auto-committer was deleted on purpose (see the
-# crontab block in nixos-config home/jonathan-linux.nix): ~/.claude's working
+# scheduledJobs comment in nixos-config home/jonathan-linux.nix): ~/.claude's working
 # tree IS the running configuration, so an unattended writer there commits
 # half-finished edits into the config the harness is reading, and every session
 # afterwards inherits them. The sink is the exact opposite kind of repo. It is
