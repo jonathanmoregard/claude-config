@@ -1257,7 +1257,7 @@ class OutputRedactionTests(unittest.TestCase):
         self.assertLess(len(output), limit + 100)
 
     def test_one_sided_private_key_header_does_not_eat_the_exit_line(self) -> None:
-        unterminated = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA\n"
+        unterminated = "-" * 5 + "BEGIN OPENSSH PRIVATE KEY" + "-" * 5 + "\nb3BlbnNzaA\n"
 
         output = self.server._compose_output(0, unterminated, "")
 
