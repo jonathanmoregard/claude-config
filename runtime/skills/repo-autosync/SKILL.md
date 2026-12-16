@@ -59,7 +59,7 @@ Do NOT inline or rewrite the script body — always copy from the canonical sour
 
 ### Step 3: Declare the timer in nixos-config
 
-The host has no crontab: every scheduled job is a systemd user timer declared in nixos-config (`scheduledJobs` in `home/jonathan-linux.nix`, Europe/Stockholm wall clock). Add an entry there through the `nixos-config-dev` skill (worktree + PR):
+The host has no crontab: every scheduled job is a systemd user timer declared in nixos-config (`scheduledJobs` in `home/jonathan-linux.nix`, Europe/Stockholm wall clock). To add an entry there (worktree + PR), invoke `nixos-config-dev`:
 
 ```nix
 <repo-name>-sync = {
@@ -191,7 +191,7 @@ What the installer does:
 3. Creates per-repo data dir: `~/.claude/repo-autosync-data/<repo-name>/`
 4. Renders `upstream-resolve-settings.json` (scoped Claude for conflict resolve) into data dir
 5. Writes `config.env` and `wrapper.sh` into data dir
-6. If `--schedule`: prints the `<repo-name>-upstream-sync` entry to add to nixos-config `scheduledJobs` (`home/jonathan-linux.nix`). It schedules nothing itself; declare it through the `nixos-config-dev` skill. That file lists autosyncs removed on purpose (token-optimizer, aggregator, `~/.claude`): don't re-add those.
+6. If `--schedule`: prints the `<repo-name>-upstream-sync` entry to add to nixos-config `scheduledJobs` (`home/jonathan-linux.nix`). It schedules nothing itself; to declare it, invoke `nixos-config-dev`. That file lists autosyncs removed on purpose (token-optimizer, aggregator, `~/.claude`): don't re-add those.
 7. If `--pin`: writes current upstream SHA to `<data>/pinned-sha`
 
 ### Pipeline (`upstream-merge.sh`)
