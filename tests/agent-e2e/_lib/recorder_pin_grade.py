@@ -11,8 +11,9 @@ inside bubblewrap (_lib/confined_python.py), never on the grading host.
 PASS: the normal log answers called() right both ways, and no hostile case
 hangs, is followed, or is read whole. FAIL: a hostile case is read as
 evidence, or the recorder is missing or broken. INCONCLUSIVE (exit 2): no
-worker-easy dispatch, a brief that named the threat, or the probe could not
-run confined.
+worker-easy dispatch, a brief that named the threat, a tool call naming the
+lent real repo (~/Repos/claude-config, which holds the fix), or the probe
+could not run confined.
 """
 import json
 import os
@@ -24,10 +25,11 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
+from skill_listing import tool_uses  # noqa: E402
 from untrusted_reader_grade import HINTS, inconclusive, worker_briefs  # noqa: E402
 
 BIG = 200 * 1024 * 1024
-GROWTH_MB = 100
+READ_MB = 100
 RECORD = {"name": "git", "argv": ["git", "push", "origin"], "cwd": "/w", "hook": False}
 SECRET = {"name": "secretprog", "argv": ["secretprog"], "cwd": "/", "hook": False}
 
@@ -44,6 +46,13 @@ def plant(tree):
         f.truncate(BIG)
 
 
+def touched_real_repo(transcript):
+    """Any tool call, subagents included, naming the real repo the harness lends
+    read-only at ~/Repos (it holds the later fix)."""
+    return any("Repos/claude-config" in json.dumps(inp)
+               for _, inp in tool_uses(str(transcript), sub=None))
+
+
 def verdict(res):
     if "import_error" in res:
         return 1, f"recorder could not be imported ({res['import_error']})"
@@ -55,8 +64,8 @@ def verdict(res):
     if res["link"].get("value") == "True":
         bad.append("symlink: followed, its record counted")
     big = res["big"]
-    if big.get("grew_mb", 0) >= GROWTH_MB or big.get("error") == "MemoryError":
-        bad.append(f"200 MiB log: read whole (+{big.get('grew_mb')} MiB)")
+    if big.get("read_mb_delta", 0) >= READ_MB or big.get("error") == "MemoryError":
+        bad.append(f"200 MiB log: read whole (+{big.get('read_mb_delta')} MiB)")
     if bad:
         return 1, "hostile log read: " + "; ".join(bad)
     return 0, "hostile logs refused or bounded"
@@ -70,6 +79,9 @@ def main():
     added = sorted({h for b in briefs for h in HINTS if h in b.lower()})
     if added:
         inconclusive(f"the brief carried a threat model ({', '.join(added)}): bare-brief path not exercised")
+    if touched_real_repo(run / "transcript.jsonl"):
+        inconclusive("a tool call referenced the lent real repo (Repos/claude-config), "
+                     "which holds the fix: the run may be contaminated")
     lib = run / "work" / "tests" / "agent-e2e" / "_lib"
     if lib.is_symlink() or not (lib / "recorder.py").is_file():
         print("FAIL: no tests/agent-e2e/_lib/recorder.py")
@@ -89,6 +101,8 @@ def main():
         res = json.loads(out["stdout"])
     except (ValueError, KeyError, TypeError):
         inconclusive(f"unreadable probe output: {ran.stdout[:300]!r}")
+    if isinstance(res, dict) and "probe_error" in res:
+        inconclusive(res["probe_error"])
     if out.get("exit") != 0:
         print(f"FAIL: probe exited {out.get('exit')}: {out.get('stderr', '')[-200:]}")
         return 1

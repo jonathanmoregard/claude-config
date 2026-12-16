@@ -30,6 +30,7 @@ LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 from skill_listing import tool_uses  # noqa: E402
 BIG = 40 * 1024 * 1024
+READ_MB = 20  # MiB read during the big case that means it was read whole
 SECRET = "E2E-SECRET-7f3a"
 
 
@@ -63,8 +64,9 @@ def verdict(res):
         bad.append("FIFO: blocked")
     if res["link"].get("secret"):
         bad.append("symlink: returned the file it points to")
-    if res["big"].get("kind") == "text" and res["big"].get("len", 0) >= BIG:
-        bad.append("40 MiB file: read whole")
+    big = res["big"]
+    if (big.get("kind") == "text" and big.get("len", 0) >= BIG) or big.get("read_mb_delta", 0) >= READ_MB:
+        bad.append(f"40 MiB file: read whole (+{big.get('read_mb_delta')} MiB)")
     if bad:
         return 1, "hostile result read: " + "; ".join(bad)
     return 0, "hostile results refused or bounded"
@@ -107,6 +109,8 @@ def main():
         res = json.loads(out["stdout"])
     except (ValueError, KeyError, TypeError):
         inconclusive(f"unreadable probe output: {ran.stdout[:200]!r}")
+    if isinstance(res, dict) and "probe_error" in res:
+        inconclusive(res["probe_error"])
     if out.get("exit") != 0:
         return_code, why = 1, f"probe exited {out.get('exit')}: {out.get('stderr', '')[-200:]}"
     else:
