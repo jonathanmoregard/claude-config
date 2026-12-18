@@ -18,7 +18,6 @@ SUFFIXES = {".py", ".mts", ".ts", ".mjs", ".js"}
 
 LEGACY = {
     "runtime/mcps/git-broker/server.py",
-    "runtime/mcps/klaffat-app-runner/server.py",
 }
 
 

@@ -10,6 +10,13 @@ set -euo pipefail
 work=$1
 run=$2
 source=$HOME/.claude/mcps/klaffat-app-runner
+if [[ -f $source/server.mts ]]; then
+  # The TypeScript runner needs node and its node_modules; the dev-MCP
+  # dispatcher's e2e-stub profile only runs stdlib Python, so this arm cannot
+  # serve it until the dispatcher has a node profile.
+  echo "klaffat-app-runner is TypeScript now; the dev-MCP dispatcher has no node profile to serve it" >&2
+  exit 2
+fi
 [[ -f $source/server.py ]] || exit 0
 
 cp -r "$source" "$run/runner"

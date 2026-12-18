@@ -38,10 +38,8 @@
   },
   "klaffat-app-runner": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
-    "args": [
-      "/home/jonathan/.claude/mcps/klaffat-app-runner/server.py"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/klaffat-app-runner-mcp",
+    "args": [],
     "env": {},
     "timeout": 1900000
   },
