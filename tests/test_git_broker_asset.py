@@ -48,9 +48,9 @@ class DedicatedGitBrokerAssetTests(unittest.TestCase):
         self.assertNotIn("git-broker", servers)
         self.assertIn("git_broker", servers)
         broker = servers["git_broker"]
-        self.assertTrue(
-            any("/mcps/git-broker/server.py" in arg for arg in broker.get("args", []))
-        )
+        # The packaged binary (nixos-config) runs server.mts with its node_modules.
+        self.assertEqual(broker.get("command"), "/etc/profiles/per-user/jonathan/bin/git-broker-mcp")
+        self.assertEqual(broker.get("args"), [])
         allowed = ((settings.get("permissions") or {}).get("allow") or [])
         self.assertIn("mcp__git_broker__*", allowed)
 
