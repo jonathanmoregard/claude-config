@@ -65,13 +65,9 @@
   },
   "github": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/uv",
+    "command": "/etc/profiles/per-user/jonathan/bin/node",
     "args": [
-      "run",
-      "--quiet",
-      "--locked",
-      "--script",
-      "/home/jonathan/.claude/mcps/github-mux/server.py",
+      "/home/jonathan/.claude/mcps/github-mux/server.mts",
       "--config",
       "/home/jonathan/.claude/mcps/github-mux/config.json"
     ],
