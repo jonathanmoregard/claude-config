@@ -1,0 +1,113 @@
+[
+  {
+    "name": "start",
+    "description": "Starts a long job (nix build, VM test gate, long test suite) as a detached systemd user unit that outlives this session. argv runs in repo under the session's own sandbox, network allowlist and the write protections a session has in repo included, with writes limited to repo; the rest of home and secrets are hidden, and it is killed after max_runtime_sec. Caches (nix, cargo, uv, npm, pip) are the jobs' own, never the host's. Profile nix uses the ram-heavy slice. Read the outcome later with status (wait_sec blocks until it settles) and log.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Top level of a git work tree under ~/Repos or ~/worktrees."
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Command and arguments, e.g. [\"nix\", \"build\", \".#x\"]."
+        },
+        "slug": {
+          "type": "string",
+          "description": "Job name; the unit is claude-job-<slug>."
+        },
+        "max_runtime_sec": {
+          "description": "Default 14400, max 21600.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "profile": {
+          "description": "Default repo.",
+          "type": "string",
+          "enum": [
+            "repo",
+            "nix"
+          ]
+        }
+      },
+      "required": [
+        "repo",
+        "argv",
+        "slug"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "status",
+    "description": "State, result and exit status of a job this broker started.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "Job name; the unit is claude-job-<slug>."
+        },
+        "wait_sec": {
+          "description": "Block up to this long (max 540) for it to settle.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "log",
+    "description": "Tail of a job's combined stdout/stderr, ending MARKER_OK or MARKER_FAILED rc=N.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "Job name; the unit is claude-job-<slug>."
+        },
+        "lines": {
+          "description": "Default 100, max 500.",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "stop",
+    "description": "Stops a job this broker started and unloads its unit, freeing the slug.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "Job name; the unit is claude-job-<slug>."
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false
+    }
+  }
+]
