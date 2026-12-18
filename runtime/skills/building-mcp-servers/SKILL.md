@@ -34,8 +34,9 @@ Start from `template/` beside this file (`server.mts`, `package.json`,
 `tests/ts/building-mcp-servers-template.test.mts`. Refresh the lockfile with
 `npm install --package-lock-only` in the server's directory. Pin each server
 dependency at the same exact version in the root `package.json`
-`devDependencies`, where tests and `tsc` resolve it. A suite named
-`tests/ts/<name>.test.mts` runs in CI with no wrapper.
+`devDependencies`, where tests and `tsc` resolve it. Run the server's
+`tests/ts/<name>.test.mts` in CI through a pytest wrapper shaped like
+`tests/test_building_mcp_servers_template.py`.
 
 Porting an existing broker means rewriting it on this stack in TypeScript:
 keep its domain checks and their tests, delete its protocol, dispatch and
