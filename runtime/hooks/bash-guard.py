@@ -1087,7 +1087,7 @@ def _check_dangerous_find(command: str) -> str | None:
 #     refusing `bash <script>`, and `bash tests/smoke.sh` has to keep working.
 # ----------------------------------------------------------------------
 #
-# The fetch vocabulary is the same set `hooks/bash-output-guard.py` treats as
+# The fetch vocabulary is the same set `hooks/tool-output-redact.py` treats as
 # untrusted external content (`untrusted_ingress_single` in
 # hooks/bash-guard-config.json), so "output the model must not trust" and
 # "output that must not reach a shell" cannot drift apart. It is duplicated
@@ -1101,11 +1101,8 @@ _PIPE_SOURCE_COMMANDS = frozenset({"curl", "wget", "npx"})
 # different spelling — the omission was an inconsistency, not a decision, the
 # same one that let `/usr/bin/find … -delete` past the layer above.
 #
-# `eval` is here for SET PARITY with the output guard's SHELL_INTERPRETERS, not
-# because it is an exploit: `| eval` with no argument does not read stdin, so
-# nothing runs. It is listed so the two vocabularies can be compared as equal
-# sets — see the parity assertion in tests/test_bash_guard_pre.py, which is
-# what stops them drifting apart again.
+# `eval` is listed for completeness, not because it is an exploit: `| eval`
+# with no argument does not read stdin, so nothing runs.
 _PIPE_SHELL_SINKS = frozenset(
     {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "eval"}
 )

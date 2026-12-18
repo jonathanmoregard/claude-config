@@ -46,7 +46,7 @@ SINK="$(resolve_sink)"
 if [[ ! -d "$SINK" ]]; then
   echo "error: the proposals sink $SINK does not exist." >&2
   echo "Cause: the spine moved out of ~/.claude on 2026-08-31 and this is where it lives now (recursive-self-improvement/config/config.json -> proposals.folder)." >&2
-  echo "Remedy: restore or recreate the sink, then run ~/.claude/scripts/cutover-proposals.sh to (re)point the ~/.claude compatibility symlinks at it." >&2
+  echo "Remedy: restore or recreate the sink (a git repo of its own) at that path." >&2
   exit 1
 fi
 if ! git -C "$SINK" rev-parse --show-toplevel >/dev/null 2>&1; then
@@ -80,13 +80,13 @@ check_shim() {  # <path> <expected target>
     if [[ "$got" != "$(readlink -f -- "$want" 2>/dev/null || true)" ]]; then
       echo "error: $link is a symlink resolving to '${got:-<broken>}', not to the proposals sink $want." >&2
       echo "Cause: symlink drift. The spine lives in $SINK; readers following this name would see a different tree than the one this script gates and commits." >&2
-      echo "Remedy: run ~/.claude/scripts/cutover-proposals.sh — it repoints the shim at the sink and never deletes content." >&2
+      echo "Remedy: repoint it at the sink: ln -sfn $want $link" >&2
       return 1
     fi
   else
     echo "error: $link is still a real directory — the cutover has not run yet." >&2
     echo "Cause: two proposal trees exist at once, and the gate config that ships inside $SINK still describes the ~/.claude one. Gating would score that tree while this script commits the sink, so the sink would ship ungated." >&2
-    echo "Remedy: run ~/.claude/scripts/cutover-proposals.sh — it absorbs the live content into the sink and never deletes anything — then re-run this." >&2
+    echo "Remedy: move its contents into $want and commit them in $SINK, remove the emptied directory, then link it: ln -s $want $link — and re-run this." >&2
     return 1
   fi
   return 0

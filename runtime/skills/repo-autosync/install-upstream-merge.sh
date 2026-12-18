@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Install upstream-merge auto-sync for a fork.
 # Idempotent. Detects fork parent via gh api, renders scoped settings,
-# generates wrapper, optionally installs cron entry.
+# generates wrapper, prints the timer to declare when scheduled.
 #
 # Usage:
-#   install-upstream-merge.sh --repo PATH [--schedule "CRON_EXPR" | --pin] [--branch NAME]
+#   install-upstream-merge.sh --repo PATH [--schedule "ONCALENDAR" | --pin] [--branch NAME]
 #
 #   --repo       Absolute path to the fork on disk.
-#   --schedule   Cron expression (e.g. "0 */6 * * *"). Omit to install as manual-run.
-#   --pin        Record current upstream SHA, do not install cron. Re-run to bump.
+#   --schedule   systemd OnCalendar expression (e.g. "*-*-* 00/6:00:00"). Prints the
+#                nixos-config timer entry to declare. Omit to install as manual-run.
+#   --pin        Record current upstream SHA, no schedule. Re-run to bump.
 #   --branch     Merge target branch. Default: parent's default_branch (via gh api).
 
 set -euo pipefail
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
     --schedule) SCHEDULE="$2"; shift 2;;
     --pin) PIN=1; shift;;
     --branch) BRANCH="$2"; shift 2;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) echo "Unknown arg: $1" >&2; exit 1;;
   esac
 done
@@ -35,6 +36,9 @@ done
 [ -d "$REPO/.git" ] || { echo "$REPO is not a git repo" >&2; exit 1; }
 if [ $PIN -eq 1 ] && [ -n "$SCHEDULE" ]; then
   echo "--pin and --schedule are mutually exclusive" >&2; exit 1
+fi
+if [ -n "$SCHEDULE" ] && ! systemd-analyze calendar "$SCHEDULE" >/dev/null 2>&1; then
+  echo "--schedule must be a systemd OnCalendar expression, not cron syntax: $SCHEDULE" >&2; exit 1
 fi
 
 command -v jq   >/dev/null || { echo "jq required" >&2; exit 1; }
@@ -105,12 +109,12 @@ export REPO_CHECK_DIR="$HOME/Repos/repo-check"
 EOF
 
 # --- wrapper.sh ---
-# PATH is captured from the install-time environment so cron-fired runs
-# (which start with a minimal PATH like /usr/bin:/bin) can still find
+# PATH is captured from the install-time environment so timer-fired runs
+# (which start with a minimal PATH) can still find
 # uv, claude, gitleaks, etc. — typically in ~/.local/bin. Without this,
 # upstream-merge.sh aborts at the `uv run python check.py` line with
 # `uv: command not found` and the pipeline silently fail-closes every
-# cron tick.
+# scheduled run.
 cat > "$DATA_DIR/wrapper.sh" <<EOF
 #!/usr/bin/env bash
 # Generated. Sources per-repo config and invokes canonical upstream-merge.sh.
@@ -126,30 +130,27 @@ if [ $PIN -eq 1 ]; then
   UPSTREAM_SHA=$(git -C "$REPO" rev-parse "upstream/$BRANCH")
   echo "$UPSTREAM_SHA" > "$DATA_DIR/pinned-sha"
   echo "Pinned upstream/$BRANCH at $UPSTREAM_SHA"
-  echo "No cron installed. Re-run installer to bump the pin."
+  echo "No schedule. Re-run installer to bump the pin."
   echo "Manual run: $DATA_DIR/wrapper.sh"
   exit 0
 fi
 
-# --- cron (schedule mode) ---
+# --- schedule mode ---
+# The host declares every scheduled job (nixos-config scheduledJobs: systemd
+# user timers, Europe/Stockholm); there is no crontab to write.
 if [ -n "$SCHEDULE" ]; then
-  TAG="$REPO_NAME-upstream-sync"
-  NEW_LINE="$SCHEDULE $DATA_DIR/wrapper.sh >> $DATA_DIR/last-update.log 2>&1 # $TAG"
-  # Read existing crontab, strip any prior entry with our tag, append new entry.
-  # Use a temp file to avoid subshell/pipefail interactions with grep -v exit=1.
-  TMP_CRON=$(mktemp)
-  crontab -l 2>/dev/null > "$TMP_CRON" || true
-  if grep -q "# $TAG$" "$TMP_CRON" 2>/dev/null; then
-    grep -v "# $TAG$" "$TMP_CRON" > "$TMP_CRON.new" || true
-    mv "$TMP_CRON.new" "$TMP_CRON"
-    MSG="Updated cron entry: $TAG"
-  else
-    MSG="Installed cron entry: $TAG ($SCHEDULE)"
-  fi
-  echo "$NEW_LINE" >> "$TMP_CRON"
-  crontab - < "$TMP_CRON"
-  rm -f "$TMP_CRON"
-  echo "$MSG"
+  cat <<EOF
+Not scheduled yet. Declare the timer in nixos-config (nixos-config-dev skill,
+worktree + PR) as an entry of scheduledJobs in home/jonathan-linux.nix:
+
+    $REPO_NAME-upstream-sync = {
+      description = "Upstream-merge autosync for $REPO_NAME";
+      onCalendar = "$SCHEDULE";
+      exec = "$DATA_DIR/wrapper.sh";
+    };
+
+Until it is deployed, run manually: $DATA_DIR/wrapper.sh
+EOF
 else
   echo "No --schedule and no --pin — installed as manual-run only."
   echo "Manual run: $DATA_DIR/wrapper.sh"

@@ -31,7 +31,7 @@ set -uo pipefail
 
 REPO=$(git rev-parse --show-toplevel)
 if [ ! -d "$REPO/runtime" ]; then
-  echo "SKIP: no runtime/ in this tree -- run scripts/runtime-layout.py --apply first"
+  echo "SKIP: no runtime/ in this tree"
   exit 0
 fi
 if ! command -v bwrap >/dev/null 2>&1; then

@@ -1,10 +1,9 @@
-"""Contract for the three ai-router hooks (build contract §Hooks, 2026-09-14).
+"""Contract for the ai-router hooks (build contract §Hooks, 2026-09-14).
 
 Every case runs the hook as a real subprocess over its real stdin contract,
 with `AI_ROUTER_STATE` pointed at a temp dir, so a change to the JSON a hook
-emits or the file it writes turns these red. The gate is driven by the stub
-router in tests/stubs/ai-router-stub.py via `AI_ROUTER_BIN`; the real
-`bin/ai-router` is never invoked here.
+emits or the file it writes turns these red. The real `bin/ai-router` is
+never invoked here.
 
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_ai_router_hooks.py
 (pytest is not installed in the base python3; the nix form is the sanctioned one.)
@@ -31,8 +30,6 @@ RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_
 HOOKS = os.path.join(RUNTIME, "hooks")
 TEE = os.path.join(HOOKS, "statusline-quota-tee.sh")
 STOP_FAILURE = os.path.join(HOOKS, "ai-router-stop-failure.py")
-GATE = os.path.join(HOOKS, "ai-router-agent-gate.py")
-STUB = os.path.join(REPO_ROOT, "tests", "stubs", "ai-router-stub.py")
 SETTINGS = os.path.join(RUNTIME, "settings.json")
 BASH = shutil.which("bash")
 
@@ -372,219 +369,6 @@ def test_stop_failure_runs_under_200ms(tmp_path):
     assert best < 0.2, f"stop-failure hook took {best:.3f}s"
 
 
-# --- 3. Agent gate ---------------------------------------------------------
-
-CLAUDE_NOT_OK = {
-    "ok": False,
-    "reason": "no eligible model in tier standard for provider claude",
-    "candidates": [
-        {"model": "claude-sonnet-5", "provider": "claude", "eligible": False,
-         "headroom": 8, "why": "headroom 8 < reserve 15"},
-    ],
-}
-ANY_CODEX_TERRA = {
-    "ok": True, "provider": "codex", "model": "gpt-5.6-terra", "effort": "high",
-    "tier": "standard", "native": False, "host": "claude", "headroom": 40,
-    "reason": "rank-first: first eligible in pins order",
-    "candidates": [
-        {"model": "gpt-5.6-terra", "provider": "codex", "eligible": True,
-         "headroom": 40, "why": "eligible"},
-        {"model": "claude-sonnet-5", "provider": "claude", "eligible": False,
-         "headroom": 8, "why": "headroom 8 < reserve 15"},
-    ],
-}
-NOTHING_OK = {"ok": False, "reason": "nothing eligible", "candidates": []}
-
-
-def native_pick(model, tier, headroom=62):
-    return {
-        "ok": True, "provider": "claude", "model": model, "effort": "high",
-        "tier": tier, "native": True, "host": "claude", "headroom": headroom,
-        "reason": "rank-first", "candidates": [
-            {"model": model, "provider": "claude", "eligible": True,
-             "headroom": headroom, "why": "eligible"},
-        ],
-    }
-
-
-def agent_payload(model=None, cwd="/work/dir", tool_name="Agent"):
-    tool_input = {
-        "description": "spike",
-        "prompt": "List the file names in bin and reply with them",
-        "subagent_type": "general-purpose",
-    }
-    if model is not None:
-        tool_input["model"] = model
-    return {
-        "session_id": "s", "cwd": cwd, "permission_mode": "default",
-        "hook_event_name": "PreToolUse", "tool_name": tool_name,
-        "tool_input": tool_input, "tool_use_id": "toolu_x",
-    }
-
-
-def run_gate(payload, tmp_path, *, claude=None, any_=None, response=None,
-             stub_exit=0, stub_sleep=None, **env_extra):
-    """Run the gate against the stub; return (rc, parsed stdout|None, stderr, calls)."""
-    log = tmp_path / "stub-calls.jsonl"
-    knobs = {"AI_ROUTER_BIN": STUB, "AI_ROUTER_STUB_LOG": str(log), "AI_ROUTER_STUB_EXIT": stub_exit}
-    knobs.update(env_extra)  # a test's explicit override (e.g. a missing binary) wins
-    env = base_env(tmp_path, **knobs)
-    if claude is not None:
-        env["AI_ROUTER_STUB_RESPONSE_CLAUDE"] = claude if isinstance(claude, str) else json.dumps(claude)
-    if any_ is not None:
-        env["AI_ROUTER_STUB_RESPONSE_ANY"] = any_ if isinstance(any_, str) else json.dumps(any_)
-    if response is not None:
-        env["AI_ROUTER_STUB_RESPONSE"] = response if isinstance(response, str) else json.dumps(response)
-    if stub_sleep is not None:
-        env["AI_ROUTER_STUB_SLEEP_S"] = str(stub_sleep)
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    proc = subprocess.run(
-        [sys.executable, "-S", "-E", GATE],
-        input=text, capture_output=True, text=True, timeout=30, env=env,
-    )
-    calls = []
-    if log.exists():
-        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    out = proc.stdout.strip()
-    return proc.returncode, (json.loads(out) if out else None), proc.stderr, calls
-
-
-def test_gate_rewrites_model_to_the_native_pick(tmp_path):
-    payload = agent_payload(model="opus")
-    rc, out, _err, calls = run_gate(payload, tmp_path, claude=native_pick("claude-fable-5-1", "strongest"))
-    assert rc == 0
-    hso = out["hookSpecificOutput"]
-    assert hso["hookEventName"] == "PreToolUse"
-    assert hso["permissionDecision"] == "allow"
-    assert hso["permissionDecisionReason"]
-    expected = dict(payload["tool_input"], model="claude-fable-5-1")
-    assert hso["updatedInput"] == expected, "only `model` may change"
-    assert calls == [["pick", "--tier", "strongest", "--host", "claude", "--provider", "claude", "--json"]]
-
-
-def test_gate_is_silent_when_alias_already_means_the_pick(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model="opus"), tmp_path,
-                                    claude=native_pick("claude-opus-5", "strongest"))
-    assert (rc, out) == (0, None)
-    assert len(calls) == 1
-
-
-def test_gate_is_silent_when_full_id_equals_the_pick(tmp_path):
-    rc, out, _err, _calls = run_gate(agent_payload(model="claude-sonnet-5"), tmp_path,
-                                     claude=native_pick("claude-sonnet-5", "standard"))
-    assert (rc, out) == (0, None)
-
-
-def test_gate_denies_with_delegate_command_when_claude_is_below_reserve(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model="sonnet", cwd="/work/dir"), tmp_path,
-                                    claude=CLAUDE_NOT_OK, any_=ANY_CODEX_TERRA)
-    assert rc == 0
-    hso = out["hookSpecificOutput"]
-    assert hso["hookEventName"] == "PreToolUse"
-    assert hso["permissionDecision"] == "deny"
-    assert "updatedInput" not in hso
-    reason = hso["permissionDecisionReason"]
-    assert "below reserve" in reason
-    assert "headroom 8 %" in reason
-    assert "ai-router delegate --tier standard --prompt-file" in reason
-    assert "--cwd /work/dir" in reason
-    assert "codex/gpt-5.6-terra" in reason
-    assert "skill ai-router" in reason
-    assert calls == [
-        ["pick", "--tier", "standard", "--host", "claude", "--provider", "claude", "--json"],
-        ["pick", "--tier", "standard", "--host", "claude", "--json"],
-    ]
-
-
-def test_gate_allows_silently_when_nothing_is_eligible_anywhere(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model="haiku"), tmp_path,
-                                    claude=NOTHING_OK, any_=NOTHING_OK)
-    assert (rc, out) == (0, None)
-    assert len(calls) == 2
-
-
-def test_gate_allows_without_calling_router_when_model_absent(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model=None), tmp_path)
-    assert (rc, out) == (0, None)
-    assert calls == []
-
-
-@pytest.mark.parametrize("model", ["inherit", "gpt-5.6-sol", "", "sol"])
-def test_gate_allows_unknown_models_without_calling_router(tmp_path, model):
-    rc, out, _err, calls = run_gate(agent_payload(model=model), tmp_path)
-    assert (rc, out) == (0, None)
-    assert calls == []
-
-
-@pytest.mark.parametrize(
-    "model,tier",
-    [
-        ("opus", "strongest"), ("fable", "strongest"),
-        ("claude-opus-5", "strongest"), ("claude-fable-5-1", "strongest"),
-        ("sonnet", "standard"), ("claude-sonnet-5", "standard"),
-        ("haiku", "fast"), ("claude-haiku-4-5-20251001", "fast"),
-    ],
-)
-def test_gate_maps_requested_model_to_tier(tmp_path, model, tier):
-    _rc, _out, _err, calls = run_gate(agent_payload(model=model), tmp_path,
-                                      claude=native_pick("claude-x", tier))
-    assert calls and calls[0][1:3] == ["--tier", tier]
-
-
-def test_gate_fails_open_when_router_exits_non_zero(tmp_path):
-    rc, out, err, _calls = run_gate(agent_payload(model="opus"), tmp_path,
-                                    response=json.dumps({"ok": False, "error_class": "setup", "message": "boom"}),
-                                    stub_exit=2)
-    assert (rc, out) == (0, None)
-    assert len(err.strip().splitlines()) == 1
-
-
-def test_gate_fails_open_on_garbage_router_output(tmp_path):
-    rc, out, err, _calls = run_gate(agent_payload(model="opus"), tmp_path, response="not json {")
-    assert (rc, out) == (0, None)
-    assert len(err.strip().splitlines()) == 1
-
-
-def test_gate_fails_open_when_router_hangs_past_timeout(tmp_path):
-    t0 = time.perf_counter()
-    rc, out, err, _calls = run_gate(agent_payload(model="opus"), tmp_path,
-                                    stub_sleep=20, AI_ROUTER_GATE_TIMEOUT_S="0.5")
-    elapsed = time.perf_counter() - t0
-    assert (rc, out) == (0, None)
-    assert elapsed < 5, f"gate took {elapsed:.1f}s; timeout override not honoured"
-    assert len(err.strip().splitlines()) == 1
-
-
-def test_gate_fails_open_when_router_binary_is_missing(tmp_path):
-    rc, out, err, _calls = run_gate(agent_payload(model="opus"), tmp_path,
-                                    AI_ROUTER_BIN=str(tmp_path / "no-such-router"))
-    assert (rc, out) == (0, None)
-    assert len(err.strip().splitlines()) == 1
-
-
-def test_gate_opt_out_env_disables_it(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model="opus"), tmp_path, AI_ROUTER_GATE="off")
-    assert (rc, out) == (0, None)
-    assert calls == []
-
-
-def test_gate_is_silent_on_garbage_stdin(tmp_path):
-    rc, out, _err, calls = run_gate("not json {", tmp_path)
-    assert (rc, out) == (0, None)
-    assert calls == []
-
-
-def test_gate_ignores_other_tools(tmp_path):
-    rc, out, _err, calls = run_gate(agent_payload(model="opus", tool_name="Bash"), tmp_path)
-    assert (rc, out) == (0, None)
-    assert calls == []
-
-
-def test_gate_runs_silently_on_empty_stdin_under_S_E():
-    proc = subprocess.run([sys.executable, "-S", "-E", GATE], input="", capture_output=True, text=True, timeout=20)
-    assert (proc.returncode, proc.stdout) == (0, "")
-
-
 # --- 4. settings.json wiring ----------------------------------------------
 
 def _settings():
@@ -617,7 +401,3 @@ def test_settings_does_not_rewrite_native_agent_models():
         for hook in entry.get("hooks", [])
     ]
     assert not any(command.endswith("hooks/ai-router-agent-gate.py") for command in commands)
-
-
-def test_stub_router_is_executable():
-    assert os.access(STUB, os.X_OK), "tests/stubs/ai-router-stub.py needs its exec bit"

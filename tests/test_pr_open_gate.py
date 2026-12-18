@@ -1165,6 +1165,46 @@ def test_every_gate_event_is_wired_to_an_existing_script():
         assert _registered(event, "artl-evidence.py") == [], event
 
 
+# Break: the ask rules dropped (a gate crash or timeout then opens the PR with
+# no prompt, though the docstrings say the ask rule backstops it), or widened
+# back to whole-string globs like `*gh*pr*create*`, which 8a6fc31 removed for
+# prompting on greps, commit messages and review replies that merely NAME the
+# command. Claude Code matches a Bash rule against each subcommand of a
+# compound command, by prefix; `_asks` models that.
+
+def _asks(command: str) -> bool:
+    import fnmatch
+    import re
+    rules = [r[len("Bash("):-1] for r in _settings()["permissions"]["ask"] if r.startswith("Bash(")]
+    for sub in re.split(r"&&|\|\||[;|\n]", command):
+        sub = sub.strip()
+        if any(fnmatch.fnmatchcase(sub, rule) for rule in rules):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr create", "gh pr create --fill", "gh pr new --title x --body y",
+    "cd /tmp/work && gh pr create --fill", "git push -u origin HEAD && gh pr create --fill",
+])
+def test_ordinary_pr_open_spellings_are_on_permissions_ask(cmd):
+    assert _asks(cmd), cmd
+
+
+def test_the_mcp_pr_create_tool_is_on_permissions_ask():
+    assert "mcp__github__create_pull_request" in _settings()["permissions"]["ask"]
+
+
+@pytest.mark.parametrize("cmd", [
+    'grep -rn "gh pr create" runtime/hooks',
+    'git commit -m "docs: explain gh pr create"',
+    "gh pr view 12 --comments", "gh pr list --state open",
+    'gh api repos/o/r/pulls/12/comments -f body="use gh pr create next time"',
+])
+def test_a_command_that_only_names_a_pr_open_is_not_asked(cmd):
+    assert not _asks(cmd), cmd
+
+
 def test_f2_the_hook_never_answers_allow_without_a_grant(sb):
     # Its only privilege: a PermissionRequest is answered only from a grant.
     sb.commit("docs/guide.md", "hello\n")          # exempt, so the gate passes

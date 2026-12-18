@@ -14,7 +14,7 @@ single `Bash` call behaves:
      for months because nothing ever executed the product.
   2. `hooks/bash-guard.py` must be registered on PreToolUse, and must render
      a decision the CLI understands, inside the harness's hook timeout.
-  3. `hooks/bash-output-guard.py` must be registered on PostToolUse and emit
+  3. `hooks/tool-output-redact.py` must be registered on PostToolUse and emit
      an `updatedToolOutput` the CLI accepts — a shape it rejects is silently
      discarded and the ORIGINAL output goes to the model.
   4. `hooks/bash-guard-health.py` must run on SessionStart without breaking
@@ -160,7 +160,7 @@ SCRATCH = tempfile.mkdtemp(prefix="switchover-live-")
 with open(os.path.join(RUNTIME, "settings.json"), encoding="utf-8") as _fh:
     SETTINGS = json.load(_fh)
 
-_GUARD_BASENAMES = ("bash-guard.py", "bash-output-guard.py", "bash-guard-health.py")
+_GUARD_BASENAMES = ("bash-guard.py", "tool-output-redact.py", "bash-guard-health.py")
 
 
 def _repoint(command: str) -> str:
@@ -215,7 +215,7 @@ _registered = [
 ]
 for _basename, _event in (
     ("bash-guard.py", "PreToolUse"),
-    ("bash-output-guard.py", "PostToolUse"),
+    ("tool-output-redact.py", "PostToolUse"),
     ("bash-guard-health.py", "SessionStart"),
 ):
     _hits = [

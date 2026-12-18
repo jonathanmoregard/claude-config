@@ -4,7 +4,7 @@
 # calendar) and answers with one STATE_JSON line; the shell does all reads and
 # writes. Calendar titles are attacker-reachable text (anyone can send an
 # invite), so the agent runs with no tools and no MCP servers at all.
-# Cron: CRON_TZ=Europe/Stockholm 0 9 * * 1  (Mondays at 09:00 Stockholm time)
+# Schedule: nixos-config scheduledJobs.claude-date-check, a user timer (Mondays 09:00 Europe/Stockholm).
 
 set -euo pipefail
 
@@ -84,7 +84,7 @@ print('Winter' if m in (12,1,2) else 'Spring' if m in (3,4,5) else 'Summer' if m
 
 # ── Check Google Calendar (shell-side, no MCP needed) ────────────────────────
 # The iCal parsing libraries come from the system-pinned nixpkgs; the bare
-# python3 on PATH does not have them. Absolute nix path: cron's PATH is minimal.
+# python3 on PATH does not have them. Absolute nix path: the timer's PATH is minimal.
 GCAL_PYTHON='let p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}; in p.python3.withPackages (ps: [ ps.icalendar ps.recurring-ical-events ])'
 GCAL_RESULT=$(/run/current-system/sw/bin/nix shell --impure --expr "$GCAL_PYTHON" \
   -c python3 "$HOME/.claude/gcal-check.py" --partner "$PARTNER" --days 31 2>/dev/null \

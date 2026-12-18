@@ -157,29 +157,12 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/gitleaks" version
 
-      # The third scanner with the same shape, and the same argument.
-      # permission-ledger aggregates transcript-derived tool-call samples into
-      # proposal files that a pusher later ships to GitHub, and
-      # `run_secret_scan` in runtime/permission-ledger/aggregate.py is the
-      # FIRST redaction gate on that path. Absent the binary it returns
-      # "unavailable: detect-secrets not on PATH; samples emitted unscanned"
-      # and every sample goes out unredacted, with every health signal clean.
-      #
-      # Pinned to the version the parsing was written against: aggregate.py
-      # matches `: True` out of detect-secrets' per-detector output, a format
-      # this pin is what keeps stable. pip, because detect-secrets is a Python
-      # package and there is no apt or Go story for it.
-      - name: The secret scanner the permission-ledger redaction depends on is present
-        run: |
-          python3 -m pip install --disable-pip-version-check --quiet 'detect-secrets==1.5.0'
-          detect-secrets --version
-
       # The repository's own secrets gate, and until now it had none. The only
       # thing scanning this tree was the global pre-commit hook on one
       # developer machine -- which is precisely what the header of this file
       # argues is not an enforcement point, since `--no-verify` skips it and
-      # `core.hooksPath` is local config. The scanner is already installed two
-      # steps up, so this costs one command.
+      # `core.hooksPath` is local config. The scanner is already installed one
+      # step up, so this costs one command.
       #
       # `--redact` because this is a public repository and a finding must not
       # print the matched string into a world-readable log. `--exit-code 1` is
@@ -253,18 +236,16 @@ jobs:
       # `agent-activity` and `dcg` in its user profile; a sweep under a PATH
       # holding exactly what the steps above provision found 52 failures that a
       # runner would have hit on every pull request. None of the three is
-      # provisionable: unlike `shfmt`, `gitleaks` and `detect-secrets`, they are
-      # nixos-config packages with no apt, pip or Go story, so the argument
-      # those three steps make ("provision the tool rather than degrade the
-      # test") has nowhere to land here.
+      # provisionable: unlike `shfmt` and `gitleaks`, they are nixos-config
+      # packages with no apt, pip or Go story, so the argument those two steps
+      # make ("provision the tool rather than degrade the test") has nowhere to
+      # land here.
       #
       #   test_tool_output_redact   `secret-redact`. Absent, the suite exits 1
-      #   test_bash_guards           and in two of the three also dies on an
-      #   test_bash_guard_post       uncaught traceback -- the guard reports
-      #                              itself BROKEN, correctly, and the suite is
+      #   test_bash_guards           and can also die on an uncaught
+      #                              traceback -- the guard reports itself
+      #                              BROKEN, correctly, and the suite is
       #                              measuring a guard that cannot run.
-      #                              test_bash_guard_post additionally resolves
-      #                              a sibling hook through `agent-activity`.
       #   git-broker (12 entries)    `dcg`, for 37 cases: the broker refuses to
       #                              build a sandbox without its validator --
       #                              "BROKEN safety boundary", server.py:949 --
@@ -340,16 +321,13 @@ jobs:
       #                            whether the cascade returns. NOT a path
       #                            repair.
       #
-      # Nothing is excluded for flaking. One case did flake in this branch's own
-      # gate -- permission-ledger/test_aggregate::...hung_scanner_is_killed...,
-      # in the whole-corpus run that took 832s where an isolated run takes 2s --
-      # and it was hardened rather than held out, because a suite excluded for
-      # being flaky is a suite that stops reporting. It sampled a pid once at
-      # the instant the call returned, which races the kernel's reaping of the
-      # orphan; it now polls the condition. Hardening it also showed that the
-      # liveness check could not observe the regression it exists for at all,
-      # so the case now asserts the elapsed time, which is where that defect is
-      # actually visible. See the commit for the measurements.
+      # Nothing is excluded for flaking. The one case that ever did flake here
+      # -- permission-ledger/test_aggregate::...hung_scanner_is_killed..., in a
+      # whole-corpus run that took 832s where an isolated run takes 2s -- was
+      # hardened rather than held out, because a suite excluded for being flaky
+      # is a suite that stops reporting. That suite is gone now, deleted with
+      # the aggregator it guarded when the permission-ledger was cut back to
+      # capture only; the rule it set is what survives it.
       - name: The guards still detect what they are for
         run: |
           # graphql-core: the coderabbit-* gh stub parses GraphQL with it (tests/agent-e2e/_lib/gh-coderabbit).
@@ -360,7 +338,6 @@ jobs:
             --ignore=tests/test_arftl_gate_cascade.py \
             --ignore=tests/test_tool_output_redact.py \
             --ignore=tests/test_bash_guards.py \
-            --ignore=tests/test_bash_guard_post.py \
             --deselect "$GB::BlackBoxBrokerTests" \
             --deselect "$GB::BlackBoxParityTests" \
             --deselect "$GB::ContainmentArgvTests" \

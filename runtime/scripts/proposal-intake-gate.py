@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Central intake gate for the proposals spine.
 
-Every unattended agent on this machine (RSI daily reviewer, permission-ledger
-evaluator, router, clv2, ...) drops proposal files into subdirs of one spine
+Every unattended agent on this machine (RSI daily reviewer, router, clv2, ...)
+drops proposal files into subdirs of one spine
 (default ~/.local/state/claude-proposals — its own git repo, moved out of the
 live ~/.claude checkout on 2026-08-31). Empirically (2026-08-01), proposers score their
 own homework badly: the 03:00 RSI run produced two proposals that duplicated
@@ -135,7 +135,7 @@ CALLBACK_CONTAINMENT_RULE = (
     "%(root)s), and be executable. This is a security boundary: proposals are written by "
     "unattended agents, and a callback path is an executable a data file gets "
     "to name. Do NOT widen the check — move the callback instead. Callbacks "
-    "belong in ~/.claude/permission-ledger/ (beside record-decision.py), not "
+    "belong in a code directory under ~/.claude (e.g. ~/.claude/scripts/), not "
     "under the proposals spine: the spine now lives in "
     "~/.local/state/claude-proposals and ~/.claude/proposals is only a "
     "symlink to it, so anything there resolves outside %(root)s. Repoint "
@@ -252,10 +252,9 @@ SPINE_MISMATCH_REMEDY = (
     "push-proposals.sh commits that same directory. A %(key)s pointing "
     "elsewhere means the gate scores one tree while the commit ships another, "
     "and the shipped one goes out ungated with nothing saying so. This is the "
-    "pre-move value: run ~/.claude/scripts/cutover-proposals.sh, which absorbs "
-    "the live content into the sink and rewrites spine_root, gate_log and "
-    "on_decision.permissions in one place. Do not hand-edit one key past this "
-    "check — the other two are stale too."
+    "pre-move value: point spine_root and gate_log in this gate-config.json at "
+    "the sink directory it sits in, both together — one fixed past this check "
+    "leaves the other stale."
 )
 
 
@@ -421,7 +420,7 @@ def has_settled_status(fm):
     file is then out of gate scope. Any other value — `pending`, quoted
     `"pending"`, `pending  # note`, unknown strings — and a missing status
     field are pending-equivalent: producers with their own frontmatter
-    shapes (e.g. the permissions evaluator) still get gated."""
+    shapes still get gated."""
     m = re.search(r"(?m)^status:(.*)$", fm)
     if not m:
         return False
@@ -583,7 +582,7 @@ def collect_candidates(cfg, repair=True):
     Coverage matches what push-proposals.sh ships: EVERY allowlisted .md in a
     discovered subdir is a candidate unless it opts out. Files with no
     frontmatter at all, or frontmatter with no status field (producers with
-    their own formats, e.g. the permissions evaluator), are pending-equivalent
+    their own formats), are pending-equivalent
     and get gated; only a status normalizing into SETTLED_STATUSES or a
     reconciled gate block excludes a file.
 
@@ -886,7 +885,7 @@ def dispatch_scorer(prompt, cfg):
         # offered, so the scorer still had the globally allowed Bash and every
         # MCP server while reading agent-written proposal text. `--tools`
         # (validated against SCORER_TOOL_ALLOWLIST) is the closure and
-        # `--strict-mcp-config` drops MCP — same rail as run-evaluate.sh.
+        # `--strict-mcp-config` drops MCP.
         cmd = ["claude", "--model", model, "--print",
                "--tools", scorer["allowed_tools"],
                "--allowedTools", scorer["allowed_tools"],

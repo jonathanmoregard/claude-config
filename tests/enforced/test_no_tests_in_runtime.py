@@ -120,7 +120,6 @@ def test_the_heuristic_still_recognises_the_shapes_it_is_for():
         assert is_test_path(Path(flagged)), f"guard stopped flagging {flagged}"
     for kept in (
         "runtime/permission-ledger/hook.py",
-        "runtime/permission-ledger/run-evaluate.sh",
         "runtime/scripts/agent-e2e/agent_e2e.py",
         "runtime/skills/advice-refine-test-loop/scripts/deterministic-gate.sh",
         # Live skills whose own names carry a reserved word: a directory

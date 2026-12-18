@@ -4,11 +4,11 @@
 WHY
 
 Four times in four months something scheduled on this host was installed
-with a stateful command instead of a nix declaration — `crontab -e`, a
+with a stateful command instead of a nix declaration — `crontab -e` (the
+host has no crontab since; scheduled jobs are declared user timers), a
 hand-written unit under ~/.config/systemd/user, a copy into ~/.local/bin —
-and stopped silently on the next `nixos-rebuild switch` (the
-``installCrontab`` activation rewrites the live crontab from
-nixos-config). The RSI daily reviewer was dead for four months that way.
+and stopped silently on the next `nixos-rebuild switch`. The RSI daily
+reviewer was dead for four months that way.
 
 nixos-config's ``nixos-drift-analyzer`` (home/drift-analyzer.nix) already
 detects these classes hourly and deterministically, but publishes them to a
@@ -57,12 +57,6 @@ MAX_ITEMS = 8
 # Report headings (home/drift-analyzer.nix) that are imperative installs of
 # things that should be declared, mapped to where the declaration belongs.
 CLASSES: dict[str, str] = {
-    "Installed crontab differs from declaration":
-        "live crontab != home.file.\".config/crontab\" in nixos-config "
-        "home/jonathan-linux.nix; the next rebuild overwrites the live one "
-        "(diff: `crontab -l` vs ~/.config/crontab)",
-    "Installed crontab is unavailable": "crontab -l failed",
-    "Declarative crontab is missing": "~/.config/crontab is absent",
     "Unmanaged entries in ~/.config/systemd/user":
         "not written by home-manager; declare as systemd.user.services/"
         "timers in nixos-config (e.g. home/claude-services.nix)",
