@@ -11,11 +11,11 @@ pkgs.buildNpmPackage {
   dontNpmBuild = true;
   nativeBuildInputs = [ pkgs.makeWrapper ];
   # Node refuses to strip types from a .mts under node_modules, so the server
-  # lives in share/, beside its own node_modules.
+  # directory, its own node_modules included, lives in share/.
   installPhase = ''
     runHook preInstall
     mkdir -p $out/share/${pname} $out/bin
-    cp -r server.mts package.json node_modules $out/share/${pname}/
+    cp -r ./. $out/share/${pname}/
     makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/${pname} \
       --add-flags $out/share/${pname}/server.mts
     runHook postInstall

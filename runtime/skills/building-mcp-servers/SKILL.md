@@ -32,7 +32,10 @@ tool definitions plus the narrow rule of what each tool may do.
 Start from `template/` beside this file (`server.mts`, `package.json`,
 `package-lock.json`, `package.nix`); its test is
 `tests/ts/building-mcp-servers-template.test.mts`. Refresh the lockfile with
-`npm install --package-lock-only` in the server's directory.
+`npm install --package-lock-only` in the server's directory. Pin each server
+dependency at the same exact version in the root `package.json`
+`devDependencies`, where tests and `tsc` resolve it. A suite named
+`tests/ts/<name>.test.mts` runs in CI with no wrapper.
 
 Porting an existing broker means rewriting it on this stack in TypeScript:
 keep its domain checks and their tests, delete its protocol, dispatch and
