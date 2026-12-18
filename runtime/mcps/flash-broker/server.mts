@@ -20,15 +20,17 @@
 // keyboard. Every flash needs the user to press reset on each half, so the
 // user's hand is the per-flash approval.
 //
-// Protocol: MCP 2024-11-05 over stdio, JSON-RPC 2.0 line-delimited.
+// Protocol: the official MCP SDK over stdio.
 
+import { McpServer } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import * as z from "zod/v4";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "flash-halves.sh");
@@ -347,75 +349,34 @@ export function watchCommand(node: string, watcher: string, events: string): str
   return `${SYSTEM_BIN}/flock -o -s ${events} ${node} ${watcher} ${events}`;
 }
 
-const TOOLS: Json[] = [
-  {
-    name: "flash_corne",
-    description:
-      "Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap " +
-      "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, " +
-      "starts the flash outside the sandbox and returns at once with the events file; follow " +
-      "that with Monitor and the watcher command it names; the flash runs only while that watcher " +
-      "follows it, so stopping the Monitor aborts it. The user presses reset on each half.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        keymap: { type: "string", description: `Keymap under keyboards/crkbd/keymaps (default ${DEFAULT_KEYMAP}).` },
-        sha256: { type: "string", pattern: "^[0-9A-Fa-f]{64}$", description: "sha256sum of .build/crkbd_rev1_<keymap>.hex, taken right after the compile; a hex with any other hash is refused." },
-        wait_s: { type: "integer", minimum: MIN_WAIT_S, maximum: MAX_WAIT_S, description: `Seconds to wait for each half's bootloader (default ${DEFAULT_WAIT_S}).` },
-      },
-      required: ["sha256"],
-      additionalProperties: false,
+export type Flash = (args: Args) => string;
+
+export function createServer(flash: Flash = toolFlash): McpServer {
+  const server = new McpServer({ name: "flash-broker", version: "2.0.0" });
+  server.registerTool(
+    "flash_corne",
+    {
+      description:
+        "Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap " +
+        "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, " +
+        "starts the flash outside the sandbox and returns at once with the events file; follow " +
+        "that with Monitor and the watcher command it names; the flash runs only while that watcher " +
+        "follows it, so stopping the Monitor aborts it. The user presses reset on each half.",
+      inputSchema: z.strictObject({
+        keymap: z.string().optional().describe(`Keymap under keyboards/crkbd/keymaps (default ${DEFAULT_KEYMAP}).`),
+        sha256: z.string().regex(/^[0-9A-Fa-f]{64}$/).describe("sha256sum of .build/crkbd_rev1_<keymap>.hex, taken right after the compile; a hex with any other hash is refused."),
+        wait_s: z.number().int().min(MIN_WAIT_S).max(MAX_WAIT_S).optional().describe(`Seconds to wait for each half's bootloader (default ${DEFAULT_WAIT_S}).`),
+      }),
     },
-  },
-];
-
-const HANDLERS: { [name: string]: (args: Args) => string } = {
-  flash_corne: toolFlash,
-};
-
-function respond(id: Json, body: { result?: Json; error?: Json }): void {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...body }) + "\n");
+    (args) => {
+      try {
+        return { content: [{ type: "text", text: flash(args) }] };
+      } catch (e) {
+        return { isError: true, content: [{ type: "text", text: `ERROR: ${(e as Error).message}` }] };
+      }
+    },
+  );
+  return server;
 }
 
-function handle(msg: { [key: string]: Json }): void {
-  const id = msg.id ?? null;
-  const method = msg.method;
-  if (method === "initialize") {
-    respond(id, { result: { protocolVersion: "2024-11-05", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "flash-broker", version: "1.0.0" } } });
-  } else if (method === "tools/list") {
-    respond(id, { result: { tools: TOOLS } });
-  } else if (method === "tools/call" && msg.id !== undefined) {
-    const params = (msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)) ? msg.params : {};
-    const name = typeof params.name === "string" ? params.name : "";
-    const handler = HANDLERS[name];
-    if (!handler) {
-      respond(id, { error: { code: -32601, message: `Unknown tool: ${name}` } });
-      return;
-    }
-    const raw = params.arguments;
-    const args: Args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    try {
-      respond(id, { result: { content: [{ type: "text", text: handler(args) }] } });
-    } catch (e) {
-      respond(id, { result: { content: [{ type: "text", text: `ERROR: ${(e as Error).message}` }], isError: true } });
-    }
-  } else if (msg.id !== undefined && !String(method).startsWith("notifications/")) {
-    respond(id, { error: { code: -32601, message: `Method not found: ${String(method)}` } });
-  }
-}
-
-function main(): void {
-  const rl = createInterface({ input: process.stdin });
-  rl.on("line", (line) => {
-    let msg: Json;
-    try {
-      msg = JSON.parse(line) as Json;
-    } catch {
-      return;
-    }
-    if (msg && typeof msg === "object" && !Array.isArray(msg)) handle(msg);
-  });
-}
-
-// ~/.claude/mcps is a symlink to runtime/mcps, so compare real paths.
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (import.meta.main) serveStdio(() => createServer());
