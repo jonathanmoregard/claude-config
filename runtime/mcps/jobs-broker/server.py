@@ -80,10 +80,9 @@ HARDENING = (
 )
 HIDDEN = ("/run/github-app", "/run/dbus", "/run/nscd", "/run/agenix", "/run/agenix.d",
           "/run/secrets")
-# What a nix job still sees of /run: its PATH, and /run/user, which
-# ProtectHome=tmpfs already empties.
-RUN = Path("/run")
-RUN_KEPT = ("current-system", "user")
+
+# /var/lib/microvms holds the VMs' sockets; gc-socket is the daemon's other one.
+NIX_DENY_READ = ("/run", "/var", "/nix/var/nix/gc-socket")
 
 # Under PrivatePIDs this shell is PID 1 and cannot die of SIGTERM, so a stop
 # (systemctl stop, logout, TimeoutStartSec) exits 143, which the unit counts as
@@ -325,16 +324,19 @@ def srt_policy(repo: Path, home: Path, session: SessionPolicy, profile: str) -> 
     fs = session.sandbox.get("filesystem") or {}
     writes = [str(repo), *map(str, job_caches(home).values())]
     net = dict(session.sandbox.get("network") or {})
+    deny_read = list(session.deny_read)
     # srt cannot filter AF_UNIX by path on Linux, so the nix client, which needs
-    # the daemon socket under /nix/var, gets every socket; properties() leaves
-    # the unit no host socket but that one.
+    # the daemon socket under /nix/var, gets every socket and empty tmpfs over
+    # the other places host sockets live (home and /tmp are already private).
+    # Its PATH must not then lead through /run (start_argv).
     if profile == "nix":
         net["allowAllUnixSockets"] = True
+        deny_read += list(NIX_DENY_READ)
     return {
         "network": {**net, "deniedDomains": [*net.get("deniedDomains", []),
                                              *session.denied_domains]},
         "filesystem": {
-            "denyRead": session.deny_read,
+            "denyRead": deny_read,
             "allowRead": fs.get("allowRead", []),
             "allowWrite": writes,
             "denyWrite": list(dict.fromkeys([
@@ -389,19 +391,24 @@ def properties(job: Job, home: Path) -> list:
         f"BindReadOnlyPaths=-{home}/.config/git",
     ]
     if job.profile == "nix":
-        # /run holds the host's sockets; the private /tmp holds none. An empty
-        # /run (TemporaryFileSystem=) would fail the "+" recorder as above.
-        props += [*(f"InaccessiblePaths=-{p}" for p in sorted(RUN.iterdir())
-                    if p.name not in RUN_KEPT and str(p) not in HIDDEN),
-                  f"BindReadOnlyPaths=-{home}/.nix-memory-pressure",
+        props += [f"BindReadOnlyPaths=-{home}/.nix-memory-pressure",
                   "Slice=ram-heavy.slice", "OOMPolicy=kill"]
     return props
+
+
+def job_path(user: str, profile: str) -> str:
+    dirs = [f"/etc/profiles/per-user/{user}/bin", SYSTEM_BIN]
+    # srt restores nothing under a denied /run that resolves outside it, so
+    # a nix job's PATH names the store paths /run/current-system leads to.
+    if profile == "nix":
+        dirs = [os.path.realpath(d) for d in dirs]
+    return ":".join(dirs)
 
 
 def start_argv(job: Job, home: Path) -> list:
     user = pwd.getpwuid(os.getuid()).pw_name
     env = [f"HOME={home}", f"USER={user}", f"LOGNAME={user}", "LANG=C.UTF-8",
-           f"PATH=/etc/profiles/per-user/{user}/bin:{SYSTEM_BIN}",
+           f"PATH={job_path(user, job.profile)}",
            *(f"{var}={path}" for var, path in job_caches(home).items())]
     cmd = ["systemd-run", "--user", "--no-block", f"--unit={job.unit}", "--expand-environment=no"]
     for prop in properties(job, home):

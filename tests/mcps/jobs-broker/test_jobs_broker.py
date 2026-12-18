@@ -202,6 +202,11 @@ class SrtPolicyTests(Home):
         self.assertEqual(self.policy(profile="nix")["network"],
                          {"deniedDomains": [], **SANDBOX["network"], "allowAllUnixSockets": True})
 
+    def test_the_nix_profile_reads_no_run_var_or_gc_socket(self) -> None:
+        self.assertEqual(self.policy(profile="nix")["filesystem"]["denyRead"],
+                         [*SANDBOX["filesystem"]["denyRead"],
+                          "/run", "/var", "/nix/var/nix/gc-socket"])
+
     def test_reads_are_denied_as_in_the_session(self) -> None:
         self.assertEqual(self.policy()["filesystem"]["denyRead"],
                          SANDBOX["filesystem"]["denyRead"])
@@ -392,16 +397,12 @@ class PropertyTests(Home):
         self.assertIn("Slice=ram-heavy.slice", props)
         self.assertIn("OOMPolicy=kill", props)
 
-    def test_only_the_nix_profile_hides_run_but_for_the_system_profile(self) -> None:
-        run = self.home / "run"
-        for name in ("current-system", "user", "dbus", "tailscale", "sshd.pid"):
-            (run / name).mkdir(parents=True)
-        self.server.RUN = run
-        hidden = {f"-{run}/tailscale", f"-{run}/sshd.pid", f"-{run}/dbus"}
-        self.assertEqual(hidden - set(values(self.props("nix"), "InaccessiblePaths")), set())
-        self.assertFalse({f"-{run}/current-system", f"-{run}/user"}
-                         & set(values(self.props("nix"), "InaccessiblePaths")))
-        self.assertFalse(hidden & set(values(self.props("repo"), "InaccessiblePaths")))
+    def test_a_nix_jobs_path_does_not_lead_through_run(self) -> None:
+        self.assertEqual(self.server.job_path("u", "repo"),
+                         f"/etc/profiles/per-user/u/bin:{self.server.SYSTEM_BIN}")
+        nix = self.server.job_path("u", "nix").split(":")
+        self.assertEqual(nix[1], os.path.realpath(self.server.SYSTEM_BIN))
+        self.assertFalse([d for d in nix if d.startswith("/run/")], nix)
 
     def test_runtime_and_failure_recorder(self) -> None:
         props = self.props("repo", max_runtime_sec=600)
@@ -824,17 +825,20 @@ class RealUnitTests(unittest.TestCase):
 
     def test_a_nix_job_reaches_the_daemon_and_no_other_host_socket(self) -> None:
         out = self.nix_job("nix store info >/dev/null && echo DAEMON-OK; "
-                           "find /run /var/run /tmp /home -type s 2>/dev/null | sed 's/^/SOCK /'; "
-                           "exit 0", "nix")
+                           "find / \\( -path /proc -o -path /sys -o -path /nix/store \\) -prune "
+                           "-o -type s -print 2>/dev/null | sed 's/^/SOCK /'; exit 0", "nix")
         self.assertIn("DAEMON-OK", out)
         # srt's own proxy bridges, in the unit's private /tmp.
-        bridge = re.compile(r"SOCK /tmp/(srt-mux-[0-9-]+|claude-http-[0-9a-f]+)\.sock")
+        bridge = re.compile(r"SOCK (/nix/var/nix/daemon-socket/socket|"
+                            r"/tmp/(srt-mux-[0-9-]+|claude-http-[0-9a-f]+)\.sock)")
         self.assertEqual([l for l in out.splitlines()
                           if l.startswith("SOCK ") and not bridge.fullmatch(l)], [], out)
 
     def test_a_repo_job_cannot_reach_the_daemon_when_the_session_has_no_sockets(self) -> None:
-        out = self.nix_job("nix store info >/dev/null 2>&1 && echo DAEMON-OK; exit 0", "repo")
+        out = self.nix_job("nix store info >/dev/null && echo DAEMON-OK; exit 0", "repo")
+        self.assertIn("MARKER_OK", out)
         self.assertNotIn("DAEMON-OK", out)
+        self.assertIn("cannot create Unix domain socket: Operation not permitted", out)
 
     def test_a_deny_rule_of_the_sessions_own_project_holds_in_a_job_in_another_repo(self) -> None:
         (self.repo / "s.txt").write_text("SESSION-DENIED\n")
@@ -939,7 +943,7 @@ class RealUnitTests(unittest.TestCase):
         self.assertIn("result=exit-code status=3", self.status())
         self.assertEqual(self.wait_record()["exit_status"], "3")
 
-    def test_failure_of_a_nix_job_under_its_empty_run_is_recorded(self) -> None:
+    def test_failure_of_a_nix_job_is_recorded(self) -> None:
         self.nix_job("exit 3", "nix")
         self.assertEqual(self.wait_record()["exit_status"], "3")
 
