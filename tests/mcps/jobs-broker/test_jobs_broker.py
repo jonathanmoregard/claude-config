@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -44,7 +45,7 @@ def values(props: list[str], key: str) -> list[str]:
 
 SANDBOX = {
     "enabled": True, "autoAllowBashIfSandboxed": True,
-    "network": {"allowedDomains": ["github.com", "cache.nixos.org"], "allowAllUnixSockets": True,
+    "network": {"allowedDomains": ["github.com", "cache.nixos.org"], "allowAllUnixSockets": False,
                 "tlsTerminate": {}},
     "filesystem": {"allowWrite": ["~/Repos", "~/worktrees", "~/.cache/nix", "/srv/other"],
                    "denyRead": ["/run/dbus", "/tmp/kitty.sock-*"],
@@ -195,6 +196,11 @@ class SrtPolicyTests(Home):
 
     def test_network_is_the_sessions(self) -> None:
         self.assertEqual(self.policy()["network"], {"deniedDomains": [], **SANDBOX["network"]})
+
+    def test_only_the_nix_profile_may_open_unix_sockets(self) -> None:
+        self.assertIs(self.policy(profile="repo")["network"]["allowAllUnixSockets"], False)
+        self.assertEqual(self.policy(profile="nix")["network"],
+                         {"deniedDomains": [], **SANDBOX["network"], "allowAllUnixSockets": True})
 
     def test_reads_are_denied_as_in_the_session(self) -> None:
         self.assertEqual(self.policy()["filesystem"]["denyRead"],
@@ -385,6 +391,17 @@ class PropertyTests(Home):
         self.assertIn(f"-{self.home}/.nix-memory-pressure", values(props, "BindReadOnlyPaths"))
         self.assertIn("Slice=ram-heavy.slice", props)
         self.assertIn("OOMPolicy=kill", props)
+
+    def test_only_the_nix_profile_hides_run_but_for_the_system_profile(self) -> None:
+        run = self.home / "run"
+        for name in ("current-system", "user", "dbus", "tailscale", "sshd.pid"):
+            (run / name).mkdir(parents=True)
+        self.server.RUN = run
+        hidden = {f"-{run}/tailscale", f"-{run}/sshd.pid", f"-{run}/dbus"}
+        self.assertEqual(hidden - set(values(self.props("nix"), "InaccessiblePaths")), set())
+        self.assertFalse({f"-{run}/current-system", f"-{run}/user"}
+                         & set(values(self.props("nix"), "InaccessiblePaths")))
+        self.assertFalse(hidden & set(values(self.props("repo"), "InaccessiblePaths")))
 
     def test_runtime_and_failure_recorder(self) -> None:
         props = self.props("repo", max_runtime_sec=600)
@@ -795,6 +812,30 @@ class RealUnitTests(unittest.TestCase):
         finally:
             canary.unlink(missing_ok=True)
 
+    def nix_job(self, script: str, profile: str) -> str:
+        self.use_settings()
+        live = json.loads((self.dir / "settings.json").read_text())
+        live["sandbox"]["network"] = {**live["sandbox"].get("network", {}),
+                                      "allowAllUnixSockets": False}
+        (self.dir / "settings.json").write_text(json.dumps(live))
+        self.server.tool_start({"repo": str(self.repo), "slug": self.slug, "profile": profile,
+                                "argv": ["sh", "-c", script]}, self.home, self.project)
+        return self.status() + "\n" + self.server.tool_log({"slug": self.slug}, self.home)
+
+    def test_a_nix_job_reaches_the_daemon_and_no_other_host_socket(self) -> None:
+        out = self.nix_job("nix store info >/dev/null && echo DAEMON-OK; "
+                           "find /run /var/run /tmp /home -type s 2>/dev/null | sed 's/^/SOCK /'; "
+                           "exit 0", "nix")
+        self.assertIn("DAEMON-OK", out)
+        # srt's own proxy bridges, in the unit's private /tmp.
+        bridge = re.compile(r"SOCK /tmp/(srt-mux-[0-9-]+|claude-http-[0-9a-f]+)\.sock")
+        self.assertEqual([l for l in out.splitlines()
+                          if l.startswith("SOCK ") and not bridge.fullmatch(l)], [], out)
+
+    def test_a_repo_job_cannot_reach_the_daemon_when_the_session_has_no_sockets(self) -> None:
+        out = self.nix_job("nix store info >/dev/null 2>&1 && echo DAEMON-OK; exit 0", "repo")
+        self.assertNotIn("DAEMON-OK", out)
+
     def test_a_deny_rule_of_the_sessions_own_project_holds_in_a_job_in_another_repo(self) -> None:
         (self.repo / "s.txt").write_text("SESSION-DENIED\n")
         (self.project / ".claude").mkdir()
@@ -896,6 +937,10 @@ class RealUnitTests(unittest.TestCase):
     def test_failure_is_reported_and_recorded(self) -> None:
         self.start("exit 3")
         self.assertIn("result=exit-code status=3", self.status())
+        self.assertEqual(self.wait_record()["exit_status"], "3")
+
+    def test_failure_of_a_nix_job_under_its_empty_run_is_recorded(self) -> None:
+        self.nix_job("exit 3", "nix")
         self.assertEqual(self.wait_record()["exit_status"], "3")
 
     def test_runtime_bound_is_a_recorded_timeout(self) -> None:

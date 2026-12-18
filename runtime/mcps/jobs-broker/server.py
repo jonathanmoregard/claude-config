@@ -80,6 +80,10 @@ HARDENING = (
 )
 HIDDEN = ("/run/github-app", "/run/dbus", "/run/nscd", "/run/agenix", "/run/agenix.d",
           "/run/secrets")
+# What a nix job still sees of /run: its PATH, and /run/user, which
+# ProtectHome=tmpfs already empties.
+RUN = Path("/run")
+RUN_KEPT = ("current-system", "user")
 
 # Under PrivatePIDs this shell is PID 1 and cannot die of SIGTERM, so a stop
 # (systemctl stop, logout, TimeoutStartSec) exits 143, which the unit counts as
@@ -317,10 +321,15 @@ def _expand_home(p: str, home: Path) -> str:
 
 # Globs go to srt as they are: it expands a read-deny glob and drops a write-deny
 # glob on Linux, for a job as for the session.
-def srt_policy(repo: Path, home: Path, session: SessionPolicy) -> dict:
+def srt_policy(repo: Path, home: Path, session: SessionPolicy, profile: str) -> dict:
     fs = session.sandbox.get("filesystem") or {}
     writes = [str(repo), *map(str, job_caches(home).values())]
-    net = session.sandbox.get("network") or {}
+    net = dict(session.sandbox.get("network") or {})
+    # srt cannot filter AF_UNIX by path on Linux, so the nix client, which needs
+    # the daemon socket under /nix/var, gets every socket; properties() leaves
+    # the unit no host socket but that one.
+    if profile == "nix":
+        net["allowAllUnixSockets"] = True
     return {
         "network": {**net, "deniedDomains": [*net.get("deniedDomains", []),
                                              *session.denied_domains]},
@@ -355,7 +364,7 @@ def validate_start(args: object, home: Path, project: Path, config_dir: Path | N
         raise RuntimeError(f"{repo} is not the top level of a git work tree")
     session = session_policy(repo, home, project, config_dir or home / ".claude")
     return Job(unit, repo, ident, _outside_git_dirs(repo, home), list(argv),
-               runtime, profile, srt_policy(repo, home, session))
+               runtime, profile, srt_policy(repo, home, session, profile))
 
 
 def properties(job: Job, home: Path) -> list:
@@ -380,7 +389,11 @@ def properties(job: Job, home: Path) -> list:
         f"BindReadOnlyPaths=-{home}/.config/git",
     ]
     if job.profile == "nix":
-        props += [f"BindReadOnlyPaths=-{home}/.nix-memory-pressure",
+        # /run holds the host's sockets; the private /tmp holds none. An empty
+        # /run (TemporaryFileSystem=) would fail the "+" recorder as above.
+        props += [*(f"InaccessiblePaths=-{p}" for p in sorted(RUN.iterdir())
+                    if p.name not in RUN_KEPT and str(p) not in HIDDEN),
+                  f"BindReadOnlyPaths=-{home}/.nix-memory-pressure",
                   "Slice=ram-heavy.slice", "OOMPolicy=kill"]
     return props
 
