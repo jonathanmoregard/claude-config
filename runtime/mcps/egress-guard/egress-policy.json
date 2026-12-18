@@ -1,6 +1,6 @@
 {
   "_README": [
-    "Limits for the global egress gate (mcps/egress-guard/server.py).",
+    "Limits for the global egress gate (mcps/egress-guard/server.mts).",
     "This file is the ONLY way to widen a limit. There is no override flag,",
     "no force argument and no bypass environment variable, by design.",
     "Read fresh on every call, so an edit takes effect without a restart.",
