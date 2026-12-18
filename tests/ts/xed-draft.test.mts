@@ -2,15 +2,25 @@
 //
 // The xed-draft MCP server against a fake editor: a shell script that copies
 // its stdin to a file, so the test sees exactly what Xed would have loaded.
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { openDraft } from "../../runtime/mcps/xed-draft/server.mts";
+import { createServer, openDraft, type Open } from "../../runtime/mcps/xed-draft/server.mts";
+
+async function connect(open: Open): Promise<Client> {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createServer(open).connect(serverSide);
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(clientSide);
+  return client;
+}
 
 const SERVER = new URL("../../runtime/mcps/xed-draft/server.mts", import.meta.url).pathname;
 const dirs: string[] = [];
@@ -31,9 +41,37 @@ async function waitFor(path: string, ms = 1000): Promise<string> {
   return readFileSync(path, "utf8");
 }
 
-test("the e2e stub serves exactly the server's tool definition", () => {
-  const read = (rel: string): unknown => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
-  assert.deepEqual(read("../agent-e2e/_lib/xed_draft_tool.json"), read("../../runtime/mcps/xed-draft/tool.json"));
+test("the e2e stub serves exactly the tool definition the server lists", async () => {
+  const client = await connect(async () => null);
+  const { tools } = await client.listTools();
+  const stub: unknown = JSON.parse(readFileSync(new URL("../agent-e2e/_lib/xed_draft_tool.json", import.meta.url), "utf8"));
+  assert.deepEqual(JSON.parse(JSON.stringify(tools)), [stub]);
+});
+
+test("open_draft hands the text to the editor and reports the line count", async () => {
+  const opened: string[] = [];
+  const client = await connect(async (text) => (opened.push(text), null));
+  const res = await client.callTool({ name: "open_draft", arguments: { text: "a\nb" } });
+  assert.equal(res.isError, undefined);
+  assert.deepEqual(res.content, [{ type: "text", text: "Opened in Xed as an unsaved draft (2 lines)." }]);
+  assert.deepEqual(opened, ["a\nb"]);
+});
+
+test("empty text or an extra argument never reaches the editor", async () => {
+  let called = false;
+  const client = await connect(async () => ((called = true), null));
+  for (const args of [{ text: "" }, { text: "x", path: "/etc/passwd" }]) {
+    const res = await client.callTool({ name: "open_draft", arguments: args });
+    assert.equal(res.isError, true, JSON.stringify(args));
+  }
+  assert.equal(called, false);
+});
+
+test("an editor failure comes back as a tool error with its message", async () => {
+  const client = await connect(async () => "xed exited 1: cannot open display");
+  const res = await client.callTool({ name: "open_draft", arguments: { text: "x" } });
+  assert.equal(res.isError, true);
+  assert.deepEqual(res.content, [{ type: "text", text: "xed exited 1: cannot open display" }]);
 });
 
 test("hands the text to the editor on stdin, as given", async () => {
@@ -87,49 +125,31 @@ test("a missing editor is reported", async () => {
   assert.match(err ?? "", /could not start/);
 });
 
-test("speaks MCP over stdio: initialize, tools/list, tools/call", async () => {
-  // Each run appends its text and a "|", so a draft opened by the id-less call shows up.
-  const { editor, out } = fakeEditor("cat >> OUT; printf '|' >> OUT");
-  const proc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, XED_DRAFT_EDITOR: editor, XDG_STATE_HOME: join(dirname(editor), "state") }, stdio: ["pipe", "pipe", "inherit"],
+test("serves open_draft over stdio to an SDK client", async () => {
+  const { editor, out } = fakeEditor("cat > OUT");
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER],
+    env: { ...process.env, XED_DRAFT_EDITOR: editor, XDG_STATE_HOME: join(dirname(editor), "state") } as Record<string, string>,
   });
-  const replies: Array<{ id: number; result?: { [k: string]: unknown }; error?: unknown }> = [];
-  let buf = "";
-  proc.stdout.on("data", (b: Buffer) => {
-    buf += b.toString("utf8");
-    let i: number;
-    while ((i = buf.indexOf("\n")) >= 0) { replies.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
-  });
-  const call = async (id: number, method: string, params: object = {}): Promise<(typeof replies)[number]> => {
-    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    for (let n = 0; n < 200; n++) {
-      const r = replies.find((x) => x.id === id);
-      if (r) return r;
-      await sleep(20);
-    }
-    throw new Error(`no reply to ${method}`);
-  };
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(transport);
   try {
-    const init = await call(1, "initialize", { protocolVersion: "2025-06-18" });
-    assert.equal(init.result?.["protocolVersion"], "2025-06-18");
-    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
-    // An id-less tools/call is a notification: it must not open a draft.
-    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "open_draft", arguments: { text: "notification" } } })}\n`);
-    const list = await call(2, "tools/list");
-    const toolJson: unknown = JSON.parse(readFileSync(new URL("../../runtime/mcps/xed-draft/tool.json", import.meta.url), "utf8"));
-    assert.deepEqual(list.result?.["tools"], [toolJson]);
-    assert.equal((toolJson as { name: string }).name, "open_draft");
-    const ok = await call(3, "tools/call", { name: "open_draft", arguments: { text: "a\nb" } });
-    assert.equal(ok.result?.["isError"], undefined);
-    await waitFor(out);
-    await sleep(300);
-    assert.equal(readFileSync(out, "utf8"), "a\nb|", "only the request with an id opened a draft");
-    const bad = await call(4, "tools/call", { name: "open_draft", arguments: { text: "" } });
-    assert.equal(bad.result?.["isError"], true);
-    const unknown = await call(5, "nope");
-    assert.equal((unknown.error as { code?: number } | undefined)?.code, -32601);
-    assert.deepEqual(replies.map((r) => r.id), [1, 2, 3, 4, 5], "the notification got no reply");
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name), ["open_draft"]);
+    const ok = await client.callTool({ name: "open_draft", arguments: { text: "a\nb" } });
+    assert.equal(ok.isError, undefined);
+    assert.equal(await waitFor(out), "a\nb");
+    const bad = await client.callTool({ name: "open_draft", arguments: { text: "" } });
+    assert.equal(bad.isError, true);
   } finally {
-    proc.kill();
+    await client.close();
   }
+});
+
+test("the server's dependency pins equal the root versions these tests resolve", () => {
+  const read = (rel: string): Record<string, Record<string, string>> => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+  const root = read("../../package.json")["devDependencies"] ?? {};
+  const server = read("../../runtime/mcps/xed-draft/package.json")["dependencies"] ?? {};
+  assert.deepEqual(Object.fromEntries(Object.keys(server).map((k) => [k, root[k]])), server);
 });

@@ -2,8 +2,6 @@
 // document, so the agent hands the user long text (commands, message drafts)
 // in an editor instead of the terminal.
 //
-// usage: /etc/profiles/per-user/jonathan/bin/node server.mts
-//
 // One tool, open_draft({text}). The text goes to `xed -` on stdin, which Xed
 // loads as an "Untitled" buffer: nothing is written to disk unless the user
 // saves it. When an Xed instance is already running, `xed -` hands the text to
@@ -13,29 +11,20 @@
 // never the text) goes to $XDG_STATE_HOME/xed-draft/xed.log.
 //
 // XED_DRAFT_EDITOR overrides the editor binary (tests point it at a fake).
+import { McpServer } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import {
-  closeSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, truncateSync,
+  closeSync, mkdirSync, openSync, readFileSync, statSync, truncateSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import * as z from "zod/v4";
 
 const EDITOR = process.env["XED_DRAFT_EDITOR"] ?? "/run/current-system/sw/bin/xed";
 const SETTLE_MS = 1500;
 const LOG_CAP = 1024 * 1024;
 const MAX_TEXT = 4 * 1024 * 1024;
-
-type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
-type Id = string | number | null;
-interface Request { jsonrpc: "2.0"; id?: Id; method: string; params?: { [k: string]: Json } }
-interface ToolResult { content: Array<{ type: "text"; text: string }>; isError?: boolean }
-
-// The tool's name, description and schema live in tool.json. The e2e stub
-// serves a copy (tests/agent-e2e/_lib/xed_draft_tool.json); the unit test
-// fails if the two differ.
-const TOOL = JSON.parse(readFileSync(new URL("./tool.json", import.meta.url), "utf8")) as { name: string } & Json;
 
 /** Where the editor's stderr goes: a file, never a pipe to this process. */
 export function defaultLogPath(): string {
@@ -99,55 +88,27 @@ export function openDraft(
   });
 }
 
-async function callTool(name: unknown, args: unknown): Promise<ToolResult> {
-  const fail = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
-  if (name !== TOOL.name) return fail(`unknown tool: ${String(name)}`);
-  const text = (args as { text?: unknown } | null)?.text;
-  if (typeof text !== "string" || text.length === 0) return fail("text must be a non-empty string");
-  if (text.length > MAX_TEXT) return fail(`text is over ${MAX_TEXT} characters`);
-  const err = await openDraft(text);
-  if (err !== null) return fail(err);
-  const lines = text.split("\n").length;
-  return { content: [{ type: "text", text: `Opened in Xed as an unsaved draft (${lines} lines).` }] };
+export type Open = (text: string) => Promise<string | null>;
+
+export function createServer(open: Open = (text) => openDraft(text)): McpServer {
+  const server = new McpServer({ name: "xed-draft", version: "2.0.0" });
+  server.registerTool(
+    "open_draft",
+    {
+      description: "Open text in the user's Xed editor as a new unsaved document (nothing is saved to disk). "
+        + "Use it to hand the user long text: commands to run or paste, message or email drafts, "
+        + "and any other text over about 20 lines. Also keep that text in the chat reply.",
+      inputSchema: z.strictObject({ text: z.string().min(1).max(MAX_TEXT).describe("The full text to open.") }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ text }) => {
+      const err = await open(text);
+      if (err !== null) return { isError: true, content: [{ type: "text", text: err }] };
+      const lines = text.split("\n").length;
+      return { content: [{ type: "text", text: `Opened in Xed as an unsaved draft (${lines} lines).` }] };
+    },
+  );
+  return server;
 }
 
-export async function handle(msg: Request): Promise<Json | undefined> {
-  switch (msg.method) {
-    case "initialize": {
-      const requested = msg.params?.["protocolVersion"];
-      return {
-        protocolVersion: typeof requested === "string" ? requested : "2025-06-18",
-        capabilities: { tools: {} },
-        serverInfo: { name: "xed-draft", version: "1.0.0" },
-      };
-    }
-    case "ping": return {};
-    case "tools/list": return { tools: [TOOL] };
-    case "tools/call": {
-      const p = msg.params ?? {};
-      return (await callTool(p["name"], p["arguments"])) as unknown as Json;
-    }
-    default: return undefined;
-  }
-}
-
-function send(obj: Json): void { process.stdout.write(`${JSON.stringify(obj)}\n`); }
-
-function main(): void {
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    let msg: Request;
-    try { msg = JSON.parse(line) as Request; } catch { return; }
-    if (typeof msg !== "object" || msg === null || typeof msg.method !== "string") return;
-    const id = msg.id;
-    if (id === undefined) return; // a notification: no side effect, no reply
-    void handle(msg).then((result) => {
-      if (result === undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `method not found: ${msg.method}` } });
-      else send({ jsonrpc: "2.0", id, result });
-    }, (e: unknown) => {
-      send({ jsonrpc: "2.0", id, error: { code: -32603, message: String(e) } });
-    });
-  });
-}
-
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
+if (import.meta.main) serveStdio(() => createServer());

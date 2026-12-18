@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Stub of the xed-draft MCP server, serving a copy of the real server's tool.json
-(xed_draft_tool.json; tests/ts/xed-draft.test.mts pins the two equal).
+"""Stub of the xed-draft MCP server, serving a snapshot of the tool the real server
+lists (xed_draft_tool.json; tests/ts/xed-draft.test.mts pins the two equal).
 
     xed_draft_stub.py TOOL_JSON
 
