@@ -427,10 +427,11 @@ describe("registration", () => {
     }
   });
 
-  test("the github entry runs the mux with its config", () => {
-    const args = servers["github"]?.args ?? [];
-    assert.equal(args[0], MUX_SERVER);
-    assert.equal(args[args.indexOf("--config") + 1], MUX_CONFIG);
+  // The packaged wrapper (nixos-config) runs server.mts with its node_modules
+  // and passes --config itself; the projected checkout has no node_modules.
+  test("the github entry runs the packaged mux, which ships its server and config", () => {
+    assert.equal(servers["github"]?.command, "/etc/profiles/per-user/jonathan/bin/github-mux");
+    assert.deepEqual(servers["github"]?.args, []);
     for (const path of [MUX_SERVER, MUX_CONFIG]) assert.ok(existsSync(join(RUNTIME, path.slice(LIVE.length))), path);
   });
 

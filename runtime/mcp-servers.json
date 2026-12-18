@@ -65,12 +65,8 @@
   },
   "github": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/node",
-    "args": [
-      "/home/jonathan/.claude/mcps/github-mux/server.mts",
-      "--config",
-      "/home/jonathan/.claude/mcps/github-mux/config.json"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/github-mux",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
