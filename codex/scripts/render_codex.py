@@ -1467,16 +1467,16 @@ def validate_tree_readable(root: Path) -> None:
                 (Path(dir_name) / name).read_bytes()
 
 
-# (source dir under mcps/, Codex server key, label, policy section,
-#  entrypoint in the source dir, command that runs it, table)
-OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, str, str, dict[str, Any]], ...] = (
+# (source dir under mcps/, Codex server key, label, policy section, table).
+# A table without `command` runs `python3 <copy>/server.py`; one with it runs
+# the broker's Nix package, which carries its npm dependencies (a copy under
+# ~/.codex would have none), so nothing is copied.
+OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
     (
         "smarthome-ssh",
         "smarthome_ssh",
         "smarthome SSH broker",
         "smarthomeSsh",
-        "server.py",
-        "python3",
         {
             "enabled_tools": ["ssh"],
             "default_tools_approval_mode": "approve",
@@ -1492,9 +1492,9 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, str, str, dict[str, Any]], ...
         "agent_e2e_broker",
         "agent-e2e broker",
         "agentE2eBroker",
-        "server.mts",
-        "node",
         {
+            "command": str(PER_USER_PROFILE_BIN / "agent-e2e-broker-mcp"),
+            "args": [],
             "enabled_tools": ["run"],
             "default_tools_approval_mode": "approve",
             "startup_timeout_sec": 10,
@@ -1691,7 +1691,7 @@ def prepare_mcp_assets(
 
     # Optional brokers ship only when their source exists; Codex may start
     # without them.
-    for source_name, key, label, section, entrypoint, command, table in OPTIONAL_BROKERS:
+    for source_name, key, label, section, table in OPTIONAL_BROKERS:
         src_dir = claude_mcps / source_name
         dst_dir = codex_mcps / source_name
         if not src_dir.exists():
@@ -1699,8 +1699,9 @@ def prepare_mcp_assets(
         if not src_dir.is_dir():
             raise ValueError(f"Codex {label} source must be a directory: {src_dir}")
         validate_tree_readable(src_dir)
-        if not (src_dir / entrypoint).is_file():
-            raise ValueError(f"Codex {label} server is missing: {src_dir / entrypoint}")
+        packaged = "command" in table
+        if not packaged and not (src_dir / "server.py").is_file():
+            raise ValueError(f"Codex {label} server is missing: {src_dir / 'server.py'}")
         policy_path = src_dir / "config.json"
         try:
             data = json.loads(policy_path.read_text(encoding="utf-8"))
@@ -1712,12 +1713,13 @@ def prepare_mcp_assets(
         if not isinstance(body, dict) or not body:
             raise ValueError(f"Codex {label} policy must contain a non-empty {section} object")
         rendered[key] = {
-            "command": command,
-            "args": [str(dst_dir / entrypoint)],
+            "command": "python3",
+            "args": [str(dst_dir / "server.py")],
             "required": False,
             **json.loads(json.dumps(table)),
         }
-        assets.append((src_dir, dst_dir))
+        if not packaged:
+            assets.append((src_dir, dst_dir))
     return rendered, assets
 
 
