@@ -23,7 +23,6 @@ LEGACY = {
     "runtime/mcps/git-broker/server.py",
     "runtime/mcps/jobs-broker/server.py",
     "runtime/mcps/klaffat-app-runner/server.py",
-    "runtime/mcps/smarthome-ssh/server.py",
 }
 
 
