@@ -1,0 +1,148 @@
+[
+  {
+    "name": "acquire",
+    "description": "Take one slot against a rate-sensitive resource. Call this IMMEDIATELY BEFORE every outbound request — including one-off diagnostic probes, retries and health checks, not just the main crawl. The aggregate is what gets you blocked, so nothing is exempt.\n\nBlocks until the shared cadence allows the request, then returns the grant. The cadence is a FLOOR: the strictest interval any participant has declared, enforced across every process on this machine. Passing a smaller `min_interval_s` than the current floor does not speed anything up.\n\nReturns an error instead of a grant when:\n - the resource is in cooldown (a host pushed back) — wait it out, do not retry sooner, do not change User-Agent or route around it;\n - the rolling-window request or cost budget is spent;\n - the queue is deeper than the policy's max_wait_s.\n\nThere is no override. If a limit is genuinely wrong, edit egress-policy.json.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "Blast-radius unit, normally the host (e.g. 'forum.effectivealtruism.org'). Everything sharing a rate limit must share one id."
+        },
+        "cost": {
+          "type": "number",
+          "description": "Weight of this request in budget units, default 1. Roughly one unit per 50 rows requested: a `limit: 50` query is 1, a `limit: 5000` query is 100. Estimate up when unsure."
+        },
+        "min_interval_s": {
+          "type": "number",
+          "description": "Seconds between requests this caller considers safe. Only ever raises the shared floor; a value below the current floor is ignored."
+        }
+      },
+      "required": [
+        "resource"
+      ]
+    }
+  },
+  {
+    "name": "declare",
+    "description": "Register a resource and ratchet its floor cadence up before first contact. Returns the effective floor, which may be stricter than what you declared — a slower participant or the policy file wins. Declaring can never make the shared schedule faster.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "Blast-radius unit."
+        },
+        "min_interval_s": {
+          "type": "number",
+          "description": "Minimum seconds between requests. Start from the host's published crawl-delay and go slower, not faster."
+        },
+        "description": {
+          "type": "string",
+          "description": "What this resource is and why we are touching it."
+        },
+        "expected_requests": {
+          "type": "integer",
+          "description": "Blast radius: total requests this job expects to make. Estimate it before starting — 'more than I said' is only observable if you said a number."
+        },
+        "expected_cost": {
+          "type": "number",
+          "description": "Total cost units expected. One unit is roughly 50 rows, so count expensive queries at their real weight."
+        },
+        "ceiling_requests": {
+          "type": "integer",
+          "description": "The number this job must not exceed."
+        },
+        "pushback": {
+          "type": "string",
+          "description": "What this resource's pushback looks like (403 interstitial, 429, quota mail, bounce), so it is recognised rather than retried through."
+        }
+      },
+      "required": [
+        "resource",
+        "min_interval_s"
+      ]
+    }
+  },
+  {
+    "name": "record_preflight",
+    "description": "Record that bounded-sample invariant checks PASSED for a resource, unlocking a wider run. Prove the things that silently corrupt a bulk job on a small sample first: a short page mid-run is not end-of-data, offset caps, server totals that over-count, empty windows, duplicates at boundaries. A preflight containing any failing check is refused rather than stored.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "Blast-radius unit."
+        },
+        "checks": {
+          "type": "array",
+          "description": "The invariants proved, as {name, passed} objects.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "passed"
+            ]
+          }
+        },
+        "sample_requests": {
+          "type": "integer",
+          "description": "How many requests the bounded sample cost."
+        }
+      },
+      "required": [
+        "resource",
+        "checks"
+      ]
+    }
+  },
+  {
+    "name": "status",
+    "description": "Report the current floor, cooldown and rolling-window budget consumption for a resource, without taking a slot. Safe to poll.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "Blast-radius unit."
+        }
+      },
+      "required": [
+        "resource"
+      ]
+    }
+  },
+  {
+    "name": "record_block",
+    "description": "Record that a host pushed back (bot challenge, 403, 429, ban). Every caller is refused until the cooldown lapses. Call this the moment pushback is observed, before doing anything else.\n\nDefault cooldown is a next-day retry. Cooldowns only extend, never shorten. This is the sanctioned response to a block; changing User-Agent, proxying around it or solving the challenge is not.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "description": "Blast-radius unit."
+        },
+        "reason": {
+          "type": "string",
+          "description": "What the host did, verbatim where possible."
+        },
+        "cooldown_s": {
+          "type": "number",
+          "description": "Seconds to refuse for. Omit for the policy default (next-day retry). A shorter value than the cooldown already in force is ignored."
+        }
+      },
+      "required": [
+        "resource",
+        "reason"
+      ]
+    }
+  }
+]

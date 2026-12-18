@@ -350,7 +350,7 @@ def test_registered_server_carries_no_policy_or_state_override():
         registry = json.load(fh)
     entry = registry["egress-guard"]
     assert entry["env"] == {}, "a registered override is a standing bypass"
-    assert any("egress-guard/server.py" in a for a in entry["args"])
+    assert any("egress-guard/server.mts" in a for a in entry["args"])
 
 
 def test_shipped_policy_documents_every_honoured_key():
