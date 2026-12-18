@@ -1506,19 +1506,6 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
     ),
 )
 
-def rewrite_git_broker_server_arg(
-    registration: dict[str, Any], source: Path, destination: Path
-) -> list[Any]:
-    """Point the shared broker registration at Codex's copied entrypoint."""
-    args = registration.get("args")
-    if not isinstance(args, list) or str(source) not in args:
-        raise ValueError(
-            "Claude MCP server 'git_broker' args must reference its shared "
-            f"server entrypoint: {source}"
-        )
-    return [str(destination) if arg == str(source) else arg for arg in args]
-
-
 def github_child_name(owner: str | None) -> str:
     """The Codex server key for one GitHub installation; None is the default."""
     return GITHUB_MCP_NAME if owner is None else f"{GITHUB_MCP_NAME}_{owner.lower()}"
@@ -1630,10 +1617,7 @@ def prepare_mcp_assets(
     if not src.is_dir():
         raise ValueError(f"Codex Git broker source must be a directory: {src}")
     validate_tree_readable(src)
-    server = src / "server.py"
     policy = src / "config.json"
-    if not server.is_file():
-        raise ValueError(f"Codex Git broker server is missing: {server}")
     try:
         policy_data = json.loads(policy.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1649,9 +1633,10 @@ def prepare_mcp_assets(
     git_registration.pop("timeout", None)
     git_registration.update(
         {
-            "args": rewrite_git_broker_server_arg(
-                git_registration, server, dst / "server.py"
-            ),
+            # The TypeScript broker runs from its Nix package, which carries
+            # its npm dependencies; the mirrored tree is not executed.
+            "command": str(PER_USER_PROFILE_BIN / "git-broker-mcp"),
+            "args": [],
             "required": True,
             # The broker serves "git" and "github"; "exec" is the escape hatch
             # and stays off. Omitting "github" here left Codex with no way to

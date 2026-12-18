@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for gh: the auth pre-check's rate_limit answer.
+printf '10\n'

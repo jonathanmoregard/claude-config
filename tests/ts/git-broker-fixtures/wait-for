@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test stand-in for wait-for, driven by files next to it: $0.pidfile names a
+# file that gets this pid, $0.release a file to wait for, $0.sleep seconds to
+# sleep, $0.line the output, $0.rc the exit status.
+[ -f "$0.pidfile" ] && echo $$ > "$(cat "$0.pidfile")"
+if [ -f "$0.release" ]; then
+  while [ ! -e "$(cat "$0.release")" ]; do sleep 0.02; done
+fi
+[ -f "$0.sleep" ] && sleep "$(cat "$0.sleep")"
+[ -f "$0.line" ] && cat "$0.line"
+exit "$(cat "$0.rc" 2>/dev/null || echo 0)"

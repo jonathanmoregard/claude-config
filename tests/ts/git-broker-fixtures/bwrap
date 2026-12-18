@@ -1,0 +1,10 @@
+#!/bin/sh
+# Test stand-in for bubblewrap: no namespaces, it only honours --chdir and
+# runs the command after "--".
+dir=/
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  if [ "$1" = "--chdir" ]; then dir=$2; shift; fi
+  shift
+done
+cd "$dir" && exec "$@"

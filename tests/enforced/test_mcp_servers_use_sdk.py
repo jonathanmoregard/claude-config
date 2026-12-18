@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MCP servers under runtime/mcps/ speak the protocol through an SDK, never hand-written JSON-RPC.
 
-LEGACY lists the servers that predate the rule. Porting one to the SDK removes
-its entry; a new entry is a decision to defend in review.
+LEGACY lists servers exempted from the rule; every server has been ported, so
+it is empty. A new entry is a decision to defend in review.
 """
 
 from __future__ import annotations
@@ -16,9 +16,7 @@ SCANNED = (ROOT / "runtime" / "mcps", ROOT / "runtime" / "skills" / "building-mc
 HAND_ROLLED = re.compile(r"jsonrpc")
 SUFFIXES = {".py", ".mts", ".ts", ".mjs", ".js"}
 
-LEGACY = {
-    "runtime/mcps/git-broker/server.py",
-}
+LEGACY: set[str] = set()
 
 
 def hand_rolled() -> set[str]:

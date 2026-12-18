@@ -1,0 +1,10 @@
+#!/bin/sh
+# Test stand-in for dcg, answering from files next to it: $0.config for
+# `dcg config`, $0.reply for a verdict (default allow). The hook payload is
+# kept in $0.stdin.
+if [ "$1" = config ]; then
+  if [ -f "$0.config" ]; then cat "$0.config"; else echo '- user: /tmp/dcg.toml [loaded; test]'; fi
+  exit 0
+fi
+cat > "$0.stdin"
+if [ -f "$0.reply" ]; then cat "$0.reply"; else echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'; fi

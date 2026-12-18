@@ -18,19 +18,22 @@ LEGACY = RUNTIME / "mcps" / "safe-bash"
 
 class DedicatedGitBrokerAssetTests(unittest.TestCase):
     def test_dedicated_assets_exist_without_legacy_safe_bash(self) -> None:
-        self.assertTrue((BROKER / "server.py").is_file())
+        self.assertTrue((BROKER / "server.mts").is_file())
+        self.assertTrue((BROKER / "package.json").is_file())
         self.assertTrue((BROKER / "config.json").is_file())
         self.assertTrue((BROKER / "empty-git-config").is_file())
         self.assertFalse(LEGACY.exists())
 
     def test_server_has_dedicated_broker_identity(self) -> None:
-        server = BROKER / "server.py"
+        server = BROKER / "server.mts"
         self.assertTrue(server.is_file(), f"missing dedicated server: {server}")
         source = server.read_text(encoding="utf-8")
-        self.assertIn('SERVER_INFO = {"name": "git-broker"', source)
+        self.assertIn('SERVER_INFO = { name: "git-broker"', source)
         self.assertNotIn("SAFE_BASH_MODE", source)
         self.assertNotIn("LEGACY_TOOLS", source)
-        self.assertNotIn("def _tool_exec", source)
+        self.assertNotIn('"exec"', source)
+        package = json.loads((BROKER / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["name"], "git-broker-mcp")
 
     def test_policy_file_contains_only_git_broker_policy(self) -> None:
         policy = BROKER / "config.json"
@@ -45,9 +48,9 @@ class DedicatedGitBrokerAssetTests(unittest.TestCase):
         self.assertNotIn("git-broker", servers)
         self.assertIn("git_broker", servers)
         broker = servers["git_broker"]
-        self.assertTrue(
-            any("/mcps/git-broker/server.py" in arg for arg in broker.get("args", []))
-        )
+        # The packaged binary (nixos-config) runs server.mts with its node_modules.
+        self.assertEqual(broker.get("command"), "/etc/profiles/per-user/jonathan/bin/git-broker-mcp")
+        self.assertEqual(broker.get("args"), [])
         allowed = ((settings.get("permissions") or {}).get("allow") or [])
         self.assertIn("mcp__git_broker__*", allowed)
 
