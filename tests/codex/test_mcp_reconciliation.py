@@ -700,7 +700,7 @@ def test_orchestrate_adapter_names_dedicated_git_broker() -> None:
 def write_agent_e2e_broker_source(claude: Path) -> Path:
     source = claude / "mcps" / "agent-e2e-broker"
     source.mkdir(parents=True)
-    (source / "server.py").write_text("# agent-e2e broker\n", encoding="utf-8")
+    (source / "server.mts").write_text("// agent-e2e broker\n", encoding="utf-8")
     (source / "config.json").write_text(
         '{"agentE2eBroker": {"version": 1}}\n', encoding="utf-8"
     )
@@ -713,7 +713,7 @@ def test_codex_injects_optional_agent_e2e_broker_with_ssh_agent_for_fetch() -> N
         claude = root / ".claude"
         codex = root / ".codex"
         git_source = write_git_broker_source(claude)
-        e2e_source = write_agent_e2e_broker_source(claude)
+        write_agent_e2e_broker_source(claude)
 
         rendered, assets = render_codex.prepare_mcp_assets(
             shared_broker_registrations(claude),
@@ -721,17 +721,17 @@ def test_codex_injects_optional_agent_e2e_broker_with_ssh_agent_for_fetch() -> N
             codex_root=codex,
         )
 
-        assert assets == [
-            (git_source, codex / "mcps" / "git-broker"),
-            (e2e_source, codex / "mcps" / "agent-e2e-broker"),
-        ]
+        # The TypeScript server runs from its Nix package, which carries its
+        # npm dependencies; a copy under ~/.codex would have none.
+        assert assets == [(git_source, codex / "mcps" / "git-broker")]
         assert "smarthome_ssh" not in rendered
         parsed = tomllib.loads(
             "\n".join(
                 render_codex.codex_mcp_table("agent_e2e_broker", rendered["agent_e2e_broker"])
             )
         )["mcp_servers"]["agent_e2e_broker"]
-        assert parsed["args"] == [str(codex / "mcps" / "agent-e2e-broker" / "server.py")]
+        assert parsed["command"] == str(render_codex.PER_USER_PROFILE_BIN / "agent-e2e-broker-mcp")
+        assert rendered["agent_e2e_broker"]["args"] == []
         assert parsed["required"] is False
         assert parsed["enabled_tools"] == ["run"]
         assert parsed["default_tools_approval_mode"] == "approve"

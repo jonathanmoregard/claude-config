@@ -1495,6 +1495,8 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
         "agent-e2e broker",
         "agentE2eBroker",
         {
+            "command": str(PER_USER_PROFILE_BIN / "agent-e2e-broker-mcp"),
+            "args": [],
             "enabled_tools": ["run"],
             "default_tools_approval_mode": "approve",
             "startup_timeout_sec": 10,

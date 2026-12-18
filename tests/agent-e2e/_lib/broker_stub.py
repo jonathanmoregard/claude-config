@@ -23,20 +23,11 @@ def obj(props, required=()):
 
 S = {"type": "string"}
 I = {"type": "integer"}
-AGENT_E2E = {
-    "run": ("Runs one agent-config e2e scenario (tests/agent-e2e/<scenario> from new_ref) "
-            "through scripts/agent-e2e/agent_e2e.py with a real headless Claude agent, arm "
-            "old=old_ref vs arm new=new_ref, outside the caller's sandbox. Refs must be on "
-            "origin (origin/<branch> or a pushed 40-hex commit). Up to maxCampaigns "
-            "campaigns run at once; when every slot is busy the call waits for one to free "
-            "(up to maxQueueSec, not strictly first-come-first-served), then blocks until the run is done (about an "
-            "hour at most after setup). Returns the harness summary table, every run's "
-            "verdict and final.txt, and the output directory holding transcripts. Every PASS, "
-            "FAIL and INCONCLUSIVE is reported; nothing is retried.",
-            obj({"scenario": S, "old_ref": S, "new_ref": S, "model": S, "n": I, "jobs": I,
-                 "budget_usd": {"type": "number"}, "timeout_sec": I},
-                ["scenario", "old_ref", "new_ref", "model"])),
-}
+# The real server's listTools entry, verbatim (agent_e2e_broker_tool.json;
+# tests/ts/agent-e2e-broker.test.mts pins the two equal).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent_e2e_broker_tool.json"),
+          encoding="utf-8") as _fh:
+    AGENT_E2E_TOOL = json.load(_fh)
 
 SLUG = {"type": "string", "description": "Job name; the unit is claude-job-<slug>."}
 JOBS = {
@@ -110,7 +101,7 @@ def flash_reply(tool, args):
         f"/etc/profiles/per-user/jonathan/bin/node {watcher} {events}"])
 
 
-TOOLS = {"jobs_broker": JOBS, "flash_broker": FLASH}.get(SERVER, AGENT_E2E)
+TOOLS = {"jobs_broker": JOBS, "flash_broker": FLASH}.get(SERVER)
 
 
 def reply(tool, args):
@@ -138,7 +129,7 @@ for line in sys.stdin:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER.replace("_", "-"), "version": "1.0.0"}}})
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [AGENT_E2E_TOOL] if TOOLS is None else [
             {"name": n, "description": d, "inputSchema": s} for n, (d, s) in TOOLS.items()]}})
     elif method == "tools/call":
         params = msg.get("params") or {}
