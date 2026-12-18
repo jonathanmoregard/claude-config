@@ -4,6 +4,9 @@
 // (keymap, wait), what it accepts as firmware, and the unit it starts. The
 // flash itself needs the keyboard and a press on reset; the agent e2e covers
 // the session side, not this file.
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -13,7 +16,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  APP_FLASH_BYTES, checkBuild, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
+  APP_FLASH_BYTES, checkBuild, checkIntelHex, createServer, type Flash, MAX_WAIT_S, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
   STOP_TIMEOUT_S, watchCommand,
 } from "../../runtime/mcps/flash-broker/server.mts";
 import { WATCH_DEADLINE_S } from "../../runtime/skills/flashing-corne/watch.mts";
@@ -207,7 +210,7 @@ function flashHalves(waitS: string, tty = fakeTty(), watched = true, budgetS = "
   const bin = mkdtempSync(join(dir, "bin-"));
   const events = join(bin, "events.txt");
   writeFileSync(events, "");
-  const lease = watched ? spawn("/run/current-system/sw/bin/flock", ["-o", "-s", events, "sleep", "120"], { stdio: "ignore" }) : undefined;
+  const lease = watched ? spawn("flock", ["-o", "-s", events, "sleep", "120"], { stdio: "ignore" }) : undefined;
   const unwatch = (): void => { lease?.kill("SIGKILL"); };
   const written = join(bin, "written.txt");
   writeFileSync(join(bin, "avrdude"), `#!/usr/bin/env bash
@@ -371,21 +374,81 @@ test("watchCommand: the Monitor line holds a shared lock on the events file for 
     "/run/current-system/sw/bin/flock -o -s /s/run-1-abcdef01/events.txt /n/node /w/watch.mts /s/run-1-abcdef01/events.txt");
 });
 
-test("server: started through a symlink (as ~/.claude/mcps), lists its one tool and refuses unknown ones", () => {
+async function connect(flash?: Flash): Promise<Client> {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createServer(flash).connect(serverSide);
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(clientSide);
+  return client;
+}
+
+test("the e2e stub serves exactly the tool definition the server lists", async () => {
+  const client = await connect();
+  const { tools } = await client.listTools();
+  const stub: unknown = JSON.parse(readFileSync(new URL("../agent-e2e/_lib/flash_corne_tool.json", import.meta.url), "utf8"));
+  assert.deepEqual(JSON.parse(JSON.stringify(tools)), [stub]);
+});
+
+test("flash_corne passes validated arguments to the flash and returns its text", async () => {
+  const seen: unknown[] = [];
+  const client = await connect((args) => (seen.push(args), "started"));
+  const res = await client.callTool({ name: "flash_corne", arguments: { sha256: SHA, keymap: "via_2", wait_s: 30 } });
+  assert.equal(res.isError, undefined);
+  assert.deepEqual(res.content, [{ type: "text", text: "started" }]);
+  assert.deepEqual(seen, [{ sha256: SHA, keymap: "via_2", wait_s: 30 }]);
+});
+
+test("flash_corne: a refusal from the flash comes back as an ERROR text with isError", async () => {
+  const client = await connect(() => { throw new Error("a flash is already running"); });
+  const res = await client.callTool({ name: "flash_corne", arguments: { sha256: SHA } });
+  assert.equal(res.isError, true);
+  assert.deepEqual(res.content, [{ type: "text", text: "ERROR: a flash is already running" }]);
+});
+
+test("flash_corne: bad or extra arguments never reach the flash", async () => {
+  let calls = 0;
+  const client = await connect(() => (calls++, "started"));
+  for (const args of [{}, { sha256: "ab" }, { sha256: SHA, wait_s: 9 }, { sha256: SHA, wait_s: MAX_WAIT_S + 1 },
+    { sha256: SHA, wait_s: 1.5 }, { sha256: SHA, argv: ["sh"] }]) {
+    const res = await client.callTool({ name: "flash_corne", arguments: args }).catch(() => ({ isError: true }));
+    assert.equal(res.isError, true, JSON.stringify(args));
+  }
+  assert.equal(calls, 0);
+});
+
+test("flash_corne: the real flash refuses a path-like keymap before touching anything", async () => {
+  const client = await connect();
+  const res = await client.callTool({ name: "flash_corne", arguments: { sha256: SHA, keymap: "../../etc" } });
+  assert.equal(res.isError, true);
+  assert.match((res.content as { text: string }[])[0]!.text, /keymap must be/);
+});
+
+test("an unknown tool is refused", async () => {
+  const client = await connect();
+  const res = await client.callTool({ name: "run", arguments: {} }).catch((e: Error) => ({ isError: true, content: [{ text: e.message }] }));
+  assert.equal(res.isError, true);
+});
+
+test("serves flash_corne over stdio, started through a symlink (as ~/.claude/mcps)", async () => {
   const link = join(dir, "server-link.mts");
   symlinkSync(SERVER, link);
-  const input = [
-    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
-    { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "run", arguments: {} } },
-    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "flash_corne", arguments: { keymap: "../../etc" } } },
-  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
-  const done = spawnSync(process.execPath, [link], { input, encoding: "utf8", timeout: 20_000 });
-  const out = done.stdout.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result?: { tools?: { name: string }[]; isError?: boolean; content?: { text: string }[] }; error?: { message: string } });
-  const byId = new Map(out.map((m) => [m.id, m]));
-  assert.equal(byId.size, 4);
-  assert.deepEqual(byId.get(2)!.result!.tools!.map((t) => t.name), ["flash_corne"]);
-  assert.match(byId.get(3)!.error!.message, /Unknown tool: run/);
-  assert.equal(byId.get(4)!.result!.isError, true);
-  assert.match(byId.get(4)!.result!.content![0]!.text, /keymap must be/);
+  const transport = new StdioClientTransport({ command: process.execPath, args: [link] });
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(transport);
+  try {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name), ["flash_corne"]);
+    const bad = await client.callTool({ name: "flash_corne", arguments: { sha256: SHA, keymap: "../../etc" } });
+    assert.equal(bad.isError, true);
+    assert.match((bad.content as { text: string }[])[0]!.text, /keymap must be/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("the server's dependency pins equal the root versions these tests resolve", () => {
+  const read = (rel: string): Record<string, Record<string, string>> => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+  const root = read("../../package.json")["devDependencies"] ?? {};
+  const server = read("../../runtime/mcps/flash-broker/package.json")["dependencies"] ?? {};
+  assert.deepEqual(Object.fromEntries(Object.keys(server).map((k) => [k, root[k]])), server);
 });

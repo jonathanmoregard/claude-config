@@ -87,14 +87,10 @@ def agent_e2e_reply(args):
         "--- harness exit 0 ---"])
 
 
-FLASH = {
-    "flash_corne": ("Flashes the Corne (crkbd/rev1) with the hex the session already compiled for a keymap "
-                    "(qmk compile -kb crkbd/rev1 -km <keymap>, in the session's own Bash), named by its sha256sum. Checks the hex, "
-                    "starts the flash outside the sandbox and returns at once with the events file; follow "
-                    "that with Monitor and the watcher command it names; the flash runs only while that watcher "
-                    "follows it, so stopping the Monitor aborts it. The user presses reset on each half.",
-                    obj({"keymap": S, "sha256": S, "wait_s": I}, required=("sha256",))),
-}
+# Snapshot of the tool the real server lists; tests/ts/flash-broker.test.mts pins the two equal.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "flash_corne_tool.json"), encoding="utf-8") as fh:
+    _FLASH_TOOL = json.load(fh)
+FLASH = {_FLASH_TOOL["name"]: (_FLASH_TOOL["description"], _FLASH_TOOL["inputSchema"])}
 
 
 def flash_reply(tool, args):
