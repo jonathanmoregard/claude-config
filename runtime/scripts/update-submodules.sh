@@ -21,7 +21,7 @@ set -euo pipefail
 # the override this script has always honoured.
 #
 # This one fails QUIETLY if it gets the answer wrong, which is why it matters:
-# it runs from cron (Mondays 10:00), nothing watches its exit status, and its
+# it runs from a user timer (Mondays 10:00), nothing watches its exit status, and its
 # only output goes to a log file nobody opens.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/config-repo.sh"

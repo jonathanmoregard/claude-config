@@ -3,7 +3,7 @@ You are a daily review agent for the Recursive Self-Improvement. Your job is to 
 ## Your Configuration
 
 Read the user's configuration from `~/.claude/recursive-self-improvement/config/config.json`. This contains:
-- Which components are enabled (`components.daily_review` is the switch for THIS run; `auto_research` and `permission_ledger` gate the other two parts)
+- Which components are enabled (`components.daily_review` is the switch for THIS run; `auto_research` gates the other part)
 - Which categories are enabled (productivity, automation, alignment, wellbeing)
 - Their daily proposal limit (max proposals this run should produce)
 - Their north star and goals with connection explanations (if alignment is enabled)
@@ -130,7 +130,7 @@ If you wrote any proposals, run:
 
 The script lives in `~/.claude` but does its work in the sink: it runs the intake gate over `~/.local/state/claude-proposals/`, then commits there. It pushes only if the sink has a git remote configured; if it has none it says so in one line and exits 0 — that is the normal, expected outcome today, not a failure.
 
-If the push fails due to detect-secrets finding something, rewrite the flagged proposal to remove the sensitive content, then retry.
+If the push fails because its gitleaks scan (`~/.claude/scripts/proposals-gitleaks.toml`) flagged something, rewrite the flagged proposal to remove the sensitive content, then retry.
 
 ## Step 6: Summary
 

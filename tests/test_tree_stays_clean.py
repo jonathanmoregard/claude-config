@@ -78,12 +78,6 @@ IDENT_BYTE = re.compile(rb'[\w$]')
 # state-dir root the file must name, substrings those lines must NOT contain).
 RELOCATED_WRITERS = [
     (
-        "permission-ledger/run-evaluate.sh",
-        "permission-ledger-raw-",
-        "$HOME/.local/state/permission-ledger",
-        ("LOG_DIR", ".claude/logs"),
-    ),
-    (
         "scripts/proposal-intake-gate.py",
         "gate-scorer-raw-",
         "~/.local/state/proposal-intake-gate",
@@ -95,43 +89,12 @@ RELOCATED_WRITERS = [
         "~/.local/state/proposal-intake-gate",
         (".claude/logs", ".claude/"),
     ),
-    # classifier.log + one cooldown-<session> stamp per session. The corpus
-    # (labels.jsonl, backtest-round-*.txt) stays tracked in ~/.claude; only
-    # the runtime moved.
-    (
-        "continue-nudge-detector.py",
-        "STATE_DIR =",
-        '".local" / "state" / "continue-nudge"',
-        ('".claude" / "continue-nudge"',),
-    ),
-    (
-        "continue-nudge-classifier.py",
-        "STATE_DIR =",
-        '".local" / "state" / "continue-nudge"',
-        ('".claude" / "continue-nudge"',),
-    ),
 ]
-
-# The detector recognises its own sandbox subprocess by comparing cwd against
-# STATE_DIR, and the classifier is what sets that cwd. Two constants, one
-# invariant: if they drift the recursion guard silently stops guarding.
-STATE_DIR_PAIR = ("continue-nudge-detector.py", "continue-nudge-classifier.py")
-STATE_DIR_RE = re.compile(r"^STATE_DIR\s*=\s*(.+)$", re.M)
 
 # Shapes that legitimately land inside the repo and therefore need a rule.
 # Representative filenames, not globs: check-ignore answers about paths.
 MUST_BE_IGNORED = [
-    # Same-directory tmp file of an atomic rename — it cannot move out of the
-    # repo without breaking the rename, so here gitignore IS the fix.
-    RT + "permission-ledger/decided.json.tmp",
-    # run-evaluate.sh's per-process scratch. The EXIT trap removes these on
-    # every path except the ones that matter (SIGKILL, OOM, reboot).
-    RT + "permission-ledger/.digest-latest.json.12345",
-    RT + "permission-ledger/.digest-prev.json.12345",
-    RT + "permission-ledger/.digest-latest.err.12345",
-    RT + "permission-ledger/.agent-raw.12345",
     # Runtime logs the cron entries append to.
-    "logs/permission-ledger.log",
     "logs/habit-tracker.log",
     # claude-cl-sync's staging tree. Nothing in it is ours to relocate — the
     # nix unit declares this path — and its two sibling ReadWritePaths
@@ -303,24 +266,6 @@ class OwnWritersAreRelocated(unittest.TestCase):
                 # row stopped guarding anything.
                 self.assertGreater(
                     hits, 0, "no line in %s carries %r any more" % (rel, marker))
-
-    def test_continue_nudge_state_dirs_stay_identical(self):
-        values = {}
-        for rel in STATE_DIR_PAIR:
-            text = (RUNTIME / rel).read_text(encoding="utf-8")
-            found = STATE_DIR_RE.search(text)
-            self.assertIsNotNone(found, "%s no longer defines STATE_DIR" % rel)
-            values[rel] = found.group(1).strip()
-        self.assertEqual(
-            len(set(values.values())), 1,
-            "the detector matches its sandbox subprocess by cwd == STATE_DIR; "
-            "these two must not drift: %r" % values)
-
-
-class LogsDirRuleStaysHonest(unittest.TestCase):
-    """`logs/*.log` is left narrow ON PURPOSE: widening it to `logs/*` would
-    silently absorb the next mis-targeted writer instead of surfacing it. That
-    only holds while nothing in the repo writes a non-`.log` name there."""
 
     def test_no_source_writes_a_non_log_name_into_claude_logs(self):
         offenders = []

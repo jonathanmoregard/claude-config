@@ -210,7 +210,7 @@ is documented inside `settings-patch.json` under `_comment`.
 | `REFLECT_HANDOFF_CAP_BYTES` | `8192` | Cap on the session handoff inlined into a fallback prompt. A handoff is a page of markdown by construction; this admits a whole one and refuses a runaway one. |
 | `REFLECT_HANDOFF_MAX_AGE_SECONDS` | `86400` | Age past which that handoff is not offered to the model as this session's state. Long enough that no live session's own handoff is excluded. |
 | `REFLECT_EXCERPT_BYTES` | `200` | Length of every quoted excerpt: `tool_result` bodies in an inlined transcript, the envelope's `result` in an error manifest, and an unparseable reply's `raw_excerpt`. |
-| `CLAUDE_PIPELINE_INTERNAL` | (unset) | Truthy marks a machine session. Set by: the RSI daily review and permission-ledger evaluator, the proposal intake-gate scorer, `date-check.sh`, repo-autosync `sync-agent.sh` / `upstream-merge.sh`, and crontab-wide for every cron job (nixos-config). Every mode no-ops with a record under `skipped-pipeline/`. Sessions whose `cwd` is under `~/.claude/step-back` or `~/.claude/homunculus` are skipped the same way without it. See "Pipeline-internal sessions". |
+| `CLAUDE_PIPELINE_INTERNAL` | (unset) | Truthy marks a machine session. Set by: the RSI daily review, the proposal intake-gate scorer, `date-check.sh`, repo-autosync `sync-agent.sh` / `upstream-merge.sh`, and crontab-wide for every cron job (nixos-config). Every mode no-ops with a record under `skipped-pipeline/`. Sessions whose `cwd` is under `~/.claude/step-back` or `~/.claude/homunculus` are skipped the same way without it. See "Pipeline-internal sessions". |
 | `_REFLECT_INTERNAL` | (internal) | Sentinel set by the parent dispatcher to gate the `--worker` re-entry path. Do not set manually. |
 
 Every size and threshold above is an **input**, not a tuned constant: each has its
@@ -258,8 +258,8 @@ files Claude Code's compaction summary as the session's handoff.
 
 ### Pipeline-internal sessions
 
-The step-back classifier, the homunculus observer and the nightly RSI review /
-permission-ledger evaluator all run `claude`, so they fire the same hooks as work
+The step-back classifier, the homunculus observer and the nightly RSI review
+all run `claude`, so they fire the same hooks as work
 sessions. They are not reflected on: their artifacts crowded the corpus the RSI
 review reads (239 of 300 recent artifacts were step-back classifier runs) and fed
 the reviewer its own previous night as input. A session is skipped when
@@ -368,9 +368,11 @@ Fridays, declared in nixos-config):
   with load.
 - **Bounds**: `quota_backfill_attempts` cap 3 per session, each session tried at
   most once per run, missing transcripts skipped, no chaining.
-- **Visibility**: `backfill/last-run.json` (+ `runs.jsonl`); the SessionStart
-  hook `hooks/reflect-backfill-health.py` speaks when a run crashed, failed
-  closed, or hung.
+- **Visibility**: `backfill/last-run.json` (+ `runs.jsonl`). A crash, a
+  fail-closed gate (exit 3) or a hang killed by the unit's `TimeoutStartSec`
+  fails the systemd unit, whose shared failure record
+  (`~/.local/state/claude-unit-failures/`) `hooks/unit-failure-health.py`
+  states at SessionStart.
 
 Tests: `bash tests/session-reflect/backfill.sh`, from the claude-config
 checkout root.
@@ -772,15 +774,6 @@ A session idle for `IDLE_HANDOFF_MIN_SECONDS` (45 min) is resumed by an unattend
 `--permission-mode acceptEdits` fork, which is why the fork's *ambient* authority
 mattered enough to fix: the leaf write grant was narrow while the inherited
 permission set was the whole machine.
-
-**A reading with an unknown context window cannot spend money.** `context_usage.py`
-reports `window_known: false` when the model family is in neither of its prefix
-tables and observed usage has not exceeded the 200k base — the window is then a
-lower bound, and a 1M session measured against it reads ~5× high. `--fill-pct`
-refuses such a reading and the trigger refuses to fire on it, logging loudly, so
-the table gets updated rather than drifting. Adding a model family means editing
-`ONE_M_MODEL_PREFIXES` or `KNOWN_BASE_MODEL_PREFIXES` — leaving it out is a
-disabled feature, not a wrong number.
 
 ## Inspecting artifacts
 

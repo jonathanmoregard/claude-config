@@ -764,8 +764,8 @@ def _faults() -> list[tuple[str, str]]:
     if not os.path.exists(ingress):
         out.append((DOWN, (
             f"the untrusted-ingress config bash-guard-config.json is MISSING at "
-            f"{ingress}. bash-output-guard.py fails closed, so it will WITHHOLD "
-            "the output of every Bash command until the file is restored."
+            f"{ingress}. tool-output-redact.py fails toward tagging, so it wraps "
+            "the output of EVERY Bash command as untrusted until the file is restored."
         )))
 
     hook_fault = _hook_script_fault(os.path.expanduser("~/.claude"))

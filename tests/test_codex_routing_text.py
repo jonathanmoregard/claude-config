@@ -2,9 +2,10 @@
 """Every copy of the Codex routing rule sends Codex-only rendering changes to
 codex/ in claude-config, and none names the retired ai-client-config repo.
 
-The rule has four copies agents read: the global CLAUDE.md, the
-settings-management skill, the ~/.codex edit guard's refusal text and the
-AGENTS.md preamble the renderer writes for Codex. The sync unit keeps the
+The rule has three copies agents read: the global CLAUDE.md, the
+settings-management skill and the AGENTS.md preamble the renderer writes for
+Codex. (The ~/.codex edit refusal itself is a permissions.deny rule, pinned by
+tests/test_live_config_edit_deny.py.) The sync unit keeps the
 retired repo's name (ai-client-config-codex-sync.service); nothing else may.
 """
 from __future__ import annotations
@@ -37,7 +38,6 @@ def copies() -> dict[str, str]:
     skill = (REPO / "runtime" / "skills" / "settings-management" / "SKILL.md").read_text(
         encoding="utf-8"
     )
-    guard = load("path_edit_guard", REPO / "runtime" / "hooks" / "path-edit-guard.py")
     sys.path.insert(0, str(REPO / "codex" / "scripts"))
     try:
         render_codex = load("render_codex_routing", REPO / "codex" / "scripts" / "render_codex.py")
@@ -48,7 +48,6 @@ def copies() -> dict[str, str]:
             line for line in claude_md.splitlines() if line.startswith("- `~/.codex` is generated")
         ),
         "settings-management SKILL.md": section(skill, "## Never edit `~/.codex`", "\n## "),
-        "path-edit-guard CODEX_REASON": guard.CODEX_REASON,
         "render_codex CODEX_AGENTS_PREAMBLE": render_codex.CODEX_AGENTS_PREAMBLE,
     }
 
@@ -59,7 +58,6 @@ def copies() -> dict[str, str]:
 ROUTES = {
     "runtime/CLAUDE.md": "Codex-only rendering or mapping through `codex/` in the config repo `~/Repos/claude-config`",
     "settings-management SKILL.md": "For Codex-specific rendering or mappings, change the renderer under `codex/` in the config repo `~/Repos/claude-config`",
-    "path-edit-guard CODEX_REASON": "change Codex-specific rendering under codex/ in the config repo ~/Repos/claude-config",
     "render_codex CODEX_AGENTS_PREAMBLE": "rendered by the renderer under `codex/` in the claude-config repo",
 }
 

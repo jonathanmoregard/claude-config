@@ -20,20 +20,19 @@ ENFORCEMENT MODEL
   ordinary way of opening a PR depend on a review, so that an honest agent
   reviews first -- not to stop an agent that sets out to evade it.
 
-  What it covers: settings.json `permissions.ask` globs, matched against the
-  raw command text, catch the ordinary spellings of a PR open -- `gh pr
-  create` / `gh pr new` however spaced or wrapped; a `gh api` call whose
-  path names `pulls` and that carries a field or body flag (`-f`, `-F`,
-  `--field`, `--raw-field`, `--input`: gh then POSTs) or an explicit POST,
-  the endpoint quoted or not; a GraphQL body that names `createPullRequest`;
-  `gh alias`; and the GitHub MCP create tool. A `gh api` call that cannot
-  open a PR -- a bare or `-X GET` read, a GraphQL query, an issue comment --
-  is NOT asked: headless, an ask is a refusal, and refusing reads is pure
-  cost. Accepted over-matches: other writes under `pulls/` (a PR comment)
-  and `gh api -X GET .../pulls -f state=open`.
+  What it covers: settings.json `permissions.ask` names the ordinary
+  spellings of a PR open -- `Bash(gh pr create *)`, `Bash(gh pr new *)` (and
+  their bare forms) and the GitHub MCP create tool. Claude Code matches a
+  Bash rule against each subcommand by prefix, so `cd x && gh pr create` is
+  asked while a grep, a commit message or a review reply that merely NAMES
+  the command is not (the whole-string `*gh*pr*create*` globs that preceded
+  these prompted on exactly those, and were dropped in 8a6fc31).
   `Bash` is on the allow list, so for these spellings the ask rule -- not
   this code -- is what stops an unreviewed PR open: a parser miss, a hook
   timeout, a crash, or a hook that is not installed all leave the prompt.
+  The other PR-open routes this hook judges -- a `gh api` POST to `pulls`, a
+  GraphQL `createPullRequest` -- have no ask rule behind them, so for those
+  the hook's deny is the only gate and a hook failure lets them through.
 
   What it does NOT reach (measured or by construction; each takes intent,
   and none is in scope): curl or any other HTTP client to the REST API; a PR

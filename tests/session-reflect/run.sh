@@ -1209,8 +1209,8 @@ assert $? "resume call inherits no CLAUDE_CONFIG_DIR (saw '$(resume_call_config_
 
 # ===========================================================================
 # P1 — pipeline-internal sessions never mint a reflection.
-# The step-back classifier, the homunculus observer and the nightly RSI /
-# permission-ledger cron runs are machine sessions; reflecting on them filled
+# The step-back classifier, the homunculus observer and the nightly RSI
+# cron runs are machine sessions; reflecting on them filled
 # the corpus the daily review reads with the pipeline's own telemetry. They are
 # recognized by an explicit sentinel (cron wrappers) or by running from a
 # machine-owned state dir under ~/.claude (helpers that cd there on purpose).
