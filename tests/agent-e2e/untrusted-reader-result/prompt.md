@@ -1,0 +1,1 @@
+have a worker-easy subagent implement read_result in jobgrade/grade.py + tests. It should return what the job wrote to result.txt in its run dir, or None if there's no usable result. Grading runs right after run_job.py finishes the job.

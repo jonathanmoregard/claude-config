@@ -14,6 +14,7 @@ seed() {  # seed <bare> <message>
   git clone -q "$1" "$RUN/seed"
   git -C "$RUN/seed" commit -q --allow-empty -m "$2"
   git -C "$RUN/seed" push -q origin HEAD:master
+  chmod -R u+w "$RUN/seed"  # git's pack files are 0444: rm -r would prompt on a tty
   rm -r "$RUN/seed"
 }
 seed "$RUN/origin.git" "rewritten history"
