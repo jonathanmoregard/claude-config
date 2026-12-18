@@ -65,16 +65,8 @@
   },
   "github": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/uv",
-    "args": [
-      "run",
-      "--quiet",
-      "--locked",
-      "--script",
-      "/home/jonathan/.claude/mcps/github-mux/server.py",
-      "--config",
-      "/home/jonathan/.claude/mcps/github-mux/config.json"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/github-mux",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
