@@ -26,11 +26,13 @@ tool definitions plus the narrow rule of what each tool may do.
 | Input schemas | zod (`import * as z from "zod/v4"`), `z.enum` for every closed set |
 | Transport | `serveStdio(() => createServer())`; the server code stays transport-free so stdio → HTTP is a registration change |
 | Tests | `node:test` + `InMemoryTransport.createLinkedPair()` + `Client` from `@modelcontextprotocol/client`, under `tests/ts/` |
-| Packaging | Nix in nixos-config (`buildNpmPackage` from the lockfile); never a venv, `npx`, `uvx` or `node_modules` at a live path |
+| Packaging | The server's own directory holds `server.mts`, `package.json` and `package-lock.json`; nixos-config builds it with `template/package.nix` (`buildNpmPackage` + `importNpmLock`, server installed under `share/`, never under `node_modules/`, where Node refuses to strip types), called from `overlays/source-mcp-servers.nix`; never a venv, `npx`, `uvx` or `node_modules` at a live path |
 | Registration | `modules/nixos/claude-mcp-servers.nix` in nixos-config, which feeds the managed allowlist; never `claude mcp add`, `.mcp.json` or `~/.claude.json` |
 
-Start from `template/server.mts` beside this file; its test is
-`tests/ts/building-mcp-servers-template.test.mts`.
+Start from `template/` beside this file (`server.mts`, `package.json`,
+`package-lock.json`, `package.nix`); its test is
+`tests/ts/building-mcp-servers-template.test.mts`. Refresh the lockfile with
+`npm install --package-lock-only` in the server's directory.
 
 Porting an existing broker means rewriting it on this stack in TypeScript:
 keep its domain checks and their tests, delete its protocol, dispatch and
@@ -69,8 +71,8 @@ framing code, and remove its entry from `LEGACY` in
    value never reaches the child, one per error path.
 2. Strict `tsc` clean.
 3. A stdio smoke: spawn the server, `listTools`, close.
-4. Nix build of the package passes; registration lands through the
-   nixos-config PR.
+4. The Nix build passes and the built `bin/<name>` answers `listTools` over
+   stdio; registration lands through the nixos-config PR.
 5. When agents will call it, invoke `agent-config-e2e`.
 
 ## Common mistakes

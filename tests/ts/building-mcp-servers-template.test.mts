@@ -1,5 +1,6 @@
 // node --test tests/ts/building-mcp-servers-template.test.mts
 import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -35,4 +36,13 @@ test("a failed restart comes back as an actionable tool error", async () => {
   });
   const res = await client.callTool({ name: "unit_restart", arguments: { unit: "voquill.service" } });
   assert.equal(res.isError, true);
+});
+
+test("run directly, the server serves its tools over stdio", async () => {
+  const server = new URL("../../runtime/skills/building-mcp-servers/template/server.mts", import.meta.url).pathname;
+  const client = new Client({ name: "smoke", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [server] }));
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["unit_restart", "unit_status"]);
+  await client.close();
 });
