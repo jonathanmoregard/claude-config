@@ -239,14 +239,14 @@ def test_render_ignores_per_tool_rules_for_other_servers() -> None:
 def write_git_broker_source(claude: Path) -> Path:
     source = claude / "mcps" / "git-broker"
     source.mkdir(parents=True)
-    (source / "server.py").write_text("# structured broker\n", encoding="utf-8")
+    (source / "server.mts").write_text("// structured broker\n", encoding="utf-8")
     (source / "config.json").write_text(
         '{"gitBroker": {"repositoryRoots": ["/repos"]}}\n', encoding="utf-8"
     )
     return source
 
 
-def test_codex_overlay_preserves_claude_command_args_and_env(tmp_path: Path) -> None:
+def test_codex_overlay_preserves_claude_env(tmp_path: Path) -> None:
     claude = tmp_path / ".claude"
     codex = tmp_path / ".codex"
     write_git_broker_source(claude)
@@ -258,7 +258,6 @@ def test_codex_overlay_preserves_claude_command_args_and_env(tmp_path: Path) -> 
         registrations, claude_root=claude, codex_root=codex
     )
 
-    assert rendered["git_broker"]["command"] == "/run/current-system/sw/bin/python3"
     assert rendered["git_broker"]["env"]["BASE_ENV"] == "git"
     assert rendered["git_broker"]["env"]["DCG_PATH"] == "/custom/dcg"
     # Codex's GitHub children come from the mux config, not from Claude's own
@@ -268,15 +267,12 @@ def test_codex_overlay_preserves_claude_command_args_and_env(tmp_path: Path) -> 
     assert rendered["github_acme"]["args"][:2] == ["--owner", "acme"]
 
 
-def test_codex_overlay_rewrites_the_git_broker_server_arg(tmp_path: Path) -> None:
+def test_codex_overlay_runs_the_packaged_git_broker(tmp_path: Path) -> None:
     claude = tmp_path / ".claude"
     codex = tmp_path / ".codex"
     source = write_git_broker_source(claude)
     registrations = shared_broker_registrations(claude)
-    registrations["git_broker"]["args"] = [
-        "--verbose",
-        str(source / "server.py"),
-    ]
+    registrations["git_broker"]["args"] = ["/somewhere/else/server.py"]
 
     rendered, assets = render_codex.prepare_mcp_assets(
         registrations, claude_root=claude, codex_root=codex
@@ -285,16 +281,12 @@ def test_codex_overlay_rewrites_the_git_broker_server_arg(tmp_path: Path) -> Non
     # The mux is read for its config, never copied: Codex runs its children
     # directly, so only the Git broker's own tree ships.
     assert assets == [(source, codex / "mcps" / "git-broker")]
-    assert rendered["git_broker"]["args"] == [
-        "--verbose",
-        str(codex / "mcps" / "git-broker" / "server.py"),
-    ]
-
-    registrations["git_broker"]["args"] = ["/somewhere/else/server.py"]
-    with pytest.raises(ValueError, match="server entrypoint"):
-        render_codex.prepare_mcp_assets(
-            registrations, claude_root=claude, codex_root=codex
-        )
+    # The TypeScript broker needs its npm dependencies, so Codex launches the
+    # Nix package whatever the Claude registration names.
+    assert rendered["git_broker"]["command"] == str(
+        render_codex.PER_USER_PROFILE_BIN / "git-broker-mcp"
+    )
+    assert rendered["git_broker"]["args"] == []
 
 
 def test_codex_overlay_adds_client_policy(tmp_path: Path) -> None:
@@ -544,9 +536,9 @@ def test_publish_mcp_assets_replaces_stale_managed_tree() -> None:
 
         assert not stale.exists()
         assert {path.name for path in (codex / "mcps").iterdir()} == {"git-broker"}
-        assert (codex / "mcps" / "git-broker" / "server.py").read_text(
+        assert (codex / "mcps" / "git-broker" / "server.mts").read_text(
             encoding="utf-8"
-        ) == "# structured broker\n"
+        ) == "// structured broker\n"
 
 
 def test_publish_mcp_assets_refuses_a_destination_outside_the_mirror() -> None:
@@ -774,9 +766,9 @@ if __name__ == "__main__":
     test_render_server_wide_ask_or_deny_blocks_per_tool_approval()
     test_render_ignores_per_tool_rules_for_other_servers()
     with tempfile.TemporaryDirectory() as td:
-        test_codex_overlay_preserves_claude_command_args_and_env(Path(td))
+        test_codex_overlay_preserves_claude_env(Path(td))
     with tempfile.TemporaryDirectory() as td:
-        test_codex_overlay_rewrites_the_git_broker_server_arg(Path(td))
+        test_codex_overlay_runs_the_packaged_git_broker(Path(td))
     with tempfile.TemporaryDirectory() as td:
         test_codex_overlay_adds_client_policy(Path(td))
     test_codex_requires_every_shared_broker_registration()

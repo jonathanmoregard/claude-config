@@ -1,0 +1,9 @@
+{
+  "name": "git-broker-mcp",
+  "version": "1.2.0",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  }
+}

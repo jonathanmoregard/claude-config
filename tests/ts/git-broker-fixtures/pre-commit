@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test stand-in for the trusted global gitleaks pre-commit hook.
+if git diff --cached | grep -Eq 'ghp_[A-Za-z0-9]{36}'; then
+  echo 'gitleaks: potential secret detected' >&2
+  exit 1
+fi
