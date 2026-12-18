@@ -10,7 +10,7 @@
     "stateRoot": "/home/jonathan/.local/state/klaffat-app-runner",
     "nixExecutable": "/run/current-system/sw/bin/nix",
     "bashExecutable": "/run/current-system/sw/bin/bash",
-    "pythonExecutable": "/run/current-system/sw/bin/python3",
+    "flockExecutable": "/run/current-system/sw/bin/flock",
     "systemdRunExecutable": "/run/current-system/sw/bin/systemd-run",
     "systemctlExecutable": "/run/current-system/sw/bin/systemctl",
     "journalctlExecutable": "/run/current-system/sw/bin/journalctl",
