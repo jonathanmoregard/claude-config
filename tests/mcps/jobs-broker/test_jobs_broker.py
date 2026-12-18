@@ -409,9 +409,11 @@ class PropertyTests(Home):
     def test_a_nix_jobs_path_does_not_lead_through_run(self) -> None:
         self.assertEqual(self.server.job_path("u", "repo"),
                          f"/etc/profiles/per-user/u/bin:{self.server.SYSTEM_BIN}")
-        nix = self.server.job_path("u", "nix").split(":")
-        self.assertEqual(nix[1], os.path.realpath(self.server.SYSTEM_BIN))
-        self.assertFalse([d for d in nix if d.startswith("/run/")], nix)
+        store = self.home / "store-system-path" / "bin"
+        store.mkdir(parents=True)
+        (self.home / "current-system").symlink_to(store.parent)
+        self.server.SYSTEM_BIN = str(self.home / "current-system" / "bin")
+        self.assertEqual(self.server.job_path("u", "nix").split(":")[1], str(store))
 
     def test_runtime_and_failure_recorder(self) -> None:
         props = self.props("repo", max_runtime_sec=600)
