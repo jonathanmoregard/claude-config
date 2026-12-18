@@ -23,7 +23,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   PATH_KEYS, POLICY_KEYS, READY_MARKER, RUNNER_DIR,
   awaitStatus, buildStartArgv, createServer, currentRealState, httpGet, httpOutput, loadPolicy, logsRun,
-  newInFlight, newRunId, onCancelled, parseJson, readRealOwner, readState, redactOutput, runArgv, safeOutput,
+  newInFlight, newRunId, onCancelled, parseJson, readRealOwner, readState, redactOutput, runArgv, safeOutput, shippedHelperOwnerOk,
   startRun, statusRun, stopRun, validateRequest, validateSpec, validateWorktree, writeState,
   type HttpResult, type Policy, type RunResult, type RunState, type Runner,
 } from "../../runtime/mcps/klaffat-app-runner/server.mts";
@@ -645,6 +645,17 @@ test("argv: the design export uses only the repository entry point", () => {
   assert.deepEqual(payloadOf(buildStartArgv(runState(policy, worktree, { mode: "claude_design_export" }), policy)), [
     ...devShellPrefix(worktree, policy), process.execPath, E2E_DEPS, "--", policy.bashExecutable, join(worktree, "scripts", "export-claude-design.sh"),
   ]);
+});
+
+test("shipped helpers: ours, or root-owned and unwritable in the Nix store; nothing else", () => {
+  const me = 1003;
+  assert.equal(shippedHelperOwnerOk("/home/x/runtime/mcps/klaffat-app-runner/hold.mts", me, 0o100644, me), true);
+  assert.equal(shippedHelperOwnerOk("/nix/store/abc-klaffat-app-runner-mcp/share/klaffat-app-runner-mcp/hold.mts", 0, 0o100444, me), true);
+  assert.equal(shippedHelperOwnerOk("/nix/store/abc/hold.mts", 0, 0o100664, me), false, "group-writable");
+  assert.equal(shippedHelperOwnerOk("/nix/store/abc/hold.mts", 0, 0o100646, me), false, "world-writable");
+  assert.equal(shippedHelperOwnerOk("/var/lib/claude-runtime/checkout/hold.mts", 0, 0o100444, me), false, "root outside the store");
+  assert.equal(shippedHelperOwnerOk("/nix/store/abc/hold.mts", 1004, 0o100444, me), false, "another user in the store");
+  assert.equal(shippedHelperOwnerOk("/nix/storefake/hold.mts", 0, 0o100444, me), false, "store prefix lookalike");
 });
 
 test("argv: missing or non-executable repository scripts are refused", () => {

@@ -587,11 +587,20 @@ function initialState(runId: string, m: Mode, worktree: string, policy: Policy):
 
 // ---------------------------------------------------------------- the fixed unit argv
 
-function validatedScript(path: string, label: string, executable: boolean): string {
+/** Owner rule for the helpers shipped beside this server. A Nix package puts
+ * them in the store: root-owned and immutable, which no other local user can
+ * replace any more than a file of ours. */
+export function shippedHelperOwnerOk(path: string, owner: number, mode: number, self: number): boolean {
+  if (owner === self) return true;
+  return owner === 0 && path.startsWith("/nix/store/") && (mode & 0o022) === 0;
+}
+
+function validatedScript(path: string, label: string, executable: boolean, shipped = false): string {
   const info = lstatOrNull(path);
   const canonical = realpathOrNull(path);
   if (info === null || canonical === null) refuse(`${label} is missing`);
-  if (canonical !== path || info.isSymbolicLink() || !info.isFile() || info.uid !== uid() || (executable && (info.mode & 0o100) === 0)) {
+  const ownerOk = shipped ? shippedHelperOwnerOk(canonical, info.uid, info.mode, uid()) : info.uid === uid();
+  if (canonical !== path || info.isSymbolicLink() || !info.isFile() || !ownerOk || (executable && (info.mode & 0o100) === 0)) {
     refuse(`${label} must be an owned canonical regular file`);
   }
   return path;
@@ -628,11 +637,11 @@ export function buildStartArgv(state: RunState, policy: Policy, spec: string | n
   const holdHelper = join(runnerDir, "hold.mts");
   const depsHelper = join(runnerDir, "e2e_deps.mts");
   const sandboxExec = join(runnerDir, "sandbox_exec.mts");
-  validatedScript(sandboxExec, "sandbox exec helper", false);
+  validatedScript(sandboxExec, "sandbox exec helper", false, true);
   if (state.mode === "app" || state.mode === "e2e") validatedScript(e2eScript, "Klaffat E2E runner", true);
   if (state.mode === "claude_design_export") validatedScript(exportScript, "Claude Design exporter", true);
-  if (state.mode === "app") validatedScript(holdHelper, "app hold helper", false);
-  else validatedScript(depsHelper, "E2E dependency helper", false);
+  if (state.mode === "app") validatedScript(holdHelper, "app hold helper", false, true);
+  else validatedScript(depsHelper, "E2E dependency helper", false, true);
 
   const node = process.execPath;
   const bash = policy.bashExecutable;
