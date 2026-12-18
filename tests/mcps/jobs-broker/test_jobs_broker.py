@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -206,6 +207,14 @@ class SrtPolicyTests(Home):
         self.assertEqual(self.policy(profile="nix")["filesystem"]["denyRead"],
                          [*SANDBOX["filesystem"]["denyRead"],
                           "/run", "/var", "/nix/var/nix/gc-socket"])
+
+    def test_a_session_allow_read_cannot_reopen_what_the_nix_profile_denies(self) -> None:
+        job = self.job(profile="nix")
+        fs = self.server.srt_policy(job.repo, self.home, self.server.SessionPolicy(
+            {**SANDBOX, "filesystem": {**SANDBOX["filesystem"],
+                                       "allowRead": ["/var/lib/microvms", "/run", "/srv/x"]}},
+            [], [], []), "nix")["filesystem"]
+        self.assertEqual(fs["allowRead"], ["/srv/x"])
 
     def test_reads_are_denied_as_in_the_session(self) -> None:
         self.assertEqual(self.policy()["filesystem"]["denyRead"],
@@ -813,11 +822,13 @@ class RealUnitTests(unittest.TestCase):
         finally:
             canary.unlink(missing_ok=True)
 
-    def nix_job(self, script: str, profile: str) -> str:
+    def nix_job(self, script: str, profile: str, **network) -> str:
         self.use_settings()
         live = json.loads((self.dir / "settings.json").read_text())
         live["sandbox"]["network"] = {**live["sandbox"].get("network", {}),
-                                      "allowAllUnixSockets": False}
+                                      "allowAllUnixSockets": False, **network}
+        live["sandbox"]["network"] = {k: v for k, v in live["sandbox"]["network"].items()
+                                      if v is not None}
         (self.dir / "settings.json").write_text(json.dumps(live))
         self.server.tool_start({"repo": str(self.repo), "slug": self.slug, "profile": profile,
                                 "argv": ["sh", "-c", script]}, self.home, self.project)
@@ -833,6 +844,27 @@ class RealUnitTests(unittest.TestCase):
                             r"/tmp/(srt-mux-[0-9-]+|claude-http-[0-9a-f]+)\.sock)")
         self.assertEqual([l for l in out.splitlines()
                           if l.startswith("SOCK ") and not bridge.fullmatch(l)], [], out)
+
+    def test_a_nix_job_cannot_reach_a_host_abstract_socket(self) -> None:
+        name = f"jobs-broker-test-{uuid.uuid4().hex[:8]}"
+        host = socket.socket(socket.AF_UNIX)
+        host.bind("\0" + name)
+        host.listen(1)
+        try:
+            out = self.nix_job(
+                "python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); "
+                f"s.connect(\"\\0{name}\"); print(\"ABSTRACT\" + \"-OPEN\")'; exit 0", "nix")
+        finally:
+            host.close()
+        self.assertIn("MARKER_OK", out)
+        self.assertIn("ConnectionRefusedError", out)
+        self.assertNotIn("ABSTRACT-OPEN", out)
+
+    def test_a_nix_job_is_refused_when_the_session_lists_no_domains(self) -> None:
+        # srt isolates the network namespace, and with it abstract sockets,
+        # only when allowedDomains is set.
+        with self.assertRaisesRegex(RuntimeError, "allowedDomains"):
+            self.nix_job("true", "nix", allowedDomains=None)
 
     def test_a_repo_job_cannot_reach_the_daemon_when_the_session_has_no_sockets(self) -> None:
         out = self.nix_job("nix store info >/dev/null && echo DAEMON-OK; exit 0", "repo")

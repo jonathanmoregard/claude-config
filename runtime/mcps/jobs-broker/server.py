@@ -324,20 +324,27 @@ def srt_policy(repo: Path, home: Path, session: SessionPolicy, profile: str) -> 
     fs = session.sandbox.get("filesystem") or {}
     writes = [str(repo), *map(str, job_caches(home).values())]
     net = dict(session.sandbox.get("network") or {})
-    deny_read = list(session.deny_read)
+    deny_read, allow_read = list(session.deny_read), list(fs.get("allowRead", []))
     # srt cannot filter AF_UNIX by path on Linux, so the nix client, which needs
     # the daemon socket under /nix/var, gets every socket and empty tmpfs over
     # the other places host sockets live (home and /tmp are already private).
     # Its PATH must not then lead through /run (start_argv).
     if profile == "nix":
+        # srt unshares the network namespace, which holds the host's abstract
+        # sockets, only when allowedDomains is set.
+        if not isinstance(net.get("allowedDomains"), list):
+            raise RuntimeError("a nix job needs the session's sandbox.network.allowedDomains")
         net["allowAllUnixSockets"] = True
         deny_read += list(NIX_DENY_READ)
+        # srt binds an allowRead path back over a denyRead tmpfs.
+        allow_read = [p for p in allow_read if not any(
+            p == d or p.startswith(d.rstrip("/") + "/") for d in NIX_DENY_READ)]
     return {
         "network": {**net, "deniedDomains": [*net.get("deniedDomains", []),
                                              *session.denied_domains]},
         "filesystem": {
             "denyRead": deny_read,
-            "allowRead": fs.get("allowRead", []),
+            "allowRead": allow_read,
             "allowWrite": writes,
             "denyWrite": list(dict.fromkeys([
                 *session.deny_write, *(str(repo / p) for p in CLAUDE_CODE_CWD_DENIES)])),
