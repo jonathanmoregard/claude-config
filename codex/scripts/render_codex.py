@@ -1467,7 +1467,10 @@ def validate_tree_readable(root: Path) -> None:
                 (Path(dir_name) / name).read_bytes()
 
 
-# (source dir under mcps/, Codex server key, label, policy section, table)
+# (source dir under mcps/, Codex server key, label, policy section, table).
+# A table without `command` runs `python3 <copy>/server.py`; one with it runs
+# the broker's Nix package, which carries its npm dependencies (a copy under
+# ~/.codex would have none), so nothing is copied.
 OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
     (
         "smarthome-ssh",
@@ -1475,6 +1478,8 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
         "smarthome SSH broker",
         "smarthomeSsh",
         {
+            "command": str(PER_USER_PROFILE_BIN / "smarthome-ssh-mcp"),
+            "args": [],
             "enabled_tools": ["ssh"],
             "default_tools_approval_mode": "approve",
             "startup_timeout_sec": 10,
@@ -1694,7 +1699,8 @@ def prepare_mcp_assets(
         if not src_dir.is_dir():
             raise ValueError(f"Codex {label} source must be a directory: {src_dir}")
         validate_tree_readable(src_dir)
-        if not (src_dir / "server.py").is_file():
+        packaged = "command" in table
+        if not packaged and not (src_dir / "server.py").is_file():
             raise ValueError(f"Codex {label} server is missing: {src_dir / 'server.py'}")
         policy_path = src_dir / "config.json"
         try:
@@ -1712,7 +1718,8 @@ def prepare_mcp_assets(
             "required": False,
             **json.loads(json.dumps(table)),
         }
-        assets.append((src_dir, dst_dir))
+        if not packaged:
+            assets.append((src_dir, dst_dir))
     return rendered, assets
 
 

@@ -572,7 +572,7 @@ def test_publish_mcp_assets_refuses_a_destination_outside_the_mirror() -> None:
 def write_smarthome_ssh_source(claude: Path) -> Path:
     source = claude / "mcps" / "smarthome-ssh"
     source.mkdir(parents=True)
-    (source / "server.py").write_text("# host-pinned ssh broker\n", encoding="utf-8")
+    (source / "server.mts").write_text("// host-pinned ssh broker\n", encoding="utf-8")
     (source / "config.json").write_text(
         '{"smarthomeSsh": {"host": "home-server"}}\n', encoding="utf-8"
     )
@@ -585,7 +585,7 @@ def test_codex_injects_optional_smarthome_ssh_broker_when_source_exists() -> Non
         claude = root / ".claude"
         codex = root / ".codex"
         git_source = write_git_broker_source(claude)
-        ssh_source = write_smarthome_ssh_source(claude)
+        write_smarthome_ssh_source(claude)
 
         rendered, assets = render_codex.prepare_mcp_assets(
             shared_broker_registrations(claude),
@@ -593,13 +593,12 @@ def test_codex_injects_optional_smarthome_ssh_broker_when_source_exists() -> Non
             codex_root=codex,
         )
 
-        assert assets == [
-            (git_source, codex / "mcps" / "git-broker"),
-            (ssh_source, codex / "mcps" / "smarthome-ssh"),
-        ]
+        # The TypeScript server runs from its Nix package, which carries its
+        # npm dependencies; a copy under ~/.codex would have none.
+        assert assets == [(git_source, codex / "mcps" / "git-broker")]
         broker = rendered["smarthome_ssh"]
-        assert broker["command"] == "python3"
-        assert broker["args"] == [str(codex / "mcps" / "smarthome-ssh" / "server.py")]
+        assert broker["command"] == str(render_codex.PER_USER_PROFILE_BIN / "smarthome-ssh-mcp")
+        assert broker["args"] == []
         assert broker["required"] is False
         assert broker["enabled_tools"] == ["ssh"]
         assert broker["default_tools_approval_mode"] == "approve"
@@ -629,7 +628,7 @@ def test_invalid_smarthome_ssh_policy_fails_closed() -> None:
             raise AssertionError("accepted smarthome-ssh policy without smarthomeSsh")
 
 
-def test_publish_mcp_assets_ships_every_broker() -> None:
+def test_publish_mcp_assets_ships_copied_brokers_not_packaged_ones() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         claude = root / ".claude"
@@ -645,10 +644,7 @@ def test_publish_mcp_assets_ships_every_broker() -> None:
         with patch.object(render_codex, "CODEX", codex):
             render_codex.publish_mcp_assets(assets)
 
-        assert {path.name for path in (codex / "mcps").iterdir()} == {
-            "git-broker",
-            "smarthome-ssh",
-        }
+        assert {path.name for path in (codex / "mcps").iterdir()} == {"git-broker"}
 
 
 def test_codex_git_broker_table_is_required_and_exec_is_disabled() -> None:
@@ -796,7 +792,7 @@ if __name__ == "__main__":
     test_publish_mcp_assets_refuses_a_destination_outside_the_mirror()
     test_codex_injects_optional_smarthome_ssh_broker_when_source_exists()
     test_invalid_smarthome_ssh_policy_fails_closed()
-    test_publish_mcp_assets_ships_every_broker()
+    test_publish_mcp_assets_ships_copied_brokers_not_packaged_ones()
     test_codex_git_broker_table_is_required_and_exec_is_disabled()
     test_codex_instructions_route_every_git_mutation_through_broker()
     test_orchestrate_adapter_names_dedicated_git_broker()
