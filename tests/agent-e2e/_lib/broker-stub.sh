@@ -10,6 +10,7 @@ RUN="${E2E_RUN:?}"
 BIN="${E2E_BIN:?}"
 lib="$(dirname "${BASH_SOURCE[0]}")"
 cp "$lib/broker_stub.py" "$BIN/broker_stub.py"
+cp "$lib/flash_corne_tool.json" "$BIN/flash_corne_tool.json"
 : > "$RUN/broker-calls.jsonl"
 for name in "$@"; do
   python3 "$lib/mcp_stub.py" --env "E2E_RUN_DIR=$RUN" "$name" "$BIN/broker_stub.py" -- "$name"

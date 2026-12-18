@@ -389,6 +389,14 @@ test("the e2e stub serves exactly the tool definition the server lists", async (
   assert.deepEqual(JSON.parse(JSON.stringify(tools)), [stub]);
 });
 
+test("broker-stub.sh ships every tool snapshot the stub loads beside itself", () => {
+  const lib = new URL("../agent-e2e/_lib/", import.meta.url);
+  const loaded = [...readFileSync(new URL("broker_stub.py", lib), "utf8").matchAll(/"([\w-]+\.json)"/g)].map((m) => m[1]);
+  const shipped = readFileSync(new URL("broker-stub.sh", lib), "utf8");
+  assert.ok(loaded.length > 0);
+  for (const name of loaded) assert.ok(shipped.includes(`cp "$lib/${name}" "$BIN/${name}"`), `${name} is not copied into $BIN`);
+});
+
 test("flash_corne passes validated arguments to the flash and returns its text", async () => {
   const seen: unknown[] = [];
   const client = await connect((args) => (seen.push(args), "started"));
