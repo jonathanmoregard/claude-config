@@ -97,10 +97,8 @@
   },
   "jobs_broker": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
-    "args": [
-      "/home/jonathan/.claude/mcps/jobs-broker/server.py"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/jobs-broker-mcp",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
