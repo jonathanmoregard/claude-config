@@ -116,7 +116,7 @@ def write_claude_inputs(home: Path, inputs: Inputs) -> None:
     if inputs.optional_broker:
         e2e = claude / "mcps" / "agent-e2e-broker"
         e2e.mkdir(parents=True)
-        (e2e / "server.py").write_text("# agent-e2e broker\n", encoding="utf-8")
+        (e2e / "server.mts").write_text("// agent-e2e broker\n", encoding="utf-8")
         (e2e / "config.json").write_text(
             json.dumps({"agentE2eBroker": {"version": 1}}) + "\n", encoding="utf-8"
         )

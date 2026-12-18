@@ -56,9 +56,9 @@
   },
   "agent_e2e_broker": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
+    "command": "/etc/profiles/per-user/jonathan/bin/node",
     "args": [
-      "/home/jonathan/.claude/mcps/agent-e2e-broker/server.py"
+      "/home/jonathan/.claude/mcps/agent-e2e-broker/server.mts"
     ],
     "env": {},
     "timeout": 7260000

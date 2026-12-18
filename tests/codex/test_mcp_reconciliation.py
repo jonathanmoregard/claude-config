@@ -704,7 +704,7 @@ def test_orchestrate_adapter_names_dedicated_git_broker() -> None:
 def write_agent_e2e_broker_source(claude: Path) -> Path:
     source = claude / "mcps" / "agent-e2e-broker"
     source.mkdir(parents=True)
-    (source / "server.py").write_text("# agent-e2e broker\n", encoding="utf-8")
+    (source / "server.mts").write_text("// agent-e2e broker\n", encoding="utf-8")
     (source / "config.json").write_text(
         '{"agentE2eBroker": {"version": 1}}\n', encoding="utf-8"
     )
@@ -735,7 +735,8 @@ def test_codex_injects_optional_agent_e2e_broker_with_ssh_agent_for_fetch() -> N
                 render_codex.codex_mcp_table("agent_e2e_broker", rendered["agent_e2e_broker"])
             )
         )["mcp_servers"]["agent_e2e_broker"]
-        assert parsed["args"] == [str(codex / "mcps" / "agent-e2e-broker" / "server.py")]
+        assert parsed["command"] == "node"
+        assert parsed["args"] == [str(codex / "mcps" / "agent-e2e-broker" / "server.mts")]
         assert parsed["required"] is False
         assert parsed["enabled_tools"] == ["run"]
         assert parsed["default_tools_approval_mode"] == "approve"
