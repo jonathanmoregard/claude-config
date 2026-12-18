@@ -78,11 +78,6 @@ usage-data/
 logs/*.log
 !logs/review-agent.log
 
-# Permission-ledger raw dumps: timestamped runtime output, a new file per run.
-# Deliberately NOT `logs/*.txt` — the crontab-backup-*.txt files in here are
-# hand-made safety copies and are tracked on purpose.
-logs/permission-ledger-raw-*.txt
-
 # Externally cloned skill repos (each has its own .git; track upstream
 # as submodules later if pinning becomes useful)
 skills/caveman/
@@ -375,7 +370,7 @@ tasks
 # rejected proposal stays findable with `git log -S` — see
 # recursive-self-improvement/config/config.json -> proposals.folder, the single
 # source of truth. Both names below survive as ABSOLUTE symlinks into that sink
-# (scripts/cutover-proposals.sh creates them), kept as a compatibility shim for
+# (the 2026-08-31 cutover created them), kept as a compatibility shim for
 # readers; every writer resolves the sink directly.
 #
 # These rules have to live here, at the repo root, and not in

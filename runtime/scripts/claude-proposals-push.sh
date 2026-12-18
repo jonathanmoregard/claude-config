@@ -8,7 +8,7 @@
 #
 # WHY "COMMIT WHATEVER IS THERE" IS RIGHT HERE AND WRONG NEXT DOOR.
 # On 2026-08-31 the ~/.claude auto-committer was deleted on purpose (see the
-# crontab block in nixos-config home/jonathan-linux.nix): ~/.claude's working
+# scheduledJobs comment in nixos-config home/jonathan-linux.nix): ~/.claude's working
 # tree IS the running configuration, so an unattended writer there commits
 # half-finished edits into the config the harness is reading, and every session
 # afterwards inherits them. The sink is the exact opposite kind of repo. It is
@@ -185,8 +185,7 @@ fi
 
 # The sink must BE a repo, not merely sit inside one. Without this, a sink that
 # had lost its .git would resolve to an enclosing repository and `git add -A`
-# would stage THAT repository's worktree — the failure cutover-proposals.sh
-# documents at length, arriving here by a different road.
+# would stage THAT repository's worktree.
 SINK_TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [ "$(cd "$SINK_TOP" 2>/dev/null && pwd -P)" != "$(pwd -P)" ]; then
   alert "$SINK is not a git repo of its own — it sits inside the repo rooted at $SINK_TOP. Committing here would stage that repo's whole worktree, so nothing is being pushed."

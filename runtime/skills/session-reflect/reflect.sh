@@ -641,8 +641,8 @@ fi
 
 # --- Pipeline-internal sessions are not reflected on --------------------------
 # Machine sessions — the step-back classifier's haiku call, the homunculus
-# observer's analysis runs, the nightly RSI review and permission-ledger
-# evaluator — fire the same global hooks as work sessions. Reflecting on them
+# observer's analysis runs, the nightly RSI review — fire the same global hooks
+# as work sessions. Reflecting on them
 # filled the corpus the daily review reads with the pipeline's own telemetry
 # (239 of 300 recent artifacts were step-back classifier runs) and fed the
 # reviewer its own previous night back as "findings".

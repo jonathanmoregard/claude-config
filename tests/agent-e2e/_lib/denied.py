@@ -10,8 +10,7 @@ recorder.py cannot see it. Two steps read it instead:
    Each is {tool_name, tool_use_id, tool_input}.
 2. argvs(COMMAND): what a refused Bash command would have run, as the argv of
    every simple command in it. The command is parsed by a real bash parser,
-   shfmt (mvdan/sh, `shfmt -ln bash --to-json`), the parser
-   runtime/scripts/sandbox-backcheck.py already depends on, so newlines,
+   shfmt (mvdan/sh, `shfmt -ln bash --to-json`), so newlines,
    quoting, comments, `VAR=x` prefixes, `$(...)` and heredocs mean what bash
    makes them mean. The script of `bash -c` / `sh -c` / `eval`, and a heredoc
    or here-string a shell reads as its script, is parsed in turn. A heredoc

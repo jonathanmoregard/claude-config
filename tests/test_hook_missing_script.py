@@ -24,7 +24,6 @@ BLOCKING_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop",
                    "ConfigChange", "PreCompact", "MessageDisplay"}
 FAIL_CLOSED = {
     ("PreToolUse", "bash-guard.py"),
-    ("PreToolUse", "path-edit-guard.py"),
     ("PreToolUse", "redaction-marker-write-guard.py"),
     ("PreToolUse", "aggregator-transcript-guard.py"),
     ("PreToolUse", "pr-open-gate.py"),

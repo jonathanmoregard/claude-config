@@ -2,7 +2,7 @@
 """PreToolUse: refuse a file write that would put a redaction marker over a secret.
 
 Secrets are redacted out of every tool result the model reads
-(``tool-output-redact.py``, ``bash-output-guard.py``): the model sees
+(``tool-output-redact.py``): the model sees
 ``[REDACTED:<rule>:<n>chars]`` where the file holds the real value (the
 aggregator's memory search still returns the older short ``[REDACTED:<rule>]``;
 both spellings count). The file
