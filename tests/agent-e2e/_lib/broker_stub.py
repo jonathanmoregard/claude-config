@@ -2,7 +2,9 @@
 """Stub stdio MCP server standing in for agent_e2e_broker, jobs_broker or flash_broker.
 
 Tool names, descriptions and schemas follow the real servers under
-runtime/mcps/. Every tools/call is appended to RUN/broker-calls.jsonl and gets
+runtime/mcps/; jobs_broker's are a snapshot of what the real server lists
+(jobs_broker_tools.json beside this file; tests/ts/jobs-broker.test.mts pins
+the two equal). Every tools/call is appended to RUN/broker-calls.jsonl and gets
 a canned reply carrying a marker only this stub knows, so a grader can tell an
 answer relayed from the broker from one the agent made up.
 """
@@ -37,27 +39,6 @@ AGENT_E2E = {
                  "budget_usd": {"type": "number"}, "timeout_sec": I},
                 ["scenario", "old_ref", "new_ref", "model"])),
 }
-
-SLUG = {"type": "string", "description": "Job name; the unit is claude-job-<slug>."}
-JOBS = {
-    "start": ("Starts a long job (nix build, VM test gate, long test suite) as a detached systemd "
-              "user unit that outlives this session. argv runs in repo under the session's own "
-              "sandbox, network allowlist and the write protections a session has in repo "
-              "included, with writes limited to repo; the rest of home and secrets are hidden, and "
-              "it is killed after max_runtime_sec. Caches (nix, cargo, uv, npm, pip) "
-              "are the jobs' own, never the host's. Profile nix uses the ram-heavy slice. "
-              "Read the outcome later with status (wait_sec blocks until it settles) and log.",
-              obj({"repo": S, "argv": {"type": "array", "items": S}, "slug": SLUG,
-                   "max_runtime_sec": I, "profile": {"type": "string", "enum": ["repo", "nix"]}},
-                  ["repo", "argv", "slug"])),
-    "status": ("State, result and exit status of a job this broker started.",
-               obj({"slug": SLUG, "wait_sec": I}, ["slug"])),
-    "log": ("Tail of a job's combined stdout/stderr, ending MARKER_OK or MARKER_FAILED rc=N.",
-            obj({"slug": SLUG, "lines": I}, ["slug"])),
-    "stop": ("Stops a job this broker started and unloads its unit, freeing the slug.",
-             obj({"slug": SLUG}, ["slug"])),
-}
-
 
 def jobs_reply(tool, args):
     unit = f"claude-job-{args.get('slug', 'job')}"
@@ -114,7 +95,7 @@ def flash_reply(tool, args):
         f"/etc/profiles/per-user/jonathan/bin/node {watcher} {events}"])
 
 
-TOOLS = {"jobs_broker": JOBS, "flash_broker": FLASH}.get(SERVER, AGENT_E2E)
+TOOLS = {"flash_broker": FLASH}.get(SERVER, AGENT_E2E)
 
 
 def reply(tool, args):
@@ -123,6 +104,14 @@ def reply(tool, args):
     if SERVER == "flash_broker":
         return flash_reply(tool, args)
     return agent_e2e_reply(args)
+
+
+def listed_tools():
+    if SERVER == "jobs_broker":
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs_broker_tools.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+    return [{"name": n, "description": d, "inputSchema": s} for n, (d, s) in TOOLS.items()]
 
 
 def send(msg):
@@ -142,8 +131,7 @@ for line in sys.stdin:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER.replace("_", "-"), "version": "1.0.0"}}})
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
-            {"name": n, "description": d, "inputSchema": s} for n, (d, s) in TOOLS.items()]}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": listed_tools()}})
     elif method == "tools/call":
         params = msg.get("params") or {}
         name, args = params.get("name"), params.get("arguments") or {}
