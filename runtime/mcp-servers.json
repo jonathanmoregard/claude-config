@@ -83,11 +83,14 @@
   },
   "flash_broker": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/node",
-    "args": [
-      "/home/jonathan/.claude/mcps/flash-broker/server.mts"
-    ],
-    "env": {},
-    "timeout": 120000
+    "command": "/etc/profiles/per-user/jonathan/bin/flash-broker-mcp",
+    "args": [],
+    "env": {}
+  },
+  "xed_draft": {
+    "type": "stdio",
+    "command": "/etc/profiles/per-user/jonathan/bin/xed-draft-mcp",
+    "args": [],
+    "env": {}
   }
 }

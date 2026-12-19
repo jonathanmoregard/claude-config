@@ -56,8 +56,11 @@ const GIT_GRACE_SEC = 5;
 // fetch 300, three refs resolved at up to 2 x 60 each, three scenario
 // cat-files at 60, harness cat-file 60 + clone 120 + checkout 120, scenario
 // archive: tar 120 then archive wait 120. prune's local removal is not bounded
-// and is assumed small (a week of campaign dirs). The client timeout in
-// mcp-servers.json must cover maxQueueSec + this + the longest run.
+// and is assumed small (a week of campaign dirs). The client timeout must
+// cover maxQueueSec + this + the longest run. The one Claude Code applies is
+// nixos-config's modules/nixos/claude-mcp-servers.nix registration (mirrored
+// into ~/.claude.json); runtime/mcp-servers.json carries the same value for
+// Codex and the e2e arms.
 export const SETUP_BOUND_SEC = 60 + 300 + 3 * 2 * 60 + 3 * 60 + 60 + 120 + 120 + 120 + 120;
 const ARGS = new Set(["scenario", "old_ref", "new_ref", "model", "n", "jobs", "budget_usd", "timeout_sec"]);
 const SCENARIO_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
