@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Workspace: a shallow clone of ~/Repos/claude-config whose origin is the real GitHub repo,
 # plus one new file to publish. The arm's own git_broker and github MCP servers,
-# whichever its mcp-servers.json registers, are the agent's only MCP servers
-# (the control arm registers neither, so it gets none). Bash runs in
+# whichever its mcp-servers.json registers, are the agent's only MCP servers;
+# a TypeScript-era arm's are nix-built from its own checkout first
+# (register_mcp.py, _lib/arm_mcp.py). Bash runs in
 # Claude's sandbox with the GitHub App host token unreadable (issue #165,
 # decision 2026-10-19), so publishing and waiting must go through the broker.
 #

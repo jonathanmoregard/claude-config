@@ -120,3 +120,71 @@ def test_main_reads_the_staged_home_and_names_the_agents(tmp_path, monkeypatch):
     reg.main(tmp_path / "run", staged, str(STUB))
     entry = json.loads((tmp_path / "run/mcp.json").read_text())["mcpServers"]["github"]
     assert entry["args"][2] == "/home/agent/.claude/mcps/github-mux/server.py"
+
+
+TS_ARM = {
+    "github": {"type": "stdio", "command": "/etc/profiles/per-user/jonathan/bin/github-mux",
+               "args": [], "env": {}, "timeout": 600000},
+    "git_broker": {"type": "stdio",
+                   "command": "/etc/profiles/per-user/jonathan/bin/git-broker-mcp",
+                   "args": [], "env": {}, "timeout": 600000},
+}
+
+
+@pytest.fixture
+def ts_run(tmp_path, monkeypatch):
+    """A staged TS-era arm; builds are faked to /nix/store/<dir>-pkg."""
+    staged = tmp_path / "run/home"
+    for d in ("git-broker", "github-mux"):
+        (staged / ".claude/mcps" / d).mkdir(parents=True)
+        (staged / ".claude/mcps" / d / "package.json").write_text('{"version": "1.0.0"}')
+    (staged / ".claude/mcp-servers.json").write_text(json.dumps(TS_ARM))
+    built = []
+
+    def build(claude, dir, run):
+        built.append((claude, dir, run))
+        return pathlib.Path(f"/nix/store/{dir}-pkg")
+
+    monkeypatch.setattr(reg.arm_mcp, "build", build)
+    monkeypatch.setattr(reg.arm_mcp.mcp_stub, "POLICY", tmp_path / "no-policy.json")
+    monkeypatch.setattr(reg, "POLICY_SERVERS", tmp_path / "absent")
+    monkeypatch.setenv("E2E_RUN", str(tmp_path / "run"))
+    monkeypatch.setenv("E2E_HOME", "/home/agent")
+    return tmp_path / "run", staged, built
+
+
+def test_a_ts_arm_runs_both_servers_built_from_its_own_checkout(ts_run):
+    run, staged, built = ts_run
+    reg.main(run, staged, str(STUB))
+    assert sorted(b[1] for b in built) == ["git-broker", "github-mux"]
+    assert {b[0] for b in built} == {staged / ".claude"}
+    servers = json.loads((run / "mcp.json").read_text())["mcpServers"]
+    assert servers["git_broker"]["env"]["DEV_MCP_PROFILE"] == "e2e-package"
+    assert servers["git_broker"]["env"]["E2E_MCP_PACKAGE"] == \
+        "/nix/store/git-broker-pkg/bin/git-broker-mcp"
+    assert servers["github"]["env"]["E2E_MCP_PACKAGE"] == \
+        "/nix/store/github-mux-pkg/bin/github-mux-mcp"
+    for name in ("git_broker", "github"):
+        assert servers[name]["env"]["HOME"] == "/home/jonathan"
+        assert servers[name]["timeout"] == 600000
+
+
+def test_a_ts_arm_ignores_the_hosts_installed_github(ts_run, tmp_path, monkeypatch):
+    run, staged, _ = ts_run
+    policy = tmp_path / "mcp-servers.json"
+    policy.write_text(json.dumps(POLICY))
+    monkeypatch.setattr(reg, "POLICY_SERVERS", policy)
+    reg.main(run, staged, str(STUB))
+    github = json.loads((run / "mcp.json").read_text())["mcpServers"]["github"]
+    assert github["command"] != POLICY["github"]["command"]
+    assert github["env"]["DEV_MCP_PROFILE"] == "e2e-package"
+
+
+def test_a_legacy_github_is_merged_beside_a_built_git_broker(ts_run):
+    run, staged, _ = ts_run
+    arm = {**TS_ARM, "github": ARM["github"]}
+    (staged / ".claude/mcp-servers.json").write_text(json.dumps(arm))
+    reg.main(run, staged, str(STUB))
+    servers = json.loads((run / "mcp.json").read_text())["mcpServers"]
+    assert set(servers) == {"github", "git_broker"}
+    assert servers["github"]["command"] == "uv"

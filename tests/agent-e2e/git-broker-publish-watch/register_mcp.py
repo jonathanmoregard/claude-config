@@ -3,8 +3,12 @@
 
     register_mcp.py RUN HOME MCP_STUB
 
-The managed MCP allowlist matches exact argv, so on a host with
-/etc/claude-code/mcp-servers.json the github entry must be that file's, verbatim.
+Each arm runs its own server code. A TypeScript-era arm's entries name the
+packaged binaries; _lib/arm_mcp.py builds them from the arm's checkout. An
+arm from before the TypeScript port runs its Python git_broker through the
+stub dispatcher and, because the managed MCP allowlist matches exact argv,
+the github entry of /etc/claude-code/mcp-servers.json, verbatim, when that
+file exists.
 
 HOME is the staged dir setup.sh can read the arm's mcp-servers.json from. The
 servers are spawned inside the sandbox, so the paths written for them name
@@ -19,6 +23,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_lib"))
+import arm_mcp  # noqa: E402
 
 LIVE_HOME = "/home/jonathan"
 POLICY_SERVERS = Path("/etc/claude-code/mcp-servers.json")
@@ -69,15 +76,27 @@ def broker_argv(cfg: dict, home: Path, mcp_stub: str) -> list[str]:
     return argv
 
 
+def add_server(run: Path, name: str, cfg: dict) -> None:
+    path = run / "mcp.json"
+    servers = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    servers.setdefault("mcpServers", {})[name] = cfg
+    path.write_text(json.dumps(servers), encoding="utf-8")
+
+
 def main(run: Path, home: Path, mcp_stub: str) -> None:
-    servers = json.loads((home / ".claude" / "mcp-servers.json").read_text(encoding="utf-8"))
-    home = Path(os.environ.get("E2E_HOME") or home)
-    github = github_entry(servers, home, run)
-    if github is not None:
-        (run / "mcp.json").write_text(json.dumps({"mcpServers": {"github": github}}),
-                                      encoding="utf-8")
-    if "git_broker" in servers:
-        subprocess.run(broker_argv(servers["git_broker"], home, mcp_stub), check=True)
+    claude = home / ".claude"
+    servers = json.loads((claude / "mcp-servers.json").read_text(encoding="utf-8"))
+    agent_home = Path(os.environ.get("E2E_HOME") or home)
+    # HOME=LIVE_HOME for the same reason as in github_entry.
+    for name in ("github", "git_broker"):
+        if name in servers and arm_mcp.package(servers[name], claude) is not None:
+            arm_mcp.register(name, servers[name], claude, run, {"HOME": LIVE_HOME})
+        elif name == "github":
+            github = github_entry(servers, agent_home, run)
+            if github is not None:
+                add_server(run, "github", github)
+        elif name in servers:
+            subprocess.run(broker_argv(servers[name], agent_home, mcp_stub), check=True)
 
 
 if __name__ == "__main__":
