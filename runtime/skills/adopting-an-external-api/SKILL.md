@@ -72,10 +72,11 @@ a silent one turns a single run into a repair pass at full scale.
 
 ## When the sink refuses
 
-A `403` from the sink is a hard stop, not a retryable error. It means a cooldown
-is active, the budget is spent, or the queue is deeper than the wait ceiling.
+A `429` from the sink means the guard refused: a cooldown is active, the budget
+is spent, or the queue is deeper than the wait ceiling. Its `Retry-After` says
+how long the refusal holds.
 
-- Do not retry, and do not shorten the interval.
+- Do not retry before `Retry-After` has passed, and do not shorten the interval.
 - Do not point at the upstream "just for this one call".
 - Do not start a second process to work around a busy one.
 - Widen a limit only by editing the egress policy file, deliberately.
