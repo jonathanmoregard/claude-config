@@ -1504,23 +1504,43 @@ def _deny_covers(tool: str, path: Path) -> bool:
     return False
 
 
-def test_f11_every_file_the_gate_trusts_lives_in_a_dir_both_write_tools_are_denied():
+def test_f11_grants_and_overrides_are_denied_to_both_write_tools():
+    # grants/ answers the PR-open prompt and override/ holds the user's
+    # skip-artl: neither is written by claude-advise, so both stay denied.
     saved = os.environ.pop("CLAUDE_PR_OPEN_GATE_DIR", None)
     try:
         state = artl_gate.state_dir()
-        trusted = [artl_gate.records_dir("widget") / artl_gate.EVIDENCE_FILE,
-                   artl_gate.records_dir("widget") / artl_gate.EXEMPTIONS_FILE,
-                   artl_gate.records_dir("widget") / "renamed-then-moved.jsonl",
-                   state / "grants" / "s.k.json", state / "override" / "s.json",
-                   state / "advisors" / "s.json"]
+        denied = [state / "grants" / "s.k.json", state / "override" / "s.json",
+                  state / "pending" / "s.json"]
+        evidence = [artl_gate.records_dir("widget") / artl_gate.EVIDENCE_FILE,
+                    artl_gate.records_dir("widget") / artl_gate.EXEMPTIONS_FILE,
+                    state / "advisors" / "s.json"]
     finally:
         if saved is not None:
             os.environ["CLAUDE_PR_OPEN_GATE_DIR"] = saved
-    for path in trusted:
+    for path in denied:
         assert _deny_covers("Edit", path), path
         assert _deny_covers("Write", path), path
     notes = str(Path.home() / ".local/state/claude-tasks")
-    assert not any(str(p).startswith(notes) for p in trusted)
+    assert not any(str(p).startswith(notes) for p in denied + evidence)
+
+
+def test_f11_claude_advise_dirs_are_writable_from_the_sandbox():
+    # claude-advise runs in the agent's sandboxed Bash. Claude Code turns an
+    # Edit/Write deny into a sandbox write deny that beats allowWrite, so the
+    # dirs it writes must be in allowWrite and under no Edit/Write deny.
+    allow = _settings()["sandbox"]["filesystem"]["allowWrite"]
+    saved = os.environ.pop("CLAUDE_PR_OPEN_GATE_DIR", None)
+    try:
+        state = artl_gate.state_dir()
+    finally:
+        if saved is not None:
+            os.environ["CLAUDE_PR_OPEN_GATE_DIR"] = saved
+    for d in (state / "records", state / "advisors",
+              Path.home() / ".local/state/artl-verdicts"):
+        assert any(str(d).startswith(str(Path(a).expanduser())) for a in allow), d
+        assert not _deny_covers("Edit", d / "x.json"), d
+        assert not _deny_covers("Write", d / "x.json"), d
 
 
 def test_f11_evidence_is_written_under_the_gate_state_dir(sb):

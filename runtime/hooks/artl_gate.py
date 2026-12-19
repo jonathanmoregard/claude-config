@@ -55,9 +55,11 @@ ENFORCEMENT MODEL
   grant (and says why).
 
 WHERE THINGS LIVE -- all under ~/.local/state/claude-pr-open-gate/, which
-settings.json denies to the Edit and Write tools and to any Bash command
-naming it (a directory, not file names, so a renamed file moved in is caught
-by the same rule):
+settings.json denies to any Bash command naming it (a directory, not file
+names, so a renamed file moved in is caught by the same rule); grants/,
+override/ and pending/ are also denied to the Edit and Write tools. Claude
+Code turns those Edit/Write denies into sandbox write denies too, which is
+why they no longer cover records/ and advisors/:
   records/<name>/artl-evidence.jsonl    one line per advisor verdict
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
@@ -79,7 +81,8 @@ mixes repositories up.
 Records are tamper-EVIDENT, not tamper-proof: anything a hook can write, the
 same uid can write. claude-advise runs in the agent's sandboxed Bash, so
 settings.json sandbox.filesystem.allowWrite opens records/ and advisors/ (and
-~/.local/state/artl-verdicts) to it; grants/ and override/ stay read-only there. The deny rules stop the agent's file tools and any shell
+~/.local/state/artl-verdicts) to it; grants/, override/ and pending/ stay
+read-only there. The deny rules stop the agent's file tools and any shell
 command that names the directory; a command that builds the path at runtime
 is not stopped.
 """
