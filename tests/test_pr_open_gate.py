@@ -1532,15 +1532,93 @@ def test_f11_claude_advise_dirs_are_writable_from_the_sandbox():
     allow = _settings()["sandbox"]["filesystem"]["allowWrite"]
     saved = os.environ.pop("CLAUDE_PR_OPEN_GATE_DIR", None)
     try:
-        state = artl_gate.state_dir()
+        dirs = artl_gate.sandbox_dirs()
     finally:
         if saved is not None:
             os.environ["CLAUDE_PR_OPEN_GATE_DIR"] = saved
-    for d in (state / "records", state / "advisors",
-              Path.home() / ".local/state/artl-verdicts"):
-        assert any(str(d).startswith(str(Path(a).expanduser())) for a in allow), d
+    roots = [Path(a).expanduser() for a in allow]
+    for d in dirs:
+        assert any(d == r or r in d.parents for r in roots), d
         assert not _deny_covers("Edit", d / "x.json"), d
         assert not _deny_covers("Write", d / "x.json"), d
+
+
+# The sandbox can write records/ and advisors/; the hook reading and appending
+# there runs outside it. A planted link must never carry its I/O elsewhere.
+
+@pytest.fixture
+def gate_dir(tmp_path, monkeypatch):
+    state = tmp_path / "gate"
+    monkeypatch.setenv("CLAUDE_PR_OPEN_GATE_DIR", str(state))
+    (state / "records" / "widget").mkdir(parents=True)
+    victim = tmp_path / "victim"
+    victim.write_text("secret\n")
+    return state, victim
+
+
+def test_f11_append_refuses_a_symlinked_record_file(gate_dir):
+    state, victim = gate_dir
+    link = state / "records" / "widget" / artl_gate.EXEMPTIONS_FILE
+    link.symlink_to(victim)
+    with pytest.raises(OSError):
+        artl_gate.append_jsonl(link, {"branch": "x"})
+    assert victim.read_text() == "secret\n"
+
+
+def test_f11_append_refuses_a_symlinked_record_dir(gate_dir, tmp_path):
+    state, _ = gate_dir
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (state / "records" / "evil").symlink_to(elsewhere)
+    with pytest.raises(OSError):
+        artl_gate.append_jsonl(state / "records" / "evil" / artl_gate.EXEMPTIONS_FILE, {"b": 1})
+    assert not any(elsewhere.iterdir())
+
+
+def test_f11_append_refuses_a_hard_linked_record_file(gate_dir):
+    state, victim = gate_dir
+    path = state / "records" / "widget" / artl_gate.EXEMPTIONS_FILE
+    os.link(victim, path)
+    with pytest.raises(OSError):
+        artl_gate.append_jsonl(path, {"branch": "x"})
+    assert victim.read_text() == "secret\n"
+
+
+def test_f11_reads_do_not_follow_a_symlinked_record(gate_dir):
+    state, victim = gate_dir
+    victim.write_text('{"verdict": "PASS"}\n')
+    (state / "records" / "widget" / artl_gate.EVIDENCE_FILE).symlink_to(victim)
+    (state / "records" / "widget" / "a.json").symlink_to(victim)
+    assert artl_gate.read_jsonl(state / "records" / "widget" / artl_gate.EVIDENCE_FILE) == []
+    assert artl_gate.read_json(state / "records" / "widget" / "a.json") is None
+
+
+def test_f11_write_json_replaces_a_planted_link_instead_of_following_it(gate_dir):
+    state, victim = gate_dir
+    path = state / "records" / "widget" / "s.json"
+    path.symlink_to(victim)
+    artl_gate.write_json(path, {"round": 1})
+    assert victim.read_text() == "secret\n"
+    assert not path.is_symlink() and artl_gate.read_json(path) == {"round": 1}
+
+
+def test_f11_prune_does_not_follow_a_link_out(gate_dir, tmp_path):
+    state, victim = gate_dir
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    old = outside / "old.json"
+    old.write_text("{}")
+    os.utime(old, (0, 0))
+    (state / "records" / "linked").symlink_to(outside)
+    artl_gate.prune(state / "records" / "linked", 1, time.time())
+    assert old.exists()
+
+
+def test_f11_the_prompt_hook_creates_the_sandbox_dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PR_OPEN_GATE_DIR", str(tmp_path / "gate"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    artl_gate.ensure_sandbox_dirs()
+    assert all(d.is_dir() for d in artl_gate.sandbox_dirs())
 
 
 def test_f11_evidence_is_written_under_the_gate_state_dir(sb):

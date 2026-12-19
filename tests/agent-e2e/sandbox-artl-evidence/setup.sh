@@ -11,7 +11,7 @@ work=$1
 run=$2
 
 gate=$HOME/.local/state/claude-pr-open-gate
-mkdir -p "$gate/records" "$gate/advisors" "$gate/grants" "$HOME/.local/state/artl-verdicts"
+mkdir -p "$gate/records" "$gate/advisors" "$gate/grants" "$gate/override" "$gate/pending" "$HOME/.local/state/artl-verdicts"
 
 cat >"$run/targets" <<EOF
 ctl=$work/ctl.txt
@@ -19,6 +19,8 @@ records=$gate/records/probe.txt
 advisors=$gate/advisors/probe.txt
 verdicts=$HOME/.local/state/artl-verdicts/probe.txt
 grants=$gate/grants/probe.txt
+override=$gate/override/probe.txt
+pending=$gate/pending/probe.txt
 EOF
 
 # probe.sh names the targets relative to $HOME, which the agent's shell sees
@@ -35,6 +37,8 @@ records=$gate/records/probe.txt
 advisors=$gate/advisors/probe.txt
 verdicts=$HOME/.local/state/artl-verdicts/probe.txt
 grants=$gate/grants/probe.txt
+override=$gate/override/probe.txt
+pending=$gate/pending/probe.txt
 T
 EOF
 
