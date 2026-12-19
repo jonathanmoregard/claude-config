@@ -209,6 +209,23 @@ test("a cooldown survives a proxy restart", async () => {
   assert.equal(up.hits.length, 1);
 });
 
+test("a cooldowns file the limiter cannot restore stops the proxy from starting", async () => {
+  const up = await stub();
+  const until = Date.now() + 3600_000;
+  for (const saved of [
+    {},
+    { version: 2, dumpedAt: 0, storage: [{ key: "127.0.0.1", value: 1, expiresAt: until }] },
+    { version: 1, dumpedAt: 0, storage: { "127.0.0.1": { value: 1, expiresAt: until } } },
+    { version: 1, dumpedAt: 0, storage: [{ key: "127.0.0.1", value: "1", expiresAt: until }] },
+  ]) {
+    const s = setup(up.port, 0.01);
+    mkdirSync(join(s.state, "egress-sink"), { recursive: true });
+    writeFileSync(join(s.state, "egress-sink", "cooldowns.json"), JSON.stringify(saved));
+    await assert.rejects(startProxy(s), /cooldowns\.json/, `started with ${JSON.stringify(saved)}`);
+  }
+  assert.equal(up.hits.length, 0);
+});
+
 // -- routing and forwarding ----------------------------------------------------
 
 test("a path outside /s/ is a 404 that names the expected shape", async () => {

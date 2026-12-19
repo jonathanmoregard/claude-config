@@ -13,7 +13,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { RateLimiterMemory, RateLimiterQueue, RateLimiterRes } from "rate-limiter-flexible";
+import { type IRateLimiterMemoryExport, RateLimiterMemory, RateLimiterQueue, RateLimiterRes } from "rate-limiter-flexible";
 
 import { load, resolve } from "./registry.mts";
 
@@ -55,11 +55,21 @@ class Guard {
 
   constructor(stateFile: string) {
     this.stateFile = stateFile;
+    // Parsed JSON of unknown shape; restore() and the checks below validate it.
+    let saved: IRateLimiterMemoryExport;
     try {
-      this.cooldown.restore(JSON.parse(readFileSync(stateFile, "utf8")));
+      saved = JSON.parse(readFileSync(stateFile, "utf8")) as IRateLimiterMemoryExport;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
     }
+    // restore() skips what it cannot read without throwing; a cooldown it
+    // dropped would let a host that pushed back be hit again, so refuse to start.
+    const result = this.cooldown.restore(saved);
+    const fault = result === undefined ? "not a version 1 dump"
+      : !Array.isArray(saved.storage) ? "storage is not a list"
+      : result.invalid > 0 ? `${result.invalid} invalid entries` : null;
+    if (fault !== null) throw new Error(`${stateFile} is not a cooldown dump this proxy can restore (${fault}); fix or remove it`);
   }
 
   // Rebuilt when the host's limits change, so a policy edit applies without a restart.
