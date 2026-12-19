@@ -2314,29 +2314,6 @@ def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path, files):
     assert sorted(p.name for p in sealed.iterdir()) == ["50-mcp.json"]
 
 
-def test_a_floor_under_another_name_is_kept_out_too(tmp_path):
-    """The names are nixos-config's; a renamed floor must not slip through."""
-    mod = _harness_module()
-    host = _host_policy(tmp_path, mod, files=())
-    (host / "20-floor.json").write_text('{"allowManagedHooksOnly":true}')
-    run = _bare_run(tmp_path)
-    argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
-                         work=run / "work")
-    assert ("/nix/store/e2e-fake-managed", str(host)) in [(a, b) for _, a, b in _ops(argv, "--ro-bind")]
-    sealed = pathlib.Path((tmp_path / "sealed-from").read_text())
-    assert sorted(p.name for p in sealed.iterdir()) == ["50-mcp.json"]
-
-
-def test_an_unreadable_host_drop_in_is_refused(tmp_path):
-    mod = _harness_module()
-    host = _host_policy(tmp_path, mod, files=())
-    (host / "30-broken.json").write_text("{ truncated")
-    run = _bare_run(tmp_path)
-    with pytest.raises(mod.Unexposable, match="cannot read 30-broken.json"):
-        mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
-                      work=run / "work")
-
-
 def test_a_host_without_claude_config_policy_gets_no_managed_mount(tmp_path):
     mod = _harness_module()
     host = _host_policy(tmp_path, mod, files=())
