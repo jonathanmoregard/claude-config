@@ -2276,3 +2276,55 @@ def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
     assert not staged.is_symlink()
     assert json.loads(staged.read_text())["sandbox"]["filesystem"]["allowWrite"] == [
         "/x", str(tmp_path / "run")]
+
+
+def _host_policy(tmp_path, mod, *, nix_rc: int = 0) -> pathlib.Path:
+    """A fake host managed-settings.d serving claude-config, and a fake nix
+    whose `store add-path` prints a store path and records its folder."""
+    host = tmp_path / "etc/claude-code/managed-settings.d"
+    host.mkdir(parents=True)
+    (host / "10-floor.json").write_text('{"allowManagedHooksOnly":true}')
+    (host / "50-mcp.json").write_text('{"allowManagedMcpServersOnly":true}')
+    (host / mod.POLICY_DROPIN).write_text('{"host":"master"}')
+    nix = tmp_path / "nix"
+    nix.write_text(f'#!/bin/sh\nprintf %s "$5" > {tmp_path}/sealed-from\n'
+                   f'echo /nix/store/e2e-fake-managed\nexit {nix_rc}\n')
+    nix.chmod(0o755)
+    mod.MANAGED_DROPINS, mod.NIX = host, str(nix)
+    return host
+
+
+def test_the_candidates_settings_are_the_runs_managed_policy(tmp_path):
+    """On a host that serves settings.json as managed policy, the run gets the
+    host's drop-ins with that one replaced by the candidate's settings."""
+    mod = _harness_module()
+    host = _host_policy(tmp_path, mod)
+    run = _bare_run(tmp_path)
+    (run / "home/.claude").mkdir()
+    (run / "home/.claude/settings.json").write_text('{"candidate":true}')
+    argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                         work=run / "work")
+    assert ("/nix/store/e2e-fake-managed", str(host)) in [(a, b) for _, a, b in _ops(argv, "--ro-bind")]
+    sealed = pathlib.Path((tmp_path / "sealed-from").read_text())
+    assert sorted(p.name for p in sealed.iterdir()) == ["10-floor.json", "50-mcp.json", mod.POLICY_DROPIN]
+    assert (sealed / mod.POLICY_DROPIN).read_text() == '{"candidate":true}'
+    assert (sealed / "10-floor.json").read_text() == '{"allowManagedHooksOnly":true}'
+
+
+def test_a_host_without_managed_settings_gets_no_policy_mount(tmp_path):
+    mod = _harness_module()
+    mod.MANAGED_DROPINS = tmp_path / "absent"
+    run = _bare_run(tmp_path)
+    argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                         work=run / "work")
+    assert str(mod.MANAGED_DROPINS) not in argv
+
+
+def test_a_policy_that_cannot_be_sealed_is_refused(tmp_path):
+    """Run on the host's policy instead and the verdict would be about master."""
+    mod = _harness_module()
+    _host_policy(tmp_path, mod, nix_rc=1)
+    run = _bare_run(tmp_path)
+    with pytest.raises(mod.Unexposable, match="cannot seal"):
+        mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                      work=run / "work")

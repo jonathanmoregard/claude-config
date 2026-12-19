@@ -966,6 +966,45 @@ def expose_table(*, claude: str, run: pathlib.Path, shared: pathlib.Path,
     return list(dict.fromkeys(rows))
 
 
+MANAGED_DROPINS = pathlib.Path("/etc/claude-code/managed-settings.d")
+POLICY_DROPIN = "60-claude-config.json"
+NIX = "/run/current-system/sw/bin/nix"
+
+
+def managed_policy_ops(run: pathlib.Path, staged: pathlib.Path) -> list[list[str]]:
+    """Give the run the CANDIDATE's settings.json as managed policy.
+
+    A host that serves claude-config's settings.json as the managed drop-in
+    POLICY_DROPIN also pins a floor that makes every other settings file
+    inert for hooks and permission rules, so without this a run would test the
+    host's hooks and rules instead of the candidate's. The folder is the
+    host's own with that one file replaced, served from the store: Claude Code
+    ignores a managed folder this account could change, and a store path is
+    root's and read-only (measured, bwrap included). A host without the
+    drop-in gets nothing here.
+    """
+    if not (MANAGED_DROPINS / POLICY_DROPIN).is_file():
+        return []
+    src = run / "managed-settings.d"
+    src.mkdir(exist_ok=True)
+    for entry in sorted(MANAGED_DROPINS.glob("*.json")):
+        if entry.name != POLICY_DROPIN and entry.is_file():
+            shutil.copyfile(entry, src / entry.name)
+    candidate = staged / ".claude" / "settings.json"
+    try:
+        policy = candidate.read_bytes()
+    except FileNotFoundError:
+        policy = b"{}\n"
+    (src / POLICY_DROPIN).write_bytes(policy)
+    src.chmod(0o755)
+    done = subprocess.run([NIX, "store", "add-path", "--name", "e2e-managed-settings", str(src)],
+                          capture_output=True, text=True, check=False)
+    sealed = done.stdout.strip()
+    if done.returncode != 0 or not sealed.startswith("/nix/store/"):
+        raise Unexposable(MANAGED_DROPINS, f"cannot seal the candidate's policy: {done.stderr.strip()}")
+    return [["--ro-bind", sealed, str(MANAGED_DROPINS)]]
+
+
 def sandboxed(argv: list[str], *, claude: str, run: pathlib.Path,
               shared: pathlib.Path, work: pathlib.Path,
               lend: list[str] | tuple[str, ...] = ()) -> list[str]:
@@ -1018,6 +1057,7 @@ def sandboxed(argv: list[str], *, claude: str, run: pathlib.Path,
         except Unexposable as exc:
             if required or not (exc.absent or exc.provided):
                 raise
+    ops += managed_policy_ops(run, staged)
     ops.sort(key=_mount_order)
     # A private pid namespace with its own procfs. Dropping a variable from
     # the child's environment is not isolation while the child can read it
