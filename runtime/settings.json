@@ -1175,6 +1175,11 @@
           "path": "~/.cache/gh-tokens/host/token",
           "mode": "mask",
           "injectHosts": ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]
+        },
+        {
+          "path": "~/.cache/gh-tokens/host/klaffat/token",
+          "mode": "mask",
+          "injectHosts": ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]
         }
       ],
       "envVars": [
