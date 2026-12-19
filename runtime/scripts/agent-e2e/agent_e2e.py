@@ -971,7 +971,17 @@ MANAGED_DROPINS = pathlib.Path("/etc/claude-code/managed-settings.d")
 # settings.json as policy, and the floor that makes every other settings file
 # inert for hooks and permission rules.
 HOST_POLICY = ("10-floor.json", "60-claude-config.json")
+FLOOR_KEYS = ("allowManagedHooksOnly", "allowManagedPermissionRulesOnly")
 NIX = "/run/current-system/sw/bin/nix"
+
+
+def sets_floor(entry: pathlib.Path) -> bool:
+    """Whether a drop-in sets a floor key, whatever nixos-config names it."""
+    try:
+        doc = json.loads(entry.read_text())
+    except (OSError, ValueError) as exc:
+        raise Unexposable(MANAGED_DROPINS, f"cannot read {entry.name}: {exc}") from exc
+    return isinstance(doc, dict) and any(k in doc for k in FLOOR_KEYS)
 
 
 def managed_policy_ops(run: pathlib.Path) -> list[list[str]]:
@@ -986,11 +996,14 @@ def managed_policy_ops(run: pathlib.Path) -> list[list[str]]:
     change, and a store path is root's and read-only (measured, bwrap and the
     broker's unit hardening included). A host without them gets nothing here.
     """
-    present = [n for n in HOST_POLICY if (MANAGED_DROPINS / n).exists()]
+    present, kept = [], []
+    for entry in sorted(MANAGED_DROPINS.glob("*.json")):
+        if entry.name in HOST_POLICY or sets_floor(entry):
+            present.append(entry.name)
+        elif entry.is_file():
+            kept.append(entry)
     if not present:
         return []
-    kept = sorted(e for e in MANAGED_DROPINS.glob("*.json")
-                  if e.name not in HOST_POLICY and e.is_file())
     src = run / "managed-settings.d"
     src.mkdir(exist_ok=True)
     for entry in kept:
