@@ -186,6 +186,8 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx tsc -p tsconfig.json
+      - name: The TypeScript suites pass
+        run: node --test tests/ts/*.test.mts
 
       # The whole tree, never a list of files. A suite that guards one of this
       # repository's own guards is itself a measuring instrument, and an
