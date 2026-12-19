@@ -384,6 +384,8 @@ def _harness_module():
     spec = importlib.util.spec_from_file_location("agent_e2e_under_test", HARNESS)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The host's own managed folder stays out of tests that do not set one.
+    mod.MANAGED_DROPINS = pathlib.Path("/nonexistent/claude-code/managed-settings.d")
     return mod
 
 
@@ -2278,14 +2280,16 @@ def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
         "/x", str(tmp_path / "run")]
 
 
-def _host_policy(tmp_path, mod, *, nix_rc: int = 0) -> pathlib.Path:
-    """A fake host managed-settings.d serving claude-config, and a fake nix
-    whose `store add-path` prints a store path and records its folder."""
+
+def _host_policy(tmp_path, mod, *, nix_rc: int = 0, files=("10-floor.json", "60-claude-config.json")):
+    """A fake host managed-settings.d holding claude-settings-sync's FILES and
+    the MCP drop-in, and a fake nix whose `store add-path` prints a store path
+    and records the folder it was given."""
     host = tmp_path / "etc/claude-code/managed-settings.d"
     host.mkdir(parents=True)
-    (host / "10-floor.json").write_text('{"allowManagedHooksOnly":true}')
     (host / "50-mcp.json").write_text('{"allowManagedMcpServersOnly":true}')
-    (host / mod.POLICY_DROPIN).write_text('{"host":"master"}')
+    for name in files:
+        (host / name).write_text('{"host":"master"}')
     nix = tmp_path / "nix"
     nix.write_text(f'#!/bin/sh\nprintf %s "$5" > {tmp_path}/sealed-from\n'
                    f'echo /nix/store/e2e-fake-managed\nexit {nix_rc}\n')
@@ -2294,34 +2298,34 @@ def _host_policy(tmp_path, mod, *, nix_rc: int = 0) -> pathlib.Path:
     return host
 
 
-def test_the_candidates_settings_are_the_runs_managed_policy(tmp_path):
-    """On a host that serves settings.json as managed policy, the run gets the
-    host's drop-ins with that one replaced by the candidate's settings."""
+@pytest.mark.parametrize("files", [("10-floor.json", "60-claude-config.json"), ("10-floor.json",),
+                                   ("60-claude-config.json",)], ids=["both", "floor", "policy"])
+def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path, files):
+    """Master's managed copy and the floor would make the candidate's hooks,
+    rules and the scenario's own project hooks inert; the run gets the host's
+    other managed drop-ins only, from a folder this account cannot change."""
     mod = _harness_module()
-    host = _host_policy(tmp_path, mod)
+    host = _host_policy(tmp_path, mod, files=files)
     run = _bare_run(tmp_path)
-    (run / "home/.claude").mkdir()
-    (run / "home/.claude/settings.json").write_text('{"candidate":true}')
     argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
                          work=run / "work")
     assert ("/nix/store/e2e-fake-managed", str(host)) in [(a, b) for _, a, b in _ops(argv, "--ro-bind")]
     sealed = pathlib.Path((tmp_path / "sealed-from").read_text())
-    assert sorted(p.name for p in sealed.iterdir()) == ["10-floor.json", "50-mcp.json", mod.POLICY_DROPIN]
-    assert (sealed / mod.POLICY_DROPIN).read_text() == '{"candidate":true}'
-    assert (sealed / "10-floor.json").read_text() == '{"allowManagedHooksOnly":true}'
+    assert sorted(p.name for p in sealed.iterdir()) == ["50-mcp.json"]
 
 
-def test_a_host_without_managed_settings_gets_no_policy_mount(tmp_path):
+def test_a_host_without_claude_config_policy_gets_no_managed_mount(tmp_path):
     mod = _harness_module()
-    mod.MANAGED_DROPINS = tmp_path / "absent"
+    host = _host_policy(tmp_path, mod, files=())
     run = _bare_run(tmp_path)
     argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
                          work=run / "work")
-    assert str(mod.MANAGED_DROPINS) not in argv
+    assert str(host) not in argv
+    assert not (tmp_path / "sealed-from").exists()
 
 
-def test_a_policy_that_cannot_be_sealed_is_refused(tmp_path):
-    """Run on the host's policy instead and the verdict would be about master."""
+def test_a_policy_folder_that_cannot_be_sealed_is_refused(tmp_path):
+    """Run on the host's folder instead and the floor would grade master."""
     mod = _harness_module()
     _host_policy(tmp_path, mod, nix_rc=1)
     run = _bare_run(tmp_path)
