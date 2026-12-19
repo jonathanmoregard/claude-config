@@ -1,7 +1,7 @@
 """SessionStart hook that tells a session about imperative-install drift.
 
 WHAT THIS GUARDS. Four times in four months something scheduled on this
-host was installed with a stateful command (`crontab -e`, a hand-written
+host was installed with a stateful command (`crontab -e` back then, a hand-written
 unit under ~/.config/systemd/user, a copy into ~/.local/bin) instead of a
 nix declaration, and stopped silently on the next rebuild. The RSI daily
 reviewer was dead for four months that way. nixos-config's
@@ -104,7 +104,6 @@ def test_each_install_class_speaks_and_names_items(tmp_path):
     cases = {
         "Unmanaged entries in ~/.config/systemd/user": "hand-made.timer",
         "Entries outside /nix/store in ~/.local/bin": "myscript",
-        "Installed crontab differs from declaration": "declared: /h/.config/crontab",
         "Imperative nix-env packages": "hello-2.12",
     }
     for i, (heading, item) in enumerate(cases.items()):
@@ -117,10 +116,10 @@ def test_each_install_class_speaks_and_names_items(tmp_path):
 def test_install_class_reported_alongside_ignored_ones(tmp_path):
     env = _setup(tmp_path, [
         _section("Multiple worktrees share refs/heads/main", ["/a", "/b"]),
-        _section("Installed crontab differs from declaration", ["declared: d"]),
+        _section("Imperative nix-env packages", ["hello-2.12"]),
     ])
     ctx = _context(_run(env))
-    assert "crontab" in ctx
+    assert "hello-2.12" in ctx
     assert "refs/heads/main" not in ctx
 
 

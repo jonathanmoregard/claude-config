@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Permission Friction Ledger — stage 1 capture hook.
+"""Permission Friction Ledger — the capture hook.
 
 Registered in ~/.claude/settings.json under hooks.PermissionRequest and
 hooks.PermissionDenied (matcher "*", timeout 5).
@@ -13,7 +13,7 @@ Contract, in order of importance:
      unredacted input). Note that CPython process startup on this machine is
      ~80 ms and `import json` a further ~40 ms, so the wall time the user sees
      is interpreter startup, not this script; nothing *inside* this file can
-     change that, which is why the installer registers the hook as
+     change that, which is why settings.json registers the hook as
      `python3 -S -E hook.py` (measured: ~89 ms -> ~57 ms of bare startup).
      Keep this module stdlib-only or those flags stop being safe.
   3. Append-only: one os.write() of one line to $LEDGER_DIR/YYYY-MM.jsonl,
@@ -37,7 +37,7 @@ ERROR_LOG_NAME = "hook-errors.log"
 
 # Tools recorded by nobody: no filesystem, network or execution reach, so no
 # allow/deny decision about them is ever meaningful. Their records are pure
-# noise, and noise here is not free -- the digest ranks friction by group size,
+# noise, and noise here is not free -- the ranking counts friction by group size,
 # so a high-volume no-reach tool crowds out the groups worth acting on.
 # AskUserQuestion reached 106 of 452 records (23%) before being listed.
 IGNORED_TOOLS = frozenset(("AskUserQuestion",))
@@ -70,7 +70,7 @@ def ledger_dir():
 
 
 # ---------------------------------------------------------------------------
-# redaction (cheap + fallible by design; stage 2 runs the thorough pass)
+# redaction (cheap + fallible by design; the ledger is local and 0600)
 # ---------------------------------------------------------------------------
 # Each entry is (compiled pattern, replacement). Replacements name the kind as
 # [REDACTED:<kind>]; the kind vocabulary is ours, the spec only fixes the shape.
@@ -428,7 +428,7 @@ def main():
             raise ValueError("empty stdin")
         payload = json.loads(raw)
         if not isinstance(payload, dict):
-            # A hollow record would pollute the aggregate's counts; a payload
+            # A hollow record would pollute the ranking's counts; a payload
             # that is not a JSON object is a harness fault, so diagnose it in
             # hook-errors.log and write nothing to the ledger.
             raise TypeError("payload is %s, not an object" % type(payload).__name__)

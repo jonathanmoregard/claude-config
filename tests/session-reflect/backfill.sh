@@ -200,7 +200,8 @@ jqe '.reason == "drained" and .failed == 2 and .recovered == 0' <<<"$(last)"; as
 t_begin "D4: monthly reading unavailable -> no dispatch, gate_unavailable recorded"
 reset_root; set_quota 40 absent
 drop "$A" 2026-09-08T20:00:00Z
-run_drain
+run_drain; rc=$?
+(( rc == 3 )); assert $? "failing closed fails the unit, so its shared failure record speaks (rc=$rc)"
 (( $(calls) == 0 )); assert $? "no model call"
 [[ "$(att "$A")" == 0 ]]; assert $? "no attempt spent"
 jqe '.status == "gate_unavailable" and (.gate.detail | test("monthly"))' <<<"$(last)"; assert $? "record names the missing monthly reading"
@@ -208,7 +209,8 @@ jqe '.status == "gate_unavailable" and (.gate.detail | test("monthly"))' <<<"$(l
 t_begin "D5: not Friday -> no quota read, no dispatch"
 reset_root; set_quota 40 0
 drop "$A" 2026-09-08T20:00:00Z
-REFLECT_BACKFILL_NOW="$THU" run_drain
+REFLECT_BACKFILL_NOW="$THU" run_drain; rc=$?
+(( rc == 0 )); assert $? "a closed gate is a clean run (rc=$rc)"
 (( $(calls) == 0 )); assert $? "no model call"
 [[ ! -s "$QUOTA_CALLS" ]]; assert $? "budgets not even read off-Friday"
 jqe '.status == "ok" and .reason == "not_friday"' <<<"$(last)"; assert $? "record: not_friday"
@@ -235,7 +237,8 @@ exec {HOLD}>&-
 
 t_begin "D8: a drain that dies mid-run leaves an error record, not 'started'"
 reset_root; set_quota 40 0; drop "$A" 2026-09-08T20:00:00Z
-REFLECT_BACKFILL_SLEEP_CMD=false run_drain
+REFLECT_BACKFILL_SLEEP_CMD=false run_drain; rc=$?
+(( rc != 0 )); assert $? "a crash fails the unit (rc=$rc)"
 jqe '.status == "error" and .reason == "drain_crashed"' <<<"$(last)"; assert $? "crash recorded as error"
 
 t_begin "D9: a legacy Codex drop (no source_client) is not dispatched"
@@ -265,7 +268,7 @@ unset CODEX_HOME
 
 t_begin "D9: machine sessions are excluded before dispatch, permanently"
 # The live backlog is headless pipeline runs (homunculus observer, drift
-# analyzer, ledger evaluator, RSI review); reflecting them feeds the review its
+# analyzer, RSI review); reflecting them feeds the review its
 # own telemetry. Interactive sessions are the ones worth recovering.
 reset_root; set_quota 40 0
 SLEEPS="$SCRATCH/sleeps"; : > "$SLEEPS"

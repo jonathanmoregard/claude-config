@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move the runtime subset of this repository under `runtime/`.
+"""Check the partition of this repository into `runtime/` and the dev trees.
 
 WHY. `~/.claude` is both the live harness config and this repository, so
 `tests/` (229 files), `docs/`, `experiments/` and `research/` sit inside the
@@ -8,11 +8,11 @@ rules cover the built-in file tools and the Bash file commands the harness
 recognises, not arbitrary subprocesses, and the sandbox covers shell commands
 only -- hooks, local MCP servers and the file tools run outside it.
 
-The plan is to move this repository to `~/Repos/claude-config` and project only
-the runtime subset back into `~/.claude` through read-only bind mounts. This
-script performs the repository half of that: the partition, and nothing else.
-It touches no live path, writes no mount unit, and is safe to run in a
-worktree.
+This repository lives at `~/Repos/claude-config` and only the runtime subset is
+projected back into `~/.claude` through read-only bind mounts. The one-shot
+move that built `runtime/` (2026-10-29) is done; what remains here is the
+manifest and the check that the built layout still honours it. It touches no
+live path and is safe to run in a worktree.
 
 WHAT PROPERTY THAT BUYS. Controlled runtime deployment: everything the harness
 loads on its own initiative resolves under `~/.claude`, and the dev-only trees
@@ -22,15 +22,13 @@ reads `tests/` exactly as before. Say the first; the second is false.
 
 THE MANIFEST IS THE POINT. The partition below is the review surface, so it is
 an explicit list and the script **fails on anything it does not recognise**. A
-top-level entry added later therefore stops this script until somebody decides
+top-level entry added later therefore fails this check until somebody decides
 which side it belongs on, which is the whole mechanism: a silent default is how
 `tests/` would end up projected.
 
-    runtime-layout.py --plan     print the partition and the planned moves
-    runtime-layout.py --apply    perform them with `git mv`
-    runtime-layout.py --verify   check an already-built layout
+    runtime-layout.py [--verify]   check the built layout
 
-Exit 0 success, 1 a verify failure, 2 usage or an unclassified entry.
+Exit 0 success, 1 a verify failure, 2 usage.
 """
 
 from __future__ import annotations
@@ -48,7 +46,7 @@ RUNTIME_DIR = "runtime"
 # (`~/.claude/snap`, `~/.claude/ticktick-login`).
 PROJECTED = (
     # directories
-    "agents", "bin", "commands", "dev-container", "ecc", "egress_guard",
+    "agents", "bin", "commands", "dev-container", "egress_guard",
     "hooks", "mcp-configs", "mcps", "permission-ledger",
     "recursive-self-improvement", "scripts", "skills", "templates", "todo",
     "tools", "wellbeing", "workers",
@@ -58,9 +56,6 @@ PROJECTED = (
     "settings-patch.json", "upstream-drift.json",
     # loose entrypoints, each named by a hook or run by hand
     "aggregator-recall-hook.py", "aggregator-transcript-guard.py",
-    "context-baggage.py", "context_usage.py", "continue-nudge-backtest.py",
-    "continue-nudge-classifier.py", "continue-nudge-detector.py",
-    "continue-nudge-harvester.py", "continue-nudge-silver-labeler.py",
     "date-check.sh", "date-reminder-hook.py", "date-reset.sh", "fable-warn.sh",
     "gcal-auth.py", "gcal-check.py",
     "nixos-reminder-hook.sh", "no-tell-run.py", "push-proposals.sh",
@@ -74,11 +69,7 @@ TOOLCHAIN = (".node-version", "package.json", "package-lock.json", "tsconfig.jso
 # whole mission is that it cannot.
 DEV_ONLY = (
     "tests", "docs", "experiments", "research", "improvements",
-    # Candidate sandbox policies, measured against history by
-    # runtime/scripts/sandbox-backcheck.py. Inputs to a decision, never loaded by the
-    # harness — a policy the agent could read is a policy it could edit.
-    "policy",
-    ".github", ".gitleaks.toml", ".secrets.baseline", ".coderabbit.yaml", *TOOLCHAIN,
+    ".github", ".gitleaks.toml", ".coderabbit.yaml", *TOOLCHAIN,
 )
 
 # Stays at the repository root and is not part of `runtime/`.
@@ -97,13 +88,6 @@ DEV_ONLY = (
 # checkout of this repository, and Codex reads only what it renders. Its own root is `codex/`, so its `REPO / "scripts"` joins are not
 # stale root joins.
 ROOT_ONLY = (".gitignore", ".gitmodules", "vendor", "codex")
-
-# Not a link, unlike every other projected entry: Claude Code REPLACES this
-# file on `/model`, so a link would be swapped back for a regular file on the
-# first write. nixos-config's claude-settings-sync projects this copy onto the
-# live one after each deploy -- this copy wins, so a value meant to persist
-# belongs here.
-WRITTEN_AT_RUNTIME = ("settings.json",)
 
 # Where the mount geometry shows up in this script. `runtime/` sits exactly one
 # level below the repository root, and the mounted view reproduces that: a
@@ -174,17 +158,6 @@ def tracked_entries(root: Path) -> dict[str, str]:
     return dict(sorted(where.items()))
 
 
-def symlinks(root: Path) -> list[tuple[str, str]]:
-    """(path, target) for every tracked symlink, read from the index."""
-    out = []
-    for line in git("ls-files", "-s", cwd=root).splitlines():
-        if not line.startswith("120000"):
-            continue
-        path = line.split("\t", 1)[1]
-        out.append((path, git("cat-file", "-p", f":{path}", cwd=root).strip()))
-    return out
-
-
 def classify(root: Path) -> tuple[list[str], list[str], list[str], list[str]]:
     """(projected, dev_only, root_only, unclassified) over tracked entries."""
     entries = tracked_entries(root)
@@ -203,102 +176,6 @@ def misplaced(root: Path) -> list[str]:
     wrong = [e for e in DEV_ONLY if where.get(e) == RUNTIME_DIR]
     wrong += [e for e in ROOT_ONLY if where.get(e) == RUNTIME_DIR]
     return wrong
-
-
-def retarget(path: str, target: str) -> str | None:
-    """The target `path` needs once it has moved one level deeper.
-
-    `None` when it does not change, which is the common case and the one that
-    is easy to get wrong. What decides it is whether the *other end* of the
-    link moves too:
-
-      skills/x -> ../hooks/y     both ends are projected, so both descend into
-                                 runtime/ together and the hop is unchanged.
-                                 Adding a `..` here points at <repo>/hooks/y,
-                                 which nothing will occupy.
-      skills/x -> ../vendor/y    vendor/ stays at the repository root, so the
-                                 link has one more level to climb. `../../`
-                                 is then right on disk *and* under the mounts,
-                                 because runtime/ sits exactly one level down
-                                 and the mount reproduces that.
-
-    A hop that stays inside the moved entry moves with it. Absolute targets
-    resolve the same from any depth. A relative target that leaves the
-    repository has no spelling that is right in both geometries, so it becomes
-    absolute.
-    """
-    if target.startswith("/"):
-        return None
-    entry = path.split("/", 1)[0]
-    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-    if resolved == entry or resolved.startswith(entry + "/"):
-        return None
-    if resolved.startswith(".."):
-        return posixpath.normpath(posixpath.join(HOME, resolved.lstrip("./")))
-    if resolved.split("/", 1)[0] in set(PROJECTED):
-        return None
-    return "../" + target
-
-
-def plan(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
-    """(moves, symlink rewrites) for the projected entries."""
-    projected, _, _, unclassified = classify(root)
-    if unclassified:
-        print(
-            "runtime-layout: unclassified top-level entries, refusing to move "
-            "anything:\n  " + "\n  ".join(unclassified) +
-            "\n\nAdd each to PROJECTED, DEV_ONLY or ROOT_ONLY in this script. "
-            "Deciding that in review is the point of the manifest.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
-    where = tracked_entries(root)
-    pending = [e for e in projected if where.get(e) == "root"]
-    moves = [(e, f"{RUNTIME_DIR}/{e}") for e in pending]
-    rewrites = []
-    for path, target in symlinks(root):
-        if path.split("/", 1)[0] not in set(pending):
-            continue
-        new = retarget(path, target)
-        if new is not None:
-            rewrites.append((f"{RUNTIME_DIR}/{path}", target, new))
-    return moves, rewrites
-
-
-def print_plan(root: Path) -> int:
-    projected, dev_only, root_only, _ = classify(root)
-    moves, rewrites = plan(root)
-    print(f"runtime-layout: {len(projected)} entries -> {RUNTIME_DIR}/, "
-          f"{len(dev_only)} dev-only stay put, {len(root_only)} at the root\n")
-    print("dev-only, never projected:")
-    for entry in dev_only:
-        print(f"  {entry}")
-    print("\nat the repository root, outside runtime/:")
-    for entry in root_only:
-        print(f"  {entry}")
-    print(f"\nmoves ({len(moves)}):")
-    for src, dst in moves:
-        flag = "  [written at runtime]" if src in WRITTEN_AT_RUNTIME else ""
-        print(f"  {src} -> {dst}{flag}")
-    print(f"\nsymlink retargets ({len(rewrites)}):")
-    for path, old, new in rewrites:
-        print(f"  {path}\n      {old}\n   -> {new}")
-    return 0
-
-
-def apply(root: Path) -> int:
-    moves, rewrites = plan(root)
-    (root / RUNTIME_DIR).mkdir(exist_ok=True)
-    for src, dst in moves:
-        git("mv", src, dst, cwd=root)
-    for path, _, new in rewrites:
-        target = root / path
-        target.unlink()
-        target.symlink_to(new)
-        git("add", path, cwd=root)
-    print(f"runtime-layout: moved {len(moves)} entries, "
-          f"retargeted {len(rewrites)} symlinks")
-    return verify(root)
 
 
 def verify(root: Path) -> int:
@@ -423,10 +300,8 @@ def verify(root: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--plan", action="store_true")
-    mode.add_argument("--apply", action="store_true")
-    mode.add_argument("--verify", action="store_true")
+    parser.add_argument("--verify", action="store_true",
+                        help="the only mode, and the default")
     parser.add_argument("--repo-root", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -439,11 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     root = root.resolve()
 
-    if args.apply:
-        return apply(root)
-    if args.verify:
-        return verify(root)
-    return print_plan(root)
+    return verify(root)
 
 
 if __name__ == "__main__":

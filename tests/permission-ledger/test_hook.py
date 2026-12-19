@@ -443,7 +443,7 @@ class TestPatternKeyCommandTools(unittest.TestCase):
     def test_retired_safe_bash_tool_name_still_classifies(self):
         # `Bash` is the standing shell tool; the safe-bash MCP is retired. Its
         # name stays in hook.py's BASH_TOOLS because ledger files written before
-        # the switchover recorded calls under it, and aggregate.py still has to
+        # the switchover recorded calls under it, and the ranking still has to
         # group those historical records as commands rather than as opaque
         # tool names. Drop the tuple entry and six months of retained ledger
         # data regroups wrongly.

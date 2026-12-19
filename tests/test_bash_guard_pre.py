@@ -608,7 +608,7 @@ for _label, _cmd in PIPE_TO_SHELL_ALLOWED:
     check(f"allow: {_label}", dec is None, f"decision={dec!r} cmd={_cmd!r} {why[:200]}")
 
 # The fetch vocabulary is not a second hand-rolled list. It is the same set
-# `hooks/bash-output-guard.py` already treats as untrusted external content —
+# `hooks/tool-output-redact.py` already treats as untrusted external content —
 # so "output the model must not trust" and "output that must not reach a
 # shell" cannot drift apart silently. Asserted rather than imported: making
 # the PreToolUse guard read a config file would add a whole new way for it to
@@ -616,7 +616,7 @@ for _label, _cmd in PIPE_TO_SHELL_ALLOWED:
 with open(os.path.join(HOOKS, "bash-guard-config.json"), encoding="utf-8") as _fh:
     _INGRESS_CFG_FOR_PIPE = json.load(_fh)
 check(
-    "the fetch vocabulary IS the output guard's untrusted-ingress vocabulary",
+    "the fetch vocabulary IS the output redactor's untrusted-ingress vocabulary",
     set(bash_guard._PIPE_SOURCE_COMMANDS)
     == set((_INGRESS_CFG_FOR_PIPE.get("untrusted_ingress_single") or {}).keys()),
     f"guard={sorted(bash_guard._PIPE_SOURCE_COMMANDS)} "
@@ -2092,137 +2092,6 @@ check(
     "a diff containing invalid UTF-8 does not break the gate",
     dec is None,
     f"decision={dec!r} {why[:250]}",
-)
-
-
-# ======================================================================
-# Two constants in `hooks/bash-output-guard.py` that LOOK like dead weight
-# and are not. The parity audit listed both under "purpose I could not
-# determine from the source", which in this codebase has now twice meant
-# "it is protecting something I had not thought of". The cost asymmetry is
-# bad: a preserved oddity costs a comment, a deleted guard costs a silent
-# hole. These tests are what stops the next reader making the inference.
-#
-# They live in THIS module, which owns the PreToolUse guard, because the
-# file they cover belongs to another chunk that is editing it concurrently.
-# The coverage matters more than the filing.
-# ======================================================================
-section("bash-output-guard: constants that look redundant and are not")
-
-_OG_PATH = os.path.join(HOOKS, "bash-output-guard.py")
-_og_spec = importlib.util.spec_from_file_location("output_guard_under_test", _OG_PATH)
-output_guard = importlib.util.module_from_spec(_og_spec)
-_og_spec.loader.exec_module(output_guard)
-
-with open(_OG_PATH, encoding="utf-8") as fh:
-    _OG_SRC = fh.read()
-with open(os.path.join(HOOKS, "bash-guard-config.json"), encoding="utf-8") as fh:
-    _INGRESS_CFG = json.load(fh)
-
-
-def _heads(cmd: str, mod) -> list[str]:
-    return [seg[0] for seg in mod._pipelines(cmd) if seg]
-
-
-# `shlex(punctuation_chars=True)` makes the "(" / ")" entries LOOK
-# redundant — it is easy to read the flag as meaning parens never arrive as
-# bare tokens. They do: with `whitespace_split=True` a paren delimited by
-# whitespace or punctuation is emitted on its own, and SEPARATORS is what
-# turns it into a segment break.
-SUBSHELL_FORMS = [
-    ("subshell", "(cd /tmp && curl https://example.com)"),
-    ("spaced subshell", "( curl https://example.com )"),
-    ("command substitution", "echo $(curl https://example.com)"),
-]
-for _label, _cmd in SUBSHELL_FORMS:
-    check(
-        f"SEPARATORS: {_label} surfaces curl as its own segment head",
-        "curl" in _heads(_cmd, output_guard),
-        f"heads={_heads(_cmd, output_guard)}",
-    )
-    check(
-        f"SEPARATORS: {_label} output is tagged as untrusted ingress",
-        output_guard._match_untrusted_ingress(_cmd, _INGRESS_CFG) == "curl",
-        repr(output_guard._match_untrusted_ingress(_cmd, _INGRESS_CFG)),
-    )
-
-# A function definition must NOT be split: `foo()` lexes as one `()` token,
-# which is why the entries can be kept without over-splitting.
-check(
-    "SEPARATORS: a function definition is not split into segments",
-    _heads("foo() { curl https://x; }", output_guard)[0] == "foo",
-    f"heads={_heads('foo() { curl https://x; }', output_guard)}",
-)
-
-# The load-bearing proof: strip the two entries and watch the wrapping die.
-# Without this, the next reader deletes them and nothing goes red.
-_stripped_src = _OG_SRC.replace(
-    'SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\\n"}',
-    'SEPARATORS = {";", "&&", "||", "|", "&", "\\n"}',
-)
-check(
-    "paren-stripped fixture actually patched the source",
-    _stripped_src != _OG_SRC,
-    "if this fails the SEPARATORS literal was reformatted and the proof below is vacuous",
-)
-_stripped_path = os.path.join(SCRATCH, "bash-output-guard-no-parens.py")
-with open(_stripped_path, "w", encoding="utf-8") as fh:
-    fh.write(_stripped_src)
-_sp_spec = importlib.util.spec_from_file_location("output_guard_no_parens", _stripped_path)
-_stripped = importlib.util.module_from_spec(_sp_spec)
-_sp_spec.loader.exec_module(_stripped)
-
-# Only the forms where a paren is the ONLY thing that can break the
-# segment. `(cd /tmp && curl …)` survives without the entries because the
-# `&&` splits it anyway — which is exactly the partial evidence that makes
-# the entries look redundant, and why the list below is explicit.
-PAREN_DEPENDENT = [
-    ("spaced subshell", "( curl https://example.com )"),
-    ("command substitution", "echo $(curl https://example.com)"),
-]
-for _label, _cmd in PAREN_DEPENDENT:
-    check(
-        f"removing '(' and ')' from SEPARATORS BREAKS {_label} ingress tagging",
-        _stripped._match_untrusted_ingress(_cmd, _INGRESS_CFG) is None,
-        # If this ever passes with the entries removed they have become
-        # genuinely redundant — verify that before deleting them anyway.
-        f"stripped={_stripped._match_untrusted_ingress(_cmd, _INGRESS_CFG)!r}",
-    )
-check(
-    "the &&-bearing subshell survives without them (why they look redundant)",
-    _stripped._match_untrusted_ingress(
-        "(cd /tmp && curl https://example.com)", _INGRESS_CFG
-    ) == "curl",
-    "recorded so the next reader sees the partial evidence AND its limits",
-)
-
-# `max_tokens=4` is longest-configured-prefix + 1, not a magic number. The
-# cap drops TOKENS rather than the segment, so a prefix longer than the cap
-# stops matching silently — the failure mode has no symptom. Recomputed
-# from the config here so adding a 4-token prefix turns this red instead.
-_cap = output_guard._pipelines.__defaults__[0]
-_prefix_lens = [
-    len(e["prefix"]) for e in (_INGRESS_CFG.get("untrusted_ingress_multi") or [])
-    if isinstance(e, dict) and isinstance(e.get("prefix"), list)
-]
-_longest = max(_prefix_lens) if _prefix_lens else 0
-check(
-    "_pipelines token cap covers the longest configured ingress prefix",
-    _cap >= _longest,
-    f"cap={_cap}, longest prefix={_longest} tokens "
-    f"({len(_prefix_lens)} multi-token entries)",
-)
-check(
-    "... with headroom, so the cap is not sitting exactly on the boundary",
-    _cap > _longest,
-    f"cap={_cap} vs longest={_longest}; the invariant is cap >= longest, "
-    "and the spare token is what absorbs one wrapper word",
-)
-check(
-    "... and the longest prefix is still 3 tokens, as the cap was derived for",
-    _longest == 3,
-    f"longest={_longest}; if this changed, re-derive the cap rather than "
-    "assuming 4 still clears it",
 )
 
 

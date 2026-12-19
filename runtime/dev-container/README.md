@@ -80,7 +80,7 @@ directly.
 | `~/.config/claude-sandbox/trust/<sha256>` | Per-repo `host` vs `sandbox` mode (written by `shell/dispatch.zsh`) | Behavioral fingerprint; CC-denied via `Read(~/.config/claude-sandbox/**)` |
 | `~/.cache/gh-tokens/<project>/{repo_id,token}` | Per-sandbox installation token (≤60min TTL) | Runtime cache; mounted into containers read-only |
 | `~/.cache/gh-tokens/host/{scope,token}` | Whole-installation host token (≤60min TTL, 0600, dir 0700) read by the host `gh` wrapper and git credential helper | Runtime cache; `scope` is declared by nixos-config tmpfiles |
-| `~/.cache/gh-tokens/host/<owner>/token` | One whole-installation token per `ORG_INSTALLATIONS` entry (0600, dir 0700, owner lowercased) | Runtime cache; `host/klaffat` is declared by nixos-config tmpfiles |
+| `~/.cache/gh-tokens/host/<owner>/token` | One whole-installation token per `ORG_INSTALLATIONS` entry (0600, dir 0700, owner lowercased) | Runtime cache; per-owner dirs are declared by nixos-config tmpfiles |
 | `~/src/claude-code-devcontainer/` | ToB upstream `devc` template + helper | Upstream clone — see Phase 5 / pending discussion |
 
 ## Dispatch flow
@@ -103,7 +103,7 @@ claude-sandbox-proxy  resident          listens 127.0.0.1:8888 + 172.17.0.1:8888
 Every agent on the laptop (interactive Claude, headless timers, the Codex
 git-broker) used to act through `gh`'s keyring credential: the founder's PAT,
 admin on most repos. Host mode replaces that with a short-lived GitHub App
-installation token. Context and threat model: klaffat#165, 3a addendum.
+installation token.
 
 - **Mint.** `mint-gh-token` mints a whole-installation token (no
   `repository_ids`) into `~/.cache/gh-tokens/host/token` whenever
@@ -163,7 +163,7 @@ of the old PAT): the unwrapped `/run/current-system/sw/bin/gh`.
 **Follow-up, not done: sandbox mode is personal-only.** Multi-owner covers
 the host token only. `claude-sandbox` looks the repo up with a broad token
 from `INSTALLATION_ID`, and `mint_for_sandbox` mints every sandbox token
-from `INSTALLATION_ID`. Once `klaffat/klaffat` lives under the org
+from `INSTALLATION_ID`. Once a repo lives under an org
 installation, `claude-sandbox` for it fails with "not in this App
 installation's allowlist". The fix: `claude-sandbox` picks the installation
 by OWNER from `ORG_INSTALLATIONS` and records it as

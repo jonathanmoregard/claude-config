@@ -19,8 +19,8 @@ Stateless. Every prompt re-derives everything:
    happens). A checkout counts when a tool call SUCCEEDED (its tool_result
    arrived without is_error) after running, in it, one of:
    `git commit`, `git push`, `git worktree add`, `gh pr create`,
-   `scripts/claude-worktree.sh` / `scripts/klaffat-worktree.sh` (which create
-   `~/worktrees/{claude,klaffat}-<slug>`), or the git-broker MCP operations
+   `scripts/claude-worktree.sh` (which creates
+   `~/worktrees/claude-<slug>`), or the git-broker MCP operations
    commit / push / worktree_add / pr_create. The directory comes from
    `git -C`, a preceding `cd`, or the entry's `cwd`; a worktree add claims
    only the new worktree, never the checkout it was run from (whose current
@@ -87,7 +87,7 @@ FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STAR
 GITHUB_RE = re.compile(r"github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 WRAPPERS = {"command", "env", "exec", "nice", "nohup"}
-HELPERS = {"claude-worktree.sh": "claude-", "klaffat-worktree.sh": "klaffat-"}
+HELPERS = {"claude-worktree.sh": "claude-"}
 BROKER_TOOL = "mcp__git_broker__git"
 TOOL_RESULT_ID_RE = re.compile(r'"tool_use_id":\s*"([^"]+)"')
 CREATE_FAILED_RE = re.compile(r"already exists|^fatal:|^error:", re.M | re.I)

@@ -130,7 +130,7 @@ LINKS = {
     ".config/caveman": "ro",
 }
 # Lent read-only: the other checkout root beside ~/Repos, which scenarios, their MCP servers
-# (the klaffat app runner resolves it strictly) and a nested harness name by
+# and a nested harness name by
 # absolute path. HOME-relative.
 CHECKOUT_ROOTS = ("worktrees",)
 # Credentials and agents a run must not inherit: with them, an agent in the
