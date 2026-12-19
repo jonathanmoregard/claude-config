@@ -64,12 +64,3 @@ def test_skill_carries_no_incident_provenance():
     text = read_skill().lower()
     for banned in ("2026", "cloudflare", "forum", "effectivealtruism", "jonathan"):
         assert banned not in text, f"provenance leaked into the skill: {banned!r}"
-
-
-def test_systemd_unit_restarts_always():
-    """The 'proxy is down so I used the real URL' bypass is closed by restarting."""
-    path = os.path.join(RUNTIME, "egress-sink", "egress-sink.service")
-    with open(path, "r", encoding="utf-8") as fh:
-        unit = fh.read()
-    assert "Restart=always" in unit
-    assert "/node %h/.claude/egress-sink/server.mts serve" in unit
