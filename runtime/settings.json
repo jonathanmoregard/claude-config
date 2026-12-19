@@ -1128,6 +1128,7 @@
       "/home/jonathan/.claude/scripts/wait-for unit *"
     ],
     "network": {
+      "allowManagedDomainsOnly": true,
       "allowAllUnixSockets": true,
       "tlsTerminate": {},
       "allowedDomains": [
