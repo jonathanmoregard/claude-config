@@ -899,9 +899,9 @@ def _path_in_home() -> list[pathlib.Path]:
     resolved, by their literal path: the agent's PATH names that one
     (~/.nix-profile/bin, a link). Not those in ~/.claude: the config under test
     is the staged one, whose own bin/ sits beside what its scripts import
-    through `..` (ai-router: ../tools/ai-router by realpath; egress-sink:
-    ../egress_guard by abspath); the deployed bin lent alone would import from
-    a tree the sandbox does not have."""
+    through `..` (ai-router: ../tools/ai-router by realpath; egress-sink: a
+    link to ../egress-sink/server.mts); the deployed bin lent alone would
+    import from a tree the sandbox does not have."""
     config = REAL_HOME / ".claude"
     out = []
     for entry in HARNESS_PATH.split(os.pathsep):

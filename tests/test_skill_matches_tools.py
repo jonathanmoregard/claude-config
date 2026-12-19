@@ -45,7 +45,7 @@ def test_skill_frontmatter_is_triggers_only():
 def test_every_cli_flag_the_skill_mentions_exists():
     text = read_skill()
     help_out = subprocess.run(
-        [sys.executable, CLI, "add", "--help"], capture_output=True, text=True, check=True
+        ["node", CLI, "--help"], capture_output=True, text=True, check=True
     ).stdout
     for flag in re.findall(r"--[a-z-]+", text):
         if flag in ("--interval", "--note"):
@@ -68,8 +68,8 @@ def test_skill_carries_no_incident_provenance():
 
 def test_systemd_unit_restarts_always():
     """The 'proxy is down so I used the real URL' bypass is closed by restarting."""
-    path = os.path.join(RUNTIME, "mcps", "egress-guard", "egress-sink.service")
+    path = os.path.join(RUNTIME, "egress-sink", "egress-sink.service")
     with open(path, "r", encoding="utf-8") as fh:
         unit = fh.read()
     assert "Restart=always" in unit
-    assert "egress-sink serve" in unit
+    assert "/node %h/.claude/egress-sink/server.mts serve" in unit

@@ -573,7 +573,7 @@ check(
 )
 check(
     "the sibling MCP tree is untouched",
-    os.path.isdir(os.path.join(RUNTIME, "mcps", "egress-guard")),
+    os.path.isdir(os.path.join(RUNTIME, "mcps", "xed-draft")),
     "the dedicated broker must not displace sibling MCPs",
 )
 

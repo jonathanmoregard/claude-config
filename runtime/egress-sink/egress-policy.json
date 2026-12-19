@@ -1,0 +1,51 @@
+{
+  "_README": [
+    "Limits for the egress-sink proxy (egress-sink/proxy.mts).",
+    "This file is the ONLY way to widen a limit. There is no override flag,",
+    "no force argument and no bypass environment variable, by design.",
+    "Read fresh on every request, so an edit takes effect without a restart",
+    "(changing a host's limits starts its budget window afresh).",
+    "",
+    "defaults      applies to any host not listed under `resources`.",
+    "resources     per-host overrides, keyed by the bare host.",
+    "",
+    "min_interval_s     lower bound on the cadence. The effective interval is",
+    "                   the stricter of this and the sink's registered one.",
+    "                   Requests over the cadence wait; they are not refused.",
+    "window_s           budget window.",
+    "max_requests       requests allowed per window. Exhaustion is a 429.",
+    "max_cost           cost units allowed per window. One unit is ~25 kB of",
+    "                   request plus response, roughly 50 rows.",
+    "max_wait_s         longest a request may wait for its slot. A deeper",
+    "                   queue is refused at once and reserves nothing.",
+    "block_cooldown_s   refusal window after the host answers 403, 429 or 503.",
+    "                   86400 = retry tomorrow, not an escalating ladder.",
+    "",
+    "Every refusal is 429 with Retry-After. A cooldown is kept in",
+    "$XDG_STATE_HOME/egress-sink/cooldowns.json and survives a restart."
+  ],
+  "defaults": {
+    "min_interval_s": 5.0,
+    "window_s": 3600.0,
+    "max_requests": 120,
+    "max_cost": 600.0,
+    "max_wait_s": 60.0,
+    "block_cooldown_s": 86400.0
+  },
+  "resources": {
+    "forum.effectivealtruism.org": {
+      "_note": [
+        "robots.txt publishes Crawl-Delay: 2 and documents no per-request",
+        "limit for /graphql. 2s is the floor for ONE client; the aggregate is",
+        "what tripped the bot challenge, so this is deliberately slower.",
+        "Budget sized for a multi-hour crawl at this cadence, not for a burst."
+      ],
+      "min_interval_s": 5.0,
+      "window_s": 5400.0,
+      "max_requests": 600,
+      "max_cost": 3000.0,
+      "max_wait_s": 60.0,
+      "block_cooldown_s": 86400.0
+    }
+  }
+}

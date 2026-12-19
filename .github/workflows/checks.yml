@@ -272,17 +272,11 @@ jobs:
       #
       # GROUP 2 -- correctly reporting a real defect in shipped code or config.
       #
-      # Of the five, FOUR are tests correctly reporting a real problem in
+      # Of the four, THREE are tests correctly reporting a real problem in
       # shipped code or config. They are held out because this change is not
       # authorized to alter that code, not because they are wrong. Fix the
       # underlying defect and the deselect line goes away:
       #
-      #   fail_open_paths::...no_policy_or_state_override
-      #     `runtime/mcp-servers.json` has no `egress-guard` entry, so the
-      #     egress guard sits on disk unregistered. Removed by 658e7ce
-      #     ("feat(scope): worktrees ... join the session automatically"), whose
-      #     message does not mention it, hours after 314ee61 deliberately
-      #     restored it, and no later commit retires it. The test is right.
       #   aggregator_recall...::a_probe_file_with_no_permissions...
       #     `runtime/hooks/aggregator-recall-health.py` cuts probe stderr to
       #     `[:200]`, and the reason sits at the TAIL, so on a long
@@ -353,7 +347,6 @@ jobs:
             --deselect "$GB::ParityOperationArgvTests::test_clone_sandbox_binds_only_the_new_target_writable" \
             --deselect "$GB::ParityOperationArgvTests::test_local_sequencer_runs_offline_with_editor_disabled" \
             --deselect "$GB::PolicySchemaTests::test_real_policy_reaches_claude_and_nixos_worktree_roots" \
-            --deselect 'tests/test_fail_open_paths.py::test_registered_server_carries_no_policy_or_state_override' \
             --deselect 'tests/test_aggregator_recall_health_hook.py::test_a_probe_file_with_no_permissions_is_still_found_and_reported_on' \
             --deselect 'tests/test_harness_runtime_dirs_ignored.py::HarnessRuntimeIsIgnored::test_every_exclusion_is_ignored' \
             --deselect 'tests/ai-router/test_jobs.py::test_quota_failure_writes_rejected_and_retries_once'

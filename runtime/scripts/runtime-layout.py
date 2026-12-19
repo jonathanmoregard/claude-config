@@ -46,7 +46,7 @@ RUNTIME_DIR = "runtime"
 # (`~/.claude/snap`, `~/.claude/ticktick-login`).
 PROJECTED = (
     # directories
-    "agents", "bin", "commands", "dev-container", "egress_guard",
+    "agents", "bin", "commands", "dev-container", "egress-sink",
     "hooks", "mcp-configs", "mcps", "permission-ledger",
     "recursive-self-improvement", "scripts", "skills", "templates", "todo",
     "tools", "wellbeing", "workers",

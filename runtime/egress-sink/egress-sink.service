@@ -8,7 +8,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env python3 %h/.claude/bin/egress-sink serve
+ExecStart=/etc/profiles/per-user/jonathan/bin/node %h/.claude/egress-sink/server.mts serve
 Restart=always
 RestartSec=2
 # Survive transient failures without giving up and leaving the socket dead.

@@ -1,0 +1,8 @@
+{
+  "name": "egress-sink",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "rate-limiter-flexible": "11.8.0"
+  }
+}

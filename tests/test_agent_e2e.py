@@ -696,8 +696,8 @@ def test_a_symlinked_path_dir_in_home_stays_on_path(tmp_path, in_real_home):
 
 def test_a_config_bin_on_path_imports_its_own_tools(tmp_path):
     """~/.claude/bin is on PATH, and its scripts import their siblings through
-    `..`: ai-router by realpath (../tools/ai-router), egress-sink by abspath
-    (../egress_guard). Inside, that bin is the candidate's own, staged from the
+    `..`: ai-router by realpath (../tools/ai-router), and a script by
+    abspath. Inside, that bin is the candidate's own, staged from the
     same tree as what it imports, so both shapes resolve -- the deployed bin
     lent alone would import from a tree that is not there."""
     _require_sandbox()

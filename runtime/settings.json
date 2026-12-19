@@ -119,7 +119,7 @@
       "Read(~/.claude/bin/**)",
       "Read(~/.claude/commands/**)",
       "Read(~/.claude/dev-container/**)",
-      "Read(~/.claude/egress_guard/**)",
+      "Read(~/.claude/egress-sink/**)",
       "Read(~/.claude/mcp-configs/**)",
       "Read(~/.claude/mcps/**)",
       "Read(~/.claude/permission-ledger/**)",

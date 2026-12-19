@@ -13,13 +13,12 @@ Exit 1 on any hit. Skips the sink config itself, this file, and lockfiles.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from egress_guard.sink import SinkRegistry  # noqa: E402
+DEFAULT_CONFIG = os.path.join(os.path.expanduser("~"), ".claude", "egress-sinks.json")
 
 TEXT_SUFFIXES = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".sh", ".bash", ".zsh", ".rs", ".go",
@@ -41,15 +40,27 @@ def iter_files(roots: list[str]):
                     yield os.path.join(dirpath, name)
 
 
+def load(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        doc = {}
+    return {"bind": "127.0.0.1", "port": 9464, "sinks": {}, **doc}
+
+
+def proxy_url(doc: dict, host: str) -> str:
+    return f"http://{doc['bind']}:{doc['port']}/s/{doc['sinks'][host]['slug']}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=["."])
-    ap.add_argument("--config", help="sink config path")
+    ap.add_argument("--config", default=DEFAULT_CONFIG, help="sink config path")
     args = ap.parse_args(argv)
 
-    registry = SinkRegistry(args.config) if args.config else SinkRegistry()
-    doc = registry.load()
+    doc = load(args.config)
     hosts = doc["sinks"]
     if not hosts:
         print("lint-direct-egress: no sinks registered, nothing to check")
@@ -59,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         host: re.compile(r"\b" + re.escape(host).replace(r"\.", r"\.") + r"\b", re.I)
         for host in hosts
     }
-    config_real = os.path.realpath(registry.path)
+    config_real = os.path.realpath(args.config)
     self_real = os.path.realpath(__file__)
 
     hits: list[tuple[str, int, str, str]] = []
@@ -84,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print("lint-direct-egress: direct upstream references found\n")
     for path, lineno, host, text in hits:
-        proxy = registry.proxy_url(host, doc)
+        proxy = proxy_url(doc, host)
         print(f"  {path}:{lineno}")
         print(f"    {text}")
         print(f"    -> use {proxy} instead of {host}\n")
