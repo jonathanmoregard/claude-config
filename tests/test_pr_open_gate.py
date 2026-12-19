@@ -1132,6 +1132,43 @@ def test_nixos_change_that_needs_no_vm_has_no_smoke_requirement(nx):
     assert nx.gate() is None
 
 
+# Break: a case-sensitive owner/repo match (GitHub names are case-insensitive),
+# which skips the smoke check for a clone whose remote is spelled differently.
+
+def test_nixos_remote_detection_ignores_owner_and_repo_case(tmp_path):
+    sandbox = Sandbox(tmp_path, remote="https://github.com/Jonathanmoregard/NixOS-Config.git")
+    assert artl_gate.is_nixos_config(str(sandbox.work)) is True
+
+
+# Break: reading the message with `git log` (log.showSignature runs the
+# repository's gpg.program) or the patch without --no-ext-diff (diff.external):
+# this hook runs outside the Bash sandbox that wrote the repository's config.
+
+def test_nixos_smoke_check_runs_no_repository_configured_program(nx, tmp_path):
+    nixos_commit(nx, "home/packages.nix", "yes — ran it, worked")
+    write(nx.work / "home" / "packages.nix", "systemd.services.x.serviceConfig.ExecStart = \"x\";\n")
+    git(nx.work, "commit", "-qam", "feat: unit\n\nPre-push checklist:\n- Type: risky\n"
+        "- Interactive smoke (nixos-agent-testing): yes — ran it, worked\n")
+    raw = git(nx.work, "cat-file", "commit", "HEAD")
+    header, _, body = raw.partition("\n\n")
+    signed = tmp_path / "signed.txt"
+    signed.write_text(f"{header}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n =AAAA\n"
+                      f" -----END PGP SIGNATURE-----\n\n{body}\n")
+    git(nx.work, "update-ref", "refs/heads/feat/x",
+        git(nx.work, "hash-object", "-t", "commit", "-w", str(signed)))
+    nx.review("PASS")
+    marker = tmp_path / "repository-program-ran"
+    program = tmp_path / "program.sh"
+    program.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    program.chmod(0o755)
+    git(nx.work, "config", "log.showSignature", "true")
+    for key in ("gpg.program", "gpg.ssh.program", "gpg.x509.program", "diff.external"):
+        git(nx.work, "config", key, str(program))
+    out = nx.gate()
+    assert not marker.exists()
+    assert is_deny(out) and "nixos-agent-testing" in reason(out)
+
+
 def test_non_nixos_repo_has_no_smoke_requirement(sb):
     nixos_commit(sb, "home/foo-service.nix", None)
     sb.review("PASS")

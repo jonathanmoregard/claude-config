@@ -1989,6 +1989,81 @@ check(
     f"{elapsed:.1f}s vs harness {bash_guard.HARNESS_HOOK_TIMEOUT_S}s",
 )
 
+section("bash-guard: nixos push gate, host git runs no repository-configured program")
+
+# The hook runs outside the Bash sandbox, so a program a repository's own
+# config names (written from inside the sandbox) must never run here. Each
+# canary only touches a marker under SCRATCH.
+
+
+def _canary(name: str) -> tuple[str, str]:
+    marker = os.path.join(SCRATCH, f"{name}-ran")
+    script = _write_stub(f"{name}.sh", f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    return script, marker
+
+
+# A signed HEAD read under log.showSignature runs gpg.program.
+w = make_repo()
+_g(w, "checkout", "-q", "-b", "feature/x")
+_tree = _g(w, "rev-parse", "HEAD^{tree}").strip()
+_signed = os.path.join(SCRATCH, "signed-commit.txt")
+with open(_signed, "w", encoding="utf-8") as fh:
+    fh.write(
+        f"tree {_tree}\nauthor t <t@example.invalid> 1700000000 +0000\n"
+        "committer t <t@example.invalid> 1700000000 +0000\n"
+        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n =AAAA\n -----END PGP SIGNATURE-----\n"
+        "\nmsg without checklist\n"
+    )
+_g(w, "update-ref", "refs/heads/feature/x", _g(w, "hash-object", "-t", "commit", "-w", _signed).strip())
+_verifier, _verifier_ran = _canary("signature-program")
+_g(w, "config", "log.showSignature", "true")
+for _key in ("gpg.program", "gpg.ssh.program", "gpg.x509.program"):
+    _g(w, "config", _key, _verifier)
+dec, why = push_guard(w)
+check("signed HEAD under log.showSignature: repository gpg.program not run",
+      not os.path.exists(_verifier_ran))
+check("... and the message is still read (no checklist -> deny with template)",
+      dec == "deny" and "Pre-push checklist:" in why, why[:200])
+
+# The checklist diff honours diff.external unless told not to.
+w = branch_with(make_repo(), "chore: x\n\nPre-push checklist:\n- Type: pure-data\n- Justification: docs only\n",
+              {"docs/a.md": "x\n"})
+_external, _external_ran = _canary("external-diff")
+_g(w, "config", "diff.external", _external)
+dec, why = push_guard(w)
+check("checklist diff: repository diff.external not run", not os.path.exists(_external_ran))
+check("... and the inert diff passes", dec != "deny", f"decision={dec!r} {why[:200]}")
+
+# A partial clone fetches missing blobs from its promisor remote, through the
+# repository's remote.<name>.uploadpack program.
+_src_repo = os.path.join(SCRATCH, "partial-src")
+os.makedirs(_src_repo)
+_g(_src_repo, "init", "-q", "-b", "main")
+_g(_src_repo, "config", "user.email", "guard-test@example.invalid")
+_g(_src_repo, "config", "user.name", "guard-test")
+_write_in(_src_repo, "README.md", "base\n")
+_g(_src_repo, "add", "-A")
+_g(_src_repo, "commit", "-qm", "base")
+_g(_src_repo, "checkout", "-q", "-b", "feature/x")
+_write_in(_src_repo, "README.md", "changed\n")
+_g(_src_repo, "commit", "-qam", "chore: x\n\nPre-push checklist:\n- Type: pure-data\n- Justification: docs only\n")
+_g(_src_repo, "config", "uploadpack.allowFilter", "true")
+w = os.path.join(SCRATCH, "partial-clone")
+_g(SCRATCH, "clone", "-q", "--filter=blob:none", "--no-checkout", f"file://{_src_repo}", w)
+_g(w, "branch", "-q", "main", "origin/main")
+_g(w, "remote", "add", "nixos", "https://github.com/jonathanmoregard/nixos-config.git")
+_transport, _transport_ran = _canary("upload-pack")
+_g(w, "config", "remote.origin.uploadpack", _transport)
+dec, why = push_guard(w, command="git push nixos HEAD")
+check("partial clone: missing blobs are not lazily fetched through remote.origin.uploadpack",
+      not os.path.exists(_transport_ran))
+check("... and the unreadable diff denies", dec == "deny" and "could not diff" in why, f"decision={dec!r} {why[:300]}")
+
+# GitHub owner and repository names are case-insensitive.
+w = branch_with(make_repo(remote_tail="Jonathanmoregard/NixOS-Config.git"), "feat: no trailer", {"docs/a.md": "x\n"})
+dec, why = push_guard(w)
+check("nixos remote with different owner/repo case still gates", dec == "deny", f"decision={dec!r}")
+
 # An unhandled exception raised anywhere inside the new layer has to reach
 # the module-level fail-closed handler rather than escaping as a traceback,
 # which the harness would read as "no decision" — fail-open.

@@ -1673,8 +1673,9 @@ def _gh_graphql_merge(words: list[str]) -> str | None:
 # `~/Repos/nixos-config-worktrees/<slug>/` location or anywhere else
 # (scratch clone in `/tmp`, secondary worktree under `~/projects`, etc.).
 # Patterns match the tail `[:/]owner/repo(.git)?` of a remote URL.
+# GitHub owner and repository names are case-insensitive.
 _NIXOS_REPO_REMOTE_PATTERNS: list["re.Pattern[str]"] = [
-    re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$"),
+    re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$", re.IGNORECASE),
 ]
 
 # Heuristic "this diff has branching / runtime / multistep behaviour" markers.
@@ -1807,6 +1808,13 @@ def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
     UnicodeDecodeError on `git diff` output for commits that add or modify
     binary blobs (e.g. `.age` files), which would otherwise crash the gate
     before it can run.
+
+    This hook runs outside the Bash sandbox, and the repository's own config
+    is written from inside it, so no call may run a program that config
+    names: hooks and fsmonitor are switched off here, lazy fetches (which run
+    the promisor remote's transport) are disabled, diffs pass
+    `--no-ext-diff --no-textconv`, and the message is read with `cat-file`
+    rather than `log` (whose log.showSignature runs gpg.program).
     """
     budget = min(float(NIXOS_GIT_TIMEOUT_S), _remaining_budget())
     if budget <= 0:
@@ -1816,10 +1824,12 @@ def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
         )
     try:
         proc = subprocess.run(
-            ["git", "-C", worktree, *args],
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             "-C", worktree, *args],
             capture_output=True,
             text=False,
             timeout=budget,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
         )
     except subprocess.TimeoutExpired:
         _fail_closed(
@@ -2482,7 +2492,10 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
         # main's tip to a feature branch for a PR) keeps its old verdict.
         return None
 
-    rc, msg, err = _nixos_git(worktree, ["log", "-1", "--format=%B"])
+    rc, raw, err = _nixos_git(worktree, ["cat-file", "commit", "HEAD"])
+    # Header continuation lines (a gpgsig block) start with a space, so the
+    # first blank line ends the header.
+    msg = raw.partition("\n\n")[2]
     if rc != 0:
         # safe-bash allowed here ("no HEAD — let git itself fail"). It cannot
         # allow now: an unreadable HEAD message means the checklist was never
@@ -2491,7 +2504,7 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
         _fail_closed(
             f"the nixos push gate could not read the HEAD commit message of "
             f"{worktree!r}, so the Pre-push checklist could not be verified "
-            f"(`git log -1` exited {rc}: {err.strip()[:160]!r})"
+            f"(`git cat-file commit HEAD` exited {rc}: {err.strip()[:160]!r})"
         )
 
     override = _NIXOS_OVERRIDE.search(msg)
@@ -2560,9 +2573,9 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     # on empty compared HEAD against a stale local `main` instead, whose
     # unrelated history then produced false "feature-vm.nix modified" and
     # risky-marker mismatches.
-    rc1, diff, _ = _nixos_git(worktree, ["diff", "origin/main...HEAD"])
+    rc1, diff, _ = _nixos_git(worktree, ["diff", "--no-ext-diff", "--no-textconv", "origin/main...HEAD"])
     if rc1 != 0:
-        rc2, diff2, err2 = _nixos_git(worktree, ["diff", "main...HEAD"])
+        rc2, diff2, err2 = _nixos_git(worktree, ["diff", "--no-ext-diff", "--no-textconv", "main...HEAD"])
         if rc2 == 0:
             diff = diff2
         else:

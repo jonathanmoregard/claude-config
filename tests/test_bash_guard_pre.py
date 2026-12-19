@@ -1201,6 +1201,10 @@ for _label, _url, _want in [
     ("suffix collision, no .git",
      "https://github.com/jonathanmoregard/nixos-config-extras", False),
     ("empty string", "", False),
+    # GitHub owner and repository names are case-insensitive.
+    ("owner case", "https://github.com/Jonathanmoregard/nixos-config.git", True),
+    ("owner and repo case", "git@github.com:JonathanMoregard/NixOS-Config.git", True),
+    ("case-folded suffix collision", "git@github.com:JonathanMoregard/NixOS-Config-Extras.git", False),
 ]:
     check(f"remote_is_nixos_config: {_label}", rin(_url) is _want, f"url={_url!r}")
 
@@ -1998,10 +2002,12 @@ _GIT_STUB_DIR = os.path.join(SCRATCH, "gitstub-dubious")
 os.makedirs(_GIT_STUB_DIR, exist_ok=True)
 _write_stub(
     "gitstub-dubious/git",
-    "if [ \"$3\" = 'rev-parse' ] || [ \"$1\" = 'rev-parse' ]; then\n"
-    "  echo \"fatal: detected dubious ownership in repository at '/etc/nixos'\" >&2\n"
-    "  exit 128\n"
-    "fi\n"
+    "for a in \"$@\"; do\n"
+    "  if [ \"$a\" = 'rev-parse' ]; then\n"
+    "    echo \"fatal: detected dubious ownership in repository at '/etc/nixos'\" >&2\n"
+    "    exit 128\n"
+    "  fi\n"
+    "done\n"
     "exit 128\n",
 )
 dec, why = push_guard(

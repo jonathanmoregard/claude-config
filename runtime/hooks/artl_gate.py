@@ -151,14 +151,16 @@ def sha256(text: str) -> str:
 # --- git ---------------------------------------------------------------------
 
 def git(cwd: str | Path, *args: str, env: dict | None = None,
-        timeout: float = GIT_TIMEOUT_S) -> str | None:
+        timeout: float = GIT_TIMEOUT_S, strip: bool = True) -> str | None:
     try:
         proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
                               text=True, errors="replace", timeout=timeout,
                               env={**os.environ, **(env or {})})
     except (OSError, subprocess.SubprocessError):
         return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() if strip else proc.stdout
 
 
 def repo_info(path: str | Path) -> dict | None:
@@ -1116,7 +1118,8 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
 
 # --- nixos-agent-testing evidence (nixos-config only) -----------------------------
 
-NIXOS_REMOTE = re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$")
+# GitHub owner and repository names are case-insensitive.
+NIXOS_REMOTE = re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$", re.I)
 SMOKE_PATH = re.compile(
     r"service|daemon|timer|watchdog|health|systemd|script|\.sh$|\.py$"
     r"|cinnamon|desktop|kitty|ghostty|lightdm|xfce|xsession|x11|dconf|gui"
@@ -1148,13 +1151,22 @@ def smoke_triggers(top: str, mb: str, tip: str,
             if not p.startswith(("tests/", "docs/")) and SMOKE_PATH.search(p.rsplit("/", 1)[-1])]
     if hits:
         return hits
-    patch = git(top, "diff", "--no-renames", "-U0", mb, tip, "--", ".",
+    patch = git(top, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", mb, tip, "--", ".",
                 ":(exclude)tests", ":(exclude)docs")
     if patch is None:
         return None
     added = "\n".join(l for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
     m = SMOKE_CONTENT.search(added)
     return [f"added line with {m.group(0)}"] if m else []
+
+
+def commit_message(top: str, rev: str) -> str:
+    """REV's raw message, "" when unreadable. Read from the object, not with
+    `git log`, whose log.showSignature runs the repository's gpg.program;
+    header continuation lines (a gpgsig block) start with a space, so the
+    first blank line ends the header."""
+    raw = git(top, "cat-file", "commit", rev, strip=False)
+    return "" if raw is None else raw.partition("\n\n")[2]
 
 
 def smoke_field(message: str) -> str | None:
@@ -1194,7 +1206,7 @@ def smoke_problem(top: str, mb: str, tip: str,
     if not triggers:
         return None, None
     why = ", ".join(triggers[:5])
-    value = smoke_field(git(top, "log", "-1", "--format=%B", tip) or "")
+    value = smoke_field(commit_message(top, tip))
     head = (f"this nixos-config change touches services, scripts or GUI modules "
             f"({why}), so the HEAD commit's `Interactive smoke (nixos-agent-testing)` "
             f"checklist field must name an artefact that exists on disk, or say "

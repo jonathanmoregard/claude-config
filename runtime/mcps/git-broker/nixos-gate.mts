@@ -14,13 +14,19 @@
 // modified` and `Rebased on origin/main` claims are checked against the diff
 // and the merge base. `Override: [skip-vm-gate] <reason>` bypasses it, visibly
 // in `git log`. A push of `main` is refused outright.
+//
+// It fails closed: a git question it cannot get answered (remotes, branch,
+// message, diff, merge base) refuses the push. Only a path git reports as no
+// usable repository, or a repository whose remotes are all elsewhere, passes
+// unexamined.
 import { capture } from "./process.mts";
 import { sanitizedGitEnv } from "./gitops.mts";
 import { abspath, decodeLenient, expanduser, pyHead, pyReprStr, pyStrip, RE, splitlines } from "./py.mts";
 
 const { s: S, S: NS, b: B, w: W, dot: D, bol: BOL, eol: EOL } = RE;
 
-const NIXOS_REPO_REMOTE_PATTERNS = [/[:/]jonathanmoregard\/nixos-config(?:\.git)?\/?$/];
+// GitHub owner and repository names are case-insensitive.
+const NIXOS_REPO_REMOTE_PATTERNS = [/[:/]jonathanmoregard\/nixos-config(?:\.git)?\/?$/i];
 
 const RISKY_MARKERS_SRC = `${B}mkIf${B}|${B}optionals${B}|${B}ExecStart|writeShellApplication|writeShellScriptBin`
   + `|pass_selection_to_program|${B}microvm${B}|${B}virtiofsd${B}|networking\\.useDHCP|activationScripts?`
@@ -116,12 +122,16 @@ export function remoteIsNixosConfig(url: string): boolean {
   return u !== "" && NIXOS_REPO_REMOTE_PATTERNS.some((p) => p.test(u));
 }
 
-/** Host git without hooks or fsmonitor; output decoded with replacement (binary diffs must not crash the gate). */
+/**
+ * Host git without hooks, fsmonitor or lazy fetches (a promisor remote would
+ * run the repository's transport, core.sshCommand included); output decoded
+ * with replacement (binary diffs must not crash the gate).
+ */
 async function nixosGit(worktree: string, args: readonly string[], timeoutMs = 10_000): Promise<[number, string, string]> {
   try {
     const done = await capture(
       ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", worktree, ...args],
-      { env: sanitizedGitEnv(), timeoutMs },
+      { env: { ...sanitizedGitEnv(), GIT_NO_LAZY_FETCH: "1" }, timeoutMs },
     );
     if (done.timedOut) return [-1, "", `Command timed out after ${timeoutMs / 1000} seconds`];
     return [done.rc, decodeLenient(done.stdout), decodeLenient(done.stderr)];
@@ -130,9 +140,20 @@ async function nixosGit(worktree: string, args: readonly string[], timeoutMs = 1
   }
 }
 
+/** The push is refused with this text: the gate could not get the answer it needs. */
+class GateRefusal extends Error {}
+
+function cannot(what: string, worktree: string, rc: number, stderr: string): GateRefusal {
+  return new GateRefusal(`nixos push gate: could not ${what} in ${pyReprStr(worktree)} (git exited ${rc}: `
+    + `${pyReprStr(pyHead(pyStrip(stderr), 160))}), so this push is refused rather than passed unchecked.`);
+}
+
+// Non-zero exits that answer "no repository here", so no push from the path can be a nixos-config push.
+const UNUSABLE_PATH = ["not a git repository", "cannot change to", "detected dubious ownership"];
+
 async function repoHasNixosRemote(root: string): Promise<boolean> {
-  const [rc, out] = await nixosGit(root, ["remote", "-v"]);
-  if (rc !== 0) return false;
+  const [rc, out, err] = await nixosGit(root, ["remote", "-v"]);
+  if (rc !== 0) throw cannot("list the remotes", root, rc, err);
   return splitlines(out).some((line) => {
     const parts = pyStrip(line).split(new RegExp(`${S}+`, "u"));
     return parts.length >= 2 && remoteIsNixosConfig(parts[1] ?? "");
@@ -152,8 +173,9 @@ function candidateRepoPaths(command: string): string[] {
 
 async function resolveTargetRepo(command: string): Promise<string | null> {
   for (const path of candidateRepoPaths(command)) {
-    const [rc, toplevel] = await nixosGit(path, ["rev-parse", "--show-toplevel"]);
-    if (rc !== 0) continue;
+    const [rc, toplevel, err] = await nixosGit(path, ["rev-parse", "--show-toplevel"]);
+    if (rc > 0 && UNUSABLE_PATH.some((m) => err.toLowerCase().includes(m))) continue;
+    if (rc !== 0) throw cannot("tell whether the path is a git working tree", path, rc, err);
     const root = pyStrip(toplevel);
     if (root && (await repoHasNixosRemote(root))) return root;
   }
@@ -194,13 +216,35 @@ const REQUIRED_RISKY_FIELDS = [
   "behavioural evidence",
 ];
 
+/**
+ * The raw message of HEAD, read from the object itself: `git log` would run
+ * the repository's gpg.program for a signed commit under log.showSignature.
+ */
+async function headMessage(worktree: string): Promise<string> {
+  const [rc, raw, err] = await nixosGit(worktree, ["cat-file", "commit", "HEAD"]);
+  if (rc !== 0) throw cannot("read the HEAD commit message", worktree, rc, err);
+  // Header continuation lines (a gpgsig block) start with a space, so the first blank line ends the header.
+  const end = raw.indexOf("\n\n");
+  return end < 0 ? "" : raw.slice(end + 2);
+}
+
 /** Rejection text for a push of a nixos-config branch, or null. */
 export async function checkNixosPush(command: string): Promise<string | null> {
   if (!commandPushes(command)) return null;
+  try {
+    return await checkResolvedPush(command);
+  } catch (exc) {
+    if (exc instanceof GateRefusal) return exc.message;
+    throw exc;
+  }
+}
+
+async function checkResolvedPush(command: string): Promise<string | null> {
   const worktree = await resolveTargetRepo(command);
   if (!worktree) return null;
-  const [brc, branch] = await nixosGit(worktree, ["branch", "--show-current"]);
-  if (brc === 0 && pyStrip(branch) === "main") {
+  const [brc, branch, berr] = await nixosGit(worktree, ["branch", "--show-current"]);
+  if (brc !== 0) throw cannot("read the current branch", worktree, brc, berr);
+  if (pyStrip(branch) === "main") {
     // The broker pushes the current branch to its own name, so this lands on
     // main, which auto-deploys as root and whose protection does not bind
     // admins. No checklist or Override applies.
@@ -209,8 +253,7 @@ export async function checkNixosPush(command: string): Promise<string | null> {
       + "does not bind admins. Push a feature branch and open a pull "
       + "request instead.";
   }
-  const [lrc, msg] = await nixosGit(worktree, ["log", "-1", "--format=%B"]);
-  if (lrc !== 0) return null;
+  const msg = await headMessage(worktree);
   const override = OVERRIDE.exec(msg);
   if (override) {
     process.stderr.write(`[git-broker] nixos push gate: bypass via Override: [skip-vm-gate] ${pyReprStr(pyHead(pyStrip(override[1] ?? ""), 120))}\n`);
@@ -221,8 +264,9 @@ export async function checkNixosPush(command: string): Promise<string | null> {
 
   let [drc, diff] = await nixosGit(worktree, ["diff", "--no-ext-diff", "--no-textconv", "origin/main...HEAD"], 15_000);
   if (drc !== 0 || !diff) {
-    const [rc2, diff2] = await nixosGit(worktree, ["diff", "--no-ext-diff", "--no-textconv", "main...HEAD"], 15_000);
+    const [rc2, diff2, err2] = await nixosGit(worktree, ["diff", "--no-ext-diff", "--no-textconv", "main...HEAD"], 15_000);
     if (rc2 === 0) diff = diff2;
+    else if (drc !== 0) throw cannot("diff HEAD against origin/main or main", worktree, rc2, err2);
   }
   const risky = diff ? [...diff.matchAll(new RegExp(RISKY_MARKERS_SRC, "gu"))].map((m) => m[0]) : [];
   const touchesFeatureVm = diff ? FEATURE_VM_FILE_IN_DIFF.test(diff) : false;
@@ -264,9 +308,11 @@ export async function checkNixosPush(command: string): Promise<string | null> {
       + "unrelated, state 'yes (unrelated: <reason>)'.";
   }
   if ((fields["rebased on origin/main"] ?? "").toLowerCase().startsWith("yes")) {
-    const [mbrc, mergeBase] = await nixosGit(worktree, ["merge-base", "HEAD", "origin/main"]);
-    const [omrc, originMain] = await nixosGit(worktree, ["rev-parse", "origin/main"]);
-    if (mbrc === 0 && omrc === 0 && pyStrip(mergeBase) !== pyStrip(originMain)) {
+    const [mbrc, mergeBase, mberr] = await nixosGit(worktree, ["merge-base", "HEAD", "origin/main"]);
+    if (mbrc !== 0) throw cannot("check the 'Rebased on origin/main: yes' claim (merge-base)", worktree, mbrc, mberr);
+    const [omrc, originMain, omerr] = await nixosGit(worktree, ["rev-parse", "origin/main"]);
+    if (omrc !== 0) throw cannot("check the 'Rebased on origin/main: yes' claim (origin/main)", worktree, omrc, omerr);
+    if (pyStrip(mergeBase) !== pyStrip(originMain)) {
       return "nixos push gate: checklist claims 'Rebased on "
         + "origin/main: yes' but `git merge-base HEAD origin/main` "
         + `(${pyStrip(mergeBase).slice(0, 12)}) != \`origin/main\` `
