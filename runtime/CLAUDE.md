@@ -91,9 +91,8 @@ User instructions override everything below.
 - `agent refused: provider usage-policy block` → rephrase defensively, don't retry verbatim.
 
 ## Worktrees
-- Required for (a) subagent-driven dev needing isolation, (b) nixos-config, (c) all Klaffat development. Everything else branches in place with `git switch`. Path: `~/worktrees/<repo>-<branch>/`. See `using-git-worktrees`.
+- Required for (a) subagent-driven dev needing isolation, (b) nixos-config. Everything else branches in place with `git switch`. Path: `~/worktrees/<repo>-<branch>/`. See `using-git-worktrees`.
 - A worktree this session created may be removed after verifying its path, ownership, a clean tree, and that its commits are merged or otherwise recoverable. Remove the worktree only; local and remote branch refs stay unless the user explicitly asks to delete them. Other sessions' worktrees and branches are not yours to remove.
-- Klaffat: `~/Repos/klaffat` stays clean on `main` — no edit, switch, commit, merge, rebase or cherry-pick there. Start with `~/Repos/klaffat/scripts/klaffat-worktree.sh <slug>`, work in `~/worktrees/klaffat-<slug>/`. Dirty or off `main` → report exact state, don't stash, reset, clean or move unknown work. `repo-worktree-policy` applies this pattern to other repos.
 
 ## Confidentiality
 - Never write an external client, employer, or requester name — or engagement detail — into a public repo, including commit messages and PR bodies, unless the user said the attribution is public. Tempted → ask first.

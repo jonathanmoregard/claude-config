@@ -253,16 +253,12 @@ class ConfigTest(unittest.TestCase):
     def test_tracked_config_excludes_forbidden_tools_in_every_child(self) -> None:
         cfg = mux.load_config(TRACKED_CONFIG)
         argvs = mux.child_argvs(cfg)
-        self.assertIn("klaffat", argvs)
+        self.assertTrue(argvs)
         for owner, argv in argvs.items():
             with self.subTest(owner=owner):
                 self.assertIn("--exclude-tools", argv)
                 excluded = set(argv[argv.index("--exclude-tools") + 1].split(","))
                 self.assertLessEqual(FORBIDDEN_TOOLS, excluded)
-
-    def test_tracked_config_klaffat_child_selects_the_klaffat_installation(self) -> None:
-        argv = mux.child_argvs(mux.load_config(TRACKED_CONFIG))["klaffat"]
-        self.assertEqual(argv[1:3], ["--owner", "klaffat"])
 
 
 class ToolSetTest(unittest.TestCase):
