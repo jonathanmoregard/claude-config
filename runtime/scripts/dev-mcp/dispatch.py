@@ -14,11 +14,15 @@ with DEV_MCP_PROFILE; each row builds exactly one argv shape and execs it with
 stdio untouched. A new argv shape is a new row, through a reviewed PR.
 `e2e-stub` runs whatever stdlib-Python script the test names (git-broker's
 scenario even runs the real broker that way): test code, reviewed with the
-test, not by this row.
+test, not by this row. `e2e-package` runs a server an e2e arm built from
+its own checkout (tests/agent-e2e/_lib/arm_mcp.py): a package in the Nix store.
 
   e2e-stub  E2E_RUN, E2E_MCP_STUB (a script under E2E_RUN), optional
             E2E_MCP_STUB_ARGS (JSON list of strings) ->
             PYTHON <stub> <args...>
+  e2e-package  E2E_MCP_PACKAGE (resolving to NIX_STORE/<package>/bin/<name>-mcp),
+            optional E2E_MCP_PACKAGE_ARGS (JSON list of strings) ->
+            <that store path> <args...>
   llmux     DEV_MCP_REPO (GDOCS_REPO or a git worktree of it), DEV_MCP_TOOLS
             (names, space-separated or a JSON list) ->
             <repo or GDOCS_REPO>/.venv/bin/python <repo>/mockdocs/serve.py
@@ -39,6 +43,7 @@ from typing import Callable, Mapping
 
 PYTHON = "/run/current-system/sw/bin/python3"
 GDOCS_REPO = "/home/jonathan/Repos/gdocs-review-mcp"
+NIX_STORE = "/nix/store"
 TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 
@@ -61,13 +66,28 @@ def e2e_stub(env: Mapping[str, str]) -> list[str]:
         raise Refused(f"{target} is outside the run directory {run_dir}")
     if not stub.is_file():
         raise Refused(f"{target} is not a file")
+    return [PYTHON, str(stub), *string_list(env, "E2E_MCP_STUB_ARGS")]
+
+
+def string_list(env: Mapping[str, str], key: str) -> list[str]:
     try:
-        args = json.loads(env.get("E2E_MCP_STUB_ARGS") or "[]")
+        args = json.loads(env.get(key) or "[]")
     except ValueError:
         args = None
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise Refused("E2E_MCP_STUB_ARGS must be a JSON list of strings")
-    return [PYTHON, str(stub), *args]
+        raise Refused(f"{key} must be a JSON list of strings")
+    return args
+
+
+def e2e_package(env: Mapping[str, str]) -> list[str]:
+    target = need(env, "E2E_MCP_PACKAGE")
+    binary = pathlib.Path(target).resolve()
+    if (binary.parent.name != "bin" or binary.parents[1].parent != pathlib.Path(NIX_STORE)
+            or not binary.name.endswith("-mcp")):
+        raise Refused(f"{target} is not a {NIX_STORE}/<package>/bin/<name>-mcp")
+    if not binary.is_file():
+        raise Refused(f"{target} is not a file")
+    return [str(binary), *string_list(env, "E2E_MCP_PACKAGE_ARGS")]
 
 
 def common_git_dir(repo: pathlib.Path) -> pathlib.Path | None:
@@ -120,6 +140,7 @@ def llmux(env: Mapping[str, str]) -> list[str]:
 
 PROFILES: dict[str, Callable[[Mapping[str, str]], list[str]]] = {
     "e2e-stub": e2e_stub,
+    "e2e-package": e2e_package,
     "llmux": llmux,
 }
 

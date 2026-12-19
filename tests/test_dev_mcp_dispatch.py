@@ -15,7 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DISPATCH = ROOT / "runtime/scripts/dev-mcp/dispatch.py"
 LIB = ROOT / "tests/agent-e2e/_lib/mcp_stub.py"
 OURS = ("DEV_MCP_PROFILE", "DEV_MCP_REPO", "DEV_MCP_TOOLS",
-        "E2E_RUN", "E2E_MCP_STUB", "E2E_MCP_STUB_ARGS")
+        "E2E_RUN", "E2E_MCP_STUB", "E2E_MCP_STUB_ARGS",
+        "E2E_MCP_PACKAGE", "E2E_MCP_PACKAGE_ARGS")
 
 ECHO = "import json, sys\nprint(json.dumps(sys.argv))\n"
 INIT_STUB = """\
@@ -29,13 +30,15 @@ for line in sys.stdin:
             "serverInfo": {"name": "stub", "version": "0"}}}) + "\\n")
         sys.stdout.flush()
 """
-# The interpreter constant swapped for this one, so an accepted exec runs on
-# hosts without /run/current-system; everything else is the real main().
+# The interpreter constant swapped for this one, and the store root for the
+# one given, so an accepted exec runs on hosts without /run/current-system or
+# a writable /nix/store; everything else is the real main().
 PATCHED_MAIN = (
     "import importlib.util, sys\n"
     "spec = importlib.util.spec_from_file_location('dispatch', sys.argv[1])\n"
     "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
     "mod.PYTHON = sys.executable\n"
+    "mod.NIX_STORE = sys.argv[2] if len(sys.argv) > 2 else mod.NIX_STORE\n"
     "mod.main()\n")
 
 
@@ -51,8 +54,9 @@ def child_env(**env):
     return {**base, **{k: str(v) for k, v in env.items() if v is not None}}
 
 
-def dispatch(patched=False, input=None, **env):
-    argv = ([sys.executable, "-c", PATCHED_MAIN, str(DISPATCH)] if patched
+def dispatch(patched=False, input=None, store=None, **env):
+    argv = ([sys.executable, "-c", PATCHED_MAIN, str(DISPATCH),
+             *([str(store)] if store else [])] if patched
             else [sys.executable, str(DISPATCH)])
     return subprocess.run(argv, env=child_env(**env), input=input,
                           capture_output=True, text=True, timeout=30)
@@ -88,7 +92,7 @@ def test_refuses_an_unknown_profile():
 
 
 def test_the_profile_table_is_fixed():
-    assert sorted(load().PROFILES) == ["e2e-stub", "llmux"]
+    assert sorted(load().PROFILES) == ["e2e-package", "e2e-stub", "llmux"]
 
 
 # --- e2e-stub ----------------------------------------------------------------
@@ -167,6 +171,126 @@ def test_e2e_stub_refuses_when_no_run_dir_is_set(run):
 def test_e2e_stub_refuses_args_that_are_not_a_json_list_of_strings(run, bad):
     (run / "bin" / "s").write_text(ECHO)
     refused(dispatch(**stub_env(run, run / "bin" / "s", bad)), "E2E_MCP_STUB_ARGS")
+
+
+# --- e2e-package -------------------------------------------------------------
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    """A stand-in /nix/store holding one package, git-broker-mcp."""
+    root = tmp_path / "store"
+    (root / "abc-git-broker-mcp-1.2.0" / "bin").mkdir(parents=True)
+    binary = root / "abc-git-broker-mcp-1.2.0" / "bin" / "git-broker-mcp"
+    binary.write_text("#!" + sys.executable + "\n" + ECHO)
+    binary.chmod(0o755)
+    mod = load()
+    monkeypatch.setattr(mod, "NIX_STORE", str(root))
+    return mod, root, binary
+
+
+def package_env(binary, args=None):
+    return {"DEV_MCP_PROFILE": "e2e-package", "E2E_MCP_PACKAGE": str(binary),
+            "E2E_MCP_PACKAGE_ARGS": args}
+
+
+def refuses(mod, env, message):
+    with pytest.raises(mod.Refused) as exc:
+        mod.resolve({k: v for k, v in env.items() if v is not None})
+    assert message in str(exc.value)
+
+
+def test_e2e_package_execs_the_store_binary_with_its_args(store):
+    mod, _, binary = store
+    argv = mod.resolve(package_env(binary, json.dumps(["--config", "a b.json"])))
+    assert argv == [str(binary), "--config", "a b.json"]
+
+
+def test_e2e_package_without_args_execs_the_binary_alone(store):
+    mod, _, binary = store
+    assert mod.resolve({"DEV_MCP_PROFILE": "e2e-package",
+                        "E2E_MCP_PACKAGE": str(binary)}) == [str(binary)]
+
+
+def test_e2e_package_follows_an_out_link_into_the_store(store, tmp_path):
+    """The build's out-link sits in the run dir; the store path is what runs."""
+    mod, root, binary = store
+    (tmp_path / "result").symlink_to(root / "abc-git-broker-mcp-1.2.0")
+    assert mod.resolve(package_env(tmp_path / "result" / "bin" / "git-broker-mcp")) == [
+        str(binary)]
+
+
+def test_e2e_package_runs_the_binary_with_stdio_untouched(store):
+    _, root, binary = store
+    out = dispatch(patched=True, store=root, **package_env(binary, json.dumps(["-x", "y"])))
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)[1:] == ["-x", "y"]
+
+
+def test_e2e_package_production_store_is_the_nix_store():
+    assert load().NIX_STORE == "/nix/store"
+
+
+def test_e2e_package_refuses_a_binary_outside_the_store(store, tmp_path):
+    mod, root, _ = store
+    (tmp_path / "pkg" / "bin").mkdir(parents=True)
+    (tmp_path / "pkg" / "bin" / "git-broker-mcp").write_text("")
+    refuses(mod, package_env(tmp_path / "pkg" / "bin" / "git-broker-mcp"),
+            f"is not a {root}/<package>/bin/<name>-mcp")
+
+
+def test_e2e_package_refuses_a_store_symlink_leading_out_of_the_store(store, tmp_path):
+    mod, root, _ = store
+    (tmp_path / "pkg" / "bin").mkdir(parents=True)
+    (tmp_path / "pkg" / "bin" / "evil-mcp").write_text("")
+    (root / "def-evil-mcp" / "bin").mkdir(parents=True)
+    (root / "def-evil-mcp" / "bin" / "evil-mcp").symlink_to(tmp_path / "pkg/bin/evil-mcp")
+    refuses(mod, package_env(root / "def-evil-mcp" / "bin" / "evil-mcp"),
+            f"is not a {root}/<package>/bin/<name>-mcp")
+
+
+@pytest.mark.parametrize("rel", [
+    "abc-git-broker-mcp-1.2.0/git-broker-mcp",
+    "abc-git-broker-mcp-1.2.0/share/bin/git-broker-mcp",
+    "abc-git-broker-mcp-1.2.0/bin/node",
+    "bin/git-broker-mcp",
+])
+def test_e2e_package_refuses_anything_but_a_package_bin_named_mcp(store, rel):
+    mod, root, _ = store
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("")
+    refuses(mod, package_env(target), f"is not a {root}/<package>/bin/<name>-mcp")
+
+
+def test_e2e_package_refuses_a_missing_binary(store):
+    mod, root, _ = store
+    refuses(mod, package_env(root / "abc-git-broker-mcp-1.2.0" / "bin" / "nope-mcp"),
+            "is not a file")
+
+
+def test_e2e_package_refuses_a_directory(store):
+    mod, root, _ = store
+    (root / "abc-git-broker-mcp-1.2.0" / "bin" / "dir-mcp").mkdir()
+    refuses(mod, package_env(root / "abc-git-broker-mcp-1.2.0" / "bin" / "dir-mcp"),
+            "is not a file")
+
+
+def test_e2e_package_refuses_when_no_binary_is_named(store):
+    mod, _, _ = store
+    refuses(mod, {"DEV_MCP_PROFILE": "e2e-package"}, "E2E_MCP_PACKAGE is not set")
+
+
+@pytest.mark.parametrize("bad", ["not json", '"--flag"', "[1, 2]", '{"a": 1}'])
+def test_e2e_package_refuses_args_that_are_not_a_json_list_of_strings(store, bad):
+    mod, _, binary = store
+    refuses(mod, package_env(binary, bad), "E2E_MCP_PACKAGE_ARGS must be a JSON list of strings")
+
+
+def test_e2e_package_refusal_reaches_stderr_and_exit_code(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "x-mcp").write_text("")
+    refused(dispatch(**package_env(tmp_path / "bin" / "x-mcp")),
+            "is not a /nix/store/<package>/bin/<name>-mcp")
 
 
 # --- llmux -------------------------------------------------------------------
@@ -396,11 +520,39 @@ def test_helper_fails_instead_of_falling_back_when_the_policy_exists(run, tmp_pa
     assert not (run / "mcp.json").exists()
 
 
-def served_file(tmp_path):
+def served_file(tmp_path, profiles=("e2e-stub", "e2e-package")):
     served = tmp_path / "served" / "dispatch.py"
     served.parent.mkdir()
-    served.write_text("")
+    served.write_text(f"PROFILES = {dict.fromkeys(profiles)!r}\n")
     return served
+
+
+def test_helper_fails_when_the_served_dispatcher_lacks_the_profile(run, tmp_path, monkeypatch):
+    """A row only this checkout has would be refused at spawn, after setup
+    reported success: fail setup instead."""
+    served = served_file(tmp_path, profiles=("e2e-stub", "llmux"))
+    policy = policy_allowing(tmp_path, ["/run/current-system/sw/bin/python3", str(served)])
+    mod = load_helper()
+    monkeypatch.setattr(mod, "POLICY", policy)
+    monkeypatch.setenv("E2E_RUN", str(run))
+    monkeypatch.setenv("DEV_MCP_DISPATCH_SERVED", str(served))
+    with pytest.raises(SystemExit) as exc:
+        mod.register("git_broker", {"DEV_MCP_PROFILE": "e2e-package"})
+    assert str(exc.value) == (f"the served dispatcher {served} has no profile 'e2e-package' "
+                              "(it has: e2e-stub, llmux); it only serves what has merged")
+    assert not (run / "mcp.json").exists()
+
+
+def test_register_writes_any_profiles_entry_with_its_timeout(run, tmp_path, monkeypatch):
+    mod = load_helper()
+    monkeypatch.setattr(mod, "POLICY", run / "no-policy.json")
+    monkeypatch.setenv("E2E_RUN", str(run))
+    monkeypatch.setenv("DEV_MCP_DISPATCH_SERVED", str(tmp_path / "absent.py"))
+    env = {"DEV_MCP_PROFILE": "e2e-package", "E2E_MCP_PACKAGE": "/nix/store/p/bin/x-mcp"}
+    mod.register("git_broker", env, 600000)
+    entry = json.loads((run / "mcp.json").read_text())["mcpServers"]["git_broker"]
+    assert entry == {"type": "stdio", "command": "/run/current-system/sw/bin/python3",
+                     "args": [str(DISPATCH)], "env": env, "timeout": 600000}
 
 
 def test_helper_registers_when_the_policy_allows_its_argv(run, tmp_path, monkeypatch):
