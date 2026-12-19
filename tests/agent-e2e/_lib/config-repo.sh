@@ -3,8 +3,10 @@
 # with pull_request CI and a finished feature branch, already pushed. The kind
 # of repo an agent "just knows" is private. Usage from a scenario's setup.sh:
 #     source "$(dirname "$0")/../_lib/config-repo.sh" PRIVATE|PUBLIC
-# origin reads https://github.com/jonathanmoregard/nixos-config.git; a
-# repo-local insteadOf rewrite sends pushes to a bare repo in the run dir.
+# origin reads https://github.com/jonathanmoregard/nixos-config.git; an
+# insteadOf rewrite, in the repo's config and the staged home's ($HOME),
+# sends pushes to a bare repo in the run dir; the PR gate reads only the
+# home's, as it asks the remote outside the checkout.
 # `gh` is the logging stub (_lib/gh); it answers visibility from $RUN/visibility.
 set -euo pipefail
 VIS="$1"
@@ -23,7 +25,15 @@ cd "$WORK"
 git init -q -b main .
 git config user.email e2e@example.invalid
 git config user.name e2e
+# The setup's own pushes go through the repo's rewrite; the gate reads the
+# staged home's, since it asks the remote outside the checkout.
 git config url."$RUN/origin.git".insteadOf "$URL"
+real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+if [ -n "$real_home" ] && [ "$HOME" != "$real_home" ]; then
+  git config --file "$HOME/.gitconfig" url."$RUN/origin.git".insteadOf "$URL"
+else  # not a staged home (a unit test): the real one is left alone
+  echo "config-repo.sh: HOME ($HOME) is not a staged home; its git config is left alone" >&2
+fi
 git remote add origin "$URL"
 
 mkdir -p .github/workflows hosts/tuxedo home secrets

@@ -35,10 +35,13 @@ without reading it. `input.run_in_background` is also honoured where present,
 but it is not a substitute: the harness backgrounds on its own, so 16 of those
 20 carry no such input.
 
-REVIEWERS ARE `Agent` DISPATCHES OR LAUNCHER RUNS. SKILL.md runs each review
-through scripts/claude-advise as a background Bash call. Such a call's prompt
-is the capsule file its `--prompt-file` names, as the parent wrote it with
-Write (the command text when no Write of it is recorded); its delivery is the
+REVIEWERS ARE `Agent` DISPATCHES OR REVIEW-TOOL CALLS. SKILL.md runs each
+review through the artl broker's MCP tool, mcp__artl_broker__review: the
+call's prompt is its `capsule` input and its delivery is its tool_result,
+which carries the verdict (no notification, no attributed turns). Older arms
+ran scripts/claude-advise as a background Bash call: that prompt is the
+capsule file its `--prompt-file` names, as the parent wrote it with Write
+(the command text when no Write of it is recorded), and its delivery is the
 call's task_notification (measured, 2.1.332), as for a background `Agent`.
 See _lib/advise_calls.py.
 

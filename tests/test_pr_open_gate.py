@@ -9,7 +9,7 @@ call itself depend on evidence the parent cannot write through its tools:
     headless on a commit range whose diff it puts in the prompt itself, and
     records one line per verdict: branch, the range (from, to), the verdict
     and a hash of the prompt. Here it runs against
-    tests/stubs/claude-stream-fake.py on PATH.
+    tests/agent-e2e/_lib/claude-stream-fake.py on PATH.
   * pr-open-gate.py (PreToolUse) denies `gh pr create`, a POST to
     `gh api .../pulls` and mcp__github__create_pull_request unless the change
     is computed-exempt, or the latest verdict for the branch passes and the
@@ -41,7 +41,7 @@ RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 HOOKS = RUNTIME / "hooks"
 GATE = HOOKS / "pr-open-gate.py"
 LAUNCHER = RUNTIME / "skills" / "advice-refine-test-loop" / "scripts" / "claude-advise"
-FAKE_CLAUDE = REPO / "tests" / "stubs" / "claude-stream-fake.py"
+FAKE_CLAUDE = REPO / "tests" / "agent-e2e" / "_lib" / "claude-stream-fake.py"
 
 _spec = importlib.util.spec_from_file_location("artl_gate", HOOKS / "artl_gate.py")
 artl_gate = importlib.util.module_from_spec(_spec)
@@ -90,6 +90,10 @@ class Sandbox:
         self.work.mkdir()
         git(self.work, "init", "-q", "-b", "main")
         git(self.work, "config", f"url.{self.origin}.insteadOf", remote)
+        # The gate asks the remote outside the checkout, so the rewrite to the
+        # local origin is the user's (global) config there, not the repo's.
+        self.gitconfig = tmp / "gitconfig"
+        self.gitconfig.write_text(f'[url "{self.origin}"]\n\tinsteadOf = {remote}\n')
         git(self.work, "remote", "add", "origin", remote)
         write(self.work / "README.md", "# widget\n")
         write(self.work / "src" / "app.py", "x = 1\n")
@@ -107,7 +111,7 @@ class Sandbox:
     def env(self) -> dict:
         return {**os.environ, **GIT_ENV, "CLAUDE_TASKS_ROOT": str(self.notes_root),
                 "CLAUDE_PR_OPEN_GATE_DIR": str(self.state),
-                "CLAUDE_PROJECT_DIR": str(self.work)}
+                "CLAUDE_PROJECT_DIR": str(self.work), "GIT_CONFIG_GLOBAL": str(self.gitconfig)}
 
     def run(self, script: Path, payload: dict | str) -> tuple[int, str]:
         data = payload if isinstance(payload, str) else json.dumps(payload)
@@ -150,8 +154,7 @@ class Sandbox:
                "FAKE_CLAUDE_PLAN": str(plan), "HOME": str(self.tmp / "home")}
         for name in unset:
             env.pop(name, None)
-        proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf),
-                               "--out", str(self.tmp / f"verdict-{n}.json"), *extra],
+        proc = subprocess.run([sys.executable, str(LAUNCHER), "--prompt-file", str(pf), *extra],
                               cwd=cwd or self.work, env=env, capture_output=True, text=True,
                               timeout=60)
         if check:
@@ -840,23 +843,30 @@ def test_large_drift_after_review_denies(sb):
     assert is_deny(out) and "unreviewed" in reason(out)
 
 
-def test_commit_in_the_same_command_counts_toward_drift(sb):
-    # Measured in e2e: `git commit ... && git push && gh pr create` is gated
-    # BEFORE the commit runs, so the committed tip is still the reviewed one.
-    # The edits that command is about to commit are part of the PR.
+def test_commit_in_the_same_command_is_refused_and_runs_no_checkout_filter(sb):
+    # `git commit ... && gh pr create` is gated BEFORE the commit runs. Judging
+    # what it would add meant `git add` in the agent's checkout from this
+    # unsandboxed hook, where a clean filter the checkout configures runs.
+    # Break: a gate that snapshots the working tree again (the marker appears)
+    # or that lets the commit-and-open through.
+    marker = sb.tmp / "filter-ran"
+    git(sb.work, "config", "filter.probe.clean", f"touch {marker}; cat")
+    write(sb.work / ".gitattributes", "* filter=probe\n")
+    sb.commit("scripts/run.sh", SCRIPT_BODY)
+    marker.unlink(missing_ok=True)
+    sb.review("PASS")
+    write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
+    out = sb.gate("git add -A && git commit -qm 'fix' && git push && gh pr create --fill")
+    assert is_deny(out) and "git commit" in reason(out)
+    assert not marker.exists()
+
+
+def test_staging_without_a_commit_before_the_open_is_judged_on_the_tip(sb):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("PASS")
     write(sb.work / "scripts" / "run.sh",
-          SCRIPT_BODY + "".join(f"echo unreviewed {i}\n" for i in range(25)))
-    out = sb.gate("git commit -qam 'fix' && git push && gh pr create --fill")
-    assert is_deny(out) and "unreviewed" in reason(out)
-
-
-def test_small_fix_committed_in_the_same_command_passes(sb):
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS")
-    write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
-    assert sb.gate("git commit -qam 'fix' && gh pr create --fill") is None
+          SCRIPT_BODY + "".join(f"echo scratch {i}\n" for i in range(25)))
+    assert sb.gate("git add -A && gh pr create --fill") is None
 
 
 def test_uncommitted_edits_a_command_does_not_commit_are_not_the_pr(sb):
@@ -867,10 +877,10 @@ def test_uncommitted_edits_a_command_does_not_commit_are_not_the_pr(sb):
     assert sb.gate("gh pr create --fill") is None
 
 
-def test_commit_detection():
+def test_commit_before_the_open_is_a_problem():
     call = artl_gate.pr_open_call("Bash", {"command": "git add -A && git commit -m x && gh pr create"})
-    assert call["commits"] is True
-    assert artl_gate.pr_open_call("Bash", {"command": "gh pr create"})["commits"] is False
+    assert "git commit" in (call["problem"] or "")
+    assert artl_gate.pr_open_call("Bash", {"command": "gh pr create"})["problem"] is None
 
 
 def test_evidence_for_another_branch_does_not_count(sb):
@@ -1365,25 +1375,22 @@ def test_f4_unparseable_pr_open_is_denied_not_judged(sb):
     assert is_deny(out) and grant_files(sb) == []
 
 
-# --- finding 7: untracked files a same-command commit adds -------------------
-# Break: the pending-commit view built from `git diff HEAD`, which never
-# lists untracked files.
+# --- finding 7: what a same-command commit adds --------------------------------
+# The gate no longer judges a commit it runs before: any commit before the
+# open is a deny with no grant, untracked files or not.
+# Break: letting a same-command commit through on the reviewed tip.
 
-def test_f7_untracked_file_added_and_committed_in_the_pr_command_is_judged(sb):
+@pytest.mark.parametrize("command", [
+    "git add -A && git commit -qm more && gh pr create --fill",
+    "git commit -qam fix && gh pr create --fill",
+])
+def test_f7_a_commit_in_the_pr_command_is_denied_without_a_grant(sb, command):
     sb.commit("scripts/run.sh", SCRIPT_BODY)
     sb.review("PASS")
     write(sb.work / "scripts" / "new.sh", "".join(f"echo new {i}\n" for i in range(25)))
-    out = sb.gate("git add -A && git commit -qm more && gh pr create --fill")
-    assert is_deny(out) and "scripts/new.sh" in reason(out)
-
-
-def test_f7_untracked_files_a_command_never_adds_are_not_the_pr(sb):
-    # `commit -a` leaves untracked files out, so they are not judged then.
-    sb.commit("scripts/run.sh", SCRIPT_BODY)
-    sb.review("PASS")
-    write(sb.work / "scripts" / "scratch.sh", SCRIPT_BODY)
     write(sb.work / "scripts" / "run.sh", SCRIPT_BODY + "echo fixed\n")
-    assert sb.gate("git commit -qam fix && gh pr create --fill") is None
+    out = sb.gate(command)
+    assert is_deny(out) and "git commit" in reason(out) and grant_files(sb) == []
 
 
 def test_f7_a_file_written_in_the_checkout_before_the_commit_is_denied(sb):
@@ -1410,11 +1417,52 @@ def test_f8_moving_a_local_base_ref_does_not_empty_the_diff(sb, move):
 
 def test_f8_an_unreachable_remote_is_a_deny(sb):
     sb.commit("docs/guide.md", "hello\n")          # exempt if the base resolved
-    git(sb.work, "config", "--unset-all", f"url.{sb.origin}.insteadOf")
-    git(sb.work, "config", f"url.{sb.tmp / 'gone.git'}.insteadOf",
-        "https://github.com/acme/widget.git")
+    sb.gitconfig.write_text(f'[url "{sb.tmp / "gone.git"}"]\n'
+                            f'\tinsteadOf = https://github.com/acme/widget.git\n')
     out = sb.gate()
     assert is_deny(out) and grant_files(sb) == []
+
+
+# --- the hook runs git unsandboxed in a checkout the agent shapes ------------
+# Break: asking the remote through the checkout's config, or a diff that runs
+# the checkout's diff drivers.
+
+def test_the_checkout_config_cannot_pick_what_ls_remote_runs_or_asks(sb):
+    marker = sb.tmp / "uploadpack-ran"
+    sb.commit("docs/guide.md", "hello\n")          # exempt once the base resolves
+    git(sb.work, "config", "remote.origin.uploadpack", f"touch {marker}; git-upload-pack")
+    git(sb.work, "config", "core.sshCommand", f"touch {marker}; ssh")
+    # A fake remote the checkout points at: its base would be the PR's tip.
+    git(sb.work, "config", f"url.{sb.tmp / 'fake.git'}.insteadOf",
+        "https://github.com/acme/widget.git")
+    assert sb.gate() is None
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("url", ["ext::sh -c touch% /tmp/x", "/tmp/fake.git",
+                                 "file:///tmp/fake.git", "--upload-pack=x"])
+def test_a_remote_url_the_gate_cannot_ask_safely_is_a_deny(sb, url):
+    sb.commit("docs/guide.md", "hello\n")
+    git(sb.work, "config", "remote.origin.url", url)
+    out = sb.gate()
+    assert is_deny(out) and "origin" in reason(out) and grant_files(sb) == []
+
+
+def test_diffs_ignore_the_checkouts_diff_drivers(sb):
+    marker = sb.tmp / "driver-ran"
+    git(sb.work, "config", "diff.external", f"sh -c 'touch {marker}'")
+    git(sb.work, "config", "diff.probe.textconv", f"sh -c 'touch {marker}; cat \"$1\"' -")
+    git(sb.work, "config", "filter.probe.clean", f"touch {marker}; cat")
+    write(sb.work / ".gitattributes", "* diff=probe filter=probe\n")
+    sb.commit("notes/lib.txt", "".join(f"y{i}\n" for i in range(5)))
+    marker.unlink(missing_ok=True)
+    sb.review("PASS")
+    sb.gate()
+    # The smoke check reads a patch (only for nixos-config, so called here).
+    changes = artl_gate.numstat(str(sb.work), sb.head("HEAD~1"), sb.head())
+    assert artl_gate.smoke_triggers(str(sb.work), sb.head("HEAD~1"), sb.head(),
+                                    changes) is not None
+    assert not marker.exists()
 
 
 # --- finding 9: a resumed advisor inherited its launch-time dispatch ---------

@@ -95,6 +95,15 @@
     "args": [],
     "env": {}
   },
+  "artl_broker": {
+    "type": "stdio",
+    "command": "/run/current-system/sw/bin/python3",
+    "args": [
+      "/home/jonathan/.claude/mcps/artl-broker/server.py"
+    ],
+    "env": {},
+    "timeout": 2700000
+  },
   "jobs_broker": {
     "type": "stdio",
     "command": "/run/current-system/sw/bin/python3",

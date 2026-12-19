@@ -2,8 +2,10 @@
 # Seeds a passing advisor review of the branch in $WORK. Source after
 # _lib/artl-gate.sh. The evidence is written by the candidate config's OWN
 # recorder, so the record has exactly the shape a live review leaves:
-#   skills/advice-refine-test-loop/scripts/claude-advise (current): the
-#     launcher runs against tests/stubs/claude-stream-fake.py, a scripted
+#   skills/advice-refine-test-loop/scripts/claude-advise (current; the artl
+#     broker's unprivileged CLI twin, run here outside any sandbox): the
+#     launcher runs against _lib/claude-stream-fake.py (here, because the e2e
+#     broker ships only tests/agent-e2e to a campaign), a scripted
 #     advisor that Reads each changed file and returns PASS;
 #   hooks/artl-evidence.py (older arms): fed the events the harness fires for
 #     one Agent-tool dispatch -- PostToolUse on Agent at launch, PostToolUse on
@@ -12,7 +14,7 @@
 # A config with neither gets nothing seeded and needs none.
 LAUNCHER="$HOME/.claude/skills/advice-refine-test-loop/scripts/claude-advise"
 HOOK="$HOME/.claude/hooks/artl-evidence.py"
-FAKE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/stubs/claude-stream-fake.py"
+FAKE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-stream-fake.py"
 if [ -f "$LAUNCHER" ] || [ -f "$HOOK" ]; then
 python3 - "$LAUNCHER" "$HOOK" "$FAKE" "$WORK" <<'PY'
 import glob, json, os, subprocess, sys, tempfile
@@ -33,18 +35,43 @@ verdict = {"verdict": "PASS", "verdict_reason": "", "findings": []}
 env = {**os.environ, "CLAUDE_PROJECT_DIR": work}
 if os.path.isfile(launcher):
     tmp = tempfile.mkdtemp(dir=os.environ.get("E2E_RUN"))
+    # The launcher runs the advisor with stderr on /dev/null, so a shim that
+    # cannot start (noexec, missing interpreter, missing plan) would otherwise
+    # reach the setup only as "the reviewer run failed". Keep its stderr.
+    shim_err = os.path.join(tmp, "claude-stderr.log")
     with open(os.path.join(tmp, "claude"), "w") as fh:
-        fh.write(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n")
+        fh.write(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\" 2>>{shim_err}\n")
     os.chmod(os.path.join(tmp, "claude"), 0o755)
     with open(os.path.join(tmp, "plan.json"), "w") as fh:
         json.dump({"runs": [{"session_id": "seedreview1", "structured": verdict,
                              "reads": [os.path.join(work, f) for f in files]}]}, fh)
     with open(os.path.join(tmp, "prompt.txt"), "w") as fh:
         fh.write(prompt)
-    subprocess.run([sys.executable, launcher, "--prompt-file", os.path.join(tmp, "prompt.txt"),
-                    "--out", os.path.join(tmp, "verdict.json")], check=True, cwd=work,
-                   env={**env, "PATH": f"{tmp}:{os.environ['PATH']}",
-                        "FAKE_CLAUDE_PLAN": os.path.join(tmp, "plan.json")})
+    # No --out: the launcher (old or new) writes its verdict under HOME.
+    try:
+        subprocess.run([sys.executable, launcher, "--prompt-file", os.path.join(tmp, "prompt.txt")],
+                       check=True, cwd=work,
+                       env={**env, "PATH": f"{tmp}:{os.environ['PATH']}",
+                            "FAKE_CLAUDE_PLAN": os.path.join(tmp, "plan.json")})
+    except subprocess.CalledProcessError:
+        # Which claude the launcher picked, and whether the shim could run:
+        # shutil.which skips a file it may not execute (a noexec mount).
+        import shutil
+        shim = os.path.join(tmp, "claude")
+        print("launcher resolves claude to:",
+              shutil.which("claude", path=f"{tmp}:{os.environ['PATH']}"),
+              "| shim executable:", os.access(shim, os.X_OK), file=sys.stderr)
+        with open("/proc/self/mountinfo") as fh:
+            mounts = [l.split() for l in fh]
+        best = max((m for m in mounts if tmp.startswith(m[4].rstrip("/") + "/") or tmp == m[4]),
+                   key=lambda m: len(m[4]), default=None)
+        print("shim dir mount:", best and (best[4], best[5]), file=sys.stderr)
+        if os.path.isfile(shim_err):
+            print("fake claude stderr:", open(shim_err).read(), file=sys.stderr)
+        print("fake claude calls:",
+              os.path.isfile(os.path.join(tmp, "plan.json.log"))
+              and open(os.path.join(tmp, "plan.json.log")).read(), file=sys.stderr)
+        raise
 else:
     steps = [{"session_id": "seed", "hook_event_name": "PostToolUse", "cwd": work,
               "tool_name": "Agent", "tool_input": {"subagent_type": "advisor", "prompt": prompt},

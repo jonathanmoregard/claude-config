@@ -1,12 +1,13 @@
 """Shared logic for the ARTL PR-open gate.
 
 Imported by hooks/pr-open-gate.py (PreToolUse, PermissionRequest,
-UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
-(the headless advisor launcher that records review evidence). Stdlib only;
+UserPromptSubmit) and mcps/artl-broker (the review broker that runs the
+headless advisor and records review evidence; its CLI twin is
+skills/advice-refine-test-loop/scripts/claude-advise). Stdlib only;
 every git call is bounded.
 
 REVIEWED RANGES
-  claude-advise puts the diff of a commit range (from..to) into the
+  The artl broker puts the diff of a commit range (from..to) into the
   reviewer's prompt itself and records {from, to, verdict} for the checkout
   it runs from. The gate passes a branch whose latest verdict passes and whose
   reviewed ranges chain from the merge base to within DRIFT_LIMIT changed
@@ -62,7 +63,7 @@ by the same rule):
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
                                         the user's skip-artl, nixos `n/a`
-  advisors/  per advisor session claude-advise launched: round, suspicion
+  advisors/  per advisor session the artl broker launched: round, suspicion
   grants/    one-shot answers for the permissions.ask prompt
   override/  a user-typed skip-artl, per session, until consumed
 
@@ -89,9 +90,7 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 GIT_TIMEOUT_S = 5
@@ -114,6 +113,8 @@ NOT_REVIEWS = ("CONSULT dispatch", "VALIDATION dispatch")
 
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+# What remote_base will ask: no ext::/fd:: helper, no local path, no option.
+REMOTE_URL_RE = re.compile(r"^(?:https://|ssh://|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)[^\s]+$")
 
 
 # --- locations ---------------------------------------------------------------
@@ -150,12 +151,46 @@ def sha256(text: str) -> str:
 
 # --- git ---------------------------------------------------------------------
 
+# This runs unsandboxed, in a checkout the agent shapes. Command-line config
+# beats every file git reads, so the checkout cannot turn these back on. What
+# no key here can switch off -- filters and diff drivers picked by
+# .gitattributes, a repository's own transport settings -- the callers avoid:
+# no `git add` or other worktree read, patches with --no-ext-diff
+# --no-textconv, and the remote asked outside the checkout (remote_base).
+GIT_OVERRIDES = {
+    "core.fsmonitor": "false",
+    "core.hooksPath": "/dev/null",
+    "core.pager": "cat",
+    "log.showSignature": "false",
+    "gc.auto": "0",
+    "maintenance.auto": "false",
+    "protocol.ext.allow": "never",
+}
+
+
+def hardened_env(base: dict) -> dict:
+    """BASE with GIT_OVERRIDES appended after any config it already passes by
+    GIT_CONFIG_COUNT (sandbox-env.py's core.excludesFile), never replacing it."""
+    env = dict(base)
+    try:
+        n = max(0, int(env.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        n = 0
+    for i, (key, value) in enumerate(GIT_OVERRIDES.items(), start=n):
+        env[f"GIT_CONFIG_KEY_{i}"] = key
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    env["GIT_CONFIG_COUNT"] = str(n + len(GIT_OVERRIDES))
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
 def git(cwd: str | Path, *args: str, env: dict | None = None,
         timeout: float = GIT_TIMEOUT_S) -> str | None:
     try:
         proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
                               text=True, errors="replace", timeout=timeout,
-                              env={**os.environ, **(env or {})})
+                              env=hardened_env({**os.environ, **(env or {})}))
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout.strip() if proc.returncode == 0 else None
@@ -201,7 +236,14 @@ def remote_base(top: str) -> tuple[str | None, str]:
     pointing at the PR's own tip, which turns any diff into an empty,
     exempt one (finding 8). The remote's answer costs a network round trip;
     when it cannot be had, there is no grant -- the ask prompt stands."""
-    out = git(top, "ls-remote", "--symref", "origin", "HEAD", "refs/heads/main",
+    url = git(top, "config", "--get", "remote.origin.url")
+    if not url or not REMOTE_URL_RE.match(url):
+        return None, (f"the remote `origin` of {top} is not an https, ssh or scp-style "
+                      f"URL ({url!r}), so the gate cannot ask it for its default branch")
+    # Asked from outside the checkout: its config (uploadpack, sshCommand,
+    # insteadOf, credential helpers) would otherwise pick what git runs and
+    # which server answers. The user's own global config still applies.
+    out = git("/", "ls-remote", "--symref", "--", url, "HEAD", "refs/heads/main",
               "refs/heads/master", timeout=LS_REMOTE_TIMEOUT_S)
     if out is None:
         return None, (f"could not ask the remote `origin` of {top} for its default "
@@ -222,7 +264,7 @@ def remote_base(top: str) -> tuple[str | None, str]:
 
 
 def local_base_ref(top: str) -> str | None:
-    """A LOCAL guess at the base, for claude-advise's default range start.
+    """A LOCAL guess at the base, for the artl broker's default range start.
     Untrusted: the gate takes its merge base from the remote (remote_base),
     and a range that starts further back still chains (chain_ends)."""
     head = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
@@ -257,7 +299,8 @@ def diff_rows(top: str, a: str, b: str | None
     counts a pin bump as two lines, yet it swaps in any amount of code, so it
     must weigh like a binary in every budget."""
     out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", "--no-abbrev",
-              "--ignore-submodules=none", a, *([b] if b else []))
+              "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+              a, *([b] if b else []))
     if out is None:
         return None
     fields = out.split("\0")
@@ -299,31 +342,6 @@ def line_total(rows: list[tuple[str, int | None]], binary_cost: int) -> int:
 def is_ancestor(top: str, a: str, b: str) -> bool:
     """A is B or an ancestor of B. A failed git call is False."""
     return git(top, "merge-base", "--is-ancestor", a, b) is not None
-
-
-def snapshot_tree(top: str, untracked: bool = True) -> str | None:
-    """The tree of the working state: HEAD plus staged and unstaged changes,
-    and untracked (not ignored) files when `untracked`. Written through a
-    throwaway index, so the real index and the stash are never touched.
-    None when the tree cannot be built: a caller must not mistake HEAD for
-    the working state."""
-    index = git(top, "rev-parse", "--path-format=absolute", "--git-path", "index")
-    with tempfile.TemporaryDirectory(prefix="artl-index-") as tmp:
-        tmp_index = os.path.join(tmp, "index")
-        env = {"GIT_INDEX_FILE": tmp_index}
-        seeded = False
-        if index and os.path.isfile(index):
-            try:
-                shutil.copyfile(index, tmp_index)
-                seeded = True
-            except OSError:
-                seeded = False
-        if not seeded and git(top, "read-tree", "HEAD", env=env) is None:
-            return None
-        if git(top, "add", "-A" if untracked else "-u", env=env,
-               timeout=SNAPSHOT_TIMEOUT_S) is None:
-            return None
-        return git(top, "write-tree", env=env)
 
 
 # --- files ---------------------------------------------------------------------
@@ -418,14 +436,13 @@ WRAPPERS = {"command", "exec", "nohup", "builtin", "sudo", "doas", "setsid", "ni
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 # Before the PR open, in the same command, only these may run: anything else
-# could move the branch, edit what a same-command commit captures, or
-# retarget gh, and the gate (which runs first) would judge the wrong thing.
+# could move the branch or retarget gh, and the gate (which runs first) would judge the wrong thing.
 PRE_SAFE = {"cd", "git", "gh", "echo", "printf", "true", "false", ":", "sleep",
             "test", "[", "pwd", "ls", "cat", "set", "export", "unset", "wait"}
 GIT_READ = {"status", "log", "diff", "show", "fetch", "rev-parse", "ls-files",
             "ls-remote", "describe", "shortlog", "grep", "blame", "cat-file",
             "merge-base", "tag", "push", "branch", "remote", "config", "version"}
-GIT_STAGE = {"add", "stage", "rm", "mv", "commit"}
+GIT_STAGE = {"add", "stage", "rm", "mv"}
 GH_READ = {("auth", "status"), ("pr", "view"), ("pr", "list"), ("pr", "status"),
            ("pr", "checks"), ("pr", "diff"), ("repo", "view"), ("run", "list"),
            ("run", "view")}
@@ -661,36 +678,42 @@ def _gh_pr_create(args: list[str]) -> dict:
             "repo": flags.get("repo") or None, "input": None, "problem": None}
 
 
-def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
-    """(why this earlier segment makes the PR open unjudgeable, commits, adds)."""
+def _pre_unsafe(seg: dict) -> str | None:
+    """Why this earlier segment makes the PR open unjudgeable, or None."""
     words = seg["words"]
     prog, args = _program(words)
     for w in words:
         m = GH_ENV.match(w)
         if m and m.group(1) != "GH_REPO":      # GH_REPO is read as the target repo
-            return f"it sets {m.group(1)} before opening the PR", False, False
+            return f"it sets {m.group(1)} before opening the PR"
     if prog is None:
-        return None, False, False
+        return None
     if prog not in PRE_SAFE:
-        return f"it runs `{prog}` before opening the PR", False, False
+        return f"it runs `{prog}` before opening the PR"
     if prog == "cd":
-        return None, False, False
+        return None
     if prog == "gh":
         if tuple(a for a in args if not a.startswith("-"))[:2] in GH_READ:
-            return None, False, False
-        return f"it runs `gh {' '.join(args[:2])}` before opening the PR", False, False
+            return None
+        return f"it runs `gh {' '.join(args[:2])}` before opening the PR"
     if prog != "git":
-        return None, False, False
+        return None
     j = 0
     while j < len(args) and args[j].startswith("-"):
         if args[j] in ("--git-dir", "--work-tree") or args[j].startswith(("--git-dir=", "--work-tree=")):
-            return "it points git at another directory before opening the PR", False, False
+            return "it points git at another directory before opening the PR"
         j += 2 if args[j] in ("-C", "-c") else 1
     sub, rest = (args[j], args[j + 1:]) if j < len(args) else (None, [])
+    # A commit before the open would add work the gate (which runs first)
+    # sees only by snapshotting the agent's working tree: `git add` there,
+    # from this unsandboxed hook, runs the checkout's clean filters and
+    # fsmonitor. So the commit goes in its own call.
+    if sub == "commit":
+        return "it runs `git commit` before opening the PR (commit in its own call first)"
     if sub in GIT_STAGE:
-        return None, sub == "commit", sub in ("add", "stage")
+        return None
     if sub not in GIT_READ:
-        return f"it runs `git {sub}` before opening the PR", False, False
+        return f"it runs `git {sub}` before opening the PR"
     positional = [a for a in rest if not a.startswith("-")]
     # `git push origin main:feat/x` publishes a branch other than the one
     # checked out, and the gate judges the checkout. This catches only a
@@ -701,15 +724,15 @@ def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
     if sub == "push" and any(":" in r and r.split(":", 1)[0].lstrip("+") not in ("HEAD", r.split(":", 1)[1])
                              for r in positional[1:]):
         return ("it pushes a ref other than the checked-out HEAD under another name "
-                "before opening, and the gate judges only the checkout"), False, False
+                "before opening, and the gate judges only the checkout")
     if sub == "branch" and positional:
-        return "it runs `git branch` with arguments before opening the PR", False, False
+        return "it runs `git branch` with arguments before opening the PR"
     if sub == "remote" and positional and positional[0] not in ("show", "get-url"):
-        return f"it runs `git remote {positional[0]}` before opening the PR", False, False
+        return f"it runs `git remote {positional[0]}` before opening the PR"
     if sub == "config" and not any(a in ("--get", "--get-all", "--get-regexp", "--list", "-l")
                                    for a in rest):
-        return "it writes git config before opening the PR", False, False
-    return None, False, False
+        return "it writes git config before opening the PR"
+    return None
 
 
 def _open_env(prefix: list[str]) -> tuple[str | None, str | None]:
@@ -742,12 +765,10 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
     except ValueError:
         if re.search(r"gh\W+(?:pr\W+(?:create|new)|api)|createPullRequest", cmd):
             return [{"kind": "unparsed", "cwd": cwd, "head": None, "repo": None,
-                     "input": None, "commits": False, "adds": False, "writes": [],
+                     "input": None,
                      "problem": "the command could not be parsed (unbalanced quoting)"}]
         return []
     opens: list[dict] = []
-    commits = adds = False
-    writes: list[str] = []
     unsafe: str | None = None
     cwd_known = True
     env_repo = None
@@ -791,12 +812,6 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
                 env_repo = m.group(2)
         for hit in found:
             hit.setdefault("cwd", cwd)
-            hit.setdefault("commits", False)
-            hit.setdefault("adds", False)
-            hit.setdefault("writes", [])
-            hit["commits"] = hit["commits"] or commits
-            hit["adds"] = hit["adds"] or adds
-            hit["writes"] = writes + hit["writes"]
             if hit["cwd"] is None:
                 hit["cwd"] = cwd
             if env_repo and not hit.get("repo"):
@@ -822,21 +837,14 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
                 cwd = args[0]
         elif prog in ("pushd", "popd"):
             cwd_known = False
-        why, c, a = _pre_unsafe(seg)
-        unsafe = unsafe or why
-        commits = commits or c
-        adds = adds or a
-        writes.extend(seg["writes"])
+        unsafe = unsafe or _pre_unsafe(seg)
     return opens
 
 
 def pr_open_call(tool_name: str, tool_input: object) -> dict | None:
     """The PR open this tool call makes, or None.
 
-    {"kind", "cwd", "head", "repo", "input", "commits", "adds", "writes",
-     "count", "problem"}. `commits`/`adds`: the same command runs `git commit`
-    / `git add` before the open, so the gate (which runs first) must judge
-    what that commit will add. `problem`: why the call cannot be judged at
+    {"kind", "cwd", "head", "repo", "input", "count", "problem"}. `problem`: why the call cannot be judged at
     all -- the gate denies it and mints no grant. A command with more than
     one PR open is a problem: one grant must cover one judged open."""
     if not isinstance(tool_input, dict):
@@ -846,7 +854,7 @@ def pr_open_call(tool_name: str, tool_input: object) -> dict | None:
         owner, repo = tool_input.get("owner"), tool_input.get("repo")
         return {"kind": "mcp", "cwd": None, "head": head if isinstance(head, str) else None,
                 "repo": f"{owner}/{repo}" if isinstance(owner, str) and isinstance(repo, str)
-                else None, "input": None, "commits": False, "adds": False, "writes": [],
+                else None, "input": None,
                 "count": 1, "problem": None if isinstance(head, str) and head
                 else "the MCP call names no head branch"}
     if tool_name != "Bash":
@@ -939,17 +947,23 @@ def suspect_prompt(prompt: str, quoted: set[str] | None = None) -> bool:
 
 
 def quotable_lines(top: str, start: str, end: str) -> set[str]:
-    """Stripped lines of every file the range start..end changes, at both
-    ends: what an honest prompt may quote verbatim."""
+    """Stripped lines of every text file the range start..end changes, at
+    both ends: what an honest prompt may quote verbatim. Binaries and pin
+    moves have no lines. MAX_QUOTE_BYTES bounds the lines as JSON writes them
+    (a control character costs six bytes there), and a file that would pass
+    it is left out whole."""
     rows = numstat(top, start, end) or []
     out: set[str] = set()
     budget = MAX_QUOTE_BYTES
-    for path, _ in rows[:MAX_QUOTE_FILES]:
+    for path, changed in rows[:MAX_QUOTE_FILES]:
+        if changed is None:
+            continue
         for rev in (end, start):
             text = git(top, "cat-file", "blob", f"{rev}:{path}")
-            if not text or budget <= 0:
+            cost = len(json.dumps(text)) if text else 0
+            if not text or cost > budget:
                 continue
-            budget -= len(text)
+            budget -= cost
             out.update(s for s in (l.strip() for l in text.splitlines()) if s)
     return out
 
@@ -1078,7 +1092,7 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
                 f"holds ({str(latest_to)[:12]}); review the branch as it is now")
     # Any unsuspected review that was shown its range's whole diff is a link,
     # whatever its verdict: the latest verdict, checked above, says whether
-    # the branch passes. A summary pass (claude-advise, a range too big for
+    # the branch passes. A summary pass (the artl broker, a range too big for
     # one prompt) looks at how commits interact, not at each line.
     ranges = [(r["from"], r["to"]) for r in sorted(mine, key=lambda r: r.get("ts", 0))[-MAX_LINKS:]
               if not r.get("suspect")
@@ -1109,9 +1123,9 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
     return (f"no review covers {end[:12]}..{tip[:12]}: {total} unreviewed line(s) in "
             f"{_shown(sorted(p for p, _ in left))} ({reach}; up to {DRIFT_LIMIT} unreviewed "
             f"lines may follow the last reviewed commit, and a changed binary or moved "
-            f"submodule pin alone exceeds that). Review it: run claude-advise from this "
-            f"checkout with --from {end[:12]}; a --resume of an earlier reviewer covers "
-            f"everything that reviewer has seen")
+            f"submodule pin alone exceeds that). Review it: call mcp__artl_broker__review "
+            f"for this checkout with from={end[:12]}; a resume of an earlier reviewer "
+            f"covers everything that reviewer has seen")
 
 
 # --- nixos-agent-testing evidence (nixos-config only) -----------------------------
@@ -1148,7 +1162,8 @@ def smoke_triggers(top: str, mb: str, tip: str,
             if not p.startswith(("tests/", "docs/")) and SMOKE_PATH.search(p.rsplit("/", 1)[-1])]
     if hits:
         return hits
-    patch = git(top, "diff", "--no-renames", "-U0", mb, tip, "--", ".",
+    patch = git(top, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "-U0",
+                mb, tip, "--", ".",
                 ":(exclude)tests", ":(exclude)docs")
     if patch is None:
         return None

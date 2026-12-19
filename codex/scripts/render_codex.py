@@ -1497,6 +1497,12 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
             "env": {"SSH_AUTH_SOCK": ""},
         },
     ),
+    # Not here: the artl broker (like the jobs broker) imports helpers from
+    # beside its own directory (mcps/broker_paths.py, hooks/artl_gate.py) and
+    # reads the verdict schema and agents/advisor.md, so a copy of its
+    # directory alone dies on import. Its Claude registration passes through,
+    # running it where ~/.claude lays those out, as Codex's hooks already run
+    # ~/.claude/hooks.
 )
 
 def rewrite_git_broker_server_arg(

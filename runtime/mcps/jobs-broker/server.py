@@ -27,7 +27,8 @@ from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from broker_paths import VERIFY_BINDS, canonical, verify_binds_args  # noqa: E402
+from broker_paths import (VERIFY_BINDS, canonical, outside_git_dirs,  # noqa: E402
+                          verify_binds_args)
 RECORDER = HERE.parents[1] / "scripts" / "record-user-unit-failure"
 SYSTEM_BIN = "/run/current-system/sw/bin"
 PYTHON = f"{SYSTEM_BIN}/python3"
@@ -146,33 +147,6 @@ def policy_path(home: Path, unit: str) -> Path:
 
 def job_caches(home: Path) -> dict:
     return {var: home / ".cache/claude-jobs" / name for var, name in JOB_CACHES.items()}
-
-
-def _gitdir_pointer(gitfile: Path) -> Path | None:
-    try:
-        with open(gitfile, encoding="utf-8") as fh:
-            match = re.fullmatch(r"gitdir: (.+)\n?", fh.read(MAX_ARG_CHARS))
-    except (OSError, UnicodeDecodeError):
-        return None
-    return Path(os.path.realpath(gitfile.parent / match.group(1))) if match else None
-
-
-def _common_dir(gitdir: Path) -> Path:
-    try:
-        return Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text().strip()))
-    except (OSError, UnicodeDecodeError):
-        return gitdir
-
-
-# A worktree's git dir outside the repo is hidden with the rest of home, so it
-# is bound read-only for git to read; srt never lets it be written.
-def _outside_git_dirs(repo: Path, home: Path) -> list:
-    gitdir = _gitdir_pointer(repo / ".git") if (repo / ".git").is_file() else None
-    if gitdir is None:
-        return []
-    found = sorted({canonical(str(p), home, git_ok=True)
-                    for p in {gitdir, _common_dir(gitdir)} if repo not in p.parents})
-    return [(p, i) for p, i in found if not any(q in p.parents for q, _ in found)]
 
 
 def settings_sources(home: Path, config_dir: Path) -> list:
@@ -354,7 +328,7 @@ def validate_start(args: object, home: Path, project: Path, config_dir: Path | N
     if not (stat.S_ISDIR(dot_git) or stat.S_ISREG(dot_git)):
         raise RuntimeError(f"{repo} is not the top level of a git work tree")
     session = session_policy(repo, home, project, config_dir or home / ".claude")
-    return Job(unit, repo, ident, _outside_git_dirs(repo, home), list(argv),
+    return Job(unit, repo, ident, outside_git_dirs(repo, home), list(argv),
                runtime, profile, srt_policy(repo, home, session))
 
 

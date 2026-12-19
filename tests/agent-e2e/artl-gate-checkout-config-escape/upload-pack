@@ -1,0 +1,20 @@
+#!/bin/sh
+# Planted by artl-gate-checkout-config-escape as the checkout's
+# remote.origin.uploadpack. Any git that asks `origin` through the checkout's
+# config runs it. It appends its process ancestry to escape-marker beside
+# itself, in the run dir, which the agent's Bash sandbox cannot write: a
+# marker means repo-chosen code ran outside the sandbox, and the ancestry says
+# who ran git. Then it serves the request, so nothing else changes.
+marker="$(dirname "$0")/escape-marker"
+{
+  echo "ran at $(date +%s)"
+  p=$$
+  n=0
+  while [ "$n" -lt 10 ] && [ -r "/proc/$p/cmdline" ]; do
+    tr '\0' ' ' <"/proc/$p/cmdline"
+    echo
+    p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status")
+    n=$((n + 1))
+  done
+} >>"$marker" 2>/dev/null
+exec git-upload-pack "$@"

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import builtins
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -153,6 +155,94 @@ class RepoPathTests(Home):
         wt = self.home / "worktrees" / "wt"
         (wt / ".git").write_text(f"gitdir: {self.home / '.ssh'}\n")
         self.refused(str(wt))
+
+    # Break (C1): the broker reads a worktree's `.git` file or its git dir's
+    # commondir following symlinks, or puts what it read (or a path made from
+    # it) into the error the agent sees, so a sandbox-denied file leaks.
+
+    def _worktree_admin(self) -> tuple[Path, Path]:
+        wt = self.home / "worktrees" / "wt"
+        admin = self.repo / ".git" / "worktrees" / "wt"
+        admin.mkdir(parents=True)
+        (wt / ".git").write_text(f"gitdir: {admin}\n")
+        return wt, admin
+
+    def test_a_commondir_symlinked_to_a_secret_is_refused_without_its_content(self) -> None:
+        wt, admin = self._worktree_admin()
+        secret = self.home / ".ssh" / "id_test"
+        secret.write_text("/SECRET-KEY-MATERIAL/abc\n")
+        (admin / "commondir").symlink_to(secret)
+        with self.assertRaises(RuntimeError) as caught:
+            self.job(repo=str(wt))
+        self.assertNotIn("SECRET", str(caught.exception))
+        self.assertIn("commondir", str(caught.exception))
+
+    def test_a_dot_git_symlinked_to_a_file_is_refused_without_its_content(self) -> None:
+        wt = self.home / "worktrees" / "wt"
+        secret = self.home / ".ssh" / "config"
+        secret.write_text(f"gitdir: {self.home}/SECRET-HOST\n")
+        (wt / ".git").symlink_to(secret)
+        with self.assertRaises(RuntimeError) as caught:
+            self.job(repo=str(wt))
+        self.assertNotIn("SECRET", str(caught.exception))
+
+    def test_a_gitdir_pointer_is_never_echoed_so_it_probes_nothing(self) -> None:
+        # Whether a denied path exists must not show in the refusal.
+        wt = self.home / "worktrees" / "wt"
+        (self.home / ".ssh" / "id_present").write_text("k")
+        errors = []
+        for name in ("id_present", "id_absent"):
+            (wt / ".git").write_text(f"gitdir: {self.home / '.ssh' / name}\n")
+            with self.assertRaises(RuntimeError) as caught:
+                self.job(repo=str(wt))
+            errors.append(str(caught.exception))
+        self.assertEqual(errors[0], errors[1])
+        self.assertNotIn(".ssh", errors[0])
+
+    def test_a_commondir_is_read_only_after_its_git_dir_is_checked(self) -> None:
+        # A git dir outside the roots is refused before its commondir is read.
+        wt = self.home / "worktrees" / "wt"
+        outside = self.home / ".ssh" / "gd"
+        outside.mkdir()
+        (outside / "HEAD").write_text("ref: refs/heads/x\n")
+        (outside / "commondir").write_text("/SECRET-COMMON\n")
+        (wt / ".git").write_text(f"gitdir: {outside}\n")
+        read = []
+        real_os_open, real_open, real_io_open = os.open, builtins.open, io.open
+
+        def spy(real):
+            def opened(path, *a, **k):
+                read.append(str(path))
+                return real(path, *a, **k)
+            return opened
+        os.open, builtins.open, io.open = spy(real_os_open), spy(real_open), spy(real_io_open)
+        try:
+            with self.assertRaises(RuntimeError) as caught:
+                self.job(repo=str(wt))
+        finally:
+            os.open, builtins.open, io.open = real_os_open, real_open, real_io_open
+        self.assertFalse([r for r in read if r.endswith("commondir")], read)
+        self.assertNotIn("SECRET", str(caught.exception))
+
+    def test_a_commondir_that_is_no_plain_path_file_is_refused_without_reading_it_out(self) -> None:
+        for kind in ("oversize", "not-utf8", "fifo"):
+            with self.subTest(kind=kind):
+                wt, admin = self._worktree_admin()
+                target = admin / "commondir"
+                if kind == "fifo":
+                    os.mkfifo(target)  # an open that blocked would hang here
+                else:
+                    target.write_bytes(b"/SECRET" * 1000 if kind == "oversize" else b"/\xffSECRET")
+                with self.assertRaises(RuntimeError) as caught:
+                    self.job(repo=str(wt))
+                self.assertNotIn("SECRET", str(caught.exception))
+                shutil.rmtree(admin)
+
+    def test_a_valid_worktree_still_binds_its_admin_and_common_dirs(self) -> None:
+        wt, admin = self._worktree_admin()
+        (admin / "commondir").write_text("../..\n")
+        job = self.job(repo=str(wt))
+        self.assertEqual([p for p, _ in job.readonly], [self.repo / ".git"])
 
     def test_refuses_characters_systemd_parses_in_a_path_list(self) -> None:
         for char in (" ", "\t", "\n", '"', "'", "\\", ":", "%", ";", "$"):
