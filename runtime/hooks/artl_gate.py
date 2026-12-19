@@ -77,7 +77,9 @@ carry the repository's git-common-dir, so reading more directories never
 mixes repositories up.
 
 Records are tamper-EVIDENT, not tamper-proof: anything a hook can write, the
-same uid can write. The deny rules stop the agent's file tools and any shell
+same uid can write. claude-advise runs in the agent's sandboxed Bash, so
+settings.json sandbox.filesystem.allowWrite opens records/ and advisors/ (and
+~/.local/state/artl-verdicts) to it; grants/ and override/ stay read-only there. The deny rules stop the agent's file tools and any shell
 command that names the directory; a command that builds the path at runtime
 is not stopped.
 """
