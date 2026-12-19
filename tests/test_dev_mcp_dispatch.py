@@ -520,11 +520,39 @@ def test_helper_fails_instead_of_falling_back_when_the_policy_exists(run, tmp_pa
     assert not (run / "mcp.json").exists()
 
 
-def served_file(tmp_path):
+def served_file(tmp_path, profiles=("e2e-stub", "e2e-package")):
     served = tmp_path / "served" / "dispatch.py"
     served.parent.mkdir()
-    served.write_text("")
+    served.write_text(f"PROFILES = {dict.fromkeys(profiles)!r}\n")
     return served
+
+
+def test_helper_fails_when_the_served_dispatcher_lacks_the_profile(run, tmp_path, monkeypatch):
+    """A row only this checkout has would be refused at spawn, after setup
+    reported success: fail setup instead."""
+    served = served_file(tmp_path, profiles=("e2e-stub", "llmux"))
+    policy = policy_allowing(tmp_path, ["/run/current-system/sw/bin/python3", str(served)])
+    mod = load_helper()
+    monkeypatch.setattr(mod, "POLICY", policy)
+    monkeypatch.setenv("E2E_RUN", str(run))
+    monkeypatch.setenv("DEV_MCP_DISPATCH_SERVED", str(served))
+    with pytest.raises(SystemExit) as exc:
+        mod.register("git_broker", {"DEV_MCP_PROFILE": "e2e-package"})
+    assert str(exc.value) == (f"the served dispatcher {served} has no profile 'e2e-package' "
+                              "(it has: e2e-stub, llmux); it only serves what has merged")
+    assert not (run / "mcp.json").exists()
+
+
+def test_register_writes_any_profiles_entry_with_its_timeout(run, tmp_path, monkeypatch):
+    mod = load_helper()
+    monkeypatch.setattr(mod, "POLICY", run / "no-policy.json")
+    monkeypatch.setenv("E2E_RUN", str(run))
+    monkeypatch.setenv("DEV_MCP_DISPATCH_SERVED", str(tmp_path / "absent.py"))
+    env = {"DEV_MCP_PROFILE": "e2e-package", "E2E_MCP_PACKAGE": "/nix/store/p/bin/x-mcp"}
+    mod.register("git_broker", env, 600000)
+    entry = json.loads((run / "mcp.json").read_text())["mcpServers"]["git_broker"]
+    assert entry == {"type": "stdio", "command": "/run/current-system/sw/bin/python3",
+                     "args": [str(DISPATCH)], "env": env, "timeout": 600000}
 
 
 def test_helper_registers_when_the_policy_allows_its_argv(run, tmp_path, monkeypatch):
