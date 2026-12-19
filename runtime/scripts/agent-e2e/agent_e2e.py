@@ -967,21 +967,19 @@ def expose_table(*, claude: str, run: pathlib.Path, shared: pathlib.Path,
 
 
 MANAGED_DROPINS = pathlib.Path("/etc/claude-code/managed-settings.d")
-# What nixos-config's claude-settings-sync installs: claude-config's
-# settings.json as policy, and the floor that makes every other settings file
-# inert for hooks and permission rules.
-HOST_POLICY = ("10-floor.json", "60-claude-config.json")
+# nixos-config links this drop-in to the deployed clone's settings.json, so
+# master's settings are also managed policy on the host.
+HOST_POLICY = ("60-claude-config.json",)
 NIX = "/run/current-system/sw/bin/nix"
 
 
 def managed_policy_ops(run: pathlib.Path) -> list[list[str]]:
     """Keep the host's claude-config policy out of the run.
 
-    On a host serving it, the managed copy is master's settings.json and the
-    floor makes the staged one -- the candidate -- inert for hooks and
-    permission rules, scenarios' own project hooks included. A run sees the
-    host's managed folder without those files, so the candidate governs as
-    user settings, the way every scenario was written. The folder is served
+    On a host serving it, master's settings.json is managed policy: its
+    hooks run and its sandbox, env and deny rules win over the staged
+    candidate. A run sees the host's managed folder without that file, so the
+    candidate governs as user settings, the way every scenario was written. The folder is served
     from the store: Claude Code ignores a managed folder this account could
     change, and a store path is root's and read-only (measured, bwrap and the
     broker's unit hardening included). A host without them gets nothing here.

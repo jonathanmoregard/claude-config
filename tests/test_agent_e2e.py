@@ -2281,15 +2281,18 @@ def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
 
 
 
-def _host_policy(tmp_path, mod, *, nix_rc: int = 0, files=("10-floor.json", "60-claude-config.json")):
-    """A fake host managed-settings.d holding claude-settings-sync's FILES and
-    the MCP drop-in, and a fake nix whose `store add-path` prints a store path
-    and records the folder it was given."""
+def _host_policy(tmp_path, mod, *, nix_rc: int = 0, policy: bool = True):
+    """A fake host managed-settings.d holding the MCP drop-in and, with POLICY,
+    the link to the deployed clone's settings.json, and a fake nix whose
+    `store add-path` prints a store path and records the folder it was given."""
     host = tmp_path / "etc/claude-code/managed-settings.d"
     host.mkdir(parents=True)
     (host / "50-mcp.json").write_text('{"allowManagedMcpServersOnly":true}')
-    for name in files:
-        (host / name).write_text('{"host":"master"}')
+    if policy:
+        clone = tmp_path / "checkout/runtime/settings.json"
+        clone.parent.mkdir(parents=True)
+        clone.write_text('{"host":"master"}')
+        (host / "60-claude-config.json").symlink_to(clone)
     nix = tmp_path / "nix"
     nix.write_text(f'#!/bin/sh\nprintf %s "$5" > {tmp_path}/sealed-from\n'
                    f'echo /nix/store/e2e-fake-managed\nexit {nix_rc}\n')
@@ -2298,14 +2301,12 @@ def _host_policy(tmp_path, mod, *, nix_rc: int = 0, files=("10-floor.json", "60-
     return host
 
 
-@pytest.mark.parametrize("files", [("10-floor.json", "60-claude-config.json"), ("10-floor.json",),
-                                   ("60-claude-config.json",)], ids=["both", "floor", "policy"])
-def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path, files):
-    """Master's managed copy and the floor would make the candidate's hooks,
-    rules and the scenario's own project hooks inert; the run gets the host's
+def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path):
+    """Master's settings as managed policy would run its hooks and override
+    the candidate's sandbox, env and deny rules; the run gets the host's
     other managed drop-ins only, from a folder this account cannot change."""
     mod = _harness_module()
-    host = _host_policy(tmp_path, mod, files=files)
+    host = _host_policy(tmp_path, mod)
     run = _bare_run(tmp_path)
     argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
                          work=run / "work")
@@ -2316,7 +2317,7 @@ def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path, files):
 
 def test_a_host_without_claude_config_policy_gets_no_managed_mount(tmp_path):
     mod = _harness_module()
-    host = _host_policy(tmp_path, mod, files=())
+    host = _host_policy(tmp_path, mod, policy=False)
     run = _bare_run(tmp_path)
     argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
                          work=run / "work")
@@ -2325,7 +2326,7 @@ def test_a_host_without_claude_config_policy_gets_no_managed_mount(tmp_path):
 
 
 def test_a_policy_folder_that_cannot_be_sealed_is_refused(tmp_path):
-    """Run on the host's folder instead and the floor would grade master."""
+    """Run on the host's folder instead and master's policy would govern."""
     mod = _harness_module()
     _host_policy(tmp_path, mod, nix_rc=1)
     run = _bare_run(tmp_path)
