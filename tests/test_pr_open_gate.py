@@ -1614,11 +1614,13 @@ def test_f11_prune_does_not_follow_a_link_out(gate_dir, tmp_path):
     assert old.exists()
 
 
-def test_f11_the_prompt_hook_creates_the_sandbox_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLAUDE_PR_OPEN_GATE_DIR", str(tmp_path / "gate"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    artl_gate.ensure_sandbox_dirs()
-    assert all(d.is_dir() for d in artl_gate.sandbox_dirs())
+def test_f11_the_prompt_hook_creates_the_sandbox_dirs(sb, monkeypatch):
+    home = sb.tmp / "home"
+    monkeypatch.setenv("HOME", str(home))
+    rc, _ = sb.run(GATE, prompt_payload("an ordinary prompt"))
+    assert rc == 0
+    for d in (sb.state / "records", sb.state / "advisors", home / ".local/state/artl-verdicts"):
+        assert d.is_dir(), d
 
 
 def test_f11_evidence_is_written_under_the_gate_state_dir(sb):
