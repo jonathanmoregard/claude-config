@@ -218,14 +218,14 @@ export async function scrubAfterUnit(h: Host, campaign: string): Promise<string>
   return joined(await scrubRuns(h, join(campaign, "out/runs")), `${TAG} ${why}; left for the sweep`);
 }
 
-/** Scrubs, once, every campaign but SKIP whose unit ran and has stopped: a broker that
- * exits mid-campaign takes its unit down (pdeathsig) before its own scrub runs.
- * A campaign with no runs/ yet is still in setup. */
-export async function scrubSettled(h: Host, campaigns: string, skip: string): Promise<string> {
+/** Scrubs, once, every campaign whose unit ran and has stopped: a broker that exits
+ * mid-campaign takes its unit down (pdeathsig) before its own scrub runs. A campaign
+ * with no runs/ yet is still in setup, the caller's own included. */
+export async function scrubSettled(h: Host, campaigns: string): Promise<string> {
   const reports: string[] = [];
   for (const entry of readdirSync(campaigns, { withFileTypes: true })) {
     const campaign = join(campaigns, entry.name);
-    if (campaign === skip || !entry.isDirectory() || lexists(join(campaign, SCRUBBED_MARK)) || !lexists(join(campaign, "out/runs"))) continue;
+    if (!entry.isDirectory() || lexists(join(campaign, SCRUBBED_MARK)) || !lexists(join(campaign, "out/runs"))) continue;
     let state: string;
     try {
       state = await unitState(h, UNIT_PREFIX + entry.name);

@@ -148,7 +148,7 @@ async function campaign(deps: Deps, args: RunArgs, signal: AbortSignal): Promise
         closeSync(lockFd);
       }
       // Outside the mirror lock: no other campaign's setup waits on it.
-      swept = await scrubSettled(h, policy.campaigns, dir);
+      swept = await scrubSettled(h, policy.campaigns);
     } catch (e) {
       // Nothing ran yet: the whole campaign dir goes.
       if (dir) rmSync(dir, { recursive: true, force: true });

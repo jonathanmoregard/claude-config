@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { VERIFY_BINDS } from "../../runtime/mcps/lib/paths.mts";
 import { gitRun, type Setup } from "../../runtime/mcps/agent-e2e-broker/mirror.mts";
 import { findTools, type Host, loadPolicy } from "../../runtime/mcps/agent-e2e-broker/policy.mts";
-import { prune, SCRUB_REPORT_LINES, SCRUBBER, scrubRuns, scrubSection } from "../../runtime/mcps/agent-e2e-broker/scrub.mts";
+import { prune, readBeneath, SCRUB_REPORT_LINES, SCRUBBER, scrubRuns, scrubSection } from "../../runtime/mcps/agent-e2e-broker/scrub.mts";
 import { connect, connectWith, textOf } from "./_lib/mcp.mts";
 
 type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
@@ -140,6 +140,7 @@ exec ${REAL_GIT} "$@"
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh
 printf '%s ' "$@" >> ${bin}/systemctl.calls; echo >> ${bin}/systemctl.calls
 state=inactive; [ -f ${bin}/unit-state ] && state=$(cat ${bin}/unit-state)
+for a; do [ -f "${bin}/unit-state-$a" ] && state=$(cat "${bin}/unit-state-$a"); done
 case "$*" in *show*) echo "$state" ;; esac
 exit 0
 `, { mode: 0o755 });
@@ -208,7 +209,7 @@ test("cases: every policy refusal names the key it refused, and nothing runs", a
       writeConfig(w, c.set, c.unset);
       const res = await client.callTool({ name: "run", arguments: request(c, w.vars) });
       assert.equal(res.isError, true, `${c.name}: ${textOf(res)}`);
-      assert.match(textOf(res), new RegExp(c.refuse!), c.name);
+      assert.match(textOf(res), new RegExp(c.refuse!, "m"), c.name);
     }
     assert.deepEqual(gitCalls(w), []);
     assert.equal(existsSync(w.state), false);
@@ -228,7 +229,7 @@ test("cases: requests are refused by the rule they break, or run with the argv t
       const res = await client.callTool({ name: "run", arguments: request(c, w.vars) }, LONG);
       if (c.refuse) {
         assert.equal(res.isError, true, `${c.name}: ${textOf(res)}`);
-        assert.match(textOf(res), new RegExp(c.refuse), c.name);
+        assert.match(textOf(res), new RegExp(c.refuse, "m"), c.name);
         assert.equal(gitCalls(w).length, before, `${c.name} ran git`);
         continue;
       }
@@ -360,7 +361,7 @@ for (const c of cases.setup) {
     try {
       const res = await client.callTool({ name: "run", arguments: args }, LONG);
       assert.equal(res.isError, true, textOf(res));
-      assert.match(textOf(res), new RegExp(c.refuse!));
+      assert.match(textOf(res), new RegExp(c.refuse!, "m"));
       if (c.fixture === "slots-held") assert.ok(Date.now() - t0 >= 3000, "gave up before maxQueueSec");
       if (c.fixture === "mirror-held") assert.ok(Date.now() - t0 < 5000, "the mirror wait did not share the queue deadline");
       check?.();
@@ -430,6 +431,7 @@ test("a cancel while every slot is busy stops the wait, and nothing runs after",
     held.forEach((p) => p.release());
     await sleep(2500);
     assert.deepEqual(gitCalls(w), []);
+    assert.equal(existsSync(join(w.state, "mirror.lock")), false, "took a slot after the cancel");
     for (const s of slots(w)) assert.ok(free(s), s);
   } finally {
     await client.close();
@@ -548,6 +550,10 @@ test("the sweep scrubs a settled campaign once, and its report leads the respons
   chmodSync(join(w.state, "campaigns"), 0o700);
   writeFileSync(join(settled, ".claude.json"), "s\n");
   chmodSync(join(settled, ".ssh/l"), 0);
+  const live = join(w.state, "campaigns/01-live/out/runs/sc/new/1/home");
+  mkdirSync(live, { recursive: true });
+  writeFileSync(join(live, ".claude.json"), "s\n");
+  writeFileSync(join(w.bin, "unit-state-claude-agent-e2e-01-live.service"), "active\n");
   const client = await connectWith(SERVER, w.deps);
   try {
     const body = textOf(await client.callTool({ name: "run", arguments: cases.baseRequest }, LONG));
@@ -556,6 +562,7 @@ test("the sweep scrubs a settled campaign once, and its report leads the respons
     const campaign = /^output: (\S+)\/out$/m.exec(body)?.[1] ?? "";
     assert.ok(head.includes(`${campaign}/out/runs incomplete`), head);
     assert.equal(existsSync(join(settled, ".claude.json")), false);
+    assert.ok(existsSync(join(live, ".claude.json")), "scrubbed a campaign whose unit still runs");
     const again = textOf(await client.callTool({ name: "run", arguments: cases.baseRequest }, LONG));
     assert.match(again.split("harness = origin/master")[0]!, /00-settled\/out\/runs still incomplete, as reported before/);
   } finally {
@@ -635,6 +642,24 @@ test("scrub: the section leading a response is capped", () => {
   const section = scrubSection("a".repeat(4000), "b".repeat(100), "");
   assert.equal(section, `${"a".repeat(4000)}\n${"b".repeat(100)}`.slice(0, 4000) + "\n[agent-e2e-broker] scrub reports cut");
   assert.equal(scrubSection("", "x"), "x");
+});
+
+test("readBeneath: no link followed, no fifo opened for reading, at most the limit read", () => {
+  const root = join(tmp, "beneath");
+  mkdirSync(join(root, "d"), { recursive: true });
+  const outside = join(tmp, "beneath-outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "f"), "CANARY");
+  symlinkSync(join(outside, "f"), join(root, "d/link"));
+  symlinkSync(outside, join(root, "dirlink"));
+  spawnSync("mkfifo", [join(root, "d/fifo")]);
+  writeFileSync(join(root, "d/big"), `${"a".repeat(1000)}${"b".repeat(100)}`);
+  assert.equal(readBeneath(root, "d/link"), "[d/link: not read: ELOOP]");
+  assert.equal(readBeneath(root, "dirlink/f"), "[dirlink/f: not read: ENOTDIR]");
+  assert.equal(readBeneath(root, "d/fifo"), "[d/fifo: not a regular file; not read]");
+  assert.equal(readBeneath(root, "d/big", { limit: 100 }), "b".repeat(100));
+  assert.equal(readBeneath(root, "d/big", { limit: 10, tail: false }), "a".repeat(10));
+  assert.equal(readBeneath(root, "d/none"), "");
 });
 
 test("prune: removes an expired campaign the scrub could not empty, never following a link out", () => {
