@@ -1,13 +1,15 @@
 // Shared fixtures for the commit-status suites: real Git repositories under a
-// temporary HOME, and an MCP client wired to the server in memory.
+// temporary root, the one directory the servers here bind into git's
+// namespace, and an MCP client wired to the server in memory.
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createServer } from "../../runtime/mcps/commit-status/server.mts";
+import { createServer, type ServerOptions } from "../../runtime/mcps/commit-status/server.mts";
+import { onPath } from "../../runtime/mcps/commit-status/lib/git.mts";
 import { statePaths, type StatePaths } from "../../runtime/mcps/commit-status/lib/paths.mts";
 
 export const PKG = new URL("../../runtime/mcps/commit-status/", import.meta.url).pathname;
@@ -23,9 +25,39 @@ export function g(dir: string, ...args: string[]): string {
   }).trim();
 }
 
+/** The single root the suites' servers bind into git's namespace. */
+export const ROOT = mkdtempSync(join(tmpdir(), "commit-status-root-"));
+
+/** A fresh directory inside ROOT. */
 export function tmp(prefix: string): string {
+  return mkdtempSync(join(ROOT, `${prefix}-`));
+}
+
+/** A fresh directory outside ROOT, so outside git's namespace. */
+export function outside(prefix: string): string {
   return mkdtempSync(join(tmpdir(), `commit-status-${prefix}-`));
 }
+
+const PATH = process.env["PATH"] ?? "";
+
+/** Real bwrap, when it can create the server's namespace here; else null. */
+export const REAL_BWRAP = ((): string | null => {
+  const found = onPath("bwrap", PATH);
+  if (!found) return null;
+  const probe = spawnSync(found, ["--die-with-parent", "--new-session", "--unshare-all", "--ro-bind", "/", "/",
+    "--tmpfs", homedir(), "--tmpfs", "/tmp", "--tmpfs", "/run", "--dev", "/dev", "--proc", "/proc", "true"]);
+  return probe.status === 0 ? found : null;
+})();
+
+/** The skip reason of a test that needs real bwrap's namespaces, or false where it has them. */
+export const NO_REAL_BWRAP = REAL_BWRAP === null
+  ? "SKIPPED: real bwrap cannot create namespaces here (a nested sandbox, or no unprivileged user namespaces)"
+  : false;
+
+/** The PATH the suites' servers find bwrap and git on: a no-isolation fake bwrap first where real bwrap cannot run. */
+export const GIT_PATH = REAL_BWRAP === null
+  ? `${new URL("./commit-status-fake-bin", import.meta.url).pathname}:${PATH}`
+  : PATH;
 
 export function write(path: string, text: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -71,10 +103,10 @@ export interface Harness {
   readonly home: string;
 }
 
-export async function connect(home: string = tmp("home")): Promise<Harness> {
+export async function connect(home: string = outside("home"), options: ServerOptions = {}): Promise<Harness> {
   const paths = statePaths(home);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createServer({ paths, schemaPath: SCHEMA }).connect(serverSide);
+  await createServer({ paths, schemaPath: SCHEMA, roots: [ROOT], path: GIT_PATH, ...options }).connect(serverSide);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(clientSide);
   return { client, paths, home };

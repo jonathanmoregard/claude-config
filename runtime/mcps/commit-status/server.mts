@@ -15,7 +15,9 @@ import { join } from "node:path";
 import * as z from "zod/v4";
 
 import { exportCommit } from "./lib/export.mts";
-import { commitOf, defaultBase, git, originUrl, toplevel } from "./lib/git.mts";
+import {
+  commitOf, defaultBase, defaultScope, git, GitSandboxUnavailable, originUrl, toplevel, type GitScope,
+} from "./lib/git.mts";
 import { statePaths, type StatePaths } from "./lib/paths.mts";
 import { TTL_MS } from "./lib/publish.mts";
 import {
@@ -36,6 +38,15 @@ const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHin
 export interface ServerOptions {
   readonly paths?: StatePaths;
   readonly schemaPath?: string;
+  /** The only parts of $HOME, /tmp and /run git's namespace shows; a top outside them is refused. Default ~/Repos, ~/worktrees. */
+  readonly roots?: readonly string[];
+  /** The PATH bwrap and git are found on. Default: the server's PATH. */
+  readonly path?: string;
+}
+
+interface Context {
+  readonly paths: StatePaths;
+  readonly scope: GitScope;
 }
 
 class Refusal extends Error {}
@@ -48,12 +59,12 @@ function refusal(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-/** A Refusal becomes an isError result the caller can act on; anything else is a server fault. */
+/** A Refusal, or git's sandbox unavailable, becomes an isError result the caller can act on; anything else is a server fault. */
 async function refusing<T>(body: () => Promise<T>) {
   try {
     return text(await body());
   } catch (err) {
-    if (err instanceof Refusal) return refusal(err.message);
+    if (err instanceof Refusal || err instanceof GitSandboxUnavailable) return refusal(err.message);
     throw err;
   }
 }
@@ -92,14 +103,17 @@ function storeDiff(paths: StatePaths, digest: string, diff: Buffer): string {
   return path;
 }
 
-async function worktreeTop(requested: string): Promise<string> {
-  const top = await toplevel(requested);
-  if (!top) throw new Refusal(`${requested} is not the top of a Git worktree; pass the checkout's toplevel`);
+async function worktreeTop(scope: GitScope, requested: string): Promise<string> {
+  const top = await toplevel(scope, requested);
+  if (!top) {
+    throw new Refusal(`${requested} is not the top of a Git worktree under ${scope.roots.join(" or ")}; `
+      + "pass the checkout's toplevel");
+  }
   return top;
 }
 
-async function baseOf(top: string, sha: string): Promise<string> {
-  const base = await defaultBase(top, sha);
+async function baseOf(scope: GitScope, top: string, sha: string): Promise<string> {
+  const base = await defaultBase(scope, top, sha);
   if (!base) {
     throw new Refusal(`cannot tell where ${sha.slice(0, 12)} leaves origin's default branch in ${top}: `
       + "none of origin/HEAD, origin/main, origin/master is a common ancestor; fetch origin and retry");
@@ -108,8 +122,8 @@ async function baseOf(top: string, sha: string): Promise<string> {
 }
 
 /** base..sha, written to the diff store; refused when a submodule pin's commits are missing. */
-async function storedDiff(paths: StatePaths, top: string, base: string, sha: string) {
-  const res = await git(top, [...attrSource(sha), "diff", ...DIFF_FLAGS, base, sha]);
+async function storedDiff({ paths, scope }: Context, top: string, base: string, sha: string) {
+  const res = await git(scope, top, [...attrSource(sha), "diff", ...DIFF_FLAGS, base, sha]);
   if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top} with exit code ${res.code}`);
   const diffText = res.stdout.toString("utf8");
   const absent = [...diffText.matchAll(ABSENT_SUBMODULE)].map((m) => m[1]);
@@ -121,34 +135,36 @@ async function storedDiff(paths: StatePaths, top: string, base: string, sha: str
   return { digest, path: storeDiff(paths, digest, res.stdout), bytes: res.stdout.length, chars: diffText.length };
 }
 
-async function openReview(paths: StatePaths, requested: string): Promise<OpenReviewResult> {
-  const top = await worktreeTop(requested);
-  const sha = await commitOf(top, "HEAD");
+async function openReview(ctx: Context, requested: string): Promise<OpenReviewResult> {
+  const { scope } = ctx;
+  const top = await worktreeTop(scope, requested);
+  const sha = await commitOf(scope, top, "HEAD");
   if (!sha) throw new Refusal(`${top} has no HEAD commit`);
-  const base = await baseOf(top, sha);
-  const diff = await storedDiff(paths, top, base, sha);
+  const base = await baseOf(scope, top, sha);
+  const diff = await storedDiff(ctx, top, base, sha);
   const ticket: Ticket = {
     nonce: randomUUID(), top, sha, base, diff_sha256: diff.digest, diff_path: diff.path,
-    diff_bytes: diff.bytes, oversize: diff.chars > MAX_DIFF_CHARS, origin_url: await originUrl(top),
+    diff_bytes: diff.bytes, oversize: diff.chars > MAX_DIFF_CHARS, origin_url: await originUrl(scope, top),
   };
   if (!ticket.oversize) return { ticket };
-  const stat = await git(top, [...attrSource(sha), "diff", "--stat=200", "--summary", ...DIFF_FLAGS, base, sha]);
+  const stat = await git(scope, top, [...attrSource(sha), "diff", "--stat=200", "--summary", ...DIFF_FLAGS, base, sha]);
   return { ticket, summary: stat.stdout.toString("utf8") };
 }
 
-async function openSmoke(paths: StatePaths, requested: string, requestedSha: string): Promise<OpenSmokeResult> {
-  const top = await worktreeTop(requested);
-  const sha = await commitOf(top, requestedSha);
+async function openSmoke(ctx: Context, requested: string, requestedSha: string): Promise<OpenSmokeResult> {
+  const { paths, scope } = ctx;
+  const top = await worktreeTop(scope, requested);
+  const sha = await commitOf(scope, top, requestedSha);
   if (sha !== requestedSha) throw new Refusal(`${requestedSha} is not a commit in ${top}`);
-  const base = await baseOf(top, sha);
-  const diff = await storedDiff(paths, top, base, sha);
+  const base = await baseOf(scope, top, sha);
+  const diff = await storedDiff(ctx, top, base, sha);
   const nonce = randomUUID();
   prune(paths.smoke);
   const treePath = join(paths.smoke, nonce, "tree");
-  await exportCommit(top, sha, treePath);
+  await exportCommit(scope, top, sha, treePath);
   return {
     ticket: {
-      nonce, kind: "smoke", top, sha, base, origin_url: await originUrl(top), tree_path: treePath,
+      nonce, kind: "smoke", top, sha, base, origin_url: await originUrl(scope, top), tree_path: treePath,
       diff_path: diff.path, diff_sha256: diff.digest,
     },
   };
@@ -156,6 +172,9 @@ async function openSmoke(paths: StatePaths, requested: string, requestedSha: str
 
 export function createServer(options: ServerOptions = {}): McpServer {
   const paths = options.paths ?? statePaths();
+  const defaults = defaultScope();
+  const scope: GitScope = { roots: options.roots ?? defaults.roots, path: options.path ?? defaults.path };
+  const ctx: Context = { paths, scope };
   const verdict = verdictSchema(options.schemaPath);
   const reviews = new Map<string, Ticket>();
   const smokes = new Map<string, SmokeTicket>();
@@ -171,7 +190,7 @@ export function createServer(options: ServerOptions = {}): McpServer {
       annotations: ANNOTATIONS,
     },
     ({ top }) => refusing(async () => {
-      const result = await openReview(paths, top);
+      const result = await openReview(ctx, top);
       reviews.set(result.ticket.nonce, result.ticket);
       return result;
     }),
@@ -191,7 +210,7 @@ export function createServer(options: ServerOptions = {}): McpServer {
       if (!ticket) throw new Refusal(`unknown or already used nonce ${nonce}; call open_review for a fresh ticket`);
       reviews.delete(nonce);
       // Re-checked here, so a stale verdict is an error the advisor sees, not a record that silently goes missing.
-      const head = await commitOf(ticket.top, "HEAD");
+      const head = await commitOf(scope, ticket.top, "HEAD");
       if (head !== ticket.sha) {
         throw new Refusal(`HEAD moved since open_review (${ticket.sha.slice(0, 12)} -> ${head?.slice(0, 12) ?? "none"}) `
           + `in ${ticket.top}; open a new review`);
@@ -213,7 +232,7 @@ export function createServer(options: ServerOptions = {}): McpServer {
       annotations: ANNOTATIONS,
     },
     ({ top, sha }) => refusing(async () => {
-      const result = await openSmoke(paths, top, sha);
+      const result = await openSmoke(ctx, top, sha);
       smokes.set(result.ticket.nonce, result.ticket);
       return result;
     }),
