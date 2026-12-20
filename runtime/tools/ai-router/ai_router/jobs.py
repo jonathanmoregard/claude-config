@@ -34,7 +34,7 @@ DEFAULT_LIST = 20
 META_KEYS = ("job_id", "name", "created_at", "provider", "model", "effort", "tier", "host", "cwd", "sandbox",
              "schema", "timeout_s", "stall_min", "bare", "need", "argv", "launcher", "unit", "runner_pid",
              "child_pid", "thread_id", "session_id", "forced", "retry_of", "retried_as", "parent_job",
-             "started_at", "finished_at", "exit_code", "error_class", "dev_gates", "effective_sandbox")
+             "started_at", "finished_at", "exit_code", "error_class", "effective_sandbox")
 
 
 class JobNotFound(LookupError):
