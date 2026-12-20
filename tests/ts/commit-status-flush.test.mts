@@ -200,6 +200,18 @@ test("the 7-day window holds per commit: an aged-out BLOCKS still outweighs a re
   ]);
 });
 
+test("the 7-day window spans both contexts: a recent smoke keeps an aged-out review of the same commit", async () => {
+  const paths = home();
+  const old = new Date(NOW.getTime() - 8 * 86_400_000).toISOString();
+  review(paths, "BLOCKS", 1, { ts: old });
+  smoke(paths, "PASS", { ts: NOW.toISOString(), summary: "all good" });
+  const fake = new FakeOctokit();
+  await flush({ paths, now: NOW, client: fake });
+  assert.deepEqual(fake.calls.map((c) => [c.context, c.state]).sort(), [
+    ["artl/claude-advisor", "failure"], ["smoke/feature-vm", "success"],
+  ]);
+});
+
 test("a commit whose records all aged out leaves published.json and posts nothing", async () => {
   const paths = home();
   review(paths, "PASS", 0);
