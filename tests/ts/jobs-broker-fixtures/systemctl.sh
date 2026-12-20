@@ -2,6 +2,7 @@
 # Fake `systemctl --user`. Its state lives beside it (the broker hands it no
 # environment of its own): show.txt is what `show` prints (not-found when
 # absent), show.sleep delays `show`, stop.rc is the exit of `stop`.
+PATH=/run/current-system/sw/bin:/usr/bin:/bin
 here=${0%/*}
 printf '%s\0' systemctl "$@" > "$here/calls/$(date +%s%N)-$$"
 case $2 in

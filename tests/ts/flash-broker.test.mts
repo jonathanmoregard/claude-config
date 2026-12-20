@@ -22,6 +22,9 @@ import { connect, connectWith, textOf } from "./_lib/mcp.mts";
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/flash-broker/server.mts");
 const HALVES = join(import.meta.dirname, "../../runtime/mcps/flash-broker/flash-halves.sh");
 const WATCH = join(import.meta.dirname, "../../runtime/skills/flashing-corne/watch.mts");
+// flash-halves.sh takes flock(1) from PATH; the lease stands in for the Monitor's.
+const FLOCK = ["/run/current-system/sw/bin/flock", "/usr/bin/flock", "/bin/flock"].find((p) => existsSync(p));
+const halves = { skip: FLOCK === undefined ? "no flock(1) on this host" : false };
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "flash-broker-test-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -211,7 +214,7 @@ function flashHalves(waitS: string, tty = fakeTty(), watched = true, budgetS = "
   const bin = mkdtempSync(join(dir, "bin-"));
   const events = join(bin, "events.txt");
   writeFileSync(events, "");
-  const lease = watched ? spawn("/run/current-system/sw/bin/flock", ["-o", "-s", events, "sleep", "120"], { stdio: "ignore" }) : undefined;
+  const lease = watched ? spawn(FLOCK!, ["-o", "-s", events, "sleep", "120"], { stdio: "ignore" }) : undefined;
   const unwatch = (): void => { lease?.kill("SIGKILL"); };
   const written = join(bin, "written.txt");
   writeFileSync(join(bin, "avrdude"), `#!/usr/bin/env bash
@@ -241,7 +244,7 @@ const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
   }
 };
 
-test("flash-halves.sh: no bootloader ends in exactly one ❌", async () => {
+test("flash-halves.sh: no bootloader ends in exactly one ❌", halves, async () => {
   const { child, out } = flashHalves("1");
   assert.equal(await ended(child), 1);
   const lines = out();
@@ -250,7 +253,7 @@ test("flash-halves.sh: no bootloader ends in exactly one ❌", async () => {
   assert.match(lines[lines.length - 1]!, /^❌ LEFT: no bootloader within 1s/);
 });
 
-test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", async () => {
+test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", halves, async () => {
   const { child, out } = flashHalves("60");
   await new Promise((r) => setTimeout(r, 500));
   child.kill("SIGTERM");
@@ -260,7 +263,7 @@ test("flash-halves.sh: a stop (SIGTERM) ends in exactly one ❌", async () => {
   assert.match(lines[lines.length - 1]!, /^❌ flash stopped \(exit 143\)/);
 });
 
-test("flash-halves.sh: never writes a port that was there before the prompt, or one that is not a Caterina bootloader", async () => {
+test("flash-halves.sh: never writes a port that was there before the prompt, or one that is not a Caterina bootloader", halves, async () => {
   const tty = fakeTty();
   tty.plug("ttyACM0", "2341:0036");   // a bootloader already up before the prompt: not this reset's
   const { child, out, written } = flashHalves("2", tty);
@@ -273,7 +276,7 @@ test("flash-halves.sh: never writes a port that was there before the prompt, or 
     ["👉 Skipped ttyACM1: USB id 0403:6001 isn't a Corne bootloader. Press reset on the LEFT half."]);
 });
 
-test("flash-halves.sh: a watcher lost while the port settles gets no write", async () => {
+test("flash-halves.sh: a watcher lost while the port settles gets no write", halves, async () => {
   const tty = fakeTty();
   const { child, out, written, unwatch } = flashHalves("30", tty);
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -285,7 +288,7 @@ test("flash-halves.sh: a watcher lost while the port settles gets no write", asy
   assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
 });
 
-test("flash-halves.sh: writes the Caterina port that appears after each prompt", async () => {
+test("flash-halves.sh: writes the Caterina port that appears after each prompt", halves, async () => {
   const tty = fakeTty();
   tty.plug("ttyACM0", "0403:6001");   // an unrelated device stays plugged in throughout
   const { child, out, written } = flashHalves("20", tty);
@@ -298,7 +301,7 @@ test("flash-halves.sh: writes the Caterina port that appears after each prompt",
   assert.equal(out()[out().length - 1], "✅ Flash complete. Cable back to left half.");
 });
 
-test("flash-halves.sh: with nobody following, never writes, and ends itself after the attach grace", async () => {
+test("flash-halves.sh: with nobody following, never writes, and ends itself after the attach grace", halves, async () => {
   const tty = fakeTty();
   const { child, out, written } = flashHalves("30", tty, false);
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -308,7 +311,7 @@ test("flash-halves.sh: with nobody following, never writes, and ends itself afte
   assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
 });
 
-test("flash-halves.sh: a lease check that errors is not taken for a watcher", async () => {
+test("flash-halves.sh: a lease check that errors is not taken for a watcher", halves, async () => {
   const tty = fakeTty();
   const h = flashHalves("30", tty);
   await until(() => h.out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -319,7 +322,7 @@ test("flash-halves.sh: a lease check that errors is not taken for a watcher", as
   assert.match(h.out()[h.out().length - 1]!, /^❌ can't check who follows this flash/);
 });
 
-test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the next write", async () => {
+test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the next write", halves, async () => {
   const tty = fakeTty();
   const { child, out, written, unwatch } = flashHalves("30", tty);
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -332,7 +335,7 @@ test("flash-halves.sh: a lost watcher (stopped Monitor) ends the run before the 
   assert.match(out()[out().length - 1]!, /^❌ nobody is following this flash, stopped/);
 });
 
-test("flash-halves.sh: a port given to another device during the udev wait is not written, and is judged afresh", async () => {
+test("flash-halves.sh: a port given to another device during the udev wait is not written, and is judged afresh", halves, async () => {
   const tty = fakeTty();
   const { child, out, written } = flashHalves("3", tty);
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -345,7 +348,7 @@ test("flash-halves.sh: a port given to another device during the udev wait is no
   assert.ok(out().includes("👉 Skipped ttyACM0: USB id 0403:6001 isn't a Corne bootloader. Press reset on the LEFT half."));
 });
 
-test("flash-halves.sh: a new bootloader under the same name is written only after its own check", async () => {
+test("flash-halves.sh: a new bootloader under the same name is written only after its own check", halves, async () => {
   const tty = fakeTty();
   const { child, out, written } = flashHalves("20", tty);
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
@@ -359,7 +362,7 @@ test("flash-halves.sh: a new bootloader under the same name is written only afte
   assert.deepEqual(written(), [join(tty.devDir, "ttyACM0"), join(tty.devDir, "ttyACM1")]);
 });
 
-test("flash-halves.sh: never starts a write that the unit's time limit could cut off", async () => {
+test("flash-halves.sh: never starts a write that the unit's time limit could cut off", halves, async () => {
   const tty = fakeTty();
   const { child, out, written } = flashHalves("30", tty, true, "47");   // the unit stops at 47 s; a write needs 45
   await until(() => out()[0] === "👉 Cable in LEFT half, press reset.");
