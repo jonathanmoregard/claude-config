@@ -302,8 +302,11 @@ def session_policy(repo: Path, home: Path, project: Path, config_dir: Path) -> S
     if not isinstance(user.get("sandbox"), dict):
         raise RuntimeError(f"{user_path} has no sandbox block; no job runs without it")
     policy = SessionPolicy(user["sandbox"], [], [], [])
+    # nixos-config serves the user's own settings.json as a managed drop-in too;
+    # a copy of the base adds nothing to merge.
     for i, (path, settings) in enumerate(loaded):
-        _merge_source(path, settings, repo, home, i == 0, policy)
+        if i == 0 or settings != user:
+            _merge_source(path, settings, repo, home, i == 0, policy)
     for root in dict.fromkeys((project, repo)):
         for name in PROJECT_SETTINGS:
             if (settings := _read_settings(root / name, False)) is not None:

@@ -328,6 +328,20 @@ class SrtPolicyTests(Home):
         with self.assertRaisesRegex(RuntimeError, "deniedDomains"):
             self.job()
 
+    def test_a_managed_copy_of_the_users_settings_adds_nothing(self) -> None:
+        before = self.policy()
+        managed = self.home / "60-claude-config.json"
+        managed.write_text((self.home / ".claude" / "settings.json").read_text())
+        self.sources = [*self.sources, (managed, True)]
+        self.assertEqual(self.policy(), before)
+
+    def test_a_managed_sandbox_widening_refuses_to_start(self) -> None:
+        managed = self.home / "60-claude-config.json"
+        self.write_settings({"sandbox": {**SANDBOX, "filesystem": {"allowWrite": ["/srv/w"]}}}, managed)
+        self.sources = [*self.sources, (managed, True)]
+        with self.assertRaisesRegex(RuntimeError, "only deny entries"):
+            self.job()
+
     def test_unreadable_managed_settings_refuse_to_start(self) -> None:
         managed = self.home / "managed-settings.json"
         managed.write_text("{not json")
