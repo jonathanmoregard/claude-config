@@ -173,14 +173,17 @@ test("schema violations and incoherent verdicts are refused, and the nonce stays
   assert.equal(ok.isError, false, ok.text);
 });
 
-test("run directly, the server serves its two tools over stdio", async () => {
+test("run directly, the server serves its four tools over stdio", async () => {
   const home = tmp("stdio");
   writeFileSync(join(home, "marker"), "");
   const client = new Client({ name: "smoke", version: "1.0.0" });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [join(PKG, "server.mts")], env: { PATH: process.env["PATH"] ?? "", HOME: home },
   }));
-  const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["open_review", "submit_verdict"]);
-  await client.close();
+  try {
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["open_review", "open_smoke", "submit_smoke_verdict", "submit_verdict"]);
+  } finally {
+    await client.close();
+  }
 });

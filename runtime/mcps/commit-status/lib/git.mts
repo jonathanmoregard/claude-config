@@ -6,7 +6,7 @@
 // GIT_CONFIG_NOSYSTEM. A worktree command (status, a diff against the
 // worktree, add) can run a program it names (core.fsmonitor, a clean filter)
 // outside the sandbox. So callers here run commit-to-commit plumbing only.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
@@ -54,6 +54,21 @@ export function git(dir: string, args: readonly string[]): Promise<GitResult> {
         }
         resolve({ code: error ? Number(error.code) : 0, stdout, stderr: stderr.toString("utf8") });
       });
+  });
+}
+
+/** As git(), with `input` on stdin (for `cat-file --batch`). */
+export function gitWithInput(dir: string, args: readonly string[], input: Buffer): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", ["-C", dir, ...NEUTRAL_FLAGS, ...args],
+      { env: gitEnv(), timeout: TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    child.stderr.on("data", (b: Buffer) => err.push(b));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? -1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }));
+    child.stdin.end(input);
   });
 }
 

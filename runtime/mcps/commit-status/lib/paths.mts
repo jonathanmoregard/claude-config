@@ -6,10 +6,11 @@ import { join } from "node:path";
 export interface StatePaths {
   readonly root: string;
   readonly diffs: string;
+  /** open_smoke exports each commit to smoke/<nonce>/tree. */
+  readonly smoke: string;
   readonly artl: string;
   readonly published: string;
   readonly flushLog: string;
-  readonly smokeRuns: string;
 }
 
 export function statePaths(home: string = homedir()): StatePaths {
@@ -17,9 +18,9 @@ export function statePaths(home: string = homedir()): StatePaths {
   return {
     root,
     diffs: join(root, "diffs"),
+    smoke: join(root, "smoke"),
     artl: join(root, "artl.jsonl"),
     published: join(root, "published.json"),
     flushLog: join(root, "flush.log"),
-    smokeRuns: join(home, ".local", "state", "feature-vm", "runs.jsonl"),
   };
 }
