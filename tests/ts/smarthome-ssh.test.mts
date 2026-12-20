@@ -11,7 +11,7 @@ import { after, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { isInside } from "../../runtime/mcps/lib/paths.mts";
-import { policyFile } from "../../runtime/mcps/smarthome-ssh/server.mts";
+import { defaults, policyFile } from "../../runtime/mcps/smarthome-ssh/server.mts";
 import { connect, connectWith, textOf } from "./_lib/mcp.mts";
 
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/smarthome-ssh/server.mts");
@@ -204,5 +204,16 @@ test("real entry over stdio: lists exactly the ssh tool and refuses an empty com
     assert.match(textOf(res), /command/);
   } finally {
     await client.close();
+  }
+});
+
+test("the runtime dir comes from the uid, never from XDG_RUNTIME_DIR", () => {
+  const before = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = "/tmp/evil-runtime";
+  try {
+    assert.equal(defaults().runtimeDir, `/run/user/${process.getuid!()}`);
+  } finally {
+    if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = before;
   }
 });

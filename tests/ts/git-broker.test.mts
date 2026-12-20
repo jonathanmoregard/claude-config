@@ -253,6 +253,13 @@ describe("sandbox argv and env", () => {
     for (const run of bwrapRuns((await call({ operation: "worktree_remove", worktree_path: fx.linked })).log)) assert.deepEqual(run.env, SANDBOX_ENV);
   });
 
+  test("a forced worktree_remove that cannot rmdir its mount still reports the stash backup", async () => {
+    fresh({}, [{ do: "write", path: "{linked}/dirty.txt", text: "unsaved\n" }, { do: "mode", name: "bwrap-keep-mount" }]);
+    const removed = await call({ operation: "worktree_remove", worktree_path: fx.linked, force: true });
+    assert.match(removed.text, /worktree removed/);
+    assert.match(removed.text, /worktree_remove backup: stash@\{0\}/);
+  });
+
   test("discovery runs the policy git on the host with hooks off and a sanitized env", async () => {
     fresh();
     const { log } = await call({ operation: "status" });

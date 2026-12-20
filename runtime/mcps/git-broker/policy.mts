@@ -55,6 +55,8 @@ export function checkRemoteUrl(url: string, policy: Policy): URL {
   const scp = SCP.exec(url);
   const parsed = URL.parse(scp ? `ssh://git@${scp[1]}/${scp[2]}` : url) ?? bad("is malformed");
   const scheme = parsed.protocol.slice(0, -1);
+  // WHATWG accepts `https:github.com/o/r`; git reads it as scp-style ssh to host `https`.
+  if (!scp && !url.toLowerCase().startsWith(`${scheme}://`)) bad("is malformed");
   const host = parsed.hostname.toLowerCase();
   if (!policy.allowedRemoteSchemes.includes(scheme)) bad(`uses a scheme the policy does not allow: ${scheme}`);
   if (!policy.allowedRemoteHosts.includes(host)) bad(`names a host the policy does not allow: ${host}`);

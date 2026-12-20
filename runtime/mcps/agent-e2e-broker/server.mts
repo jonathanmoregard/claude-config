@@ -79,7 +79,9 @@ async function acquire(h: Host, paths: string[], deadline: number, signal: Abort
   }
 }
 
-function report(out: string, req: Request): string {
+// final.txt is scanned as the text it is, before JSON.stringify turns its line
+// breaks into `\n`: that glues a token to a letter and hides it from boundary-anchored rules.
+export async function report(h: Host, out: string, req: Request): Promise<string> {
   const lines: string[] = [];
   for (const arm of ["new", "old"]) {
     for (let i = 1; i <= req.n; i++) {
@@ -91,9 +93,9 @@ function report(out: string, req: Request): string {
         continue;
       }
       if (!v || typeof v !== "object") continue;
-      const final = readBeneath(out, `${dir}/final.txt`, { limit: 4096, tail: false }).trim();
+      const final = (await secretRedact(h, readBeneath(out, `${dir}/final.txt`, { limit: 4096, tail: false }).trim())).slice(0, 600);
       lines.push(`- ${v.arm}#${v.run} ${v.verdict} ($${v.cost_usd}, ${v.seconds}s): ${v.why ?? ""}\n` +
-        `  run dir: ${join(out, dir)}\n  final.txt: ${JSON.stringify(final.slice(0, 600))}`);
+        `  run dir: ${join(out, dir)}\n  final.txt: ${JSON.stringify(final)}`);
     }
   }
   return lines.join("\n");
@@ -171,11 +173,18 @@ async function campaign(deps: Deps, args: RunArgs, signal: AbortSignal): Promise
     const stderr = [logs[1]!.trimEnd(), client.trim()].filter(Boolean).join("\n");
     // First, so a response cut at outputLimitChars still carries it.
     const scrubs = scrubSection(scrubbed, swept);
+    let perRun: string;
+    try {
+      perRun = await report(h, out, req);
+    } catch (e) {
+      if (e instanceof ScanError) return `${TAG} response withheld: the secret scan failed (${e.message}); runs: ${out}`;
+      throw e;
+    }
     const body = [
       `agent-e2e campaign \`${req.scenario}\` model=${req.model} n=${req.n} jobs=${req.jobs} budget=$${req.budget} timeout=${req.timeout}s`,
       ...(scrubs ? [scrubs] : []),
       `harness = origin/master = ${shas.master}`, `old = ${req.old_ref} = ${shas.old}`, `new = ${req.new_ref} = ${shas.new}`,
-      `output: ${out}`, "", logs[0]!.trimEnd(), "--- per run ---", report(out, req),
+      `output: ${out}`, "", logs[0]!.trimEnd(), "--- per run ---", perRun,
       ...(stderr.trim() ? ["--- stderr ---", stderr.trimEnd().slice(-4000)] : []),
       `--- harness exit ${exit} ---`,
     ].join("\n");

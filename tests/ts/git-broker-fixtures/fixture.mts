@@ -9,7 +9,7 @@ import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 const BIN = join(import.meta.dirname, "bin");
-const FAKES = ["record", "bwrap", "git", "gh", "dcg", "wait-for"] as const;
+const FAKES = ["record", "bwrap", "git", "gh", "dcg", "wait-for", "gpg"] as const;
 
 export interface Fixture {
   root: string;

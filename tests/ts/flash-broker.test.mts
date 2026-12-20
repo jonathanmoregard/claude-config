@@ -131,6 +131,18 @@ test("startArgv: fixed script, the run's own files, hardened, nothing from the s
   assert.ok(cmd.includes(`BUDGET_S=${240 + RUN_SLACK_S}`), "the worker knows when systemd will stop it");
   assert.ok(cmd.includes(`EVENTS=${dir}/events.txt`), "the worker checks its lease on the events file");
   assert.match(cmd[cmd.length - 1]!, /\/mcps\/flash-broker\/flash-halves\.sh$/);
+  // The whole argv, so an added property or a changed worker environment shows.
+  assert.deepEqual(argv.slice(0, -1), [
+    "--user", "--no-block", "--collect", "--unit=claude-flash-corne", "--expand-environment=no",
+    "-p", "Type=exec", "-p", "RuntimeMaxSec=360", "-p", "TimeoutStopSec=45",
+    "-p", "Description=flash-broker: flash the Corne",
+    "-p", `StandardOutput=append:${dir}/events.txt`, "-p", `StandardError=append:${dir}/flash.log`,
+    "-p", "NoNewPrivileges=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=read-only", "-p", `ReadWritePaths=${dir}`,
+    "--", "/run/current-system/sw/bin/env", "-i", "HOME=/home/u", "USER=u", "LANG=C.UTF-8",
+    "PATH=/etc/profiles/per-user/u/bin:/run/current-system/sw/bin",
+    `HEX=${dir}/firmware.hex`, `LOG=${dir}/flash.log`, `EVENTS=${dir}/events.txt`, "WAIT_S=120", "BUDGET_S=360",
+    "/run/current-system/sw/bin/bash",
+  ]);
 });
 
 test("MAX_WAIT_S: a unit's whole life fits inside the watcher's deadline, and its writes fit inside the slack", () => {

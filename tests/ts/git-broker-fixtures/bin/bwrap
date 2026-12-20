@@ -17,4 +17,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "$net" = 1 ] && exit 0
-cd "$dir" && exec "$@"
+cd "$dir" || exit 1
+# mode/bwrap-keep-mount: `worktree remove` leaves its (bind-mounted) target behind and fails, as rmdir does there.
+if [ -e "$mode/bwrap-keep-mount" ] && case " $* " in *" worktree remove "*) true ;; *) false ;; esac; then
+  "$@"; mkdir -p "${@: -1}"; exit 1
+fi
+exec "$@"

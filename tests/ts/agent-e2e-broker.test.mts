@@ -19,6 +19,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { VERIFY_BINDS } from "../../runtime/mcps/lib/paths.mts";
 import { gitRun, type Setup } from "../../runtime/mcps/agent-e2e-broker/mirror.mts";
+import { report } from "../../runtime/mcps/agent-e2e-broker/server.mts";
 import { findTools, type Host, loadPolicy } from "../../runtime/mcps/agent-e2e-broker/policy.mts";
 import { prune, readBeneath, SCRUB_REPORT_LINES, SCRUBBER, scrubRuns, scrubSection } from "../../runtime/mcps/agent-e2e-broker/scrub.mts";
 import { connect, connectWith, textOf } from "./_lib/mcp.mts";
@@ -146,6 +147,7 @@ exit 0
 `, { mode: 0o755 });
   writeFileSync(join(bin, "setpriv"), `#!/bin/sh
 printf '%s\\0' "$0" "$@" > ${bin}/setpriv.argv
+env -0 > ${bin}/setpriv.env
 prev=; out=; n=1; scen=; log=
 for a; do
   case $prev in --out) out=$a ;; --n) n=$a ;; run) scen=\${a##*/} ;; esac
@@ -255,6 +257,13 @@ test("a campaign: git runs only on the broker's mirror, with the fixed argv and 
   const client = await connectWith(SERVER, w.deps);
   try {
     const res = await client.callTool({ name: "run", arguments: cases.baseRequest }, LONG);
+    // The unit's supervisor gets the broker's own environment, never the caller's.
+    const supervisorEnv = Object.fromEntries(readFileSync(join(w.bin, "setpriv.env"), "utf8").split("\0").filter(Boolean)
+      .map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+    for (const shellOwn of ["PWD", "SHLVL", "_", "OLDPWD"]) delete supervisorEnv[shellOwn];
+    assert.deepEqual(supervisorEnv, {
+      HOME: w.home, USER: "tester", LOGNAME: "tester", PATH: w.path.join(":"), LANG: "C.UTF-8", XDG_RUNTIME_DIR: `/run/user/${process.getuid!()}`,
+    });
     const campaign = /^output: (\S+)\/out$/m.exec(textOf(res))?.[1] ?? "";
     const vars = { ...w.vars, CAMPAIGN: campaign };
     const calls = gitCalls(w);
@@ -485,6 +494,18 @@ test("a token the unit wrote is redacted on disk and in the response", async () 
   } finally {
     await client.close();
   }
+});
+
+test("report scans final.txt as written, so a token after a line break is redacted", async () => {
+  const out = mkdtempSync(join(tmpdir(), "report-"));
+  const dir = join(out, "runs/demo/new/1");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "verdict.json"), JSON.stringify({ arm: "new", run: 1, verdict: "PASS", cost_usd: 0.01, seconds: 2, why: "ok" }));
+  writeFileSync(join(dir, "final.txt"), `answer\n${TOKEN}\n`);
+  const host = { tools: { "secret-redact": join(FAKE_REDACT, "secret-redact") } } as unknown as Host;
+  const lines = await report(host, out, { scenario: "demo", n: 1 } as never);
+  assert.ok(!lines.includes(TOKEN), lines);
+  assert.match(lines, /\[REDACTED:anthropic-token:/);
 });
 
 test("a failed scan of the response withholds it", async () => {

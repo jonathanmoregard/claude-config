@@ -29,7 +29,7 @@ export interface Deps {
   home: string;
 }
 
-function defaults(): Deps {
+export function defaults(): Deps {
   // The runtime dir from the uid, never the environment, so the policy stays non-injectable.
   const me = userInfo();
   return { config: fileURLToPath(new URL("./config.json", import.meta.url)), runtimeDir: `/run/user/${me.uid}`, home: me.homedir };

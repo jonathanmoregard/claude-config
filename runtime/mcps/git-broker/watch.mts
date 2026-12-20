@@ -1,7 +1,7 @@
 // Host-side GitHub watches: a wait-for process per (repo, kind, number), its
 // result published to the status file runtime/scripts/wait-for reads.
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
 import { redact } from "../lib/redact.mts";
@@ -84,7 +84,7 @@ function publish(path: string, status: WatchStatus): void {
   } catch {
     // replaced by another broker's regular file
   }
-  if (current !== basename(own)) unlinkSync(own);
+  if (current !== basename(own)) rmSync(own, { force: true });
 }
 
 function finished(watching: Watching, exit: number | undefined, line: string): WatchStatus {
@@ -126,7 +126,12 @@ export class Watches {
     const done = (exit: number | undefined, out: string): void => {
       if (this.#live.get(key) !== entry) return;
       this.#live.delete(key);
-      publish(path, finished(watching, exit, lastLine(out)));
+      try {
+        publish(path, finished(watching, exit, lastLine(out)));
+      } catch {
+        // The status directory is gone or full: wait-for sees the file stay
+        // "watching" until its own timeout. Nothing here may take the broker down.
+      }
     };
     void child.result.then((r) => done(r.exitCode, r.all ?? ""), () => done(undefined, ""));
   }
@@ -137,7 +142,11 @@ export class Watches {
     this.#live.clear();
     for (const { stop, path, watching } of live) {
       stop();
-      publish(path, finished(watching, 1, STOPPED));
+      try {
+        publish(path, finished(watching, 1, STOPPED));
+      } catch {
+        // as in `done`: one unwritable status must not keep the others from being marked
+      }
     }
   }
 }

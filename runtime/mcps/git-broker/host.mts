@@ -223,7 +223,7 @@ export async function dcgClears(dcg: string, command: string): Promise<void> {
 
 /** Refuses a push of a nixos-config branch whose HEAD checklist is missing or contradicted. */
 export async function nixosGate(id: Identity, policy: Policy, git: string, host: Host): Promise<void> {
-  const read = async (...args: string[]): Promise<RunResult> => run(git, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", id.worktree, ...args],
+  const read = async (...args: string[]): Promise<RunResult> => run(git, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", id.worktree, ...args],
     { env: sanitizedEnv(host.path, false), timeoutMs: 15_000 });
   const remotes = await read("remote", "-v");
   if (remotes.exitCode !== 0 || !lines(remotes.stdout).some((l) => NIXOS_REMOTE.test(l.split(/\s+/)[1] ?? ""))) return;
@@ -242,6 +242,8 @@ export async function nixosGate(id: Identity, policy: Policy, git: string, host:
     const local = await read("diff", "--no-ext-diff", "--no-textconv", "main...HEAD");
     if (local.exitCode === 0) diff = local;
   }
+  // An unreadable diff would read as "nothing risky changed", and a pure-data claim would stand unchecked.
+  if (diff.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the diff against origin/main or main, so the checklist cannot be checked");
   if (!checkChecklist(fields, diff.stdout)) return;
   const [base, upstream] = await Promise.all([read("merge-base", "HEAD", "origin/main"), read("rev-parse", "origin/main")]);
   if (base.exitCode === 0 && upstream.exitCode === 0 && base.stdout.trim() !== upstream.stdout.trim()) {

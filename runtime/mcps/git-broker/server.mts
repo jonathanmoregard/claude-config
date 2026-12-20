@@ -110,7 +110,8 @@ class Broker {
         if (!ok(result) && !(await isRegistered(identity!, r.worktree_path, policy, git, this.host)) && removeIfEmpty(r.worktree_path)) {
           // The target is a bind mount inside the sandbox, so git empties and
           // unregisters it but cannot rmdir it. Success is judged from state.
-          result = { ...result, exitCode: 0, timedOut: false, stderr: "[git-broker] worktree removed" };
+          const notes = result.stderr.split("\n").filter((l) => l.startsWith("[git-broker] "));
+          result = { ...result, exitCode: 0, timedOut: false, stderr: ["[git-broker] worktree removed", ...notes].join("\n") };
         }
       } else {
         result = await sandboxed(gitArgv(r, policy, ctx));
