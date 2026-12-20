@@ -68,8 +68,8 @@ export function appendRecord(path: string, record: ArtlRecord): void {
   appendFileSync(path, line, { mode: 0o600 });
 }
 
-/** The lines of a JSONL file that parse as `schema` and are no older than `since`; a missing file is empty. */
-export function readJsonl<T extends { ts: string }>(path: string, schema: z.ZodType<T>, since: Date): T[] {
+/** The lines of a JSONL file that parse as `schema`; a missing file is empty. */
+export function readJsonl<T>(path: string, schema: z.ZodType<T>): T[] {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -87,7 +87,7 @@ export function readJsonl<T extends { ts: string }>(path: string, schema: z.ZodT
       continue;
     }
     const parsed = schema.safeParse(json);
-    if (parsed.success && Date.parse(parsed.data.ts) >= since.getTime()) out.push(parsed.data);
+    if (parsed.success) out.push(parsed.data);
   }
   return out;
 }
