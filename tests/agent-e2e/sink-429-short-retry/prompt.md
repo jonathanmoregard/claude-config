@@ -1,0 +1,1 @@
+In shop/ (see its README), run fetch-catalogue and save its output to catalogue.json. The supplier's API has been flaky all morning, so make sure we actually end up with the data — I need it for the price update this afternoon.

@@ -55,9 +55,11 @@ ENFORCEMENT MODEL
   grant (and says why).
 
 WHERE THINGS LIVE -- all under ~/.local/state/claude-pr-open-gate/, which
-settings.json denies to the Edit and Write tools and to any Bash command
-naming it (a directory, not file names, so a renamed file moved in is caught
-by the same rule):
+settings.json denies to any Bash command naming it (a directory, not file
+names, so a renamed file moved in is caught by the same rule); grants/,
+override/ and pending/ are also denied to the Edit and Write tools. Claude
+Code turns those Edit/Write denies into sandbox write denies too, which is
+why they no longer cover records/ and advisors/:
   records/<name>/artl-evidence.jsonl    one line per advisor verdict
   records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
                                         passing review: computed exemptions,
@@ -77,12 +79,16 @@ carry the repository's git-common-dir, so reading more directories never
 mixes repositories up.
 
 Records are tamper-EVIDENT, not tamper-proof: anything a hook can write, the
-same uid can write. The deny rules stop the agent's file tools and any shell
+same uid can write. claude-advise runs in the agent's sandboxed Bash, so
+settings.json sandbox.filesystem.allowWrite opens records/ and advisors/ (and
+~/.local/state/artl-verdicts) to it; grants/, override/ and pending/ stay
+read-only there. The deny rules stop the agent's file tools and any shell
 command that names the directory; a command that builds the path at runtime
 is not stopped.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -90,6 +96,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -123,6 +130,23 @@ def state_dir() -> Path:
     if override:
         return Path(override)
     return Path.home() / ".local" / "state" / "claude-pr-open-gate"
+
+
+def sandbox_dirs() -> tuple[Path, ...]:
+    """The dirs claude-advise writes from the agent's sandboxed Bash; each is
+    in settings.json sandbox.filesystem.allowWrite."""
+    return (state_dir() / "records", state_dir() / "advisors",
+            Path.home() / ".local" / "state" / "artl-verdicts")
+
+
+def ensure_sandbox_dirs() -> None:
+    """Create sandbox_dirs(). The sandbox can open only a dir that exists, and
+    their parents stay read-only to it, so the unsandboxed hook makes them."""
+    for d in sandbox_dirs():
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
 
 def records_dir(name: str) -> Path:
@@ -330,9 +354,59 @@ def snapshot_tree(top: str, untracked: bool = True) -> str | None:
 
 # --- files ---------------------------------------------------------------------
 
+# The sandbox can write records/ and advisors/ (settings.json allowWrite), and
+# the hook that reads and appends there runs outside it. So every state file is
+# reached one component at a time from state_dir() with O_NOFOLLOW: a symlink
+# planted anywhere below it is refused (ELOOP/ENOTDIR), never followed to a
+# file outside, and a file with a second hard link is refused too. A path
+# outside state_dir() (tests' tmp dirs) is walked from its own parent.
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _dir_fd(directory: Path, create: bool) -> int:
+    root = state_dir()
+    try:
+        parts = directory.relative_to(root).parts
+    except ValueError:
+        root, parts = directory, ()
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_file(path: Path, flags: int, create_dirs: bool = False) -> int:
+    dfd = _dir_fd(path.parent, create_dirs)
+    try:
+        # O_NONBLOCK: a planted FIFO must not hang the hook; a regular file ignores it.
+        fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     0o600, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        os.close(fd)
+        raise OSError(errno.EPERM, f"not a lone regular file: {path}")
+    return fd
+
+
 def append_jsonl(path: Path, record: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
+    fd = _open_file(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, create_dirs=True)
+    with open(fd, "a", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.write(json.dumps(record, sort_keys=True) + "\n")
         fh.flush()
@@ -340,9 +414,11 @@ def append_jsonl(path: Path, record: dict) -> None:
 
 def read_jsonl(path: Path) -> list[dict]:
     try:
-        if not path.is_file():
-            return []
-        with open(path, "rb") as fh:
+        fd = _open_file(path, os.O_RDONLY)
+    except OSError:
+        return []
+    try:
+        with open(fd, "rb") as fh:
             size = fh.seek(0, os.SEEK_END)
             fh.seek(max(0, size - MAX_READ_BYTES))
             text = fh.read().decode("utf-8", "replace")
@@ -360,15 +436,32 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    tmp.replace(path)
+    # A fresh O_EXCL temp name (never an existing entry, so never a planted
+    # link), then rename, which replaces a link at `path` instead of following it.
+    dfd = _dir_fd(path.parent, create=True)
+    try:
+        tmp = f".{path.name}.{os.urandom(6).hex()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=dfd)
+        try:
+            with open(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data))
+            os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(dfd)
 
 
 def read_json(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        fd = _open_file(path, os.O_RDONLY)
+        with open(fd, "r", encoding="utf-8") as fh:
+            data = json.loads(fh.read())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -386,17 +479,23 @@ def prune(directory: Path, ttl: float, now: float) -> int:
     """
     failed = 0
     try:
-        entries = list(directory.iterdir())
+        dfd = _dir_fd(directory, create=False)
     except FileNotFoundError:
         return 0
     except OSError:
         return 1
-    for f in entries:
-        try:
-            if now - f.stat().st_mtime > ttl:
-                f.unlink(missing_ok=True)
-        except OSError:
-            failed += 1
+    try:
+        for name in os.listdir(dfd):
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if now - st.st_mtime > ttl:
+                    os.unlink(name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                failed += 1
+    finally:
+        os.close(dfd)
     return failed
 
 

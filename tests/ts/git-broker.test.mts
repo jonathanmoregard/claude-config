@@ -1868,7 +1868,7 @@ test("clone reaches the sandbox with the validated URL and a descriptor-bound ta
   const root = tempDir("clone-");
   const target = join(root, "clone");
   let seen: { argv: string[]; fds: readonly number[]; fdPath: string } | null = null;
-  const out = await toolGit({ repo_path: target, operation: "clone", url: "https://github.com/owner/project.git" }, deps(policyAt(root), {
+  const out = await toolGit({ repo_path: target, operation: "clone", url: "https://github.com/owner/project.git" }, deps(policyAt(root, { githubHostTokenDir: tempDir("tokens-") }), {
     runArgv: async (argv, _env, _t, opts = {}) => {
       const fds = opts.passFds ?? [];
       seen = { argv: [...argv], fds, fdPath: readlinkSync(`/proc/self/fd/${fds[0]}`) };
@@ -1891,7 +1891,7 @@ test("a failed clone removes its still-empty target", async () => {
   const root = tempDir("clone-");
   const target = join(root, "clone");
   const out = await toolGit({ repo_path: target, operation: "clone", url: "https://github.com/owner/project.git" },
-    deps(policyAt(root), { runArgv: async () => ({ rc: 128, stdout: "", stderr: "fatal" }) }));
+    deps(policyAt(root, { githubHostTokenDir: tempDir("tokens-") }), { runArgv: async () => ({ rc: 128, stdout: "", stderr: "fatal" }) }));
   assert.equal(out.isError, true);
   assert.equal(existsSync(target), false);
 });

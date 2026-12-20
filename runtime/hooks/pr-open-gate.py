@@ -173,6 +173,7 @@ def log_exemption(payload: dict, entry: dict) -> None:
 # --- UserPromptSubmit ---------------------------------------------------------
 
 def on_prompt(payload: dict) -> None:
+    g.ensure_sandbox_dirs()
     session = g.safe_id(payload.get("session_id"))
     prompt = payload.get("prompt")
     if not session or not isinstance(prompt, str):
