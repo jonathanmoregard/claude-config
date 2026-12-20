@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Records its argv and env, then runs the real git from PATH. Two modes fake
-# answers instead: mode/stash-create is what `stash create` prints, and for a
-# host-side call (hooks off) mode/host-SUBCOMMAND holds an exit code (or
-# "hang") on its first line and the output after it.
+# Records its argv and env, then runs the real git from PATH. Some modes fake
+# answers instead: mode/stash-create is what `stash create` prints, and
+# mode/WHERE-SUBCOMMAND (WHERE: host for a call that starts with -C, sandbox
+# for one that starts with -c) holds an exit code (or "hang") on its first
+# line and the output after it.
 . "$(dirname "$0")/record" git "$@"
 if [ -e "$mode/stash-create" ] && [ "${*: -2}" = "stash create" ]; then cat "$mode/stash-create"; exit 0; fi
-if [ "${2:-}" = core.hooksPath=/dev/null ]; then
-  args=("$@") i=0
-  while [ "$i" -lt "${#args[@]}" ]; do case ${args[$i]} in -c | -C) i=$((i + 2)) ;; *) break ;; esac; done
-  spec=$mode/host-${args[$i]}
-  if [ -e "$spec" ]; then
-    rc=$(head -n 1 "$spec")
-    [ "$rc" = hang ] && exec sleep 30
-    tail -n +2 "$spec"
-    exit "$rc"
-  fi
+args=("$@") i=0
+while [ "$i" -lt "${#args[@]}" ]; do case ${args[$i]} in -c | -C) i=$((i + 2)) ;; *) break ;; esac; done
+where=sandbox
+[ "${1:-}" = -C ] && where=host
+spec=$mode/$where-${args[$i]:-}
+if [ -e "$spec" ]; then
+  rc=$(head -n 1 "$spec")
+  [ "$rc" = hang ] && exec sleep 30
+  tail -n +2 "$spec"
+  exit "$rc"
 fi
 exec git "$@"

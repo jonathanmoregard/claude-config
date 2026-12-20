@@ -232,10 +232,11 @@ export interface Sandbox {
   chdir: string;
 }
 
-/** The binds of a request on an existing repository: its worktree, then its git directories. */
-export function repositoryBinds(operation: string, id: Identity): Array<["--bind" | "--ro-bind", string]> {
-  const binds: Array<["--bind" | "--ro-bind", string]> = [[READ_ONLY_WORKTREE.has(operation) ? "--ro-bind" : "--bind", id.worktree], ["--bind", id.commonDir]];
-  if (!within(id.gitDir, [id.commonDir])) binds.push(["--bind", id.gitDir]);
+/** The binds of a request on an existing repository: its worktree, then its git directories; all read-only for `readOnly`. */
+export function repositoryBinds(operation: string, id: Identity, readOnly = false): Array<["--bind" | "--ro-bind", string]> {
+  const metadata = readOnly ? "--ro-bind" : "--bind";
+  const binds: Array<["--bind" | "--ro-bind", string]> = [[readOnly || READ_ONLY_WORKTREE.has(operation) ? "--ro-bind" : "--bind", id.worktree], [metadata, id.commonDir]];
+  if (!within(id.gitDir, [id.commonDir])) binds.push([metadata, id.gitDir]);
   return binds;
 }
 
@@ -350,7 +351,8 @@ export function githubArgv(gh: string, r: Exclude<GithubRequest, { operation: "w
 // line), and its claims are checked against the diff: two PRs once deployed
 // broken changes whose smoke test ran against a mutated feature-vm.nix.
 
-export const NIXOS_REMOTE = /[:/]jonathanmoregard\/nixos-config(?:\.git)?\/?$/;
+// GitHub owner and repository names are case-insensitive.
+export const NIXOS_REMOTE = /[:/]jonathanmoregard\/nixos-config(?:\.git)?\/?$/i;
 const RISKY = /\bmkIf\b|\boptionals\b|\bExecStart|writeShellApplication|writeShellScriptBin|pass_selection_to_program|\bmicrovm\b|\bvirtiofsd\b|networking\.useDHCP|activationScripts?|systemd\.(?:services|timers|user\.services)\.|\bsh\s+-c\s+|\bbash\s+-c\s+/g;
 const FEATURE_VM = /^diff --git .*modules\/nixos\/feature-vm\.nix\b/m;
 const HEADER = /^Pre-push checklist:\s*$/;

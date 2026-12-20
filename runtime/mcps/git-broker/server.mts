@@ -16,7 +16,7 @@ import { failure, text } from "../lib/result.mts";
 import { run, type RunResult } from "../lib/run.mts";
 import { serve } from "../lib/serve.mts";
 import {
-  branchExists, checkRemovable, checkWorktreePath, dcgClears, executable, type Host, identify, isRegistered, networkContext, nixosGate,
+  branchExists, checkRemovable, checkWorktreePath, dcgClears, executable, GATE_READ_TIMEOUT_MS, type Host, identify, isRegistered, networkContext, nixosGate,
   originUrl, prepareTarget, removeIfEmpty, runSandboxed, type Step, trustedAdminDir,
 } from "./host.mts";
 import {
@@ -83,10 +83,9 @@ class Broker {
     let identity: Identity | undefined;
     let network: { remoteUrl?: string; branch?: string } = {};
     if (r.operation !== "clone") {
-      identity = await identify(r.repo_path, policy, git, this.host);
+      identity = identify(r.repo_path, policy);
       authorize(identity.worktree, r.operation, policy);
-      if (r.operation === "push") await nixosGate(identity, policy, git, this.host);
-      if (r.operation === "worktree_remove") await checkRemovable(identity, r.worktree_path, policy, git, this.host);
+      if (r.operation === "worktree_remove") checkRemovable(identity, r.worktree_path, policy);
       network = await networkContext(r, identity, policy, git, this.host);
       if (r.operation === "branch" && r.action === "rename") {
         if (!(await branchExists(identity, r.branch, policy, git, this.host))) refuse("branch-missing", `branch ${JSON.stringify(r.branch)} does not exist`);
@@ -94,20 +93,24 @@ class Broker {
       }
     }
 
+    const ctx: GitContext = { git, credentialHelper: executable(policy, "credentialHelperExecutable", this.host.path), identity, ...network };
+    const bwrap = executable(policy, "bubblewrapExecutable", this.host.path);
+    const step: Step = { request: r, identity, remoteUrl: network.remoteUrl, timeoutMs, signal };
+    const sandboxed = (argv: readonly string[]): Promise<RunResult> => runSandboxed(step, argv, policy, this.host, bwrap);
+    const aux = (worktree: string, sub: readonly string[], gitDir?: string): Promise<RunResult> => sandboxed(auxiliaryArgv(policy, ctx, worktree, sub, gitDir));
+    if (r.operation === "push") {
+      const reads: Step = { ...step, readOnly: true, timeoutMs: GATE_READ_TIMEOUT_MS };
+      await nixosGate(network, (sub) => runSandboxed(reads, auxiliaryArgv(policy, ctx, identity!.worktree, sub), policy, this.host, bwrap));
+    }
+
     const target = prepareTarget(r, policy);
     let completed = false;
     try {
-      const ctx: GitContext = { git, credentialHelper: executable(policy, "credentialHelperExecutable", this.host.path), identity, ...network };
-      const bwrap = executable(policy, "bubblewrapExecutable", this.host.path);
-      const step: Step = { request: r, identity, remoteUrl: network.remoteUrl, timeoutMs, signal };
-      const sandboxed = (argv: readonly string[]): Promise<RunResult> => runSandboxed(step, argv, policy, this.host, bwrap);
-      const aux = (worktree: string, sub: readonly string[], gitDir?: string): Promise<RunResult> => sandboxed(auxiliaryArgv(policy, ctx, worktree, sub, gitDir));
-
       let result: RunResult;
       if (r.operation === "restore") result = await restore(r, identity!, aux, () => sandboxed(gitArgv(r, policy, ctx)));
       else if (r.operation === "worktree_remove") {
         result = await removeWorktree(r, identity!, aux, () => sandboxed(gitArgv(r, policy, ctx)));
-        if (!ok(result) && !(await isRegistered(identity!, r.worktree_path, policy, git, this.host)) && removeIfEmpty(r.worktree_path)) {
+        if (!ok(result) && !isRegistered(identity!, r.worktree_path) && removeIfEmpty(r.worktree_path)) {
           // The target is a bind mount inside the sandbox, so git empties and
           // unregisters it but cannot rmdir it. Success is judged from state.
           const notes = result.stderr.split("\n").filter((l) => l.startsWith("[git-broker] "));
@@ -131,7 +134,7 @@ class Broker {
   async github(r: GithubRequest, signal: AbortSignal): Promise<CallToolResult> {
     const { policy, timeoutMs } = this.policy(r.timeout);
     const git = executable(policy, "gitExecutable", this.host.path);
-    const identity = await identify(r.repo_path, policy, git, this.host);
+    const identity = identify(r.repo_path, policy);
     const repo = githubRepo(await originUrl(identity, policy, git, this.host));
     const gh = executable(policy, "githubCliExecutable", this.host.path);
     const env = githubEnv(this.host.path, this.host.home);

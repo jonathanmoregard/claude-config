@@ -4,7 +4,8 @@
 // git-broker-fixtures/cases.json: every request is either refused with its
 // reason code, or reaches the fake bwrap / gh / wait-for with the argv the
 // case names. The fake bwrap runs the git inside it without a sandbox, so
-// multi-step operations (restore, worktree_remove) see real git state.
+// multi-step operations (restore, worktree_remove) see real git state, but
+// with the repository config swapped for the broker's empty one, as inside.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,8 @@ interface Case {
   waitFor?: string[][];
   dcg?: string[];
   absent?: string[];
+  /** A pattern the reply must match, for refusals that share a reason code. */
+  says?: string;
 }
 
 const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "git-broker-fixtures/cases.json"), "utf8")) as { cases: Case[] };
@@ -98,6 +101,7 @@ describe("decision table", () => {
         assert.deepEqual(asked, want.dcg);
       }
       for (const path of want.absent ?? []) assert.ok(!existsSync(path), `${path} exists`);
+      if (want.says) assert.match(text, new RegExp(want.says));
     });
   }
 });
@@ -260,14 +264,28 @@ describe("sandbox argv and env", () => {
     assert.match(removed.text, /worktree_remove backup: stash@\{0\}/);
   });
 
-  test("discovery runs the policy git on the host with hooks off and a sanitized env", async () => {
+  test("discovery runs no git on the host; a push resolves only origin there, with a sanitized env", async () => {
+    const hostGit = (log: readonly LogEntry[]): LogEntry[] => log.filter((e) => e.prog === "git" && e.argv[0] === "-C");
     fresh();
-    const { log } = await call({ operation: "status" });
-    const host = log.filter((e) => e.prog === "git" && e.argv[1] === "core.hooksPath=/dev/null");
-    assert.deepEqual(host.map((e) => e.argv), [
-      ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", fx.repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    assert.deepEqual(hostGit((await call({ repo_path: fx.linked, operation: "status" })).log), []);
+    fresh();
+    const pushed = hostGit((await call({ operation: "push" })).log);
+    assert.deepEqual(pushed.map((e) => e.argv), [["-C", fx.repo, "remote", "get-url", "--push", "--all", "origin"]]);
+    assert.deepEqual(pushed[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0" });
+  });
+
+  test("the nixos gate reads in an offline, read-only sandbox with the repository config hidden", async () => {
+    fresh({}, [{ do: "git", repo: "{nixos}", args: ["commit", "-q", "--allow-empty", "-m", "plain change"] }]);
+    const { text, log } = await call({ repo_path: fx.nixos, operation: "push" });
+    assert.match(text, /refused \[nixos-checklist\]/, text);
+    const [read] = bwrapRuns(log);
+    assert.deepEqual(read!.argv, [
+      ...sandboxHead([join(fx.home, "Repos"), fx.nixos, join(fx.home, ".config"), join(fx.home, ".config/git")]),
+      ...bind("--ro-bind", fx.nixos), ...bind("--ro-bind", join(fx.nixos, ".git")), ...bind("--ro-bind", hooks),
+      "--ro-bind", emptyConfig, join(fx.nixos, ".git/config"),
+      "--chdir", fx.nixos, "--", fake("git"), ...fixedConfig(), "-C", fx.nixos, "log", "-1", "--format=%B",
     ]);
-    assert.deepEqual(host[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" });
+    assert.deepEqual(read!.env, SANDBOX_ENV);
   });
 
   test("a broker empty-config file that is not the shipped one breaks the boundary", async () => {

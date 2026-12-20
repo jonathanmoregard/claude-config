@@ -1,7 +1,7 @@
-// Effects: the host-side git that discovers a repository, dcg, the nixos
-// push gate's reads, broker-created targets, and the sandboxed runs.
+// Effects: repository discovery, dcg, the nixos push gate, broker-created
+// targets, and the sandboxed runs.
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import * as z from "zod";
 
@@ -40,33 +40,49 @@ export function executable(policy: Policy, key: (typeof EXECUTABLES)[number], pa
   return boundary(`required ${key} executable ${JSON.stringify(name)} is unavailable`);
 }
 
-// --- discovery (host-side git, repository config never trusted) ----------
+// --- discovery ------------------------------------------------------------
+// Where the worktree and git directories are comes from the files git itself
+// follows (.git, gitdir, commondir), read without running git, so repository
+// config plays no part. Only origin's URL and branch refs, which nothing but
+// git can answer, are asked of a host-side git.
 
-/** Every git the broker runs on the host, outside the sandbox. The repository's own config is
- * the caller's, so what it can start is switched off here, in one place: hooks, the fsmonitor,
- * gpg (log.showSignature) and the lazy fetch of a missing object (which runs core.sshCommand). */
-function hostGit(git: string, at: string, args: readonly string[], host: Host, timeoutMs: number): Promise<RunResult> {
-  return run(git, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", at, ...args],
-    { env: { ...sanitizedEnv(host.path, false), GIT_NO_LAZY_FETCH: "1" }, timeoutMs });
+function lstatOrUndefined(path: string) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
 }
 
-async function discover(git: string, at: string, args: readonly string[], policy: Policy, host: Host): Promise<RunResult> {
-  const r = await hostGit(git, at, args, host, policy.discoveryTimeoutMs);
-  if (r.timedOut) refuse("discovery", "Git repository discovery timed out; refusing execution");
-  return r;
+/** A regular file's trimmed text; undefined for anything else or on any error. */
+function readText(path: string): string | undefined {
+  try {
+    return lstatSync(path).isFile() ? readFileSync(path, "utf8").trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-const firstError = (r: RunResult, fallback: string): string => (r.stderr.trim() || fallback).slice(0, 300);
-const lines = (out: string): string[] => out.split("\n").map((l) => l.trim()).filter(Boolean);
-
-async function worktreeList(git: string, at: string, policy: Policy, host: Host): Promise<string[]> {
-  const r = await discover(git, at, ["worktree", "list", "--porcelain"], policy, host);
-  if (r.exitCode !== 0) refuse("worktree-list", "could not list the worktrees of this repository");
-  return r.stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => resolveNearest(l.slice("worktree ".length)));
+/** The linked worktrees a common dir registers: each administrative directory and the worktree its gitdir names. */
+function registry(commonDir: string): Array<{ admin: string; worktree: string }> {
+  const dir = join(commonDir, "worktrees");
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return entries.flatMap((entry) => {
+    const admin = join(dir, entry);
+    const gitdir = lstatOrUndefined(admin)?.isDirectory() ? readText(join(admin, "gitdir")) : undefined;
+    if (gitdir === undefined) return [];
+    const dotGit = resolve(admin, gitdir);
+    return basename(dotGit) === ".git" ? [{ admin, worktree: resolveNearest(dirname(dotGit)) }] : [];
+  });
 }
 
 /** Resolves and authenticates a normal or linked worktree named by its exact top level. */
-export async function identify(repoPath: string, policy: Policy, git: string, host: Host): Promise<Identity> {
+export function identify(repoPath: string, policy: Policy): Identity {
   let real: string;
   try {
     real = realpathSync(repoPath);
@@ -76,43 +92,46 @@ export async function identify(repoPath: string, policy: Policy, git: string, ho
   if (real !== repoPath) refuse("repo-path", "repo_path must be canonical and must not traverse symlinks");
   if (!statSync(real).isDirectory() || !within(real, policy.repositoryRoots)) refuse("repo-path", "repo_path is outside approved repository roots");
 
-  const r = await discover(git, real, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], policy, host);
-  if (r.exitCode !== 0) refuse("not-a-repo", `repo_path is not a trustworthy Git worktree: ${firstError(r, "git rev-parse failed")}`);
-  const found = r.stdout.split("\n").filter(Boolean);
-  if (found.length !== 3 || !found.every(isAbsolute)) refuse("discovery", "Git repository discovery returned malformed paths");
-  const [top, gitDir, commonDir] = found.map(resolveNearest) as [string, string, string];
-  if (top !== real) refuse("not-toplevel", "repo_path must name the repository top-level exactly");
-  if (!within(gitDir, policy.metadataRoots) || !within(commonDir, policy.metadataRoots)) refuse("metadata-outside", "Git metadata resolves outside approved metadata roots");
-  if (!existsSync(gitDir) || !existsSync(commonDir)) refuse("metadata-outside", "Git metadata path does not exist");
-  const config = lstatOrUndefined(join(commonDir, "config"));
-  if (!config?.isFile()) refuse("repo-config", "Git repository config must be a regular non-symlink file");
-
   const dotGit = join(real, ".git");
-  if (gitDir !== commonDir) {
-    let pointer: string;
-    try {
-      if (!statSync(dotGit).isFile()) throw new Error("not a file");
-      pointer = readFileSync(dotGit, "utf8").trim();
-    } catch {
-      return refuse("linked-pointer", "linked worktree .git pointer is missing or unreadable");
+  const st = lstatOrUndefined(dotGit);
+  if (st === undefined) {
+    for (let dir = dirname(real); within(dir, policy.repositoryRoots); dir = dirname(dir)) {
+      if (lstatOrUndefined(join(dir, ".git"))) refuse("not-toplevel", "repo_path must name the repository top-level exactly");
     }
-    if (!pointer.startsWith("gitdir: ")) refuse("linked-pointer", "linked worktree .git pointer is malformed");
-    if (resolveNearest(resolve(real, pointer.slice("gitdir: ".length))) !== gitDir) refuse("linked-pointer", "linked worktree .git pointer disagrees with Git discovery");
-    if (!(await worktreeList(git, real, policy, host)).includes(real)) refuse("linked-unregistered", "linked worktree is absent from common-dir registry");
-  } else {
-    const st = lstatOrUndefined(dotGit);
-    if (!st?.isDirectory() || resolveNearest(dotGit) !== gitDir) refuse("primary-dot-git", "primary worktree .git must be a real non-symlink directory");
+    return refuse("not-a-repo", "repo_path is not a Git worktree: it has no .git");
   }
+  if (!st.isDirectory() && !st.isFile()) refuse("primary-dot-git", "primary worktree .git must be a real non-symlink directory");
+  const checkMetadata = (dir: string): void => {
+    if (!within(dir, policy.metadataRoots)) refuse("metadata-outside", "Git metadata resolves outside approved metadata roots");
+    if (!existsSync(dir)) refuse("metadata-outside", "Git metadata path does not exist");
+  };
+
+  let gitDir = dotGit;
+  let commonDir = dotGit;
+  if (st.isFile()) {
+    const pointer = readText(dotGit) ?? refuse("linked-pointer", "linked worktree .git pointer is unreadable");
+    if (!pointer.startsWith("gitdir: ")) refuse("linked-pointer", "linked worktree .git pointer is malformed");
+    gitDir = resolveNearest(resolve(real, pointer.slice("gitdir: ".length)));
+    checkMetadata(gitDir);
+    // A gitdir without commondir is a whole repository's (a submodule's), not a linked worktree's.
+    const common = readText(join(gitDir, "commondir")) ?? refuse("primary-dot-git", "primary worktree .git must be a real non-symlink directory");
+    commonDir = resolveNearest(resolve(gitDir, common));
+    if (!registry(commonDir).some((e) => e.admin === gitDir && e.worktree === real)) refuse("linked-unregistered", "linked worktree is absent from common-dir registry");
+  }
+  checkMetadata(commonDir);
+  if (!lstatOrUndefined(join(gitDir, "HEAD"))?.isFile()) refuse("not-a-repo", "repo_path is not a Git worktree: its git dir has no HEAD");
+  if (!lstatOrUndefined(join(commonDir, "config"))?.isFile()) refuse("repo-config", "Git repository config must be a regular non-symlink file");
   return { worktree: real, gitDir, commonDir };
 }
 
-function lstatOrUndefined(path: string) {
-  try {
-    return lstatSync(path);
-  } catch {
-    return undefined;
-  }
+async function discover(git: string, at: string, args: readonly string[], policy: Policy, host: Host): Promise<RunResult> {
+  const r = await run(git, ["-C", at, ...args], { env: sanitizedEnv(host.path, false), timeoutMs: policy.discoveryTimeoutMs });
+  if (r.timedOut) refuse("discovery", "Git repository discovery timed out; refusing execution");
+  return r;
 }
+
+const firstError = (r: RunResult, fallback: string): string => (r.stderr.trim() || fallback).slice(0, 300);
+const lines = (out: string): string[] => out.split("\n").map((l) => l.trim()).filter(Boolean);
 
 /** The one URL `git remote get-url --all [--push] origin` gives, checked against the policy. */
 export async function originUrl(id: Identity, policy: Policy, git: string, host: Host, push = false): Promise<URL & { raw: string }> {
@@ -123,10 +142,10 @@ export async function originUrl(id: Identity, policy: Policy, git: string, host:
   return Object.assign(checkRemoteUrl(urls[0]!, policy), { raw: urls[0]! });
 }
 
-async function currentBranch(id: Identity, operation: string, policy: Policy, git: string, host: Host): Promise<string> {
-  const r = await discover(git, id.worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"], policy, host);
-  const branch = r.stdout.trim();
-  if (r.exitCode !== 0) refuse("detached", `${operation} requires a non-detached current branch`);
+/** The branch HEAD names, read from HEAD itself. */
+function currentBranch(id: Identity, operation: string): string {
+  const head = /^ref: refs\/heads\/(.+)$/.exec(readText(join(id.gitDir, "HEAD")) ?? "");
+  const branch = head?.[1] ?? refuse("detached", `${operation} requires a non-detached current branch`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) || /\.\.|\/\/|@\{|\/\.\/|(?:[./]|\.lock)$/.test(branch)) refuse("detached", "current branch is not a safe branch name");
   return branch;
 }
@@ -135,7 +154,7 @@ async function currentBranch(id: Identity, operation: string, policy: Policy, gi
 export async function networkContext(r: GitRequest, id: Identity, policy: Policy, git: string, host: Host): Promise<{ remoteUrl?: string; branch?: string }> {
   if (!NETWORK_OPERATIONS.has(r.operation) || r.operation === "clone") return {};
   const remoteUrl = (await originUrl(id, policy, git, host, r.operation === "push" || r.operation === "remote_branch_delete")).raw;
-  const branch = r.operation === "push" || r.operation === "pull" ? await currentBranch(id, r.operation, policy, git, host) : undefined;
+  const branch = r.operation === "push" || r.operation === "pull" ? currentBranch(id, r.operation) : undefined;
   return { remoteUrl, branch };
 }
 
@@ -145,47 +164,24 @@ export async function branchExists(id: Identity, branch: string, policy: Policy,
   return r.exitCode === 0;
 }
 
-/** worktree_remove may only remove another linked worktree of this repository. */
-export async function checkRemovable(id: Identity, target: string, policy: Policy, git: string, host: Host): Promise<void> {
-  if (target === id.worktree) refuse("remove-self", "worktree_remove must run from a different worktree than the one removed");
-  if (policy.protectedWorktrees.includes(target)) refuse("remove-protected", "worktree_remove refuses a protected worktree");
-  // The first entry is the primary worktree, which git refuses to remove.
-  if (!(await worktreeList(git, id.worktree, policy, host)).slice(1).includes(target)) {
-    refuse("remove-unregistered", "worktree_path is not a linked worktree of this repository");
-  }
+export function isRegistered(id: Identity, target: string): boolean {
+  return registry(id.commonDir).some((e) => e.worktree === target);
 }
 
-export async function isRegistered(id: Identity, target: string, policy: Policy, git: string, host: Host): Promise<boolean> {
-  return (await worktreeList(git, id.worktree, policy, host)).includes(target);
+/** worktree_remove may only remove another linked worktree of this repository. */
+export function checkRemovable(id: Identity, target: string, policy: Policy): void {
+  if (target === id.worktree) refuse("remove-self", "worktree_remove must run from a different worktree than the one removed");
+  if (policy.protectedWorktrees.includes(target)) refuse("remove-protected", "worktree_remove refuses a protected worktree");
+  if (!isRegistered(id, target)) refuse("remove-unregistered", "worktree_path is not a linked worktree of this repository");
 }
 
 /** A linked worktree's administrative directory, found from the common dir, never from the target. */
 export function trustedAdminDir(id: Identity, target: string): string {
-  const registry = join(id.commonDir, "worktrees");
-  let entries: string[];
-  try {
-    entries = readdirSync(registry);
-  } catch {
-    return refuse("remove-admin", "could not read linked-worktree administrative state");
-  }
-  const matches = entries.map((e) => join(registry, e)).filter((dir) => {
-    try {
-      return lstatSync(dir).isDirectory() && lstatSync(join(dir, "gitdir")).isFile() && readFileSync(join(dir, "gitdir"), "utf8").trim() === join(target, ".git");
-    } catch {
-      return false;
-    }
-  });
+  const matches = registry(id.commonDir).filter((e) => e.worktree === target);
   if (matches.length !== 1) refuse("remove-admin", "worktree_remove could not identify exactly one trusted administrative directory");
-  const admin = matches[0]!;
-  const pointerFile = join(target, ".git");
-  let pointer: string;
-  try {
-    if (!lstatSync(pointerFile).isFile()) throw new Error("not a file");
-    pointer = readFileSync(pointerFile, "utf8").trim();
-  } catch {
-    return refuse("remove-pointer", "worktree .git must be a regular non-symlink pointer file");
-  }
-  if (!pointer.startsWith("gitdir: ")) refuse("remove-pointer", "worktree .git must be a regular non-symlink pointer file");
+  const admin = matches[0]!.admin;
+  const pointer = readText(join(target, ".git"));
+  if (!pointer?.startsWith("gitdir: ")) refuse("remove-pointer", "worktree .git must be a regular non-symlink pointer file");
   let pointed: string;
   try {
     pointed = realpathSync(resolve(target, pointer.slice("gitdir: ".length)));
@@ -229,34 +225,47 @@ export async function dcgClears(dcg: string, command: string): Promise<void> {
 
 // --- the nixos-config push gate ------------------------------------------
 
-/** Refuses a push of a nixos-config branch whose HEAD checklist is missing or contradicted. */
-export async function nixosGate(id: Identity, policy: Policy, git: string, host: Host): Promise<void> {
-  const read = (...args: string[]): Promise<RunResult> => hostGit(git, id.worktree, args, host, 15_000);
-  const remotes = await read("remote", "-v");
-  // A read that fails would skip the gate for a nixos-config repo: refuse instead.
-  if (remotes.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the remotes, so the gate cannot tell whether this is nixos-config");
-  if (!lines(remotes.stdout).some((l) => NIXOS_REMOTE.test(l.split(/\s+/)[1] ?? ""))) return;
-  const branch = await read("branch", "--show-current");
-  if (branch.exitCode === 0 && branch.stdout.trim() === "main") {
+/** One git read of the gate; the broker runs it in the request's sandbox. */
+export type GateRead = (sub: readonly string[]) => Promise<RunResult>;
+export const GATE_READ_TIMEOUT_MS = 15_000;
+
+const ok = (r: RunResult): boolean => r.exitCode === 0;
+
+/**
+ * Refuses a push of a nixos-config branch whose HEAD checklist is missing or contradicted.
+ * `push` is the URL and branch the push itself uses. A read that fails refuses the push:
+ * skipping its check would let the push through unchecked.
+ */
+export async function nixosGate(push: { remoteUrl?: string; branch?: string }, read: GateRead): Promise<void> {
+  if (push.remoteUrl === undefined || push.branch === undefined) throw new Error("push has no validated remote URL and branch");
+  if (!NIXOS_REMOTE.test(push.remoteUrl)) return;
+  if (push.branch === "main") {
     // The broker pushes the current branch to its own name, so this lands on
     // main, which deploys as root; main's protection does not bind admins.
     refuse("nixos-main", "nixos push gate: this push would update nixos-config `main` directly. main auto-deploys as root and its " +
       "upstream protection does not bind admins. Push a feature branch and open a pull request instead.");
   }
-  const message = await read("log", "-1", "--format=%B");
-  if (message.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the HEAD commit message, so its checklist cannot be checked");
+  const message = await read(["log", "-1", "--format=%B"]);
+  if (!ok(message)) refuse("nixos-checklist", "nixos push gate: could not read the HEAD commit message, so its checklist cannot be checked");
   if (hasOverride(message.stdout)) return;
   const fields = checklist(message.stdout) ?? refuse("nixos-checklist", NIXOS_HELP);
-  let diff = await read("diff", "--no-ext-diff", "--no-textconv", "origin/main...HEAD");
-  if (diff.exitCode !== 0 || !diff.stdout) {
-    const local = await read("diff", "--no-ext-diff", "--no-textconv", "main...HEAD");
-    if (local.exitCode === 0) diff = local;
+  // --text: a -diff attribute in the branch must not turn the content it is checked against into "Binary files differ".
+  const diffFrom = (base: string): Promise<RunResult> => read(["diff", "--no-ext-diff", "--no-textconv", "--text", `${base}...HEAD`]);
+  let diff = await diffFrom("origin/main");
+  if (!ok(diff) || !diff.stdout) {
+    const local = await diffFrom("main");
+    if (ok(local)) diff = local;
   }
   // An unreadable diff would read as "nothing risky changed", and a pure-data claim would stand unchecked.
-  if (diff.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the diff against origin/main or main, so the checklist cannot be checked");
+  if (!ok(diff)) refuse("nixos-checklist", "nixos push gate: could not read the diff against origin/main or main, so the checklist cannot be checked");
   if (!checkChecklist(fields, diff.stdout)) return;
-  const [base, upstream] = await Promise.all([read("merge-base", "HEAD", "origin/main"), read("rev-parse", "origin/main")]);
-  if (base.exitCode === 0 && upstream.exitCode === 0 && base.stdout.trim() !== upstream.stdout.trim()) {
+  const base = await read(["merge-base", "HEAD", "origin/main"]);
+  const upstream = await read(["rev-parse", "origin/main"]);
+  if (!ok(base) || !ok(upstream)) {
+    refuse("nixos-rebase", "nixos push gate: checklist claims 'Rebased on origin/main: yes' but `git merge-base HEAD origin/main` or " +
+      "`git rev-parse origin/main` could not be read, so the claim cannot be checked. Fetch origin, rebase, and push again.");
+  }
+  if (base.stdout.trim() !== upstream.stdout.trim()) {
     refuse("nixos-rebase", `nixos push gate: checklist claims 'Rebased on origin/main: yes' but \`git merge-base HEAD origin/main\` ` +
       `(${base.stdout.trim().slice(0, 12)}) != \`origin/main\` (${upstream.stdout.trim().slice(0, 12)}). Branch is behind main; rebase before pushing.`);
   }
@@ -342,6 +351,8 @@ export interface Step {
   request: GitRequest;
   identity?: Identity;
   remoteUrl?: string;
+  /** The broker's own reads: offline, every repository mount read-only. */
+  readOnly?: boolean;
   timeoutMs: number;
   signal: AbortSignal;
 }
@@ -372,14 +383,14 @@ function credentialBinds(policy: Policy, host: Host, remoteUrl: string | undefin
 /** Runs one git argv in the request's bubblewrap sandbox. */
 export async function runSandboxed(step: Step, git: readonly string[], policy: Policy, host: Host, bwrap: string): Promise<RunResult> {
   const r = step.request;
-  const networked = NETWORK_OPERATIONS.has(r.operation);
+  const networked = !step.readOnly && NETWORK_OPERATIONS.has(r.operation);
   const remoteUrl = networked ? (r.operation === "clone" ? r.url : step.remoteUrl) : undefined;
   if (networked && remoteUrl === undefined) throw new Error(`${r.operation} has no validated remote URL`);
   const { binds, sock } = credentialBinds(policy, host, remoteUrl);
   const target = r.operation === "clone" ? r.repo_path : r.operation === "worktree_add" || r.operation === "worktree_remove" ? r.worktree_path : undefined;
   const sandbox: Sandbox = {
     bwrap, home: host.home, runtimeDir: host.runtimeDir, networked, target,
-    binds: [...(step.identity ? repositoryBinds(r.operation, step.identity) : []), ...binds],
+    binds: [...(step.identity ? repositoryBinds(r.operation, step.identity, step.readOnly) : []), ...binds],
     hideConfig: step.identity ? [host.emptyGitConfig, join(step.identity.commonDir, "config")] : undefined,
     chdir: step.identity?.worktree ?? r.repo_path,
   };
