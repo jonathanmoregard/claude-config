@@ -335,6 +335,14 @@ class SrtPolicyTests(Home):
         self.sources = [*self.sources, (managed, True)]
         self.assertEqual(self.policy(), before)
 
+    def test_a_managed_copy_keeps_its_own_reading_of_slash_rules(self) -> None:
+        self.write_settings({"sandbox": SANDBOX, **deny_rules(["Read(/private/x)"])})
+        managed = self.home / "drop-ins" / "60-claude-config.json"
+        managed.parent.mkdir()
+        managed.write_text((self.home / ".claude" / "settings.json").read_text())
+        self.sources = [*self.sources, (managed, True)]
+        self.assertIn(f"{managed.parent}/private/x", self.policy()["filesystem"]["denyRead"])
+
     def test_a_managed_sandbox_widening_refuses_to_start(self) -> None:
         managed = self.home / "60-claude-config.json"
         self.write_settings({"sandbox": {**SANDBOX, "filesystem": {"allowWrite": ["/srv/w"]}}}, managed)
