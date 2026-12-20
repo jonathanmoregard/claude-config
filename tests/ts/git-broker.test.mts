@@ -25,7 +25,7 @@ import {
   discoverGitIdentity, githubRepoFromOrigin, type GitIdentity, openBindDir, prepareCloneTarget, prepareWorktreeTarget,
   runGitDiscovery,
 } from "../../runtime/mcps/git-broker/gitops.mts";
-import { checkNixosPush, NIXOS_GATE_HELP, remoteIsNixosConfig } from "../../runtime/mcps/git-broker/nixos-gate.mts";
+import { checkNixosPush, NIXOS_MAIN_REFUSAL, remoteIsNixosConfig } from "../../runtime/mcps/git-broker/nixos-gate.mts";
 import { EMPTY_GIT_CONFIG, type GitPolicy, loadConfig, loadGitPolicy } from "../../runtime/mcps/git-broker/policy.mts";
 import { type Env, runArgv, type RunOptions, type RunResult } from "../../runtime/mcps/git-broker/process.mts";
 import { shlexJoin } from "../../runtime/mcps/git-broker/py.mts";
@@ -1132,97 +1132,29 @@ function commitMessage(repo: string, message: string, file = "payload.txt", text
   git(repo, "commit", "-qm", message);
 }
 
-test("a push from nixos-config main is refused even with a checklist and override", async () => {
+test("a push from nixos-config main is refused", async () => {
   const fx = nixosFixture();
   git(fx.repo, "switch", "-q", "main");
-  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "x\n\nPre-push checklist:\n- Type: pure-data\n\nOverride: [skip-vm-gate] emergency");
-  const result = await checkNixosPush(`git -C ${fx.repo} push origin`);
-  assert.ok(result !== null);
-  assert.match(result, /main/);
-  assert.match(result, /pull request/);
+  assert.equal(await checkNixosPush(fx.repo), NIXOS_MAIN_REFUSAL);
 });
 
-test("the push gate's diff cannot run a repository-local external diff command", async () => {
+test("a nixos-config feature branch passes without any checklist", async () => {
   const fx = nixosFixture();
-  const marker = join(fx.root, "external-diff-executed");
-  git(fx.repo, "config", "diff.external", `sh -c 'printf escaped > ${marker}'`);
-  commitMessage(fx.repo, "test\n\nPre-push checklist:\n- Type: pure-data");
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push origin`), null);
-  assert.equal(existsSync(marker), false, "repository-local external diff command executed in the push gate");
-});
-
-test("the push gate requires a checklist and checks pure-data claims against the diff", async () => {
-  const fx = nixosFixture();
-  const command = `git -C ${fx.repo} push origin`;
   commitMessage(fx.repo, "no checklist");
-  assert.equal(await checkNixosPush(command), NIXOS_GATE_HELP);
-  commitMessage(fx.repo, "risky\n\nPre-push checklist:\n- Type: pure-data", "module.nix", "lib.mkIf cfg.enable { }\n");
-  const refusal = await checkNixosPush(command);
-  assert.match(refusal ?? "", /^nixos push gate: checklist claims 'Type: pure-data' but diff contains risky markers: mkIf\.\n/);
-  commitMessage(fx.repo, "typo\n\nPre-push checklist:\n- Type: maybe");
-  assert.match(await checkNixosPush(command) ?? "", /must be 'pure-data' or 'risky' \(got: 'maybe'\)/);
-  commitMessage(fx.repo, "risky\n\nPre-push checklist:\n- Type: risky\n- Local gate: <cmd>\n");
-  assert.match(await checkNixosPush(command) ?? "", /missing, empty, or template-placeholder checklist fields: rebased on origin\/main, local gate,/);
-  commitMessage(fx.repo, "bypass\n\nOverride: [skip-vm-gate] reviewed by hand");
-  assert.equal(await checkNixosPush(command), null);
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push --dry-run origin`), null);
+  assert.equal(await checkNixosPush(fx.repo), null);
 });
 
-function canary(root: string, name: string): { script: string; ran: () => boolean } {
-  const marker = join(root, `${name}-ran`);
-  const script = join(root, `${name}.sh`);
-  write(script, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
-  chmodSync(script, 0o755);
-  return { script, ran: () => existsSync(marker) };
-}
+test("a nixos-config worktree whose path contains whitespace is still gated", async () => {
+  const root = tempDir("nixos-space-");
+  const repo = initRepo(join(root, "my repo"), { "payload.txt": "base\n" });
+  git(repo, "remote", "add", "origin", "https://github.com/jonathanmoregard/nixos-config.git");
+  assert.equal(await checkNixosPush(repo), NIXOS_MAIN_REFUSAL);
+});
 
-test("the push gate reads HEAD's message without running a repository-local signature program", async () => {
+test("a push from a detached nixos-config HEAD is refused", async () => {
   const fx = nixosFixture();
-  const tree = git(fx.repo, "rev-parse", "HEAD^{tree}");
-  const signed = join(fx.root, "signed-commit.txt");
-  write(signed, `tree ${tree}\nauthor t <t@example.invalid> 1700000000 +0000\ncommitter t <t@example.invalid> 1700000000 +0000\n`
-    + "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n =AAAA\n -----END PGP SIGNATURE-----\n\nmsg without checklist\n");
-  git(fx.repo, "update-ref", "refs/heads/feat/test", git(fx.repo, "hash-object", "-t", "commit", "-w", signed));
-  const verifier = canary(fx.root, "signature-program");
-  git(fx.repo, "config", "log.showSignature", "true");
-  for (const key of ["gpg.program", "gpg.ssh.program", "gpg.x509.program"]) git(fx.repo, "config", key, verifier.script);
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push origin`), NIXOS_GATE_HELP);
-  assert.equal(verifier.ran(), false, "repository-local signature program executed in the push gate");
-});
-
-test("the push gate reads a checklist that follows a multi-line signature header", async () => {
-  const fx = nixosFixture();
-  const tree = git(fx.repo, "rev-parse", "HEAD^{tree}");
-  const signed = join(fx.root, "signed-commit.txt");
-  write(signed, `tree ${tree}\nparent ${git(fx.repo, "rev-parse", "HEAD")}\nauthor t <t@example.invalid> 1700000000 +0000\n`
-    + "committer t <t@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n =AAAA\n -----END PGP SIGNATURE-----\n\n"
-    + "subject\n\nPre-push checklist:\n- Type: pure-data\n");
-  git(fx.repo, "update-ref", "refs/heads/feat/test", git(fx.repo, "hash-object", "-t", "commit", "-w", signed));
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push origin`), null);
-});
-
-test("the push gate's diff cannot lazily fetch through a repository-local upload-pack program", async () => {
-  const root = tempDir("nixos-partial-");
-  const src = initRepo(join(root, "src"), { "payload.txt": "base\n" });
-  git(src, "switch", "-q", "-c", "feat/test");
-  commitMessage(src, "change\n\nPre-push checklist:\n- Type: pure-data");
-  git(src, "config", "uploadpack.allowFilter", "true");
-  const repo = join(root, "partial");
-  git(root, "clone", "-q", "--filter=blob:none", "--no-checkout", `file://${src}`, repo);
-  git(repo, "branch", "-q", "main", "origin/main");
-  git(repo, "remote", "add", "nixos", "https://github.com/jonathanmoregard/nixos-config.git");
-  const transport = canary(root, "upload-pack");
-  git(repo, "config", "remote.origin.uploadpack", transport.script);
-  const result = await checkNixosPush(`git -C ${repo} push nixos`);
-  assert.equal(transport.ran(), false, "repository-local upload-pack program executed by a lazy fetch in the push gate");
-  assert.match(result ?? "", /could not diff/);
-});
-
-test("the push gate refuses a pure-data claim it cannot diff against either base", async () => {
-  const fx = nixosFixture();
-  git(fx.repo, "branch", "-q", "-D", "main");
-  commitMessage(fx.repo, "risky\n\nPre-push checklist:\n- Type: pure-data", "module.nix", "lib.mkIf cfg.enable { }\n");
-  assert.match(await checkNixosPush(`git -C ${fx.repo} push origin`) ?? "", /^nixos push gate: could not diff/);
+  git(fx.repo, "switch", "-q", "--detach", "HEAD");
+  assert.match(await checkNixosPush(fx.repo) ?? "", /^nixos push gate: could not name the current branch/);
 });
 
 /** Put a `git` first on PATH that fails every call whose argv contains one of FAILING, then run BODY. */
@@ -1237,16 +1169,11 @@ async function withFailingGit<T>(failing: string[], body: () => Promise<T>): Pro
   try { return await body(); } finally { process.env["PATH"] = saved; }
 }
 
-test("the push gate refuses when git cannot answer a question its verdict needs", async () => {
+test("the push gate refuses when git cannot list remotes or read the branch", async () => {
   const fx = nixosFixture();
-  git(fx.repo, "update-ref", "refs/remotes/origin/main", "main");
-  commitMessage(fx.repo, "risky\n\nPre-push checklist:\n- Type: risky\n- Rebased on origin/main: yes\n- Local gate: x rc=0\n"
-    + "- Interactive smoke (nixos-agent-testing): yes\n- Advisor review (advice-refine-test-loop): yes\n"
-    + "- feature-vm.nix modified: no\n- Risky markers in diff: none\n- Behavioural evidence: ran it");
-  const command = `git -C ${fx.repo} push origin`;
-  assert.equal(await checkNixosPush(command), null, "control: the fixture passes when git answers");
-  for (const failing of [["remote"], ["branch"], ["log", "cat-file"], ["diff"], ["merge-base"], ["rev-parse origin/main"]]) {
-    const result = await withFailingGit(failing, () => checkNixosPush(command));
+  git(fx.repo, "switch", "-q", "main");
+  for (const failing of [["remote"], ["branch"]]) {
+    const result = await withFailingGit(failing, () => checkNixosPush(fx.repo));
     assert.match(result ?? "", /^nixos push gate: could not /, `git ${failing.join("/")} failing must refuse, got ${String(result)}`);
   }
 });
@@ -1257,15 +1184,15 @@ test("nixos-config remote detection ignores owner and repository case", async ()
   }
   assert.equal(remoteIsNixosConfig("https://github.com/Jonathanmoregard/nixos-config-extras.git"), false);
   const fx = nixosFixture();
+  git(fx.repo, "switch", "-q", "main");
   git(fx.repo, "remote", "set-url", "origin", "https://github.com/Jonathanmoregard/nixos-config.git");
-  commitMessage(fx.repo, "no checklist");
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push origin`), NIXOS_GATE_HELP);
+  assert.equal(await checkNixosPush(fx.repo), NIXOS_MAIN_REFUSAL);
 });
 
 test("the push gate ignores repositories whose remotes are not nixos-config", async () => {
   const fx = repoFixture();
   git(fx.repo, "remote", "add", "origin", "https://github.com/owner/other.git");
-  assert.equal(await checkNixosPush(`git -C ${fx.repo} push origin`), null);
+  assert.equal(await checkNixosPush(fx.repo), null);
 });
 
 test("push runs the nixos gate on the discovered worktree before any network step", async () => {
@@ -1275,9 +1202,9 @@ test("push runs the nixos gate on the discovered worktree before any network ste
   const calls: Call[] = [];
   const out = await toolGit({ repo_path: fx.repo, operation: "push" }, deps(fx.policy, {
     runArgv: recordingRun(calls),
-    checkNixosPush: async (command) => { gated.push(command); return "nixos push gate: refused for the test"; },
+    checkNixosPush: async (worktree) => { gated.push(worktree); return "nixos push gate: refused for the test"; },
   }));
-  assert.deepEqual(gated, [`git -C ${fx.repo} push origin`]);
+  assert.deepEqual(gated, [fx.repo]);
   assert.deepEqual(out, { text: "[git-broker] nixos push gate: refused for the test", isError: true });
   assert.equal(calls.length, 0);
 });

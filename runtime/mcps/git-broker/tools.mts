@@ -13,7 +13,7 @@ import {
 import { checkNixosPush } from "./nixos-gate.mts";
 import { BrokerError, loadConfig, loadGitPolicy, OUTPUT_LIMIT_CHARS, type GitPolicy } from "./policy.mts";
 import { runArgv, type RunArgv, type RunResult } from "./process.mts";
-import { parentOf, pyHead, pyLen, pyReprStr, pyRstrip, pyStrip, shlexJoin, shlexQuote } from "./py.mts";
+import { parentOf, pyHead, pyLen, pyReprStr, pyRstrip, pyStrip, shlexJoin } from "./py.mts";
 import { redactSecrets } from "./redact.mts";
 import { type GitRequest, type GithubRequest, validateGitRequest, validateGithubRequest } from "./requests.mts";
 import { type WatchRegistry, watchStatusPath, ensureOwnedWatchDirectory, type WatchStatus } from "./watch.mts";
@@ -26,7 +26,7 @@ export interface Deps {
   discovery: Discovery;
   runArgv: RunArgv;
   checkDcg: (command: string, validator: string) => Promise<string | null>;
-  checkNixosPush: (command: string) => Promise<string | null>;
+  checkNixosPush: (worktree: string) => Promise<string | null>;
   registry: WatchRegistry;
   now: () => number;
   emptyGitConfig?: string;
@@ -175,7 +175,7 @@ async function prepareExistingOperation(
   const identity = await discoverGitIdentity(request.repo_path, policy, deps.discovery);
   authorizeGitOperation(identity, operation, policy);
   if (operation === "push") {
-    const denial = await deps.checkNixosPush(`git -C ${shlexQuote(identity.worktree)} push origin`);
+    const denial = await deps.checkNixosPush(identity.worktree);
     if (denial !== null) return { identity, remoteUrl: null, currentBranch: null, denial };
   }
   if (operation === "worktree_remove") {
