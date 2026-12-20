@@ -22,6 +22,32 @@ export type Ticket = z.infer<typeof Ticket>;
 export const OpenReviewResult = z.object({ ticket: Ticket, summary: z.string().optional() });
 export type OpenReviewResult = z.infer<typeof OpenReviewResult>;
 
+export const SmokeTicket = z.object({
+  nonce: z.uuid(),
+  kind: z.literal("smoke"),
+  top: z.string().startsWith("/"),
+  sha: SHA,
+  base: SHA,
+  origin_url: z.string().nullable(),
+  tree_path: z.string().startsWith("/"),
+  diff_path: z.string().startsWith("/"),
+  diff_sha256: SHA256,
+});
+export type SmokeTicket = z.infer<typeof SmokeTicket>;
+
+export const OpenSmokeResult = z.object({ ticket: SmokeTicket });
+export type OpenSmokeResult = z.infer<typeof OpenSmokeResult>;
+
+export const SmokeVerdict = z.object({
+  verdict: z.enum(["PASS", "FAIL"]),
+  summary: z.string().min(1).max(140),
+  instructions: z.string().nullable(),
+});
+export type SmokeVerdict = z.infer<typeof SmokeVerdict>;
+
+export const SubmitSmokeResult = z.object({ accepted: z.literal(true), ticket: SmokeTicket, verdict: SmokeVerdict });
+export type SubmitSmokeResult = z.infer<typeof SubmitSmokeResult>;
+
 export const SEVERITIES = ["BLOCKER", "HIGH", "MEDIUM", "LOW"] as const;
 export const BLOCKING: ReadonlySet<string> = new Set(["BLOCKER", "HIGH"]);
 

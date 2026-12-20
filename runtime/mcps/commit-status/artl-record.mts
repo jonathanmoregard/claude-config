@@ -4,7 +4,9 @@
 // - Agent with subagent_type advisor -> a `dispatch` record (prompt hash,
 //   model, background), keyed by the launched agent's id.
 // - open_review by an advisor -> `started`; an accepted submit_verdict by an
-//   advisor -> `verdict`. A rejected call fires PostToolUseFailure, not this.
+//   advisor -> `verdict`. open_smoke / submit_smoke_verdict by a smoke-tester
+//   -> `smoke_started` / `smoke_verdict`. A rejected call fires
+//   PostToolUseFailure, not this.
 //
 // Every field comes from the server's tool_response (the ticket) or the
 // payload's metadata, never from tool_input, except the dispatch prompt that
@@ -18,11 +20,16 @@ import * as z from "zod/v4";
 
 import { statePaths, type StatePaths } from "./lib/paths.mts";
 import { appendRecord, type ArtlRecord } from "./lib/records.mts";
-import { nBlocking, OpenReviewResult, parseToolResponse, SubmitResult, type Ticket } from "./lib/ticket.mts";
+import {
+  nBlocking, OpenReviewResult, OpenSmokeResult, parseToolResponse, SubmitResult, SubmitSmokeResult, type SmokeTicket, type Ticket,
+} from "./lib/ticket.mts";
 
 export const OPEN_REVIEW = "mcp__artl_verdict__open_review";
 export const SUBMIT_VERDICT = "mcp__artl_verdict__submit_verdict";
+export const OPEN_SMOKE = "mcp__artl_verdict__open_smoke";
+export const SUBMIT_SMOKE_VERDICT = "mcp__artl_verdict__submit_smoke_verdict";
 const ADVISOR = "advisor";
+const SMOKE_TESTER = "smoke-tester";
 
 const Payload = z.object({
   hook_event_name: z.literal("PostToolUse"),
@@ -55,7 +62,7 @@ function dispatch(p: Payload, ts: string): ArtlRecord | null {
   };
 }
 
-function reviewFields(p: Payload, ts: string, agentId: string, t: Ticket) {
+function reviewFields(p: Payload, ts: string, agentId: string, t: Ticket | SmokeTicket) {
   return {
     v: 1 as const, ts, session_id: p.session_id, agent_id: agentId, origin_url: t.origin_url, top: t.top, sha: t.sha,
     base: t.base, diff_sha256: t.diff_sha256, nonce: t.nonce,
@@ -81,6 +88,19 @@ export function recordEvent(raw: unknown, opts: RecordOptions): ArtlRecord | nul
         record = {
           ...reviewFields(p, ts, p.agent_id, res.ticket), kind: "verdict",
           verdict: res.verdict.verdict, n_blocking: nBlocking(res.verdict),
+        };
+      }
+    }
+  } else if (p.agent_type === SMOKE_TESTER && p.agent_id) {
+    if (p.tool_name === OPEN_SMOKE) {
+      const res = parseToolResponse(p.tool_response, OpenSmokeResult);
+      if (res) record = { ...reviewFields(p, ts, p.agent_id, res.ticket), kind: "smoke_started" };
+    } else if (p.tool_name === SUBMIT_SMOKE_VERDICT) {
+      const res = parseToolResponse(p.tool_response, SubmitSmokeResult);
+      if (res) {
+        record = {
+          ...reviewFields(p, ts, p.agent_id, res.ticket), kind: "smoke_verdict",
+          verdict: res.verdict.verdict, summary: res.verdict.summary,
         };
       }
     }

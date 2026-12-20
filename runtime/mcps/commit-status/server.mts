@@ -1,10 +1,12 @@
-// artl_verdict MCP server: the advisor opens a review on a commit the server
-// itself diffs, and submits its verdict against that ticket. The artl-record
-// hook witnesses both calls; nothing here writes a record.
+// artl_verdict MCP server. The advisor opens a review on a commit the server
+// itself diffs, and submits its verdict against that ticket; the smoke-tester
+// opens a smoke test on a commit the server itself exports, and submits PASS
+// or FAIL. The artl-record hook witnesses the calls; nothing here writes a
+// record.
 //
 // Registered by nixos-config as `artl_verdict`, so the tools are
-// mcp__artl_verdict__open_review and mcp__artl_verdict__submit_verdict. One
-// process serves a session and its subagents, so tickets live in memory.
+// mcp__artl_verdict__{open_review,submit_verdict,open_smoke,submit_smoke_verdict}.
+// One process serves a session and its subagents, so tickets live in memory.
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,9 +14,13 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "nod
 import { join } from "node:path";
 import * as z from "zod/v4";
 
+import { exportCommit } from "./lib/export.mts";
 import { commitOf, defaultBase, git, originUrl, toplevel } from "./lib/git.mts";
 import { statePaths, type StatePaths } from "./lib/paths.mts";
-import type { OpenReviewResult, SubmitResult, Ticket } from "./lib/ticket.mts";
+import {
+  SHA, SmokeVerdict, type OpenReviewResult, type OpenSmokeResult, type SmokeTicket, type SubmitResult,
+  type SubmitSmokeResult, type Ticket,
+} from "./lib/ticket.mts";
 import { verdictSchema } from "./lib/verdict.mts";
 
 /** About 50k tokens of diff, leaving the advisor room to read around it (claude-advise MAX_DIFF_CHARS). */
@@ -22,6 +28,7 @@ export const MAX_DIFF_CHARS = 200_000;
 const DIFF_FLAGS = ["--no-ext-diff", "--no-textconv", "--submodule=log", "--ignore-submodules=none"] as const;
 /** git's --submodule=log header for a pin whose commits the local clone lacks. */
 const ABSENT_SUBMODULE = /^Submodule (\S+) .*\(commits not present\)$/gm;
+const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 export interface ServerOptions {
   readonly paths?: StatePaths;
@@ -38,10 +45,14 @@ function refusal(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-async function diffOf(top: string, base: string, sha: string): Promise<Buffer> {
-  const res = await git(top, ["diff", ...DIFF_FLAGS, base, sha]);
-  if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top}: ${res.stderr.trim()}`);
-  return res.stdout;
+/** A Refusal becomes an isError result the caller can act on; anything else is a server fault. */
+async function refusing<T>(body: () => Promise<T>) {
+  try {
+    return text(await body());
+  } catch (err) {
+    if (err instanceof Refusal) return refusal(err.message);
+    throw err;
+  }
 }
 
 /** Content-addressed and read-only: the same diff always lands at the same path, never rewritten. */
@@ -56,37 +67,72 @@ function storeDiff(paths: StatePaths, digest: string, diff: Buffer): string {
   return path;
 }
 
-async function openReview(paths: StatePaths, requested: string): Promise<OpenReviewResult> {
+async function worktreeTop(requested: string): Promise<string> {
   const top = await toplevel(requested);
   if (!top) throw new Refusal(`${requested} is not the top of a Git worktree; pass the checkout's toplevel`);
-  const sha = await commitOf(top, "HEAD");
-  if (!sha) throw new Refusal(`${top} has no HEAD commit`);
+  return top;
+}
+
+async function baseOf(top: string, sha: string): Promise<string> {
   const base = await defaultBase(top, sha);
   if (!base) {
     throw new Refusal(`cannot tell where ${sha.slice(0, 12)} leaves origin's default branch in ${top}: `
       + "none of origin/HEAD, origin/main, origin/master is a common ancestor; fetch origin and retry");
   }
-  const diff = await diffOf(top, base, sha);
-  const diffText = diff.toString("utf8");
+  return base;
+}
+
+/** base..sha, written to the diff store; refused when a submodule pin's commits are missing. */
+async function storedDiff(paths: StatePaths, top: string, base: string, sha: string) {
+  const res = await git(top, ["diff", ...DIFF_FLAGS, base, sha]);
+  if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top}: ${res.stderr.trim()}`);
+  const diffText = res.stdout.toString("utf8");
   const absent = [...diffText.matchAll(ABSENT_SUBMODULE)].map((m) => m[1]);
   if (absent.length > 0) {
     throw new Refusal(`this checkout lacks the commits of submodule(s) ${absent.join(", ")}, so the review would `
-      + "see a pin move as two bare ids; run `git submodule update --init` and open the review again");
+      + "see a pin move as two bare ids; run `git submodule update --init` and open it again");
   }
-  const digest = createHash("sha256").update(diff).digest("hex");
+  const digest = createHash("sha256").update(res.stdout).digest("hex");
+  return { digest, path: storeDiff(paths, digest, res.stdout), bytes: res.stdout.length, chars: diffText.length };
+}
+
+async function openReview(paths: StatePaths, requested: string): Promise<OpenReviewResult> {
+  const top = await worktreeTop(requested);
+  const sha = await commitOf(top, "HEAD");
+  if (!sha) throw new Refusal(`${top} has no HEAD commit`);
+  const base = await baseOf(top, sha);
+  const diff = await storedDiff(paths, top, base, sha);
   const ticket: Ticket = {
-    nonce: randomUUID(), top, sha, base, diff_sha256: digest, diff_path: storeDiff(paths, digest, diff),
-    diff_bytes: diff.length, oversize: diffText.length > MAX_DIFF_CHARS, origin_url: await originUrl(top),
+    nonce: randomUUID(), top, sha, base, diff_sha256: diff.digest, diff_path: diff.path,
+    diff_bytes: diff.bytes, oversize: diff.chars > MAX_DIFF_CHARS, origin_url: await originUrl(top),
   };
   if (!ticket.oversize) return { ticket };
   const stat = await git(top, ["diff", "--stat=200", "--summary", ...DIFF_FLAGS, base, sha]);
   return { ticket, summary: stat.stdout.toString("utf8") };
 }
 
+async function openSmoke(paths: StatePaths, requested: string, requestedSha: string): Promise<OpenSmokeResult> {
+  const top = await worktreeTop(requested);
+  const sha = await commitOf(top, requestedSha);
+  if (sha !== requestedSha) throw new Refusal(`${requestedSha} is not a commit in ${top}`);
+  const base = await baseOf(top, sha);
+  const diff = await storedDiff(paths, top, base, sha);
+  const nonce = randomUUID();
+  const treePath = join(paths.smoke, nonce, "tree");
+  await exportCommit(top, sha, treePath);
+  return {
+    ticket: {
+      nonce, kind: "smoke", top, sha, base, origin_url: await originUrl(top), tree_path: treePath,
+      diff_path: diff.path, diff_sha256: diff.digest,
+    },
+  };
+}
+
 export function createServer(options: ServerOptions = {}): McpServer {
   const paths = options.paths ?? statePaths();
   const verdict = verdictSchema(options.schemaPath);
-  const tickets = new Map<string, Ticket>();
+  const reviews = new Map<string, Ticket>();
+  const smokes = new Map<string, SmokeTicket>();
   const server = new McpServer({ name: "artl-verdict", version: "1.0.0" });
 
   server.registerTool(
@@ -96,18 +142,13 @@ export function createServer(options: ServerOptions = {}): McpServer {
         + "origin's default branch, writes that diff to `ticket.diff_path` (Read it), and returns the ticket. Review "
         + "that diff, then call submit_verdict with the ticket's nonce. An oversize diff comes with a --stat `summary`.",
       inputSchema: z.object({ top: z.string().startsWith("/").describe("Absolute path of the checkout's toplevel") }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: ANNOTATIONS,
     },
-    async ({ top }) => {
-      try {
-        const result = await openReview(paths, top);
-        tickets.set(result.ticket.nonce, result.ticket);
-        return text(result);
-      } catch (err) {
-        if (err instanceof Refusal) return refusal(err.message);
-        throw err;
-      }
-    },
+    ({ top }) => refusing(async () => {
+      const result = await openReview(paths, top);
+      reviews.set(result.ticket.nonce, result.ticket);
+      return result;
+    }),
   );
 
   server.registerTool(
@@ -117,22 +158,59 @@ export function createServer(options: ServerOptions = {}): McpServer {
         + "no findings; BLOCKS has at least one BLOCKER or HIGH; PASS_WITH_FIXES has at least one finding, all MEDIUM "
         + "or LOW. Each nonce takes one accepted verdict.",
       inputSchema: z.object({ nonce: z.string().describe("The nonce from your open_review ticket"), verdict }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: ANNOTATIONS,
     },
-    async ({ nonce, verdict }) => {
-      const ticket = tickets.get(nonce);
-      if (!ticket) return refusal(`unknown or already used nonce ${nonce}; call open_review for a fresh ticket`);
+    ({ nonce, verdict: v }) => refusing(async (): Promise<SubmitResult> => {
+      const ticket = reviews.get(nonce);
+      if (!ticket) throw new Refusal(`unknown or already used nonce ${nonce}; call open_review for a fresh ticket`);
+      reviews.delete(nonce);
       // Re-checked here, so a stale verdict is an error the advisor sees, not a record that silently goes missing.
       const head = await commitOf(ticket.top, "HEAD");
       if (head !== ticket.sha) {
-        tickets.delete(nonce);
-        return refusal(`HEAD moved since open_review (${ticket.sha.slice(0, 12)} -> ${head?.slice(0, 12) ?? "none"}) `
+        throw new Refusal(`HEAD moved since open_review (${ticket.sha.slice(0, 12)} -> ${head?.slice(0, 12) ?? "none"}) `
           + `in ${ticket.top}; open a new review`);
       }
-      tickets.delete(nonce);
-      const result: SubmitResult = { accepted: true, ticket, verdict };
-      return text(result);
+      return { accepted: true, ticket, verdict: v };
+    }),
+  );
+
+  server.registerTool(
+    "open_smoke",
+    {
+      description: "Open a smoke test of commit `sha` in the repository at `top`. The server exports that commit's "
+        + "tree to `ticket.tree_path` (no checkout: boot the VM from it) and writes its diff against origin's "
+        + "default branch to `ticket.diff_path`. Finish with submit_smoke_verdict and the ticket's nonce.",
+      inputSchema: z.object({
+        top: z.string().startsWith("/").describe("Absolute path of the repository's toplevel"),
+        sha: SHA.describe("Full commit sha to smoke test"),
+      }),
+      annotations: ANNOTATIONS,
     },
+    ({ top, sha }) => refusing(async () => {
+      const result = await openSmoke(paths, top, sha);
+      smokes.set(result.ticket.nonce, result.ticket);
+      return result;
+    }),
+  );
+
+  server.registerTool(
+    "submit_smoke_verdict",
+    {
+      description: "Submit the smoke verdict for an open_smoke ticket: PASS or FAIL, a summary of at most 140 "
+        + "characters (it becomes the commit status), and on FAIL the instructions for what the coding agent "
+        + "should fix (null on PASS). Each nonce takes one verdict.",
+      inputSchema: SmokeVerdict.extend({ nonce: z.string().describe("The nonce from your open_smoke ticket") })
+        .refine((v) => v.verdict === "PASS" || (v.instructions ?? "").trim() !== "", {
+          message: "a FAIL verdict needs instructions for what to improve", path: ["instructions"],
+        }),
+      annotations: ANNOTATIONS,
+    },
+    ({ nonce, verdict: v, summary, instructions }) => refusing(async (): Promise<SubmitSmokeResult> => {
+      const ticket = smokes.get(nonce);
+      if (!ticket) throw new Refusal(`unknown or already used nonce ${nonce}; call open_smoke for a fresh ticket`);
+      smokes.delete(nonce);
+      return { accepted: true, ticket, verdict: { verdict: v, summary, instructions } };
+    }),
   );
 
   return server;

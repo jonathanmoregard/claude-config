@@ -151,3 +151,44 @@ test("run as a hook, it reads the payload on stdin, writes under HOME and always
   assert.equal(run(JSON.stringify(open)), "");
   assert.deepEqual(records(statePaths(home)).map((r) => r["kind"]), ["started"]);
 });
+
+/** A real open_smoke and submit_smoke_verdict, as the hook would see them from a smoke-tester. */
+async function smoked() {
+  const repo = makeRepo(tmp("smokerec"));
+  const { client } = await connect();
+  const opened = await call(client, "open_smoke", { top: repo.top, sha: repo.head });
+  assert.equal(opened.isError, false, opened.text);
+  const ticket = (JSON.parse(opened.text) as { ticket: Record<string, unknown> }).ticket;
+  const verdict = { verdict: "FAIL", summary: "unit fails to start", instructions: "fix ExecStart" };
+  const submitted = await call(client, "submit_smoke_verdict", { nonce: ticket["nonce"], ...verdict });
+  assert.equal(submitted.isError, false, submitted.text);
+  const event = (tool: string, input: unknown, content: unknown, type = "smoke-tester") => ({
+    ...mcpEvent("open_review", input, content, type, "smk1"), tool_name: `mcp__artl_verdict__${tool}`,
+  });
+  return {
+    repo, ticket, paths: statePaths(tmp("home")),
+    open: event("open_smoke", { top: repo.top, sha: repo.head }, opened.content),
+    submit: event("submit_smoke_verdict", { nonce: ticket["nonce"], ...verdict }, submitted.content),
+    event,
+  };
+}
+
+test("a smoke-tester's open_smoke and submit_smoke_verdict append smoke_started and smoke_verdict", async () => {
+  const { repo, ticket, paths, open, submit } = await smoked();
+  recordEvent(open, { paths, now: NOW });
+  recordEvent(submit, { paths, now: NOW });
+  assert.deepEqual(records(paths).map((r) => [r["kind"], r["agent_id"], r["sha"], r["nonce"], r["verdict"], r["summary"]]), [
+    ["smoke_started", "smk1", repo.head, ticket["nonce"], undefined, undefined],
+    ["smoke_verdict", "smk1", repo.head, ticket["nonce"], "FAIL", "unit fails to start"],
+  ]);
+});
+
+test("each tool pair records only for its own agent type", async () => {
+  const smoke = await smoked();
+  const review = await reviewed();
+  const paths = statePaths(tmp("home"));
+  for (const e of [smoke.open, smoke.submit]) recordEvent({ ...e, agent_type: "advisor" }, { paths, now: NOW });
+  for (const e of [smoke.open, smoke.submit]) recordEvent({ ...e, agent_type: null }, { paths, now: NOW });
+  for (const e of [review.open, review.submit]) recordEvent({ ...e, agent_type: "smoke-tester" }, { paths, now: NOW });
+  assert.deepEqual(records(paths), []);
+});
