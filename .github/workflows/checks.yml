@@ -182,10 +182,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      # runtime/mcps is its own npm package (the MCP servers' dependencies,
+      # one lock nixos-config builds from); the root program imports it, so
+      # both installs come before either check.
       - name: The TypeScript helpers type-check
         run: |
           npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix runtime/mcps
           npx tsc -p tsconfig.json
+          npx tsc -p runtime/mcps
 
       # The whole tree, never a list of files. A suite that guards one of this
       # repository's own guards is itself a measuring instrument, and an

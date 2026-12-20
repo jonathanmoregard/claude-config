@@ -45,10 +45,10 @@ def program(root: Path) -> set[Path]:
 
 def drift(root: Path) -> tuple[list[str], list[str]]:
     """The .mts git tracks or would track that tsc skips, and the tsc inputs
-    besides those (an ignored file, say); type libraries in node_modules aside."""
+    besides those (an ignored file, say); type libraries in any node_modules
+    (the root's, runtime/mcps's) aside."""
     root = root.resolve()
-    libs = (root / "node_modules").resolve()
-    checked = {p for p in program(root) if not p.is_relative_to(libs)}
+    checked = {p for p in program(root) if "node_modules" not in p.parts}
     mts = {(root / p).resolve() for p in tracked(root, "-co", "--exclude-standard")
            if p.endswith(".mts")}
 
