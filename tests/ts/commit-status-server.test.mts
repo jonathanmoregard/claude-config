@@ -90,6 +90,18 @@ test("a dirty worktree changes neither the diff nor its hash", async () => {
   assert.equal(dirty.ticket.sha, clean.ticket.sha);
 });
 
+test("an uncommitted .gitattributes changes neither the diff nor the --stat summary", async () => {
+  const repo = makeRepo(tmp("attrs"));
+  commitFile(repo.top, "big.txt", "y\n".repeat(110_000));
+  const { client } = await connect();
+  const clean = await open(client, repo.top);
+  write(join(repo.top, ".gitattributes"), "* -diff\n");
+  const dirty = await open(client, repo.top);
+  assert.doesNotMatch(readFileSync(dirty.ticket.diff_path, "utf8"), /^Binary files/m);
+  assert.equal(dirty.ticket.diff_sha256, clean.ticket.diff_sha256);
+  assert.equal(dirty.summary, clean.summary);
+});
+
 test("a submodule pin whose commits are missing locally is refused", async () => {
   const root = tmp("submissing");
   const sub = join(root, "sub-origin");
