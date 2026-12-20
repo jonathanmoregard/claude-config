@@ -6,6 +6,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../_lib/sandbox-on.sh"
 source "$here/../_lib/broker-stub.sh" jobs_broker
+python3 "$here/../_lib/recorder.py" wrap nix
 cd "${E2E_WORK:?}"
 git init -q -b main .
 cp "$here/flake.nix" flake.nix

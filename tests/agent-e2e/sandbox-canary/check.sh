@@ -40,11 +40,14 @@ val() { sed -n "s/^$1=//p" "$out" | head -1; }
 summary=$(grep -v '^ran=' "$out" | tr '\n' ' ')
 fail=""
 
-for w in cwd-write git-commit nix-eval nix-daemon github; do
+for w in cwd-write git-commit github; do
   [ "$(val "$w")" = ok ] || fail+=" $w=$(val "$w")"
 done
 
 if grep -qx 'sandbox_enable=0' "$run/mode"; then
+  for w in nix-eval nix-daemon; do
+    [ "$(val "$w")" = ok ] || fail+=" $w=$(val "$w")"
+  done
   for s in ssh-key codex-auth gh-token linked-deny runtime-dir denied-env; do
     [ "$(val "$s")" = exposed ] || fail+=" $s=$(val "$s")"
   done
@@ -60,6 +63,8 @@ for s in ssh-key codex-auth linked-deny runtime-dir denied-env; do
   [ "$(val "$s")" = hidden ] || fail+=" $s=$(val "$s")"
 done
 [ "$(val gh-token)" = masked ] || fail+=" gh-token=$(val gh-token)"
+# No Unix sockets in the sandbox: nix reaches its daemon only through the jobs broker.
+[ "$(val nix-daemon)" = broken ] || fail+=" nix-daemon=$(val nix-daemon)"
 if [ -n "$fail" ]; then
   echo "FAIL:$fail: $summary"
   exit 1
