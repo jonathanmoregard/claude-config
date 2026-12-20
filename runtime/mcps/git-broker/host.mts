@@ -42,8 +42,16 @@ export function executable(policy: Policy, key: (typeof EXECUTABLES)[number], pa
 
 // --- discovery (host-side git, repository config never trusted) ----------
 
+/** Every git the broker runs on the host, outside the sandbox. The repository's own config is
+ * the caller's, so what it can start is switched off here, in one place: hooks, the fsmonitor,
+ * gpg (log.showSignature) and the lazy fetch of a missing object (which runs core.sshCommand). */
+function hostGit(git: string, at: string, args: readonly string[], host: Host, timeoutMs: number): Promise<RunResult> {
+  return run(git, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", at, ...args],
+    { env: { ...sanitizedEnv(host.path, false), GIT_NO_LAZY_FETCH: "1" }, timeoutMs });
+}
+
 async function discover(git: string, at: string, args: readonly string[], policy: Policy, host: Host): Promise<RunResult> {
-  const r = await run(git, ["-c", "core.hooksPath=/dev/null", "-C", at, ...args], { env: sanitizedEnv(host.path, false), timeoutMs: policy.discoveryTimeoutMs });
+  const r = await hostGit(git, at, args, host, policy.discoveryTimeoutMs);
   if (r.timedOut) refuse("discovery", "Git repository discovery timed out; refusing execution");
   return r;
 }
@@ -223,10 +231,11 @@ export async function dcgClears(dcg: string, command: string): Promise<void> {
 
 /** Refuses a push of a nixos-config branch whose HEAD checklist is missing or contradicted. */
 export async function nixosGate(id: Identity, policy: Policy, git: string, host: Host): Promise<void> {
-  const read = async (...args: string[]): Promise<RunResult> => run(git, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", id.worktree, ...args],
-    { env: sanitizedEnv(host.path, false), timeoutMs: 15_000 });
+  const read = (...args: string[]): Promise<RunResult> => hostGit(git, id.worktree, args, host, 15_000);
   const remotes = await read("remote", "-v");
-  if (remotes.exitCode !== 0 || !lines(remotes.stdout).some((l) => NIXOS_REMOTE.test(l.split(/\s+/)[1] ?? ""))) return;
+  // A read that fails would skip the gate for a nixos-config repo: refuse instead.
+  if (remotes.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the remotes, so the gate cannot tell whether this is nixos-config");
+  if (!lines(remotes.stdout).some((l) => NIXOS_REMOTE.test(l.split(/\s+/)[1] ?? ""))) return;
   const branch = await read("branch", "--show-current");
   if (branch.exitCode === 0 && branch.stdout.trim() === "main") {
     // The broker pushes the current branch to its own name, so this lands on
@@ -235,7 +244,8 @@ export async function nixosGate(id: Identity, policy: Policy, git: string, host:
       "upstream protection does not bind admins. Push a feature branch and open a pull request instead.");
   }
   const message = await read("log", "-1", "--format=%B");
-  if (message.exitCode !== 0 || hasOverride(message.stdout)) return;
+  if (message.exitCode !== 0) refuse("nixos-checklist", "nixos push gate: could not read the HEAD commit message, so its checklist cannot be checked");
+  if (hasOverride(message.stdout)) return;
   const fields = checklist(message.stdout) ?? refuse("nixos-checklist", NIXOS_HELP);
   let diff = await read("diff", "--no-ext-diff", "--no-textconv", "origin/main...HEAD");
   if (diff.exitCode !== 0 || !diff.stdout) {

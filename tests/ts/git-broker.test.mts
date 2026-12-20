@@ -265,9 +265,9 @@ describe("sandbox argv and env", () => {
     const { log } = await call({ operation: "status" });
     const host = log.filter((e) => e.prog === "git" && e.argv[1] === "core.hooksPath=/dev/null");
     assert.deepEqual(host.map((e) => e.argv), [
-      ["-c", "core.hooksPath=/dev/null", "-C", fx.repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+      ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", fx.repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
     ]);
-    assert.deepEqual(host[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0" });
+    assert.deepEqual(host[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" });
   });
 
   test("a broker empty-config file that is not the shipped one breaks the boundary", async () => {

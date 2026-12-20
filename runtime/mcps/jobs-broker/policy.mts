@@ -121,6 +121,18 @@ const unique = (xs: string[]): string[] => [...new Set(xs)];
 // managed paths only; a path's reading depends on its scope, so any user
 // allowRead is refused rather than compared.
 const HANDLED_NETWORK: ReadonlySet<string> = new Set(["allowedDomains", "deniedDomains", "allowManagedDomainsOnly"]);
+
+// Managed and project settings outrank the user's in the session; the job runs on the
+// user's network options, so any other option they set to a different value would leave
+// the job wider than the session.
+function refuseNarrowing(path: string, network: Record<string, unknown> | undefined, user: z.output<typeof UserSettings>): void {
+  for (const [key, value] of Object.entries(network ?? {})) {
+    if (!HANDLED_NETWORK.has(key) && JSON.stringify(value) !== JSON.stringify(user.sandbox.network?.[key])) {
+      throw new Error(`${path} sets network.${key} differently from the user settings; the job cannot run under both`);
+    }
+  }
+}
+
 function refuseLockdowns(managed: Managed, user: z.output<typeof UserSettings>): void {
   const domains = new Set(managed.flatMap(([, m]) => m.sandbox?.network?.allowedDomains ?? []));
   const userDomains = user.sandbox.network?.["allowedDomains"];
@@ -130,13 +142,7 @@ function refuseLockdowns(managed: Managed, user: z.output<typeof UserSettings>):
     if (m.sandbox?.network?.allowManagedDomainsOnly && outside.length > 0) {
       throw new Error(`${path} sets allowManagedDomainsOnly; the user settings allow ${outside.join(", ")} beyond the managed domains`);
     }
-    // Any other managed network option beats the user's in the session; the job
-    // runs on the user's, so a managed value that differs would leave it wider.
-    for (const [key, value] of Object.entries(m.sandbox?.network ?? {})) {
-      if (!HANDLED_NETWORK.has(key) && JSON.stringify(value) !== JSON.stringify(user.sandbox.network?.[key])) {
-        throw new Error(`${path} sets network.${key} differently from the user settings; the job cannot run under both`);
-      }
-    }
+    refuseNarrowing(path, m.sandbox?.network, user);
     if (m.sandbox?.filesystem?.allowManagedReadPathsOnly && userReads.length > 0) {
       throw new Error(`${path} sets allowManagedReadPathsOnly; the user settings allow reads this broker cannot check against it`);
     }
@@ -159,6 +165,7 @@ export function srtPolicy(s: Session, repo: string, caches: string[]): SrtPolicy
   for (const root of new Set([s.project, repo])) {
     for (const name of PROJECT_SETTINGS) {
       const project = read(ProjectSettings, join(root, name), false);
+      if (project) refuseNarrowing(join(root, name), project.sandbox?.network, user);
       if (project) merge(denies, join(root, name), project, root, s.home, (p) => (p.startsWith("/") || p.startsWith("~/") ? p : join(root, p)));
     }
   }

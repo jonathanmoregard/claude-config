@@ -274,6 +274,9 @@
     { "name": "nixos pure-data claim with no readable diff base is refused", "args": { "repo_path": "{nixos}", "operation": "push" },
       "steps": [{ "do": "git", "repo": "{nixos}", "args": ["update-ref", "-d", "refs/remotes/origin/main"] }, { "do": "git", "repo": "{nixos}", "args": ["branch", "-D", "main"] }, { "do": "write", "path": "{nixos}/x.nix", "text": "lib.mkIf true { }\n" }, { "do": "git", "repo": "{nixos}", "args": ["add", "--all"] }, { "do": "git", "repo": "{nixos}", "args": ["commit", "-q", "-m", "x\n\nPre-push checklist:\n- Type: pure-data"] }],
       "expect": "nixos-checklist" },
+    { "name": "nixos gate refuses when the HEAD message cannot be read", "args": { "repo_path": "{nixos}", "operation": "push" },
+      "steps": [{ "do": "write", "path": "{nixos}/x.nix", "text": "lib.mkIf true { }\n" }, { "do": "git", "repo": "{nixos}", "args": ["add", "--all"] }, { "do": "git", "repo": "{nixos}", "args": ["commit", "-q", "-m", "x\n\nPre-push checklist:\n- Type: pure-data"] }, { "do": "git", "repo": "{nixos}", "args": ["config", "log.date", "bogus"] }],
+      "expect": "nixos-checklist" },
     { "name": "nixos commit is not gated", "args": { "repo_path": "{nixos}", "operation": "commit", "message": "plain" }, "expect": "allow", "git": [["-C", "{nixos}", "commit", "--message", "plain"]] },
 
     { "name": "worktree_add", "args": { "operation": "worktree_add", "worktree_path": "{wt}/proj-new", "branch": "feat/new", "start_point": "main" }, "expect": "allow", "git": [["-C", "{repo}", "worktree", "add", "--no-track", "-b", "feat/new", "{wt}/proj-new", "main"]] },
