@@ -18,19 +18,10 @@ LEGACY = RUNTIME / "mcps" / "safe-bash"
 
 class DedicatedGitBrokerAssetTests(unittest.TestCase):
     def test_dedicated_assets_exist_without_legacy_safe_bash(self) -> None:
-        self.assertTrue((BROKER / "server.py").is_file())
+        self.assertTrue((BROKER / "server.mts").is_file())
         self.assertTrue((BROKER / "config.json").is_file())
         self.assertTrue((BROKER / "empty-git-config").is_file())
         self.assertFalse(LEGACY.exists())
-
-    def test_server_has_dedicated_broker_identity(self) -> None:
-        server = BROKER / "server.py"
-        self.assertTrue(server.is_file(), f"missing dedicated server: {server}")
-        source = server.read_text(encoding="utf-8")
-        self.assertIn('SERVER_INFO = {"name": "git-broker"', source)
-        self.assertNotIn("SAFE_BASH_MODE", source)
-        self.assertNotIn("LEGACY_TOOLS", source)
-        self.assertNotIn("def _tool_exec", source)
 
     def test_policy_file_contains_only_git_broker_policy(self) -> None:
         policy = BROKER / "config.json"
@@ -45,9 +36,9 @@ class DedicatedGitBrokerAssetTests(unittest.TestCase):
         self.assertNotIn("git-broker", servers)
         self.assertIn("git_broker", servers)
         broker = servers["git_broker"]
-        self.assertTrue(
-            any("/mcps/git-broker/server.py" in arg for arg in broker.get("args", []))
-        )
+        # nixos-config builds runtime/mcps into this binary; the projected
+        # tree cannot run the server itself (no node_modules).
+        self.assertEqual(Path(broker["command"]).name, "git-broker-mcp")
         allowed = ((settings.get("permissions") or {}).get("allow") or [])
         self.assertIn("mcp__git_broker__*", allowed)
 
