@@ -81,6 +81,9 @@ HARDENING = (
 HIDDEN = ("/run/github-app", "/run/dbus", "/run/nscd", "/run/agenix", "/run/agenix.d",
           "/run/secrets")
 
+# /var/lib/microvms holds the VMs' sockets; gc-socket is the daemon's other one.
+NIX_DENY_READ = ("/run", "/var", "/nix/var/nix/gc-socket")
+
 # Under PrivatePIDs this shell is PID 1 and cannot die of SIGTERM, so a stop
 # (systemctl stop, logout, TimeoutStartSec) exits 143, which the unit counts as
 # a clean stop (SuccessExitStatus=143); the job's own 143 is reported as 1.
@@ -317,16 +320,31 @@ def _expand_home(p: str, home: Path) -> str:
 
 # Globs go to srt as they are: it expands a read-deny glob and drops a write-deny
 # glob on Linux, for a job as for the session.
-def srt_policy(repo: Path, home: Path, session: SessionPolicy) -> dict:
+def srt_policy(repo: Path, home: Path, session: SessionPolicy, profile: str) -> dict:
     fs = session.sandbox.get("filesystem") or {}
     writes = [str(repo), *map(str, job_caches(home).values())]
-    net = session.sandbox.get("network") or {}
+    net = dict(session.sandbox.get("network") or {})
+    deny_read, allow_read = list(session.deny_read), list(fs.get("allowRead", []))
+    # srt cannot filter AF_UNIX by path on Linux, so the nix client, which needs
+    # the daemon socket under /nix/var, gets every socket and empty tmpfs over
+    # the other places host sockets live (home and /tmp are already private).
+    # Its PATH must not then lead through /run (start_argv).
+    if profile == "nix":
+        # srt unshares the network namespace, which holds the host's abstract
+        # sockets, only when allowedDomains is set.
+        if not isinstance(net.get("allowedDomains"), list):
+            raise RuntimeError("a nix job needs the session's sandbox.network.allowedDomains")
+        net["allowAllUnixSockets"] = True
+        deny_read += list(NIX_DENY_READ)
+        # srt binds an allowRead path back over a denyRead tmpfs.
+        allow_read = [p for p in allow_read if not any(
+            p == d or p.startswith(d.rstrip("/") + "/") for d in NIX_DENY_READ)]
     return {
         "network": {**net, "deniedDomains": [*net.get("deniedDomains", []),
                                              *session.denied_domains]},
         "filesystem": {
-            "denyRead": session.deny_read,
-            "allowRead": fs.get("allowRead", []),
+            "denyRead": deny_read,
+            "allowRead": allow_read,
             "allowWrite": writes,
             "denyWrite": list(dict.fromkeys([
                 *session.deny_write, *(str(repo / p) for p in CLAUDE_CODE_CWD_DENIES)])),
@@ -355,7 +373,7 @@ def validate_start(args: object, home: Path, project: Path, config_dir: Path | N
         raise RuntimeError(f"{repo} is not the top level of a git work tree")
     session = session_policy(repo, home, project, config_dir or home / ".claude")
     return Job(unit, repo, ident, _outside_git_dirs(repo, home), list(argv),
-               runtime, profile, srt_policy(repo, home, session))
+               runtime, profile, srt_policy(repo, home, session, profile))
 
 
 def properties(job: Job, home: Path) -> list:
@@ -385,10 +403,19 @@ def properties(job: Job, home: Path) -> list:
     return props
 
 
+def job_path(user: str, profile: str) -> str:
+    dirs = [f"/etc/profiles/per-user/{user}/bin", SYSTEM_BIN]
+    # srt restores nothing under a denied /run that resolves outside it, so
+    # a nix job's PATH names the store paths /run/current-system leads to.
+    if profile == "nix":
+        dirs = [os.path.realpath(d) for d in dirs]
+    return ":".join(dirs)
+
+
 def start_argv(job: Job, home: Path) -> list:
     user = pwd.getpwuid(os.getuid()).pw_name
     env = [f"HOME={home}", f"USER={user}", f"LOGNAME={user}", "LANG=C.UTF-8",
-           f"PATH=/etc/profiles/per-user/{user}/bin:{SYSTEM_BIN}",
+           f"PATH={job_path(user, job.profile)}",
            *(f"{var}={path}" for var, path in job_caches(home).items())]
     cmd = ["systemd-run", "--user", "--no-block", f"--unit={job.unit}", "--expand-environment=no"]
     for prop in properties(job, home):
