@@ -10,7 +10,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { git, gitWithInput } from "./git.mts";
+import { git, gitWithInput, type GitScope } from "./git.mts";
 
 interface Entry {
   readonly mode: "100644" | "100755" | "120000";
@@ -23,8 +23,8 @@ function safePath(path: string): boolean {
   return path.split("/").every((c) => c !== "" && c !== "." && c !== ".." && c.toLowerCase() !== ".git");
 }
 
-async function entries(top: string, sha: string): Promise<Entry[]> {
-  const res = await git(top, ["ls-tree", "-r", "-z", "--full-tree", sha]);
+async function entries(scope: GitScope, top: string, sha: string): Promise<Entry[]> {
+  const res = await git(scope, top, ["ls-tree", "-r", "-z", "--full-tree", sha]);
   if (res.code !== 0) throw new Error(`git ls-tree ${sha} failed with exit code ${res.code}`);
   const out: Entry[] = [];
   const seen = new Set<string>();
@@ -54,9 +54,9 @@ async function entries(top: string, sha: string): Promise<Entry[]> {
 }
 
 /** The blobs' bytes, in order, from one `git cat-file --batch` run. */
-async function blobs(top: string, oids: readonly string[]): Promise<Buffer[]> {
+async function blobs(scope: GitScope, top: string, oids: readonly string[]): Promise<Buffer[]> {
   if (oids.length === 0) return [];
-  const res = await gitWithInput(top, ["cat-file", "--batch"], Buffer.from(`${oids.join("\n")}\n`));
+  const res = await gitWithInput(scope, top, ["cat-file", "--batch"], Buffer.from(`${oids.join("\n")}\n`));
   if (res.code !== 0) throw new Error(`git cat-file --batch failed with exit code ${res.code}`);
   const out: Buffer[] = [];
   let at = 0;
@@ -73,9 +73,9 @@ async function blobs(top: string, oids: readonly string[]): Promise<Buffer[]> {
   return out;
 }
 
-export async function exportCommit(top: string, sha: string, dest: string): Promise<void> {
-  const list = await entries(top, sha);
-  const data = await blobs(top, list.map((e) => e.oid));
+export async function exportCommit(scope: GitScope, top: string, sha: string, dest: string): Promise<void> {
+  const list = await entries(scope, top, sha);
+  const data = await blobs(scope, top, list.map((e) => e.oid));
   mkdirSync(dest, { recursive: true, mode: 0o700 });
   const links: [Entry, Buffer][] = [];
   list.forEach((e, i) => {
