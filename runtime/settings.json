@@ -193,7 +193,11 @@
       "mcp__ticktick__query_calendar_events",
       "mcp__ticktick__create_task",
       "mcp__ticktick__batch_add_tasks",
-      "mcp__ticktick__update_task"
+      "mcp__ticktick__update_task",
+      "mcp__artl_verdict__open_review",
+      "mcp__artl_verdict__submit_verdict",
+      "mcp__artl_verdict__open_smoke",
+      "mcp__artl_verdict__submit_smoke_verdict"
     ],
     "deny": [
       "WebFetch",
@@ -371,7 +375,15 @@
       "Write(~/.local/state/claude-pr-open-gate/pending/**)",
       "Bash(*artl-evidence.jsonl*)",
       "Bash(*artl-exemptions.jsonl*)",
-      "Bash(*claude-pr-open-gate*)"
+      "Bash(*claude-pr-open-gate*)",
+      "Edit(~/.local/state/commit-status/**)",
+      "Write(~/.local/state/commit-status/**)",
+      "Edit(~/.local/state/feature-vm/**)",
+      "Write(~/.local/state/feature-vm/**)",
+      "Edit(//**/.claude/agents/advisor.md)",
+      "Write(//**/.claude/agents/advisor.md)",
+      "Edit(//**/.claude/agents/smoke-tester.md)",
+      "Write(//**/.claude/agents/smoke-tester.md)"
     ],
     "ask": [
       "Bash(gh pr create)",
@@ -471,6 +483,26 @@
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "mcp__artl_verdict__.*|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /run/current-system/sw/bin/claude-artl-record ] || exit 0; /run/current-system/sw/bin/claude-artl-record",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__git_broker__git",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /run/current-system/sw/bin/claude-status-flush ] || exit 0; setsid -f /run/current-system/sw/bin/claude-status-flush >/dev/null 2>&1",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "Agent",
         "hooks": [
@@ -577,6 +609,16 @@
       }
     ],
     "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /run/current-system/sw/bin/claude-agent-dispatch ] || exit 0; /run/current-system/sw/bin/claude-agent-dispatch",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "^AskUserQuestion$",
         "hooks": [
@@ -833,6 +875,15 @@
       }
     ],
     "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /run/current-system/sw/bin/claude-status-flush ] || exit 0; setsid -f /run/current-system/sw/bin/claude-status-flush >/dev/null 2>&1",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "hooks": [
           {
