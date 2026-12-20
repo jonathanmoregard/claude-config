@@ -107,22 +107,30 @@ function writePublished(path: string, published: Published): void {
   renameSync(partial, path);
 }
 
+type Located = { ts: string; sha: string; origin_url: string | null };
+
 /**
- * The TTL holds per commit, not per record: a commit with any record inside
- * the window counts with all its records, so an aged-out BLOCKS stays sticky
- * under a recent PASS. A commit whose records are all older is left out.
+ * The TTL holds per commit, not per record and not per context: a commit with
+ * any record inside the window, review or smoke, counts with all its records,
+ * so an aged-out BLOCKS stays sticky under a recent PASS or smoke. A commit
+ * whose records are all older is left out.
  */
-function live<T extends { ts: string; sha: string; origin_url: string | null }>(records: readonly T[], since: Date): T[] {
-  return [...byCommit(records, (r) => r.sha).values()]
-    .filter((c) => c.records.some((r) => Date.parse(r.ts) >= since.getTime()))
-    .flatMap((c) => c.records);
+function liveCommits(records: readonly Located[], since: Date): Set<string> {
+  return new Set([...byCommit(records, (r) => r.sha).entries()]
+    .filter(([, c]) => c.records.some((r) => Date.parse(r.ts) >= since.getTime()))
+    .map(([key]) => key));
+}
+
+function onLive<T extends Located>(records: readonly T[], live: ReadonlySet<string>): T[] {
+  return [...byCommit(records, (r) => r.sha).entries()].filter(([key]) => live.has(key)).flatMap(([, c]) => c.records);
 }
 
 export function desiredStatuses(paths: StatePaths, now: Date): DesiredStatus[] {
   const since = new Date(now.getTime() - TTL_MS);
-  const reviews = live(readJsonl(paths.artl, z.union([StartedRecord, VerdictRecord])), since);
-  const smokes = live(readJsonl(paths.artl, z.union([SmokeStartedRecord, SmokeVerdictRecord])), since);
-  return [...artlStatuses(reviews), ...smokeStatuses(smokes)];
+  const reviews = readJsonl(paths.artl, z.union([StartedRecord, VerdictRecord]));
+  const smokes = readJsonl(paths.artl, z.union([SmokeStartedRecord, SmokeVerdictRecord]));
+  const live = liveCommits([...reviews, ...smokes], since);
+  return [...artlStatuses(onLive(reviews, live)), ...smokeStatuses(onLive(smokes, live))];
 }
 
 export async function flush(opts: FlushOptions): Promise<FlushResult> {
