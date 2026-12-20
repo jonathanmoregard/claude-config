@@ -1129,7 +1129,7 @@
     ],
     "network": {
       "allowManagedDomainsOnly": true,
-      "allowAllUnixSockets": true,
+      "allowAllUnixSockets": false,
       "tlsTerminate": {},
       "allowedDomains": [
         "github.com",
