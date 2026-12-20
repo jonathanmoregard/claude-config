@@ -54,7 +54,10 @@ under 0.1 s). Lines still being written are left for the next sweep. A
 transcript that shrinks or is replaced is read again from the start, and
 each approval is still recorded once: the ids already recorded are kept per
 transcript, and ids whose append was interrupted are checked against the
-ledger before the next read.
+ledger before the next read. A fork (`/branch`, `--fork-session`) starts its
+new transcript with copies of the parent's lines, ids and timestamps unchanged
+and no marker, so the first sweep of any transcript skips ids the ledger's
+month file already holds.
 
 ## Where things live
 
@@ -94,8 +97,8 @@ cat ~/.local/state/permission-ledger/hook-errors.log
 
 The ledger rotates monthly by filename and nothing deletes it. Deleting any of
 it at any time is safe — it only costs you history. Deleting a file under
-`transcripts/` while its transcript still exists makes the next sweep record
-that transcript's approvals again.
+`transcripts/` makes the next sweep read that transcript from the start; ids
+already in the month's ledger file are skipped, older ones are recorded again.
 
 ```sh
 find ~/.local/state/permission-ledger -name '*.jsonl' -mtime +180 -delete

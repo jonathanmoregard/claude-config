@@ -218,7 +218,13 @@ the auto-mode classifier allowed in a prompt's place, and `"denied"` one auto mo
 refused. A rule that works leaves **no** records of any of these for its paths.
 
 To test whether a rule matches, write a throwaway file under it and check whether a
-new record appeared. Two traps, both of which I fell into:
+new record appeared. In auto mode, check after the turn ends: `request` and
+`denied` are written as they happen, but `auto_approved` only when the transcript
+is swept, at `Stop`, `SubagentStop` or `SessionEnd`, so a check in the same turn
+sees no record and wrongly concludes the rule matched. Or read the probe's
+`tool_result` line in the session transcript directly: `permissionDecision` with
+`"reasonType":"rule"` is the rule, `"classifier"` is not. Two traps, both of
+which I fell into:
 
 - **Test outside cwd.** Inside the working directory `acceptEdits` approves the
   write before allow rules are consulted, so the probe proves nothing.

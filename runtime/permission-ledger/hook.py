@@ -365,14 +365,18 @@ def build_record(payload, now=None, event=None):
 # ---------------------------------------------------------------------------
 
 
-def append_line(directory, filename, line):
-    """One os.write() of one newline-terminated line, O_APPEND."""
+def _private_dir(directory):
     if not os.path.isdir(directory):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         try:
             os.chmod(directory, 0o700)  # defeat a permissive umask
         except OSError:
             pass
+
+
+def append_line(directory, filename, line):
+    """One os.write() of one newline-terminated line, O_APPEND."""
+    _private_dir(directory)
     path = os.path.join(directory, filename)
     existed = os.path.exists(path)
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
@@ -530,6 +534,26 @@ def _write_state(path, state):
     os.replace(tmp, path)
 
 
+_LEDGER_ID = re.compile(rb'"tool_use_id": "([^"\\]+)"')
+_LEDGER_IDS = {}
+
+
+def _ledger_ids(filenames):
+    """Every tool_use_id the named month files hold, read once per process."""
+    seen = set()
+    for filename in filenames:
+        path = os.path.join(ledger_dir(), filename)
+        if path not in _LEDGER_IDS:
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                data = b""
+            _LEDGER_IDS[path] = {m.decode("utf-8", "replace") for m in _LEDGER_ID.findall(data)}
+        seen |= _LEDGER_IDS[path]
+    return seen
+
+
 def _confirmed(pending):
     """Pending ids that did reach the ledger before the sweep that wrote them died."""
     found = set()
@@ -586,6 +610,7 @@ def _sweep_transcript(transcript, payload, deadline):
         key = hashlib.sha256(transcript.encode("utf-8", "replace")).hexdigest()[:32]
         state_path = os.path.join(state_dir, key + ".json")
         state = _read_state(state_path)
+        first_sweep = "ino" not in state
         ids = [i for i in state.get("ids") or [] if isinstance(i, str)]
         pending = state.get("pending") if isinstance(state.get("pending"), dict) else None
         if pending:
@@ -618,8 +643,15 @@ def _sweep_transcript(transcript, payload, deadline):
             if time.monotonic() >= deadline:
                 break
 
-        if not os.path.isdir(state_dir):
-            os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        if first_sweep and records:
+            # A fork's transcript starts with copies of its parent's lines, ids
+            # and timestamps unchanged, which the parent's sweeps already recorded.
+            seen = _ledger_ids({r["ts"][:7] + ".jsonl" for r in records})
+            ids += [r["tool_use_id"] for r in records if r["tool_use_id"] in seen]
+            records = [r for r in records if r["tool_use_id"] not in seen]
+
+        _private_dir(ledger_dir())
+        _private_dir(state_dir)
         base = {"path": transcript, "ino": st.st_ino}
         new_ids = [r["tool_use_id"] for r in records]
         if records:
@@ -638,6 +670,10 @@ def _sweep_transcript(transcript, payload, deadline):
                                           pending={"ids": new_ids, "files": sizes}))
             for filename, lines in sorted(by_month.items()):
                 append_line(ledger_dir(), filename, b"".join(lines))
+            for record in records:
+                cached = _LEDGER_IDS.get(os.path.join(ledger_dir(), record["ts"][:7] + ".jsonl"))
+                if cached is not None:
+                    cached.add(record["tool_use_id"])
         _write_state(state_path, dict(base, offset=offset,
                                       ids=(ids + new_ids)[-MAX_RECORDED_IDS:]))
         return records

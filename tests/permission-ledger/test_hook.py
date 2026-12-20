@@ -1611,5 +1611,52 @@ class TestSubagentTranscriptsFromTheMainSweep(TranscriptMixin, unittest.TestCase
         self.assertNotEqual(rec["agent_type"], "main")
 
 
+class TestForkedSessions(TranscriptMixin, unittest.TestCase):
+    """A fork (/branch, --fork-session) writes a new transcript holding copies of
+    the parent's lines: same tool_use_id and timestamp, sessionId rewritten to
+    the fork's, no marker. Seen in real transcripts; the parent's approvals were
+    already recorded by the parent's own sweeps."""
+
+    def fork(self, src, dst, session):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(src, "rb") as fh, open(dst, "wb") as out:
+            for raw in fh:
+                line = json.loads(raw)
+                line["sessionId"] = session
+                out.write(json.dumps(line, separators=(",", ":")).encode("utf-8") + b"\n")
+
+    def test_a_fork_does_not_record_the_parents_approvals_again(self):
+        parent = os.path.join(self.work, "parent.jsonl")
+        agent = os.path.join(self.work, "parent", "subagents", "agent-a1.jsonl")
+        os.makedirs(os.path.dirname(agent))
+        self.append(approved_pair("toolu_p1") + approved_pair("toolu_p2"), path=parent)
+        self.append(approved_pair("toolu_sub"), path=agent)
+        self.stop(path=parent)
+
+        child = os.path.join(self.work, "child.jsonl")
+        self.fork(parent, child, "child-session")
+        self.fork(agent, os.path.join(self.work, "child", "subagents", "agent-a1.jsonl"),
+                  "child-session")
+        self.append(approved_pair("toolu_c1"), path=child)
+        self.stop(path=child)
+
+        self.assertEqual(sorted(r["tool_use_id"] for r in self.read_records()),
+                         ["toolu_c1", "toolu_p1", "toolu_p2", "toolu_sub"])
+
+
+class TestSweepCreatesPrivateDirs(TranscriptMixin, unittest.TestCase):
+    def test_a_sweep_that_writes_first_makes_the_ledger_dir_0700(self):
+        fresh = os.path.join(self.ledger_dir, "fresh", "permission-ledger")
+        self.append(approved_pair("toolu_1"))
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        proc = self.run_hook({"hook_event_name": "Stop", "transcript_path": self.transcript,
+                              "permission_mode": "auto"}, ledger_dir=fresh)
+        self.assert_silent_success(proc)
+        self.assertEqual(len(self.read_records(fresh)), 1)
+        for d in (fresh, os.path.join(fresh, hook.TRANSCRIPT_STATE_DIR)):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
+
+
 if __name__ == "__main__":
     unittest.main()
