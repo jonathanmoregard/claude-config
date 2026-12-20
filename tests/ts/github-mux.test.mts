@@ -169,8 +169,11 @@ test("a child that fails to start yields errors for its owner, not a dead mux", 
 });
 
 test("a child that does not finish its handshake within the start timeout is unavailable", async (t) => {
-  const client = await open(t, { acme: ["--label", "acme", "--start-delay", "60"] }, { startTimeoutMs: 3000 });
+  const client = await open(t, { acme: ["--label", "acme", "--start-delay", "3600"] }, { startTimeoutMs: 2000 });
+  const asked = performance.now();
   assert.equal((await outcome(client, "get_me", { owner: "acme" })).by, "refuse:unavailable");
+  // Well below the SDK's own 60s request timeout, which would also end the wait.
+  assert.ok(performance.now() - asked < 10_000, "the start was not cut at the start timeout");
   assert.equal((await outcome(client, "get_me", {})).by, "default");
 });
 
@@ -217,7 +220,8 @@ test("the default child is required: the mux refuses to serve without it", async
   const bad = JSON.parse(readFileSync(file, "utf8"));
   bad.sharedArgs.push("--fail-start");
   writeFileSync(file, JSON.stringify(bad));
-  await assert.rejects(connectWith(SERVER, { config: bad }));
+  const served = await connectWith(SERVER, { config: bad }).then(async (c) => (await c.close(), true), () => false);
+  assert.ok(!served, "the mux served without its default child");
   const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
   const r = spawnSync(process.execPath, [SERVER, "--config", file], { input: `${JSON.stringify(initialize)}\n`, encoding: "utf8", timeout: 20000 });
   assert.equal(r.status, 1, r.stderr);
