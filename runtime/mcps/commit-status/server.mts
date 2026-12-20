@@ -10,13 +10,14 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as z from "zod/v4";
 
 import { exportCommit } from "./lib/export.mts";
 import { commitOf, defaultBase, git, originUrl, toplevel } from "./lib/git.mts";
 import { statePaths, type StatePaths } from "./lib/paths.mts";
+import { TTL_MS } from "./lib/publish.mts";
 import {
   SHA, SmokeVerdict, type OpenReviewResult, type OpenSmokeResult, type SmokeTicket, type SubmitResult,
   type SubmitSmokeResult, type Ticket,
@@ -57,8 +58,30 @@ async function refusing<T>(body: () => Promise<T>) {
   }
 }
 
+/**
+ * Removes the entries of `dir` last modified longer ago than the records'
+ * TTL. This server is their only writer, and nothing else removes them: the
+ * agent can neither write nor delete under the state directory.
+ */
+function prune(dir: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  const cutoff = Date.now() - TTL_MS;
+  for (const name of names) {
+    const path = join(dir, name);
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st && st.mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
+  }
+}
+
 /** Content-addressed and read-only: the same diff always lands at the same path, never rewritten. */
 function storeDiff(paths: StatePaths, digest: string, diff: Buffer): string {
+  prune(paths.diffs);
   const path = join(paths.diffs, `${digest}.diff`);
   if (existsSync(path)) return path;
   mkdirSync(paths.diffs, { recursive: true, mode: 0o700 });
@@ -120,6 +143,7 @@ async function openSmoke(paths: StatePaths, requested: string, requestedSha: str
   const base = await baseOf(top, sha);
   const diff = await storedDiff(paths, top, base, sha);
   const nonce = randomUUID();
+  prune(paths.smoke);
   const treePath = join(paths.smoke, nonce, "tree");
   await exportCommit(top, sha, treePath);
   return {
@@ -211,6 +235,8 @@ export function createServer(options: ServerOptions = {}): McpServer {
       const ticket = smokes.get(nonce);
       if (!ticket) throw new Refusal(`unknown or already used nonce ${nonce}; call open_smoke for a fresh ticket`);
       smokes.delete(nonce);
+      // The tester brought the VM down before submitting, so nothing runs from the export any more.
+      rmSync(join(paths.smoke, ticket.nonce), { recursive: true, force: true });
       return { accepted: true, ticket, verdict: { verdict: v, summary, instructions } };
     }),
   );
