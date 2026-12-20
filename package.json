@@ -7,7 +7,10 @@
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/server": "2.6.0",
+    "@octokit/rest": "22.0.1",
     "@types/node": "22.20.5",
+    "@types/proper-lockfile": "4.1.4",
+    "proper-lockfile": "4.1.2",
     "rate-limiter-flexible": "11.8.0",
     "typescript": "7.0.2",
     "zod": "4.6.7"
