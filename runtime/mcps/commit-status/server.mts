@@ -26,6 +26,8 @@ import { verdictSchema } from "./lib/verdict.mts";
 /** About 50k tokens of diff, leaving the advisor room to read around it (claude-advise MAX_DIFF_CHARS). */
 export const MAX_DIFF_CHARS = 200_000;
 const DIFF_FLAGS = ["--no-ext-diff", "--no-textconv", "--submodule=log", "--ignore-submodules=none"] as const;
+/** git's top-level flag that reads .gitattributes from `sha`'s tree, not from the worktree. */
+const attrSource = (sha: string) => [`--attr-source=${sha}`] as const;
 /** git's --submodule=log header for a pin whose commits the local clone lacks. */
 const ABSENT_SUBMODULE = /^Submodule (\S+) .*\(commits not present\)$/gm;
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
@@ -84,7 +86,7 @@ async function baseOf(top: string, sha: string): Promise<string> {
 
 /** base..sha, written to the diff store; refused when a submodule pin's commits are missing. */
 async function storedDiff(paths: StatePaths, top: string, base: string, sha: string) {
-  const res = await git(top, ["diff", ...DIFF_FLAGS, base, sha]);
+  const res = await git(top, [...attrSource(sha), "diff", ...DIFF_FLAGS, base, sha]);
   if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top} with exit code ${res.code}`);
   const diffText = res.stdout.toString("utf8");
   const absent = [...diffText.matchAll(ABSENT_SUBMODULE)].map((m) => m[1]);
@@ -107,7 +109,7 @@ async function openReview(paths: StatePaths, requested: string): Promise<OpenRev
     diff_bytes: diff.bytes, oversize: diff.chars > MAX_DIFF_CHARS, origin_url: await originUrl(top),
   };
   if (!ticket.oversize) return { ticket };
-  const stat = await git(top, ["diff", "--stat=200", "--summary", ...DIFF_FLAGS, base, sha]);
+  const stat = await git(top, [...attrSource(sha), "diff", "--stat=200", "--summary", ...DIFF_FLAGS, base, sha]);
   return { ticket, summary: stat.stdout.toString("utf8") };
 }
 
