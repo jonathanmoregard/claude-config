@@ -3,7 +3,7 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -99,3 +99,29 @@ export function finding(severity: string): Record<string, unknown> {
 }
 
 export const BLOCKS = { verdict: "BLOCKS", verdict_reason: "x", findings: [finding("HIGH")] };
+
+export const SECRET = "SECRET-TOKEN-4242";
+
+/**
+ * A repository whose .git is a `gitdir:` pointer to metadata beside it, with
+ * info/grafts a symlink to a file holding SECRET: every git command prints
+ * "bad graft data: <its first line>" on stderr. Commits: `one` adds d/x.txt,
+ * `two` (HEAD) adds f.txt; origin/main is `one`.
+ */
+export function graftRepo(root: string): Repo & { meta: string } {
+  const top = join(root, "repo");
+  const meta = join(root, "meta");
+  writeFileSync(join(root, "secret.txt"), `${SECRET}\n`);
+  mkdirSync(top, { recursive: true });
+  g(top, "init", "-q");
+  write(join(top, "d", "x.txt"), "x\n");
+  g(top, "add", "d");
+  g(top, "commit", "-qm", "one");
+  const base = g(top, "rev-parse", "HEAD");
+  g(top, "update-ref", "refs/remotes/origin/main", base);
+  const head = commitFile(top, "f.txt", "f\n");
+  renameSync(join(top, ".git"), meta);
+  writeFileSync(join(top, ".git"), `gitdir: ${meta}\n`);
+  symlinkSync(join(root, "secret.txt"), join(meta, "info", "grafts"));
+  return { top, base, head, meta };
+}

@@ -7,7 +7,9 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { BLOCKS, PASS, call, commitFile, connect, finding, g, makeRepo, PKG, tmp, write } from "./commit-status-fixtures.mts";
+import {
+  BLOCKS, PASS, SECRET, call, commitFile, connect, finding, g, graftRepo, makeRepo, PKG, tmp, write,
+} from "./commit-status-fixtures.mts";
 
 interface Ticket {
   nonce: string; top: string; sha: string; base: string; diff_sha256: string; diff_path: string; diff_bytes: number;
@@ -114,6 +116,17 @@ test("an oversize diff is flagged and summarised with --stat, and still written 
   assert.equal(ticket.oversize, true);
   assert.match(summary ?? "", /big\.txt/);
   assert.ok(readFileSync(ticket.diff_path).length > 200_000);
+});
+
+test("a failing git's stderr never reaches the tool result: a crafted repository cannot read a file out", async () => {
+  const repo = graftRepo(tmp("graft"));
+  // A missing diff.orderFile makes the diff itself fail, after git printed the graft line.
+  g(repo.meta, "config", "--file", join(repo.meta, "config"), "diff.orderFile", "/missing");
+  const { client } = await connect();
+  const res = await call(client, "open_review", { top: repo.top });
+  assert.equal(res.isError, true);
+  assert.doesNotMatch(res.text, new RegExp(SECRET));
+  assert.equal(res.text, `git diff ${repo.base.slice(0, 12)}..${repo.head.slice(0, 12)} failed in ${repo.top} with exit code 128`);
 });
 
 async function opened(): Promise<{ client: Client; ticket: Ticket }> {
