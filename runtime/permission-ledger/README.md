@@ -21,7 +21,9 @@ prompts are captured too, because `agent_id`/`agent_type` are in the hook
 payload's base fields. Credential-shaped strings in the stored tool input are
 redacted before they are written.
 
-Registered as `python3 -S -E $HOME/.claude/permission-ledger/hook.py`. Of the
+Registered as `python3 -S -E $HOME/.claude/permission-ledger/hook.py`, behind
+`[ -f … ] || exit 0` so a missing script cannot exit 2 and deny a prompt or
+block a stop. Of the
 ~150 ms a permission dialog costs, ~80 ms is bare interpreter startup; `-S`
 skips `site` processing and `-E` ignores `PYTHONPATH`, which is free and safe
 because `hook.py` is stdlib-only.
@@ -33,19 +35,26 @@ No hook event fires when the auto-mode classifier allows a call (Claude Code
 line carries `permissionDecision`, e.g.
 `{"decision":"accept","source":"config","reasonType":"classifier"}`. So
 `hook.py` is also registered on `Stop`, `SubagentStop` and `SessionEnd` (which
-catches the last turn of a session that ended without a Stop), where it reads the
-session's transcript (`transcript_path`; a subagent's own
-`agent_transcript_path`) from where its last read ended and appends one
-`"event": "auto_approved"` line per classifier accept. The line has the
+catches the last turn of a session that ended without a Stop), where it reads
+the transcript from where its last read ended and appends one
+`"event": "auto_approved"` line per classifier accept. `SubagentStop` reads the
+subagent's own `agent_transcript_path`. `Stop` and `SessionEnd` read the
+session's `transcript_path` and then every subagent transcript beside it
+(`<session>/subagents/agent-<id>.jsonl`, type from `agent-<id>.meta.json`), so
+a subagent that was killed before its `SubagentStop` is still read. The line has the
 request record's fields plus `tool_use_id`; tool name and input come from the
 matching `tool_use`, `ts` is the decision's transcript timestamp, and
 `suggestions` is empty. Rule-based and mode-based accepts are not recorded
 (that is configuration working), nor are classifier rejects (`PermissionDenied`
 already has them).
 
-A sweep reads at most ~8 MB, so the first one on a long session backfills it
-over a few turns. Lines still being written are left for the next sweep. A
-transcript that shrinks or is replaced is read again from the start.
+A hook call stops reading after ~3 s, well inside its 5 s timeout, and the
+next event continues where it stopped (in practice a 13 MB transcript takes
+under 0.1 s). Lines still being written are left for the next sweep. A
+transcript that shrinks or is replaced is read again from the start, and
+each approval is still recorded once: the ids already recorded are kept per
+transcript, and ids whose append was interrupted are checked against the
+ledger before the next read.
 
 ## Where things live
 
@@ -56,7 +65,7 @@ read-only, so anything written while the ledger runs has to sit outside it.
 ~/.claude/permission-ledger/hook.py   the capture hook, read-only under the projection
 ~/.local/state/permission-ledger/     state, writable ($PERMISSION_LEDGER_DIR)
 ├── YYYY-MM.jsonl      the ledger, one month per file, 0600
-├── transcripts/       how far each transcript has been read, one small file each
+├── transcripts/       per transcript: how far it was read, ids already recorded
 └── hook-errors.log    anything the hook swallowed
 ```
 
@@ -65,8 +74,8 @@ The state directory is `0700`; ledger files are `0600`.
 ## Inspecting it
 
 ```sh
-# top friction, this month
-jq -r .pattern_key ~/.local/state/permission-ledger/$(date +%Y-%m).jsonl | sort | uniq -c | sort -rn | head -20
+# top friction (prompts shown), this month
+jq -r 'select(.event=="request") | .pattern_key' ~/.local/state/permission-ledger/$(date +%Y-%m).jsonl | sort | uniq -c | sort -rn | head -20
 
 # what fired today
 grep "$(date +%F)" ~/.local/state/permission-ledger/$(date +%Y-%m).jsonl | jq -c '{ts,tool_name,pattern_key,event}'
@@ -95,5 +104,5 @@ find ~/.local/state/permission-ledger -name '*.jsonl' -mtime +180 -delete
 ## Switching it off
 
 Remove the five `permission-ledger/hook.py` entries (`PermissionRequest`,
-`PermissionDenied`, `Stop`, `SubagentStop`, `SessionEnd`) from `runtime/settings.json` in a
-claude-config worktree.
+`PermissionDenied`, `Stop`, `SubagentStop`, `SessionEnd`) from
+`runtime/settings.json` in a claude-config worktree.

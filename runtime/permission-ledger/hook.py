@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 
 # State, not config: ~/.claude is mounted read-only by the runtime projection,
@@ -410,13 +411,19 @@ def emit(payload, now=None):
 # ---------------------------------------------------------------------------
 # Claude Code has no hook event for a call the auto-mode classifier allowed;
 # the only durable trace is the `permissionDecision` the transcript stores on
-# the tool_result line. Stop and SubagentStop sweep the transcript from the
-# offset the previous sweep reached.
+# the tool_result line. Stop, SubagentStop and SessionEnd sweep the transcript
+# from the offset the previous sweep reached; a main-session sweep also sweeps
+# that session's subagent transcripts, so a subagent that never reached its
+# own SubagentStop is still read.
 
 TRANSCRIPT_STATE_DIR = "transcripts"
-# Soft cap on bytes read per sweep; the rest waits for the next Stop. A first
-# sweep of a long session backfills it over several turns.
-SCAN_BUDGET_BYTES = 8 << 20
+# Wall-clock budget per hook call, well inside its 5 s timeout. Every swept
+# transcript advances at least one block; the rest waits for the next event.
+SWEEP_SECONDS = 3.0
+READ_BLOCK_BYTES = 1 << 20
+# Ids already recorded, kept per transcript so a re-read from the start (new
+# inode, truncation, a lost offset) never appends one twice.
+MAX_RECORDED_IDS = 20000
 # How far back of a result line its tool_use is looked for. Growing windows,
 # because the tool_use is nearly always the line just before.
 LOOKBACK_WINDOWS = (64 << 10, 1 << 20, 32 << 20)
@@ -523,15 +530,46 @@ def _write_state(path, state):
     os.replace(tmp, path)
 
 
-def sweep(payload):
+def _confirmed(pending):
+    """Pending ids that did reach the ledger before the sweep that wrote them died."""
+    found = set()
+    ids = [i for i in pending.get("ids") or [] if isinstance(i, str)]
+    files = pending.get("files") if isinstance(pending.get("files"), dict) else {}
+    for filename, size in files.items():
+        try:
+            with open(os.path.join(ledger_dir(), os.path.basename(filename)), "rb") as fh:
+                fh.seek(size if isinstance(size, int) else 0)
+                data = fh.read()
+        except OSError:
+            continue
+        found.update(i for i in ids if ('"tool_use_id": %s' % json.dumps(i)).encode() in data)
+    return found
+
+
+def _approvals_in(fh, chunk, chunk_offset, payload, recorded):
+    records = []
+    pos = 0
+    while pos < len(chunk):
+        nl = chunk.index(b"\n", pos)
+        if _DECISION_MARK in chunk[pos:nl]:
+            entry = _parse_line(chunk[pos:nl])
+            if entry and _is_classifier_accept(entry):
+                for result in _content_blocks(entry, "tool_result"):
+                    tool_use_id = result.get("tool_use_id")
+                    if not isinstance(tool_use_id, str) or tool_use_id in recorded:
+                        continue
+                    block = _find_tool_use(fh, chunk, chunk_offset, pos, tool_use_id)
+                    record = _approval_record(payload, entry, tool_use_id, block)
+                    if record is not None:
+                        recorded.add(tool_use_id)
+                        records.append(record)
+        pos = nl + 1
+    return records
+
+
+def _sweep_transcript(transcript, payload, deadline):
     import fcntl
 
-    if _as_str(payload.get("hook_event_name")) == "SubagentStop":
-        transcript = payload.get("agent_transcript_path")
-    else:
-        transcript = payload.get("transcript_path")
-    if not isinstance(transcript, str) or not transcript:
-        return []
     try:
         fh = open(transcript, "rb")
     except FileNotFoundError:
@@ -548,50 +586,101 @@ def sweep(payload):
         key = hashlib.sha256(transcript.encode("utf-8", "replace")).hexdigest()[:32]
         state_path = os.path.join(state_dir, key + ".json")
         state = _read_state(state_path)
+        ids = [i for i in state.get("ids") or [] if isinstance(i, str)]
+        pending = state.get("pending") if isinstance(state.get("pending"), dict) else None
+        if pending:
+            ids += sorted(_confirmed(pending))
         offset = state.get("offset")
-        identity = [st.st_dev, st.st_ino]
-        if not isinstance(offset, int) or state.get("file") != identity or offset > st.st_size:
+        if not isinstance(offset, int) or state.get("ino") != st.st_ino or offset > st.st_size:
             offset = 0
-        if offset == st.st_size:
+        if offset == st.st_size and not pending:
             return []
 
-        fh.seek(offset)
-        chunk = fh.read(SCAN_BUDGET_BYTES)
-        cut = chunk.rfind(b"\n")
-        while cut < 0:
-            more = fh.read(SCAN_BUDGET_BYTES)
-            if not more:
-                break
-            chunk += more
-            cut = chunk.rfind(b"\n")
-        chunk = chunk[: cut + 1]
-
+        recorded = set(ids)
         records = []
-        pos = 0
-        while pos < len(chunk):
-            nl = chunk.index(b"\n", pos)
-            if _DECISION_MARK in chunk[pos:nl]:
-                entry = _parse_line(chunk[pos:nl])
-                if entry and _is_classifier_accept(entry):
-                    for result in _content_blocks(entry, "tool_result"):
-                        tool_use_id = result.get("tool_use_id")
-                        if not isinstance(tool_use_id, str):
-                            continue
-                        block = _find_tool_use(fh, chunk, offset, pos, tool_use_id)
-                        record = _approval_record(payload, entry, tool_use_id, block)
-                        if record is not None:
-                            records.append(record)
-            pos = nl + 1
+        start = offset
+        fh.seek(offset)
+        while True:
+            chunk = fh.read(READ_BLOCK_BYTES)
+            cut = chunk.rfind(b"\n")
+            while cut < 0:
+                more = fh.read(READ_BLOCK_BYTES)
+                if not more:
+                    break
+                chunk += more
+                cut = chunk.rfind(b"\n")
+            if cut < 0:
+                break
+            chunk = chunk[: cut + 1]
+            records += _approvals_in(fh, chunk, offset, payload, recorded)
+            offset += len(chunk)
+            fh.seek(offset)
+            if time.monotonic() >= deadline:
+                break
 
-        by_month = {}
-        for record in records:
-            by_month.setdefault(record["ts"][:7] + ".jsonl", []).append(_ledger_line(record))
-        for filename, lines in sorted(by_month.items()):
-            append_line(ledger_dir(), filename, b"".join(lines))
         if not os.path.isdir(state_dir):
             os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        _write_state(state_path, {"path": transcript, "file": identity, "offset": offset + len(chunk)})
+        base = {"path": transcript, "ino": st.st_ino}
+        new_ids = [r["tool_use_id"] for r in records]
+        if records:
+            by_month = {}
+            for record in records:
+                by_month.setdefault(record["ts"][:7] + ".jsonl", []).append(_ledger_line(record))
+            sizes = {}
+            for filename in by_month:
+                try:
+                    sizes[filename] = os.path.getsize(os.path.join(ledger_dir(), filename))
+                except OSError:
+                    sizes[filename] = 0
+            # Written before the append: if this sweep dies between the append
+            # and the final save, the next one confirms these against the ledger.
+            _write_state(state_path, dict(base, offset=start, ids=ids,
+                                          pending={"ids": new_ids, "files": sizes}))
+            for filename, lines in sorted(by_month.items()):
+                append_line(ledger_dir(), filename, b"".join(lines))
+        _write_state(state_path, dict(base, offset=offset,
+                                      ids=(ids + new_ids)[-MAX_RECORDED_IDS:]))
         return records
+
+
+def _agent_type(subagents_dir, agent_id):
+    try:
+        with open(os.path.join(subagents_dir, "agent-%s.meta.json" % agent_id), "rb") as fh:
+            meta = json.loads(fh.read())
+        if isinstance(meta, dict) and isinstance(meta.get("agentType"), str):
+            return meta["agentType"]
+    except (OSError, ValueError):
+        pass
+    return "subagent"
+
+
+def sweep(payload):
+    deadline = time.monotonic() + SWEEP_SECONDS
+    if _as_str(payload.get("hook_event_name")) == "SubagentStop":
+        transcript = payload.get("agent_transcript_path")
+        if not isinstance(transcript, str) or not transcript:
+            return []
+        return _sweep_transcript(transcript, payload, deadline)
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return []
+    records = _sweep_transcript(transcript, payload, deadline)
+    # <project>/<session>.jsonl keeps its subagents in <project>/<session>/subagents/.
+    subagents_dir = os.path.join(os.path.splitext(transcript)[0], "subagents")
+    try:
+        names = sorted(os.listdir(subagents_dir))
+    except OSError:
+        return records
+    for name in names:
+        if not (name.startswith("agent-") and name.endswith(".jsonl")):
+            continue
+        if time.monotonic() >= deadline:
+            break
+        agent_id = name[len("agent-") : -len(".jsonl")]
+        agent_payload = dict(payload, agent_id=agent_id,
+                             agent_type=_agent_type(subagents_dir, agent_id))
+        records += _sweep_transcript(os.path.join(subagents_dir, name), agent_payload, deadline)
+    return records
 
 
 def _log_error(exc):

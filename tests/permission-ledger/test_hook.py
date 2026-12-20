@@ -1464,14 +1464,13 @@ class TestAutoApprovedSweep(TranscriptMixin, unittest.TestCase):
         self.stop(transcript_path=None)
         self.assertEqual(os.listdir(self.ledger_dir), [])
 
-    def test_work_per_call_is_bounded_and_resumes_where_it_stopped(self):
+    def test_work_per_call_is_bounded_by_time_and_resumes_where_it_stopped(self):
         for i in range(30):
             self.append(approved_pair("toolu_%02d" % i))
         size = os.path.getsize(self.transcript)
-        budget = size // 10
-        original = hook.SCAN_BUDGET_BYTES
-        hook.SCAN_BUDGET_BYTES = budget
-        self.addCleanup(setattr, hook, "SCAN_BUDGET_BYTES", original)
+        for name, value in (("SWEEP_SECONDS", 0.0), ("READ_BLOCK_BYTES", size // 10)):
+            self.addCleanup(setattr, hook, name, getattr(hook, name))
+            setattr(hook, name, value)
 
         payload = {"hook_event_name": "Stop", "transcript_path": self.transcript,
                    "permission_mode": "auto"}
@@ -1482,6 +1481,18 @@ class TestAutoApprovedSweep(TranscriptMixin, unittest.TestCase):
         self.assertGreaterEqual(calls, 8)
         self.assertEqual([r["tool_use_id"] for r in self.read_records()],
                          ["toolu_%02d" % i for i in range(30)])
+
+    def test_a_large_transcript_is_read_by_its_one_event(self):
+        # SubagentStop fires once; a byte cap would leave this pair unread forever.
+        agent = os.path.join(self.work, "agent-big.jsonl")
+        filler = {"type": "progress", "data": "x" * 4000}
+        self.append([filler] * 2400, path=agent)
+        self.assertGreater(os.path.getsize(agent), 9 << 20)
+        self.append(approved_pair("toolu_after_filler"), path=agent)
+        self.stop(hook_event_name="SubagentStop", agent_id="big", agent_type="worker",
+                  agent_transcript_path=agent)
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()],
+                         ["toolu_after_filler"])
 
     def test_a_sweep_already_holding_the_transcript_is_left_the_work(self):
         import fcntl
@@ -1494,6 +1505,110 @@ class TestAutoApprovedSweep(TranscriptMixin, unittest.TestCase):
         self.stop()
         self.stop()
         self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_held"])
+
+
+class TestAutoApprovedRecordedOnce(TranscriptMixin, unittest.TestCase):
+    def payload(self, **extra):
+        payload = {"hook_event_name": "Stop", "transcript_path": self.transcript,
+                   "permission_mode": "auto"}
+        payload.update(extra)
+        return payload
+
+    def ids(self):
+        return [r["tool_use_id"] for r in self.read_records()]
+
+    def test_a_copy_moved_over_the_transcript_is_not_recorded_again(self):
+        self.append(approved_pair("toolu_1") + approved_pair("toolu_2"))
+        self.stop()
+        shutil.copy(self.transcript, self.transcript + ".2")
+        os.replace(self.transcript + ".2", self.transcript)
+        self.append(approved_pair("toolu_3"))
+        self.stop()
+        self.assertEqual(self.ids(), ["toolu_1", "toolu_2", "toolu_3"])
+
+    def test_state_lost_after_the_append_does_not_record_twice(self):
+        self.append(approved_pair("toolu_1") + approved_pair("toolu_2"))
+        real_append, real_write = hook.append_line, hook._write_state
+        appended, raised = [], []
+
+        def append(*args):
+            real_append(*args)
+            appended.append(1)
+
+        def write(*args):
+            if appended and not raised:
+                raised.append(1)
+                raise OSError("state save failed")
+            real_write(*args)
+
+        for name, fake in (("append_line", append), ("_write_state", write)):
+            self.addCleanup(setattr, hook, name, getattr(hook, name))
+            setattr(hook, name, fake)
+        with self.assertRaises(OSError):
+            hook.sweep(self.payload())
+        self.assertTrue(raised)
+        hook.sweep(self.payload())
+        hook.sweep(self.payload())
+        self.assertEqual(self.ids(), ["toolu_1", "toolu_2"])
+
+    def test_a_failed_append_is_retried_not_lost(self):
+        self.append(approved_pair("toolu_1"))
+        real_append, failed = hook.append_line, []
+
+        def append(*args):
+            if not failed:
+                failed.append(1)
+                raise OSError("disk full")
+            real_append(*args)
+
+        self.addCleanup(setattr, hook, "append_line", real_append)
+        hook.append_line = append
+        with self.assertRaises(OSError):
+            hook.sweep(self.payload())
+        hook.sweep(self.payload())
+        hook.sweep(self.payload())
+        self.assertEqual(self.ids(), ["toolu_1"])
+
+
+class TestSubagentTranscriptsFromTheMainSweep(TranscriptMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # The real layout: <project>/<session>.jsonl next to
+        # <project>/<session>/subagents/agent-<id>.jsonl and agent-<id>.meta.json.
+        self.transcript = os.path.join(self.work, SESSION + ".jsonl")
+        open(self.transcript, "wb").close()
+        self.subagents = os.path.join(self.work, SESSION, "subagents")
+        os.makedirs(self.subagents)
+        self.agent = os.path.join(self.subagents, "agent-a41019.jsonl")
+        with open(os.path.join(self.subagents, "agent-a41019.meta.json"), "w") as fh:
+            json.dump({"agentType": "advisor", "toolUseId": "toolu_spawn"}, fh)
+
+    def test_a_killed_subagent_is_recorded_by_the_main_sweep(self):
+        self.append(approved_pair("toolu_sub"), path=self.agent)
+        self.stop()
+        self.stop(hook_event_name="SessionEnd", reason="other")
+        [rec] = self.read_records()
+        self.assertEqual(rec["tool_use_id"], "toolu_sub")
+        self.assertEqual(rec["agent_id"], "a41019")
+        self.assertEqual(rec["agent_type"], "advisor")
+
+    def test_its_own_subagent_stop_then_records_nothing_more(self):
+        self.append(approved_pair("toolu_sub"), path=self.agent)
+        self.stop()
+        self.stop(hook_event_name="SubagentStop", agent_id="a41019", agent_type="advisor",
+                  agent_transcript_path=self.agent)
+        self.append(approved_pair("toolu_main"))
+        self.stop()
+        self.assertEqual(sorted(r["tool_use_id"] for r in self.read_records()),
+                         ["toolu_main", "toolu_sub"])
+
+    def test_a_subagent_without_meta_is_still_labelled_a_subagent(self):
+        other = os.path.join(self.subagents, "agent-b2.jsonl")
+        self.append(approved_pair("toolu_b"), path=other)
+        self.stop()
+        [rec] = self.read_records()
+        self.assertEqual(rec["agent_id"], "b2")
+        self.assertNotEqual(rec["agent_type"], "main")
 
 
 if __name__ == "__main__":

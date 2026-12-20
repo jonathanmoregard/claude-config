@@ -21,12 +21,13 @@ SETTINGS = os.path.join(REPO, "runtime", "settings.json")
 
 # Events on which exit 2 blocks something.
 BLOCKING_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SubagentStop",
-                   "ConfigChange", "PreCompact", "MessageDisplay"}
+                   "ConfigChange", "PreCompact", "MessageDisplay", "PermissionRequest"}
 FAIL_CLOSED = {
     ("PreToolUse", "bash-guard.py"),
     ("PreToolUse", "redaction-marker-write-guard.py"),
     ("PreToolUse", "aggregator-transcript-guard.py"),
     ("PreToolUse", "pr-open-gate.py"),
+    ("PermissionRequest", "pr-open-gate.py"),
 }
 PY_SCRIPT = re.compile(r"\bpython3(?:\s+-\S+)*\s+(\S+\.py)\b")
 

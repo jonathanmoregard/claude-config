@@ -211,9 +211,11 @@ is **skipped with a warning and grants nothing**. **[docs]**
 ## Measuring instead of guessing
 
 This machine runs a permission ledger that records every call that actually had to
-ask: `~/.local/state/permission-ledger/2026-08.jsonl`, one JSON object per request, with
-`pattern_key`, `cwd`, `permission_mode`, `agent_type` and the vendor's own
-`suggestions`. A rule that works leaves **no** records for its paths.
+ask: `~/.local/state/permission-ledger/YYYY-MM.jsonl`, one JSON object per event, with
+`event`, `pattern_key`, `cwd`, `permission_mode`, `agent_type` and the vendor's own
+`suggestions`. `"event": "request"` is a prompt shown; `"auto_approved"` is a call
+the auto-mode classifier allowed in a prompt's place, and `"denied"` one auto mode
+refused. A rule that works leaves **no** records of any of these for its paths.
 
 To test whether a rule matches, write a throwaway file under it and check whether a
 new record appeared. Two traps, both of which I fell into:
