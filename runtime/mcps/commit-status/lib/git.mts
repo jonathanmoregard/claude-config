@@ -55,7 +55,7 @@ export const GIT_MISSING = "git was not found on PATH";
 const DEFAULT_PATH = "/run/current-system/sw/bin:/usr/bin:/bin";
 const TIMEOUT_MS = 60_000;
 const MAX_BUFFER = 512 * 1024 * 1024;
-/** The child's fd bwrap reports on (--json-status-fd): a "child-pid" line once the sandboxed command is spawned. */
+/** The child's fd bwrap reports on (--json-status-fd): "child-pid" after the clone, "exit-code" once the command has run. */
 const STATUS_FD = 3;
 
 /** The fixed flags before every subcommand. */
@@ -131,12 +131,17 @@ export function sandboxArgv(
   ];
 }
 
-/** True when bwrap's status lines report the sandboxed command as spawned. */
-function started(status: string): boolean {
+/**
+ * True when bwrap's status lines report the sandboxed command as run to its
+ * exit. Measured on bwrap 0.12: "child-pid" comes right after the clone, so a
+ * mount or exec failure still reports it; only a command that ran gets an
+ * "exit-code" line.
+ */
+function ran(status: string): boolean {
   return status.split("\n").some((line) => {
     try {
       const parsed: unknown = JSON.parse(line);
-      return typeof parsed === "object" && parsed !== null && typeof (parsed as Record<string, unknown>)["child-pid"] === "number";
+      return typeof parsed === "object" && parsed !== null && typeof (parsed as Record<string, unknown>)["exit-code"] === "number";
     } catch {
       return false;
     }
@@ -169,7 +174,7 @@ function run(scope: GitScope, dir: string, args: readonly string[], input: Buffe
     child.on("close", (code, signal) => {
       // Neither the signal's cause nor anything git printed is passed on.
       if (code === null || size > MAX_BUFFER) reject(new Error(`git ${args[0] ?? ""} did not finish (${signal ?? "output too large"})`));
-      else if (!started(status)) reject(new GitSandboxUnavailable(SANDBOX_FAILED));
+      else if (!ran(status)) reject(new GitSandboxUnavailable(SANDBOX_FAILED));
       else resolve({ code, stdout: Buffer.concat(out) });
     });
     if (input) {

@@ -111,8 +111,16 @@ test("bwrap missing or failing to start is the fixed refusal, and no git runs", 
   const broken = outside("broken");
   writeFileSync(join(broken, "bwrap"), "#!/bin/sh\nexit 1\n");
   chmodSync(join(broken, "bwrap"), 0o755);
+  // Measured on bwrap 0.12: a mount or exec failure comes after the clone, so
+  // bwrap has already reported child-pid; only a command that ran gets an
+  // exit-code line.
+  const spawned = outside("spawned");
+  writeFileSync(join(spawned, "bwrap"), `#!/bin/sh\nprintf '{ "child-pid": %d }\\n' "$$" >&3\nexit 1\n`);
+  chmodSync(join(spawned, "bwrap"), 0o755);
   const repo = makeRepo(tmp("nobwrap"));
-  for (const [path, message] of [[bin, SANDBOX_MISSING], [`${broken}:${bin}`, SANDBOX_FAILED]] as const) {
+  for (const [path, message] of [
+    [bin, SANDBOX_MISSING], [`${broken}:${bin}`, SANDBOX_FAILED], [`${spawned}:${bin}`, SANDBOX_FAILED],
+  ] as const) {
     const { client } = await connect(undefined, { path });
     for (const res of [
       await call(client, "open_review", { top: repo.top }),
