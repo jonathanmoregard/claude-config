@@ -6,6 +6,10 @@
 // GIT_CONFIG_NOSYSTEM. A worktree command (status, a diff against the
 // worktree, add) can run a program it names (core.fsmonitor, a clean filter)
 // outside the sandbox. So callers here run commit-to-commit plumbing only.
+//
+// Git's stderr is never kept. A repository the agent crafted can make git
+// print a file the sandbox hides (an info/grafts symlink: "bad graft data:
+// <its first line>"), so no git text but parsed stdout may reach a result.
 import { execFile, spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -13,7 +17,6 @@ import { isAbsolute } from "node:path";
 export interface GitResult {
   readonly code: number;
   readonly stdout: Buffer;
-  readonly stderr: string;
 }
 
 const DEFAULT_PATH = "/run/current-system/sw/bin:/usr/bin:/bin";
@@ -47,12 +50,13 @@ export function git(dir: string, args: readonly string[]): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     execFile("git", ["-C", dir, ...NEUTRAL_FLAGS, ...args],
       { env: gitEnv(), encoding: "buffer", timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER },
-      (error, stdout, stderr) => {
+      (error, stdout) => {
+        // execFile's own error message carries the stderr, so it is replaced, not passed on.
         if (error && typeof error.code !== "number") {
-          reject(error);
+          reject(new Error(`git ${args[0] ?? ""} did not finish (${error.signal ?? String(error.code)})`));
           return;
         }
-        resolve({ code: error ? Number(error.code) : 0, stdout, stderr: stderr.toString("utf8") });
+        resolve({ code: error ? Number(error.code) : 0, stdout });
       });
   });
 }
@@ -61,13 +65,11 @@ export function git(dir: string, args: readonly string[]): Promise<GitResult> {
 export function gitWithInput(dir: string, args: readonly string[], input: Buffer): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["-C", dir, ...NEUTRAL_FLAGS, ...args],
-      { env: gitEnv(), timeout: TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"] });
+      { env: gitEnv(), timeout: TIMEOUT_MS, stdio: ["pipe", "pipe", "ignore"] });
     const out: Buffer[] = [];
-    const err: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => err.push(b));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? -1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }));
+    child.on("close", (code) => resolve({ code: code ?? -1, stdout: Buffer.concat(out) }));
     child.stdin.end(input);
   });
 }

@@ -25,7 +25,7 @@ function safePath(path: string): boolean {
 
 async function entries(top: string, sha: string): Promise<Entry[]> {
   const res = await git(top, ["ls-tree", "-r", "-z", "--full-tree", sha]);
-  if (res.code !== 0) throw new Error(`git ls-tree ${sha} failed: ${res.stderr.trim()}`);
+  if (res.code !== 0) throw new Error(`git ls-tree ${sha} failed with exit code ${res.code}`);
   const out: Entry[] = [];
   const seen = new Set<string>();
   for (const record of res.stdout.toString("utf8").split("\0")) {
@@ -57,7 +57,7 @@ async function entries(top: string, sha: string): Promise<Entry[]> {
 async function blobs(top: string, oids: readonly string[]): Promise<Buffer[]> {
   if (oids.length === 0) return [];
   const res = await gitWithInput(top, ["cat-file", "--batch"], Buffer.from(`${oids.join("\n")}\n`));
-  if (res.code !== 0) throw new Error(`git cat-file --batch failed: ${res.stderr.trim()}`);
+  if (res.code !== 0) throw new Error(`git cat-file --batch failed with exit code ${res.code}`);
   const out: Buffer[] = [];
   let at = 0;
   for (const oid of oids) {

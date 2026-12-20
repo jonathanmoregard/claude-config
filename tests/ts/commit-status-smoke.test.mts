@@ -1,12 +1,12 @@
 // node --test tests/ts/commit-status-smoke.test.mts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import type { Client } from "@modelcontextprotocol/client";
 
-import { PASS, call, commitFile, connect, g, makeRepo, tmp, write } from "./commit-status-fixtures.mts";
+import { PASS, SECRET, call, commitFile, connect, g, graftRepo, makeRepo, tmp, write } from "./commit-status-fixtures.mts";
 
 interface SmokeTicket {
   nonce: string; kind: string; top: string; sha: string; base: string; origin_url: string | null; tree_path: string;
@@ -127,4 +127,16 @@ test("a review nonce and a smoke nonce are not interchangeable", async () => {
   assert.equal((await call(client, "submit_smoke_verdict", {
     nonce: review.ticket.nonce, verdict: "PASS", summary: "ok", instructions: null,
   })).isError, true);
+});
+
+test("a failing export's git stderr never reaches the tool result", async () => {
+  const repo = graftRepo(tmp("graft-smoke"));
+  // d/'s tree is the same on both sides, so the diff never opens it, and ls-tree -r fails on it.
+  const tree = g(repo.top, "rev-parse", "HEAD:d");
+  rmSync(join(repo.meta, "objects", tree.slice(0, 2), tree.slice(2)));
+  const { client } = await connect();
+  const res = await call(client, "open_smoke", { top: repo.top, sha: repo.head });
+  assert.equal(res.isError, true);
+  assert.doesNotMatch(res.text, new RegExp(SECRET));
+  assert.equal(res.text, `git ls-tree ${repo.head} failed with exit code 1`);
 });

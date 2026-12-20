@@ -85,7 +85,7 @@ async function baseOf(top: string, sha: string): Promise<string> {
 /** base..sha, written to the diff store; refused when a submodule pin's commits are missing. */
 async function storedDiff(paths: StatePaths, top: string, base: string, sha: string) {
   const res = await git(top, ["diff", ...DIFF_FLAGS, base, sha]);
-  if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top}: ${res.stderr.trim()}`);
+  if (res.code !== 0) throw new Refusal(`git diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed in ${top} with exit code ${res.code}`);
   const diffText = res.stdout.toString("utf8");
   const absent = [...diffText.matchAll(ABSENT_SUBMODULE)].map((m) => m[1]);
   if (absent.length > 0) {
