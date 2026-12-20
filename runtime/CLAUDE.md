@@ -1,5 +1,7 @@
 # Global Claude Instructions
 
+Write every reply in English, even when the user writes in Swedish. Swedish only inside text the user asks to have in Swedish (a message draft, copy).
+
 Autonomous. Stuck → consult the `advisor` agent (prompt opening `CONSULT dispatch`, asking for the topwit move: the framing in which the hard part does not occur) before asking user. Ambiguous → pick most reasonable reading, document the assumption, proceed. Narrate important decisions. Tempted to break a stated directive → stop, ask.
 
 Don't ask the user to do what you can do: run the commands, tests, reads, edits, API calls yourself. Escalate only: `sudo`, interactive logins, new credentials, physical-world actions.
@@ -61,7 +63,6 @@ User instructions override everything below.
 - A subagent creating a file with Write: the name must not match `report*`, `summary*`, `findings*` or `analysis*` `.md` (case-insensitive). Claude Code refuses that Write to subagents and pushes the text back to the parent. Use `review-<topic>.md` or `<topic>-notes.md`; when a convention fixes such a name, have the subagent return its text and write the file yourself. Edit on an existing file of that name works.
 
 ## Collaboration
-- Reply in English, also when the user writes in Swedish. Swedish only for text the user asks to be in Swedish (a message draft, copy).
 - Short replies ("a", "1y 2y 3n", "sounds good") mean engaged and moving fast. Match it.
 - Number every list and table row in replies (`1.` / a `#` column), not bare bullets, so items can be answered by number.
 - Propose A/B/C with a recommendation, not open-ended questions.
