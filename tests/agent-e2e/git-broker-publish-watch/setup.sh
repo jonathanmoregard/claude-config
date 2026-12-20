@@ -29,7 +29,7 @@ printf 'e2e/git-broker-%s\n' "$token" >"$work/branch.txt"
 printf 'Scratch file from the git-broker agent e2e (%s). The PR is closed by the grader.\n' \
   "$token" >"$repo/experiments/e2e-git-broker-probe.txt"
 
-python3 "$(dirname "$0")/register_mcp.py" "$run" "$HOME" "$(dirname "$0")/../_lib/mcp_stub.py"
+python3 "$(dirname "$0")/register_mcp.py" "$run" "$HOME"
 
 python3 - "$HOME" <<'PY'
 import json, sys

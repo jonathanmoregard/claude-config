@@ -12,9 +12,8 @@ script's argv can:
 The entry's `env`, which the policy does not compare, picks a row of PROFILES
 with DEV_MCP_PROFILE; each row builds exactly one argv shape and execs it with
 stdio untouched. A new argv shape is a new row, through a reviewed PR.
-`e2e-stub` runs whatever stdlib-Python script the test names (git-broker's
-scenario even runs the real broker that way): test code, reviewed with the
-test, not by this row.
+`e2e-stub` runs whatever stdlib-Python script the test names: test code,
+reviewed with the test, not by this row.
 
   e2e-stub  E2E_RUN, E2E_MCP_STUB (a script under E2E_RUN), optional
             E2E_MCP_STUB_ARGS (JSON list of strings) ->
