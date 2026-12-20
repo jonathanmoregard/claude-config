@@ -151,6 +151,16 @@ test("auth, rate-limit, server and network failures are kept for a later flush",
   }
 });
 
+test("each retried status logs its key and the outcome, so a bad token does not fail silently", async () => {
+  for (const [first, detail] of [[401, "HTTP 401"], [403, "HTTP 403"], [new Error("ECONNRESET"), "ECONNRESET"]] as [Answer, string][]) {
+    const paths = home();
+    review(paths, "PASS", 0);
+    await flush({ paths, now: NOW, client: new FakeOctokit(() => first) });
+    assert.equal(readFileSync(paths.flushLog, "utf8"),
+      `${NOW.toISOString()} retry github.com/owner/repo@${SHA}#artl/claude-advisor: ${detail}\n`);
+  }
+});
+
 test("other 4xx answers and other 422s are dropped and logged, until the status itself changes", async () => {
   for (const first of [404, { status: 422, message: "Validation Failed: description is too long" }] as Answer[]) {
     const paths = home();

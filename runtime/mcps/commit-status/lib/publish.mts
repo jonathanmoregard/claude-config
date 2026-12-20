@@ -3,8 +3,10 @@
 // proper-lockfile lock on published.json throughout.
 //
 // HTTP outcomes: 2xx posted. 422 "No commit found" (not pushed yet), 401,
-// 403, 429, 5xx and network errors: kept, so a later flush retries. Any other
-// 4xx (other 422s included): dropped for that (state, description) and logged.
+// 403, 429, 5xx and network errors: kept, so a later flush retries, and
+// logged each time (the hook's stderr goes nowhere, so a token that stopped
+// working shows only here). Any other 4xx (other 422s included): dropped for
+// that (state, description) and logged.
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lock } from "proper-lockfile";
 import * as z from "zod/v4";
@@ -157,6 +159,7 @@ export async function flush(opts: FlushOptions): Promise<FlushResult> {
         appendFileSync(paths.flushLog, `${ts} dropped ${key}: ${detail}\n`);
       } else {
         result.owed.push(key);
+        appendFileSync(paths.flushLog, `${ts} retry ${key}: ${detail}\n`);
       }
     }
     // Keys no record calls for any more (aged out) are forgotten with them.
