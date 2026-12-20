@@ -4,9 +4,8 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
-import { execa } from "execa";
-
 import { redact } from "../lib/redact.mts";
+import { start } from "../lib/run.mts";
 import { renderWatchStatus, type WatchStatus } from "../lib/watch-status.mts";
 import { refuse } from "./policy.mts";
 
@@ -113,22 +112,23 @@ export class Watches {
     claim(path, watching);
     const [file, ...args] = argv;
     // Its own process group, so a stop also reaches the gh that wait-for runs.
-    const child = execa(file!, args, { env, extendEnv: false, cwd: "/", stdin: "ignore", all: true, reject: false, detached: true });
+    const child = start(file!, args, { env, cwd: "/", all: true, detached: true });
     const stop = (): void => {
+      if (child.pid === undefined) return;
       try {
-        process.kill(-child.pid!, "SIGTERM");
+        process.kill(-child.pid, "SIGTERM");
       } catch {
         // already gone
       }
     };
     const entry: Live = { stop, path, watching };
     this.#live.set(key, entry);
-    void child
-      .then((r) => {
-        if (this.#live.get(key) !== entry) return;
-        this.#live.delete(key);
-        publish(path, finished(watching, r.exitCode, lastLine(r.all ?? "")));
-      });
+    const done = (exit: number | undefined, out: string): void => {
+      if (this.#live.get(key) !== entry) return;
+      this.#live.delete(key);
+      publish(path, finished(watching, exit, lastLine(out)));
+    };
+    void child.result.then((r) => done(r.exitCode, r.all ?? ""), () => done(undefined, ""));
   }
 
   /** Stops every live watch and marks it stopped, unless a newer watch owns its file. */

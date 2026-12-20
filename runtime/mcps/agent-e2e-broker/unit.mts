@@ -1,10 +1,9 @@
 // The hardened user unit a campaign's harness runs in, and the supervisor that ties it to the broker.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { execa } from "execa";
 
 import { VERIFY_BINDS, verifyBindsArgs } from "../lib/paths.mts";
-import { run } from "../lib/run.mts";
+import { run, start } from "../lib/run.mts";
 import { type Host, managerEnv, runEnv, TAG } from "./policy.mts";
 
 export const UNIT_PREFIX = "claude-agent-e2e-";
@@ -75,12 +74,11 @@ export function supervisedArgv(h: Host, harnessArgv: string[], campaign: string,
  * the supervisor turns into a stop of the unit; SIGKILL follows 10 s later.
  */
 export async function supervise(h: Host, argv: string[], slotFd: number, timeoutSec: number, signal: AbortSignal) {
-  const child = execa(argv[0]!, argv.slice(1), {
-    env: managerEnv(h), extendEnv: false, detached: true, reject: false, stdio: ["ignore", "ignore", "pipe", slotFd as 3],
-  });
+  const child = start(argv[0]!, argv.slice(1), { env: managerEnv(h), detached: true, fds: [slotFd] });
   const group = (sig: NodeJS.Signals): void => {
+    if (child.pid === undefined) return;
     try {
-      process.kill(-child.pid!, sig);
+      process.kill(-child.pid, sig);
     } catch {
       // already gone
     }
@@ -97,10 +95,11 @@ export async function supervise(h: Host, argv: string[], slotFd: number, timeout
   }, timeoutSec * 1000);
   signal.addEventListener("abort", stop);
   if (signal.aborted) stop();
-  const r = await child;
-  clearTimeout(timer);
-  clearTimeout(kill);
-  signal.removeEventListener("abort", stop);
+  const r = await child.result.finally(() => {
+    clearTimeout(timer);
+    clearTimeout(kill);
+    signal.removeEventListener("abort", stop);
+  });
   if (timedOut) return { exit: "124", stderr: `${r.stderr}\n${TAG} harness exceeded ${timeoutSec}s; stopped` };
   return { exit: String(r.exitCode ?? r.signal), stderr: r.stderr };
 }

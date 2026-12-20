@@ -3,7 +3,6 @@
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { execa } from "execa";
 import * as z from "zod";
 
 import { resolveNearest } from "../lib/paths.mts";
@@ -376,18 +375,11 @@ export async function runSandboxed(step: Step, git: readonly string[], policy: P
   const fd = target === undefined ? undefined : openBindDir(target);
   try {
     const [file, ...args] = bwrapArgv(sandbox, git);
-    // execa hands a descriptor number on to spawn as fd 3; its types admit only streams there.
-    const stdio = (fd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", fd]) as ["ignore", "pipe", "pipe"];
-    const result = await execa(file!, args, {
-      env, extendEnv: false, stdio, reject: false, stripFinalNewline: false,
-      timeout: step.timeoutMs, cancelSignal: step.signal,
-    });
-    if (result.exitCode === undefined && !result.isTerminated) throw new Error(`could not start ${file}: ${result.shortMessage}`);
-    const stopped = result.timedOut || result.isCanceled;
-    return {
-      exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, timedOut: result.timedOut,
-      stderr: stopped ? `${result.stderr}\n[git-broker] stopped before it finished. A timeout or cancellation is not a rollback; inspect the repository before retrying.` : result.stderr,
-    };
+    const result = await run(file!, args, { env, fds: fd === undefined ? [] : [fd], timeoutMs: step.timeoutMs, signal: step.signal });
+    const stopped = result.timedOut || (result.exitCode === undefined && step.signal.aborted);
+    return stopped
+      ? { ...result, stderr: `${result.stderr}\n[git-broker] stopped before it finished. A timeout or cancellation is not a rollback; inspect the repository before retrying.` }
+      : result;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

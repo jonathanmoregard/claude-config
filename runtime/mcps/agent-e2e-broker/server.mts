@@ -24,9 +24,9 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
-import { execa } from "execa";
 
 import { text } from "../lib/result.mts";
+import { run } from "../lib/run.mts";
 import { serve } from "../lib/serve.mts";
 import { checkCancel, checkoutHarness, extractScenarios, privateDir, requireFile, resolve, type Setup, updateMirror } from "./mirror.mts";
 import { boundRequest, findTools, type Host, loadPolicy, type Request, RunArgs, TAG } from "./policy.mts";
@@ -65,11 +65,13 @@ async function acquire(h: Host, paths: string[], deadline: number, signal: Abort
   for (;;) {
     for (const path of paths) {
       const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-      const r = await execa(h.tools.flock, ["--nonblock", "--exclusive", "--conflict-exit-code", "75", "3"],
-        { stdio: ["ignore", "ignore", "pipe", fd as 3], reject: false });
+      const r = await run(h.tools.flock, ["--nonblock", "--exclusive", "--conflict-exit-code", "75", "3"], { fds: [fd] }).catch((e: unknown) => {
+        closeSync(fd);
+        throw new Error(`could not lock ${path}: ${(e as Error).message}`);
+      });
       if (r.exitCode === 0) return fd;
       closeSync(fd);
-      if (r.exitCode !== 75) throw new Error(`could not lock ${path}: ${r.stderr || r.shortMessage}`);
+      if (r.exitCode !== 75) throw new Error(`could not lock ${path}: ${r.stderr.trim() || `flock exited ${r.exitCode ?? r.signal}`}`);
     }
     if (signal.aborted) throw new Error(`cancelled while waiting for ${what}`);
     if (Date.now() >= deadline) throw new Error(busy);

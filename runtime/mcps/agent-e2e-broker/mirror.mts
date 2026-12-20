@@ -8,7 +8,6 @@
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execa } from "execa";
 
 import { run } from "../lib/run.mts";
 import { type Host, runEnv, SHA } from "./policy.mts";
@@ -47,17 +46,14 @@ export function privateDir(path: string): string {
 export async function gitRun(s: Setup, args: string[], { timeoutSec = 60, protocol = "file" } = {}) {
   checkCancel(s);
   const state = s.policy.stateDir;
-  const r = await execa(process.execPath, ["--no-warnings", WATCHDOG, String(timeoutSec), s.tools.git, ...GIT_OVERRIDES, ...args], {
+  const r = await run(process.execPath, ["--no-warnings", WATCHDOG, String(timeoutSec), s.tools.git, ...GIT_OVERRIDES, ...args], {
     env: {
       PATH: s.policy.path.join(":"), LANG: "C.UTF-8", HOME: join(state, "home"), GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: join(state, "gitconfig"), GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: protocol,
       GIT_PROTOCOL_FROM_USER: "0", GIT_NO_LAZY_FETCH: "1",
     },
-    extendEnv: false,
     detached: true,
-    reject: false,
-    // execa types an inherited fd as 3-9 only; node passes any open one.
-    stdio: ["ignore", "pipe", "pipe", s.lockFd as 3],
+    fds: [s.lockFd],
   });
   if (r.signal === "SIGKILL") throw new Error(`git ${args.find((a) => !a.startsWith("-"))} timed out after ${timeoutSec}s`);
   return { ok: r.exitCode === 0, stdout: r.stdout, stderr: r.stderr.trim().slice(0, 300) };

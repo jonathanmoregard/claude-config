@@ -20,11 +20,11 @@ import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { type CallToolResult, Server, type Tool } from "@modelcontextprotocol/server";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 
 import { loadConfig } from "../lib/config.mts";
 import { failure } from "../lib/result.mts";
+import { serve } from "../lib/serve.mts";
 
 const START_TIMEOUT_MS = 60_000;
 // The registration's own timeout; the client cancels earlier through the signal.
@@ -252,13 +252,10 @@ function main(): void {
     console.error(`github-mux: ${message(e)}`);
     process.exit(2);
   }
-  serveStdio(
-    () => createServer({ config }).catch((e: unknown) => {
-      console.error(`github-mux: ${message(e)}; exiting`);
-      process.exit(1);
-    }),
-    { onerror: (e) => console.error(e) },
-  );
+  serve(() => createServer({ config }).catch((e: unknown) => {
+    console.error(`github-mux: ${message(e)}; exiting`);
+    process.exit(1);
+  }));
 }
 
 if (import.meta.main) main();
