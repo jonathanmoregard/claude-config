@@ -3,7 +3,7 @@
 // createCommitStatus call and answers or throws as each test scripts it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -285,6 +285,22 @@ test("with no publisher token the flush posts nothing and logs what is pending",
   const published = JSON.parse(readFileSync(paths.published, "utf8")) as Record<string, { posted_at: string | null }>;
   assert.deepEqual(Object.values(published).map((e) => e.posted_at), [null]);
   assert.equal(existsSync(`${paths.published}.lock`), false);
+});
+
+test("an unreadable token file is logged as such, by path and error code, and nothing is posted", () => {
+  const root = tmp("eacces");
+  const paths = statePaths(root);
+  review(paths, "PASS", 0);
+  const token = join(root, "token");
+  writeFileSync(token, "ghp_secret\n", { mode: 0o000 });
+  const out = execFileSync(process.execPath, [join(PKG, "status-flush.mts")], {
+    input: "{}", encoding: "utf8",
+    env: { PATH: process.env["PATH"] ?? "", HOME: root, COMMIT_STATUS_TOKEN_FILE: token },
+  });
+  assert.equal(out, "");
+  const log = readFileSync(paths.flushLog, "utf8");
+  assert.match(log, new RegExp(`^\\S+ cannot read publisher token ${token}: EACCES$`, "m"));
+  assert.doesNotMatch(log, /ghp_secret/);
 });
 
 test("origin URLs normalise to one lower-case owner/name, and only GitHub's", () => {
