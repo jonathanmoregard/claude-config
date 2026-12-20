@@ -1,8 +1,8 @@
 // node --test tests/ts/commit-status-smoke.test.mts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import type { Client } from "@modelcontextprotocol/client";
 
@@ -139,4 +139,37 @@ test("a failing export's git stderr never reaches the tool result", async () => 
   assert.equal(res.isError, true);
   assert.doesNotMatch(res.text, new RegExp(SECRET));
   assert.equal(res.text, `git ls-tree ${repo.head} failed with exit code 1`);
+});
+
+test("submit_smoke_verdict removes that nonce's export", async () => {
+  const repo = smokeRepo();
+  const { client } = await connect();
+  const ticket = await openSmoke(client, repo.top, repo.head);
+  const other = await openSmoke(client, repo.top, repo.head);
+  const res = await call(client, "submit_smoke_verdict", { nonce: ticket.nonce, verdict: "PASS", summary: "ok", instructions: null });
+  assert.equal(res.isError, false, res.text);
+  assert.equal(existsSync(dirname(ticket.tree_path)), false);
+  assert.equal(existsSync(other.tree_path), true);
+});
+
+test("open_smoke removes exports and diffs older than 7 days, and keeps newer ones", async () => {
+  const repo = smokeRepo();
+  const { client, paths } = await connect();
+  const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000);
+  const sixDaysAgo = new Date(Date.now() - 6 * 86_400_000);
+  const stale = join(paths.smoke, "00000000-0000-4000-8000-000000000001");
+  const recent = join(paths.smoke, "00000000-0000-4000-8000-000000000002");
+  const staleDiff = join(paths.diffs, `${"e".repeat(64)}.diff`);
+  for (const [path, when] of [[stale, eightDaysAgo], [recent, sixDaysAgo]] as const) {
+    write(join(path, "tree", "f.txt"), "f\n");
+    utimesSync(path, when, when);
+  }
+  write(staleDiff, "old\n");
+  utimesSync(staleDiff, eightDaysAgo, eightDaysAgo);
+  const ticket = await openSmoke(client, repo.top, repo.head);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(staleDiff), false);
+  assert.equal(existsSync(recent), true);
+  assert.equal(existsSync(ticket.tree_path), true);
+  assert.equal(existsSync(ticket.diff_path), true);
 });

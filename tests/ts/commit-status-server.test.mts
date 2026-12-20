@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -139,6 +139,22 @@ test("a failing git's stderr never reaches the tool result: a crafted repository
   assert.equal(res.isError, true);
   assert.doesNotMatch(res.text, new RegExp(SECRET));
   assert.equal(res.text, `git diff ${repo.base.slice(0, 12)}..${repo.head.slice(0, 12)} failed in ${repo.top} with exit code 128`);
+});
+
+test("open_review removes diffs older than 7 days, and keeps newer ones", async () => {
+  const repo = makeRepo(tmp("prune"));
+  const { client, paths } = await connect();
+  const stale = join(paths.diffs, `${"e".repeat(64)}.diff`);
+  const recent = join(paths.diffs, `${"f".repeat(64)}.diff`);
+  for (const [path, days] of [[stale, 8], [recent, 6]] as const) {
+    write(path, "old\n");
+    const when = new Date(Date.now() - days * 86_400_000);
+    utimesSync(path, when, when);
+  }
+  const { ticket } = await open(client, repo.top);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(recent), true);
+  assert.equal(existsSync(ticket.diff_path), true);
 });
 
 async function opened(): Promise<{ client: Client; ticket: Ticket }> {
