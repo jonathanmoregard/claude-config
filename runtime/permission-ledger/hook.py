@@ -2,7 +2,9 @@
 """Permission Friction Ledger — the capture hook.
 
 Registered in ~/.claude/settings.json under hooks.PermissionRequest and
-hooks.PermissionDenied (matcher "*", timeout 5).
+hooks.PermissionDenied (matcher "*", timeout 5), which record the event
+itself, and under hooks.Stop and hooks.SubagentStop (timeout 5), which sweep
+the transcript for calls the auto-mode classifier approved.
 
 Contract, in order of importance:
   1. Never blocks, never decides. Always exit 0 with empty stdout, under every
@@ -16,7 +18,7 @@ Contract, in order of importance:
      change that, which is why settings.json registers the hook as
      `python3 -S -E hook.py` (measured: ~89 ms -> ~57 ms of bare startup).
      Keep this module stdlib-only or those flags stop being safe.
-  3. Append-only: one os.write() of one line to $LEDGER_DIR/YYYY-MM.jsonl,
+  3. Append-only: one os.write() of whole lines to $LEDGER_DIR/YYYY-MM.jsonl,
      opened O_APPEND|O_CREAT|O_WRONLY, so concurrent sessions interleave
      without tearing.
 
@@ -311,18 +313,19 @@ def _as_str(value, default=""):
     return value if isinstance(value, str) else default
 
 
-def build_record(payload, now=None):
+def build_record(payload, now=None, event=None):
     payload = payload if isinstance(payload, dict) else {}
     now = now or datetime.now(timezone.utc)
 
     event_name = _as_str(payload.get("hook_event_name"))
-    if event_name == "PermissionDenied":
-        event = "denied"
-    elif event_name == "PermissionRequest":
-        event = "request"
-    else:
-        # Unknown/absent event name: infer from the denial-only fields.
-        event = "denied" if ("tool_use_id" in payload or "reason" in payload) else "request"
+    if event is None:
+        if event_name == "PermissionDenied":
+            event = "denied"
+        elif event_name == "PermissionRequest":
+            event = "request"
+        else:
+            # Unknown/absent event name: infer from the denial-only fields.
+            event = "denied" if ("tool_use_id" in payload or "reason" in payload) else "request"
 
     cwd = _as_str(payload.get("cwd"))
     tool_name = _as_str(payload.get("tool_name"))
@@ -351,6 +354,8 @@ def build_record(payload, now=None):
     if event == "denied":
         record["tool_use_id"] = payload.get("tool_use_id")
         record["reason"] = redact(payload.get("reason"))
+    elif event == "auto_approved":
+        record["tool_use_id"] = payload.get("tool_use_id")
     return record
 
 
@@ -381,6 +386,11 @@ def append_line(directory, filename, line):
         os.close(fd)
 
 
+def _ledger_line(record):
+    line = json.dumps(record, ensure_ascii=False, default=str).replace("\n", " ")
+    return (line + "\n").encode("utf-8", "replace")
+
+
 def emit(payload, now=None):
     # Checked before build_record so an ignored tool costs no redaction pass
     # and no digest. Both events are dropped: keeping the denial without its
@@ -391,9 +401,197 @@ def emit(payload, now=None):
     # could file a 23:59:59.999 record under the next month.
     now = now or datetime.now(timezone.utc)
     record = build_record(payload, now=now)
-    line = json.dumps(record, ensure_ascii=False, default=str).replace("\n", " ")
-    append_line(ledger_dir(), now.strftime("%Y-%m.jsonl"), (line + "\n").encode("utf-8", "replace"))
+    append_line(ledger_dir(), now.strftime("%Y-%m.jsonl"), _ledger_line(record))
     return record
+
+
+# ---------------------------------------------------------------------------
+# auto-mode approvals
+# ---------------------------------------------------------------------------
+# Claude Code has no hook event for a call the auto-mode classifier allowed;
+# the only durable trace is the `permissionDecision` the transcript stores on
+# the tool_result line. Stop and SubagentStop sweep the transcript from the
+# offset the previous sweep reached.
+
+TRANSCRIPT_STATE_DIR = "transcripts"
+# Soft cap on bytes read per sweep; the rest waits for the next Stop. A first
+# sweep of a long session backfills it over several turns.
+SCAN_BUDGET_BYTES = 8 << 20
+# How far back of a result line its tool_use is looked for. Growing windows,
+# because the tool_use is nearly always the line just before.
+LOOKBACK_WINDOWS = (64 << 10, 1 << 20, 32 << 20)
+
+_DECISION_MARK = b'"permissionDecision"'
+
+
+def _parse_line(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _content_blocks(entry, kind):
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind]
+
+
+def _is_classifier_accept(entry):
+    decision = entry.get("permissionDecision")
+    return (
+        isinstance(decision, dict)
+        and decision.get("decision") == "accept"
+        and decision.get("reasonType") == "classifier"
+    )
+
+
+def _find_tool_use_in(buf, end, tool_use_id):
+    needle = tool_use_id.encode("utf-8", "replace")
+    while end > 0:
+        hit = buf.rfind(needle, 0, end)
+        if hit < 0:
+            return None
+        start = buf.rfind(b"\n", 0, hit) + 1
+        stop = buf.find(b"\n", hit)
+        entry = _parse_line(buf[start : stop if stop >= 0 else len(buf)])
+        if entry:
+            for block in _content_blocks(entry, "tool_use"):
+                if block.get("id") == tool_use_id:
+                    return block
+        end = start
+    return None
+
+
+def _find_tool_use(fh, chunk, chunk_offset, line_start, tool_use_id):
+    block = _find_tool_use_in(chunk, line_start, tool_use_id)
+    if block is not None or chunk_offset == 0:
+        return block
+    for window in LOOKBACK_WINDOWS:
+        start = max(0, chunk_offset - window)
+        fh.seek(start)
+        block = _find_tool_use_in(fh.read(chunk_offset - start), chunk_offset - start, tool_use_id)
+        if block is not None or start == 0:
+            return block
+    return None
+
+
+def _approval_record(payload, entry, tool_use_id, block):
+    block = block or {}
+    now = None
+    stamp = entry.get("timestamp")
+    if isinstance(stamp, str):
+        try:
+            now = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            pass
+    source = {
+        "session_id": entry.get("sessionId") or payload.get("session_id"),
+        "prompt_id": entry.get("promptId"),
+        "cwd": entry.get("cwd") or payload.get("cwd"),
+        "permission_mode": payload.get("permission_mode"),
+        "agent_type": payload.get("agent_type"),
+        "agent_id": payload.get("agent_id"),
+        "tool_name": block.get("name"),
+        "tool_input": block.get("input"),
+        "tool_use_id": tool_use_id,
+    }
+    if _as_str(source["tool_name"]) in IGNORED_TOOLS:
+        return None
+    return build_record(source, now=now, event="auto_approved")
+
+
+def _read_state(path):
+    try:
+        with open(path, "rb") as fh:
+            state = json.loads(fh.read())
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(path, state):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, json.dumps(state).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def sweep(payload):
+    import fcntl
+
+    if _as_str(payload.get("hook_event_name")) == "SubagentStop":
+        transcript = payload.get("agent_transcript_path")
+    else:
+        transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return []
+    try:
+        fh = open(transcript, "rb")
+    except FileNotFoundError:
+        return []
+    with fh:
+        # The lock rides on the transcript itself, so concurrent sweeps of one
+        # transcript serialise and the loser simply leaves the work to the winner.
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []
+        st = os.fstat(fh.fileno())
+        state_dir = os.path.join(ledger_dir(), TRANSCRIPT_STATE_DIR)
+        key = hashlib.sha256(transcript.encode("utf-8", "replace")).hexdigest()[:32]
+        state_path = os.path.join(state_dir, key + ".json")
+        state = _read_state(state_path)
+        offset = state.get("offset")
+        identity = [st.st_dev, st.st_ino]
+        if not isinstance(offset, int) or state.get("file") != identity or offset > st.st_size:
+            offset = 0
+        if offset == st.st_size:
+            return []
+
+        fh.seek(offset)
+        chunk = fh.read(SCAN_BUDGET_BYTES)
+        cut = chunk.rfind(b"\n")
+        while cut < 0:
+            more = fh.read(SCAN_BUDGET_BYTES)
+            if not more:
+                break
+            chunk += more
+            cut = chunk.rfind(b"\n")
+        chunk = chunk[: cut + 1]
+
+        records = []
+        pos = 0
+        while pos < len(chunk):
+            nl = chunk.index(b"\n", pos)
+            if _DECISION_MARK in chunk[pos:nl]:
+                entry = _parse_line(chunk[pos:nl])
+                if entry and _is_classifier_accept(entry):
+                    for result in _content_blocks(entry, "tool_result"):
+                        tool_use_id = result.get("tool_use_id")
+                        if not isinstance(tool_use_id, str):
+                            continue
+                        block = _find_tool_use(fh, chunk, offset, pos, tool_use_id)
+                        record = _approval_record(payload, entry, tool_use_id, block)
+                        if record is not None:
+                            records.append(record)
+            pos = nl + 1
+
+        by_month = {}
+        for record in records:
+            by_month.setdefault(record["ts"][:7] + ".jsonl", []).append(_ledger_line(record))
+        for filename, lines in sorted(by_month.items()):
+            append_line(ledger_dir(), filename, b"".join(lines))
+        if not os.path.isdir(state_dir):
+            os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        _write_state(state_path, {"path": transcript, "file": identity, "offset": offset + len(chunk)})
+        return records
 
 
 def _log_error(exc):
@@ -432,7 +630,10 @@ def main():
             # that is not a JSON object is a harness fault, so diagnose it in
             # hook-errors.log and write nothing to the ledger.
             raise TypeError("payload is %s, not an object" % type(payload).__name__)
-        emit(payload)
+        if payload.get("hook_event_name") in ("Stop", "SubagentStop"):
+            sweep(payload)
+        else:
+            emit(payload)
     except BaseException as exc:  # noqa: BLE001 - a ledger fault must never surface
         _log_error(exc)
     return 0

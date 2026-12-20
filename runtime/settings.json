@@ -871,6 +871,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/permission-ledger/hook.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/permission-ledger/hook.py\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "StopFailure": [
@@ -919,6 +928,15 @@
             "type": "command",
             "command": "[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0; command -v agent-activity >/dev/null || exit 0; agent-activity mark SubagentStop",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f \"$HOME/.claude/permission-ledger/hook.py\" ] || exit 0; python3 -S -E \"$HOME/.claude/permission-ledger/hook.py\"",
+            "timeout": 5
           }
         ]
       }

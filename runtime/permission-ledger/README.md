@@ -1,9 +1,8 @@
 # Permission Friction Ledger
 
-A record of every permission prompt Claude Code shows you, so you can tell
-which prompts guard something real and which are configuration friction.
-Transcripts do not contain permission events at all — only tool calls that
-already succeeded — so this has to be captured live.
+A record of every permission prompt Claude Code shows you, and of every call
+the auto-mode classifier approved in its place, so you can tell which
+decisions guard something real and which are configuration friction.
 
 **Capture only.** Nothing here edits `settings.json` or proposes changes; the
 analysis is the jq one-liners below, run when you want them. (A nightly model
@@ -14,7 +13,8 @@ was removed as more machinery than the ranking below.)
 
 `hook.py`, registered on the `PermissionRequest` and `PermissionDenied` hook
 events with matcher `*` and `timeout: 5`. Fires when a prompt is about to be
-shown (no allow/deny rule matched) and when you decline. Appends one JSON line
+shown (no allow/deny rule matched) and, in Claude Code's own description of
+`PermissionDenied`, "after auto mode denies a tool call". Appends one JSON line
 per event to a monthly ledger file. Never blocks, never decides, always exits
 0 — a ledger fault must not change a permission outcome. Subagent-originated
 prompts are captured too, because `agent_id`/`agent_type` are in the hook
@@ -26,6 +26,26 @@ Registered as `python3 -S -E $HOME/.claude/permission-ledger/hook.py`. Of the
 skips `site` processing and `-E` ignores `PYTHONPATH`, which is free and safe
 because `hook.py` is stdlib-only.
 
+### Auto-mode approvals
+
+No hook event fires when the auto-mode classifier allows a call (Claude Code
+2.1.353 only sends telemetry). The transcript does keep it: the `tool_result`
+line carries `permissionDecision`, e.g.
+`{"decision":"accept","source":"config","reasonType":"classifier"}`. So
+`hook.py` is also registered on `Stop` and `SubagentStop`, where it reads the
+session's transcript (`transcript_path`; a subagent's own
+`agent_transcript_path`) from where its last read ended and appends one
+`"event": "auto_approved"` line per classifier accept. The line has the
+request record's fields plus `tool_use_id`; tool name and input come from the
+matching `tool_use`, `ts` is the decision's transcript timestamp, and
+`suggestions` is empty. Rule-based and mode-based accepts are not recorded
+(that is configuration working), nor are classifier rejects (`PermissionDenied`
+already has them).
+
+A sweep reads at most ~8 MB, so the first one on a long session backfills it
+over a few turns. Lines still being written are left for the next sweep. A
+transcript that shrinks or is replaced is read again from the start.
+
 ## Where things live
 
 Code and state live apart. The runtime projection mounts `~/.claude`
@@ -35,6 +55,7 @@ read-only, so anything written while the ledger runs has to sit outside it.
 ~/.claude/permission-ledger/hook.py   the capture hook, read-only under the projection
 ~/.local/state/permission-ledger/     state, writable ($PERMISSION_LEDGER_DIR)
 ├── YYYY-MM.jsonl      the ledger, one month per file, 0600
+├── transcripts/       how far each transcript has been read, one small file each
 └── hook-errors.log    anything the hook swallowed
 ```
 
@@ -52,6 +73,9 @@ grep "$(date +%F)" ~/.local/state/permission-ledger/$(date +%Y-%m).jsonl | jq -c
 # what you actually declined
 jq -c 'select(.event=="denied") | {ts,pattern_key,reason}' ~/.local/state/permission-ledger/*.jsonl
 
+# what the auto-mode classifier let through most, this month
+jq -r 'select(.event=="auto_approved") | .pattern_key' ~/.local/state/permission-ledger/$(date +%Y-%m).jsonl | sort | uniq -c | sort -rn | head -20
+
 # did the hook ever fail
 cat ~/.local/state/permission-ledger/hook-errors.log
 ```
@@ -59,7 +83,9 @@ cat ~/.local/state/permission-ledger/hook-errors.log
 ## Retention
 
 The ledger rotates monthly by filename and nothing deletes it. Deleting any of
-it at any time is safe — it only costs you history:
+it at any time is safe — it only costs you history. Deleting a file under
+`transcripts/` while its transcript still exists makes the next sweep record
+that transcript's approvals again.
 
 ```sh
 find ~/.local/state/permission-ledger -name '*.jsonl' -mtime +180 -delete
@@ -67,5 +93,6 @@ find ~/.local/state/permission-ledger -name '*.jsonl' -mtime +180 -delete
 
 ## Switching it off
 
-Remove the two `permission-ledger/hook.py` entries (`PermissionRequest`,
-`PermissionDenied`) from `runtime/settings.json` in a claude-config worktree.
+Remove the four `permission-ledger/hook.py` entries (`PermissionRequest`,
+`PermissionDenied`, `Stop`, `SubagentStop`) from `runtime/settings.json` in a
+claude-config worktree.

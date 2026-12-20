@@ -1220,5 +1220,275 @@ class TestSpeed(HookRunMixin, unittest.TestCase):
         self.assertLess(samples[2], 200.0, "1 MB emit took %.2f ms" % samples[2])
 
 
+# --------------------------------------------------------------------------
+# auto-mode approvals, swept from the transcript on Stop / SubagentStop
+# --------------------------------------------------------------------------
+
+SESSION = "0127f3b1-aaaa-bbbb-cccc-dddddddddddd"
+CLASSIFIER_ACCEPT = {"decision": "accept", "source": "config", "reasonType": "classifier"}
+
+
+def tool_use_line(tool_use_id, name, tool_input, ts="2026-12-18T21:19:53.481Z"):
+    return {
+        "type": "assistant",
+        "uuid": "a-" + tool_use_id,
+        "timestamp": ts,
+        "sessionId": SESSION,
+        "cwd": "/home/jonathan/Repos/claude-config",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": tool_use_id, "name": name, "input": tool_input}
+            ],
+        },
+    }
+
+
+def result_line(tool_use_id, decision=CLASSIFIER_ACCEPT, ts="2026-12-18T21:19:55.120Z"):
+    line = {
+        "type": "user",
+        "uuid": "u-" + tool_use_id,
+        "timestamp": ts,
+        "sessionId": SESSION,
+        "promptId": "8e17d5ee-1111-2222-3333-444444444444",
+        "cwd": "/home/jonathan/Repos/claude-config",
+        "entrypoint": "cli",
+        "sourceToolAssistantUUID": "a-" + tool_use_id,
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": tool_use_id, "content": "ok"}
+            ],
+        },
+    }
+    if decision is not None:
+        line["permissionDecision"] = decision
+    return line
+
+
+def approved_pair(tool_use_id, name="Bash", tool_input=None, decision=CLASSIFIER_ACCEPT):
+    tool_input = {"command": "git status"} if tool_input is None else tool_input
+    return [tool_use_line(tool_use_id, name, tool_input), result_line(tool_use_id, decision)]
+
+
+class TranscriptMixin(HookRunMixin):
+    def setUp(self):
+        super().setUp()
+        self.work = tempfile.mkdtemp(prefix="permledger-transcript-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.transcript = os.path.join(self.work, "session.jsonl")
+        open(self.transcript, "wb").close()
+
+    def append(self, lines, path=None, raw=b""):
+        with open(path or self.transcript, "ab") as fh:
+            for line in lines:
+                # Claude Code writes compact JSON; match it byte for byte.
+                fh.write(json.dumps(line, separators=(",", ":")).encode("utf-8") + b"\n")
+            fh.write(raw)
+
+    def stop(self, path=None, **extra):
+        payload = {
+            "session_id": SESSION,
+            "transcript_path": path or self.transcript,
+            "cwd": "/home/jonathan/Repos/claude-config",
+            "permission_mode": "auto",
+            "hook_event_name": "Stop",
+            "stop_hook_active": False,
+        }
+        payload.update(extra)
+        proc = self.run_hook(payload)
+        self.assert_silent_success(proc)
+        return proc
+
+    def approved(self):
+        return [r for r in self.read_records() if r["event"] == "auto_approved"]
+
+
+class TestAutoApprovedRecord(TranscriptMixin, unittest.TestCase):
+    def test_classifier_accept_is_recorded_with_the_request_schema(self):
+        tool_input = {"command": "git push origin feat/x", "description": "push"}
+        self.append(approved_pair("toolu_01A", "Bash", tool_input))
+        self.stop()
+
+        [rec] = self.read_records()
+        request_fields = set(hook.build_record(make_request()).keys())
+        self.assertEqual(request_fields | {"tool_use_id"}, set(rec.keys()))
+        self.assertEqual(rec["event"], "auto_approved")
+        self.assertEqual(rec["tool_use_id"], "toolu_01A")
+        self.assertEqual(rec["tool_name"], "Bash")
+        self.assertEqual(rec["tool_input"], tool_input)
+        self.assertEqual(rec["input_digest"], hook.input_digest(tool_input))
+        self.assertEqual(rec["pattern_key"], "Bash:git push")
+        self.assertEqual(rec["session_id"], SESSION)
+        self.assertEqual(rec["prompt_id"], "8e17d5ee-1111-2222-3333-444444444444")
+        self.assertEqual(rec["cwd"], "/home/jonathan/Repos/claude-config")
+        self.assertEqual(rec["project"], "claude-config")
+        self.assertEqual(rec["permission_mode"], "auto")
+        self.assertEqual(rec["agent_type"], "main")
+        self.assertIsNone(rec["agent_id"])
+        self.assertEqual(rec["suggestions"], [])
+        # The decision's own time, not the sweep's.
+        self.assertEqual(rec["ts"], "2026-12-18T21:19:55.120Z")
+        self.assertEqual(self.ledger_files(), ["2026-12.jsonl"])
+
+    def test_only_classifier_accepts_are_recorded(self):
+        self.append(approved_pair("toolu_rule", decision={
+            "decision": "accept", "source": "config", "reasonType": "rule",
+            "ruleSource": "userSettings"}))
+        self.append(approved_pair("toolu_mode", decision={
+            "decision": "accept", "source": "config", "reasonType": "mode"}))
+        self.append(approved_pair("toolu_bare", decision={
+            "decision": "accept", "source": "config"}))
+        self.append(approved_pair("toolu_none", decision=None))
+        # Classifier denials already arrive through PermissionDenied.
+        self.append(approved_pair("toolu_rej", decision={
+            "decision": "reject", "source": "config", "reasonType": "classifier",
+            "reasonCode": "classifier:auto-mode", "classifierCategory": "x"}))
+        self.append(approved_pair("toolu_yes"))
+        self.stop()
+
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_yes"])
+
+    def test_secret_in_approved_input_is_redacted_but_digested_whole(self):
+        secret = "ghp_" + "a" * 36
+        tool_input = {"command": "curl -H 'Authorization: token %s' x" % secret}
+        self.append(approved_pair("toolu_s", "Bash", tool_input))
+        self.stop()
+
+        line = self.read_lines()[0]
+        self.assertNotIn(secret, line)
+        self.assertEqual(json.loads(line)["input_digest"], hook.input_digest(tool_input))
+
+    def test_ignored_tool_approval_is_not_recorded(self):
+        self.append(approved_pair("toolu_q", "AskUserQuestion", {"questions": []}))
+        self.append(approved_pair("toolu_r", "Read", {"file_path": "/etc/hosts"}))
+        self.stop()
+        self.assertEqual([r["tool_name"] for r in self.read_records()], ["Read"])
+
+    def test_subagent_stop_reads_the_agent_transcript_only(self):
+        self.append(approved_pair("toolu_main"))
+        agent = os.path.join(self.work, "agent-a41019.jsonl")
+        self.append(approved_pair("toolu_sub", "Write", {"file_path": "/tmp/x/y", "content": "z"}),
+                    path=agent)
+        self.stop(hook_event_name="SubagentStop", agent_id="a41019",
+                  agent_type="advisor", agent_transcript_path=agent)
+
+        [rec] = self.read_records()
+        self.assertEqual(rec["tool_use_id"], "toolu_sub")
+        self.assertEqual(rec["agent_type"], "advisor")
+        self.assertEqual(rec["agent_id"], "a41019")
+        self.assertEqual(rec["pattern_key"], "Write:/tmp/x")
+
+
+class TestAutoApprovedSweep(TranscriptMixin, unittest.TestCase):
+    def test_each_approval_is_recorded_once_across_stops(self):
+        self.append(approved_pair("toolu_1"))
+        self.stop()
+        self.stop()
+        self.append(approved_pair("toolu_2"))
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_1", "toolu_2"])
+
+    def test_partial_last_line_waits_for_its_newline(self):
+        pair = approved_pair("toolu_p")
+        self.append(approved_pair("toolu_whole") + [pair[0]])
+        tail = json.dumps(pair[1], separators=(",", ":")).encode("utf-8")
+        self.append([], raw=tail[:40])
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_whole"])
+
+        self.append([], raw=tail[40:] + b"\n")
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()],
+                         ["toolu_whole", "toolu_p"])
+
+    def test_tool_use_read_by_an_earlier_stop_is_still_joined(self):
+        tool_input = {"file_path": "/home/jonathan/notes/a.md", "content": "x"}
+        pair = approved_pair("toolu_late", "Write", tool_input)
+        self.append([pair[0]] + approved_pair("toolu_filler"))
+        self.stop()
+        self.append([pair[1]])
+        self.stop()
+
+        late = [r for r in self.read_records() if r["tool_use_id"] == "toolu_late"]
+        self.assertEqual(len(late), 1)
+        self.assertEqual(late[0]["tool_name"], "Write")
+        self.assertEqual(late[0]["pattern_key"], "Write:/home/jonathan/notes")
+        self.assertEqual(late[0]["input_digest"], hook.input_digest(tool_input))
+
+    def test_accept_whose_tool_use_is_nowhere_is_still_recorded_unlabelled(self):
+        self.append([result_line("toolu_orphan")])
+        self.stop()
+        [rec] = self.read_records()
+        self.assertEqual(rec["tool_use_id"], "toolu_orphan")
+        self.assertEqual(rec["tool_name"], "")
+        self.assertEqual(rec["pattern_key"], "")
+
+    def test_replaced_transcript_is_read_from_the_start(self):
+        self.append(approved_pair("toolu_old_1") + approved_pair("toolu_old_2"))
+        self.stop()
+        replacement = self.transcript + ".new"
+        # Longer than the old file, so only its identity says it is new.
+        self.append(approved_pair("toolu_new_1") + approved_pair("toolu_new_2")
+                    + approved_pair("toolu_new_3"), path=replacement)
+        os.replace(replacement, self.transcript)
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()],
+                         ["toolu_old_1", "toolu_old_2", "toolu_new_1", "toolu_new_2",
+                          "toolu_new_3"])
+
+    def test_truncated_transcript_is_read_from_the_start(self):
+        self.append(approved_pair("toolu_old_1") + approved_pair("toolu_old_2"))
+        self.stop()
+        with open(self.transcript, "wb"):
+            pass
+        self.append(approved_pair("toolu_new"))
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()],
+                         ["toolu_old_1", "toolu_old_2", "toolu_new"])
+
+    def test_unparseable_lines_are_skipped(self):
+        self.append([], raw=b"{not json\n\xff\xfe\n")
+        self.append(approved_pair("toolu_ok"))
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_ok"])
+
+    def test_missing_or_absent_transcript_is_a_silent_no_op(self):
+        self.stop(path=os.path.join(self.work, "never-written.jsonl"))
+        self.stop(transcript_path=None)
+        self.assertEqual(os.listdir(self.ledger_dir), [])
+
+    def test_work_per_call_is_bounded_and_resumes_where_it_stopped(self):
+        for i in range(30):
+            self.append(approved_pair("toolu_%02d" % i))
+        size = os.path.getsize(self.transcript)
+        budget = size // 10
+        original = hook.SCAN_BUDGET_BYTES
+        hook.SCAN_BUDGET_BYTES = budget
+        self.addCleanup(setattr, hook, "SCAN_BUDGET_BYTES", original)
+
+        payload = {"hook_event_name": "Stop", "transcript_path": self.transcript,
+                   "permission_mode": "auto"}
+        calls = 0
+        while len(self.read_lines()) < 30 and calls < 40:
+            hook.sweep(payload)
+            calls += 1
+        self.assertGreaterEqual(calls, 8)
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()],
+                         ["toolu_%02d" % i for i in range(30)])
+
+    def test_a_sweep_already_holding_the_transcript_is_left_the_work(self):
+        import fcntl
+
+        self.append(approved_pair("toolu_held"))
+        with open(self.transcript, "rb") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            self.stop()
+            self.assertEqual(self.read_lines(), [])
+        self.stop()
+        self.stop()
+        self.assertEqual([r["tool_use_id"] for r in self.read_records()], ["toolu_held"])
+
+
 if __name__ == "__main__":
     unittest.main()
