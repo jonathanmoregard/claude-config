@@ -1,4 +1,5 @@
 {
+  "language": "english",
   "cleanupPeriodDays": 99999,
   "claudeMdExcludes": [
     "**/vendor/**"
