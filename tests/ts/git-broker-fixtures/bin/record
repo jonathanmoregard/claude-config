@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# record PROG [ARG...]: appends {prog, argv, env, cwd, pid} to $FIXTURE/log.jsonl.
+# Sourced by the fake programs, which live in $FIXTURE/fake.
+fixture=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+mode=$fixture/mode
+prog=$1
+shift
+env_json=$(env -0 | jq -Rsc 'split("\u0000")[:-1] | map(capture("^(?<key>[^=]*)=(?<value>.*)$"; "s")) | from_entries | del(.PWD, .OLDPWD, .SHLVL, ._)')
+argv_json=$(printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]')
+jq -nc --arg prog "$prog" --arg cwd "$PWD" --argjson pid $$ --argjson argv "$argv_json" --argjson env "$env_json" \
+  '{prog: $prog, argv: $argv, env: $env, cwd: $cwd, pid: $pid}' >>"$fixture/log.jsonl"
