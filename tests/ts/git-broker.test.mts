@@ -278,6 +278,22 @@ describe("sandbox argv and env", () => {
   });
 });
 
+describe("the agent socket", () => {
+  test("an SSH_AUTH_SOCK outside the user runtime dir breaks the boundary", async () => {
+    fresh();
+    const outside = join(fx.root, "agent.sock");
+    writeFileSync(outside, "");
+    const other = await connectWith(SERVER, { ...deps, sshAuthSock: outside });
+    try {
+      const { text, isError, log } = await call({ repo_path: fx.nixos, operation: "fetch" }, "git", other);
+      assert.ok(isError && text.includes("git-broker refused [boundary]"), text);
+      assert.deepEqual(bwrapRuns(log), []);
+    } finally {
+      await other.close();
+    }
+  });
+});
+
 describe("output", () => {
   test("a credential in git output is redacted", async () => {
     fresh({}, [{ do: "write", path: "{repo}/a.txt", text: `token=${SECRETS.githubToken}\n` }]);
