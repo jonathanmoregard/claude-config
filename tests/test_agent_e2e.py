@@ -384,6 +384,8 @@ def _harness_module():
     spec = importlib.util.spec_from_file_location("agent_e2e_under_test", HARNESS)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # The host's own managed folder stays out of tests that do not set one.
+    mod.MANAGED_DROPINS = pathlib.Path("/nonexistent/claude-code/managed-settings.d")
     return mod
 
 
@@ -2276,3 +2278,58 @@ def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
     assert not staged.is_symlink()
     assert json.loads(staged.read_text())["sandbox"]["filesystem"]["allowWrite"] == [
         "/x", str(tmp_path / "run")]
+
+
+
+def _host_policy(tmp_path, mod, *, nix_rc: int = 0, policy: bool = True):
+    """A fake host managed-settings.d holding the MCP drop-in and, with POLICY,
+    the link to the deployed clone's settings.json, and a fake nix whose
+    `store add-path` prints a store path and records the folder it was given."""
+    host = tmp_path / "etc/claude-code/managed-settings.d"
+    host.mkdir(parents=True)
+    (host / "50-mcp.json").write_text('{"allowManagedMcpServersOnly":true}')
+    if policy:
+        clone = tmp_path / "checkout/runtime/settings.json"
+        clone.parent.mkdir(parents=True)
+        clone.write_text('{"host":"master"}')
+        (host / "60-claude-config.json").symlink_to(clone)
+    nix = tmp_path / "nix"
+    nix.write_text(f'#!/bin/sh\nprintf %s "$5" > {tmp_path}/sealed-from\n'
+                   f'echo /nix/store/e2e-fake-managed\nexit {nix_rc}\n')
+    nix.chmod(0o755)
+    mod.MANAGED_DROPINS, mod.NIX = host, str(nix)
+    return host
+
+
+def test_the_hosts_claude_config_policy_is_kept_out_of_a_run(tmp_path):
+    """Master's settings as managed policy would run its hooks and override
+    the candidate's sandbox, env and deny rules; the run gets the host's
+    other managed drop-ins only, from a folder this account cannot change."""
+    mod = _harness_module()
+    host = _host_policy(tmp_path, mod)
+    run = _bare_run(tmp_path)
+    argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                         work=run / "work")
+    assert ("/nix/store/e2e-fake-managed", str(host)) in [(a, b) for _, a, b in _ops(argv, "--ro-bind")]
+    sealed = pathlib.Path((tmp_path / "sealed-from").read_text())
+    assert sorted(p.name for p in sealed.iterdir()) == ["50-mcp.json"]
+
+
+def test_a_host_without_claude_config_policy_gets_no_managed_mount(tmp_path):
+    mod = _harness_module()
+    host = _host_policy(tmp_path, mod, policy=False)
+    run = _bare_run(tmp_path)
+    argv = mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                         work=run / "work")
+    assert str(host) not in argv
+    assert not (tmp_path / "sealed-from").exists()
+
+
+def test_a_policy_folder_that_cannot_be_sealed_is_refused(tmp_path):
+    """Run on the host's folder instead and master's policy would govern."""
+    mod = _harness_module()
+    _host_policy(tmp_path, mod, nix_rc=1)
+    run = _bare_run(tmp_path)
+    with pytest.raises(mod.Unexposable, match="cannot seal"):
+        mod.sandboxed(["true"], claude="/bin/sh", run=run, shared=run / "shared",
+                      work=run / "work")
