@@ -16,8 +16,8 @@ import { failure, text } from "../lib/result.mts";
 import { run, type RunResult } from "../lib/run.mts";
 import { serve } from "../lib/serve.mts";
 import {
-  branchExists, checkRemovable, checkWorktreePath, dcgClears, executable, GATE_READ_TIMEOUT_MS, type Host, identify, isRegistered, networkContext, nixosGate,
-  originUrl, prepareTarget, removeIfEmpty, runSandboxed, type Step, trustedAdminDir,
+  branchExists, checkRemovable, checkWorktreePath, dcgClears, executable, type Host, identify, isRegistered, networkContext, nixosGate,
+  originUrl, prepareTarget, READ_TIMEOUT_MS, removeIfEmpty, runSandboxed, type Step, trustedAdminDir,
 } from "./host.mts";
 import {
   auxiliaryArgv, authorize, checkRemoteUrl, dcgCommand, dcgExempt, type GitContext, gitArgv, githubArgv, githubEnv, githubRepo, type Identity,
@@ -87,10 +87,6 @@ class Broker {
       authorize(identity.worktree, r.operation, policy);
       if (r.operation === "worktree_remove") checkRemovable(identity, r.worktree_path, policy);
       network = await networkContext(r, identity, policy, git, this.host);
-      if (r.operation === "branch" && r.action === "rename") {
-        if (!(await branchExists(identity, r.branch, policy, git, this.host))) refuse("branch-missing", `branch ${JSON.stringify(r.branch)} does not exist`);
-        if (await branchExists(identity, r.new_branch!, policy, git, this.host)) refuse("branch-exists", `branch ${JSON.stringify(r.new_branch)} already exists`);
-      }
     }
 
     const ctx: GitContext = { git, credentialHelper: executable(policy, "credentialHelperExecutable", this.host.path), identity, ...network };
@@ -98,10 +94,13 @@ class Broker {
     const step: Step = { request: r, identity, remoteUrl: network.remoteUrl, timeoutMs, signal };
     const sandboxed = (argv: readonly string[]): Promise<RunResult> => runSandboxed(step, argv, policy, this.host, bwrap);
     const aux = (worktree: string, sub: readonly string[], gitDir?: string): Promise<RunResult> => sandboxed(auxiliaryArgv(policy, ctx, worktree, sub, gitDir));
-    if (r.operation === "push") {
-      const reads: Step = { ...step, readOnly: true, timeoutMs: GATE_READ_TIMEOUT_MS };
-      await nixosGate(network, (sub) => runSandboxed(reads, auxiliaryArgv(policy, ctx, identity!.worktree, sub), policy, this.host, bwrap));
+    const reads: Step = { ...step, readOnly: true, timeoutMs: READ_TIMEOUT_MS };
+    const read = (sub: readonly string[]): Promise<RunResult> => runSandboxed(reads, auxiliaryArgv(policy, ctx, identity!.worktree, sub), policy, this.host, bwrap);
+    if (r.operation === "branch" && r.action === "rename") {
+      if (!(await branchExists(read, r.branch))) refuse("branch-missing", `branch ${JSON.stringify(r.branch)} does not exist`);
+      if (await branchExists(read, r.new_branch!)) refuse("branch-exists", `branch ${JSON.stringify(r.new_branch)} already exists`);
     }
+    if (r.operation === "push") await nixosGate(network, policy, read);
 
     const target = prepareTarget(r, policy);
     let completed = false;
@@ -119,7 +118,7 @@ class Broker {
       } else {
         result = await sandboxed(gitArgv(r, policy, ctx));
         if (r.operation === "branch" && r.action === "rename" && !ok(result) &&
-          !(await branchExists(identity!, r.branch, policy, git, this.host)) && (await branchExists(identity!, r.new_branch!, policy, git, this.host))) {
+          !(await branchExists(read, r.branch)) && (await branchExists(read, r.new_branch!))) {
           // git moves the ref, then fails writing the sandbox's read-only config; the moved ref is the success.
           result = withNote({ ...result, exitCode: 0 }, "[git-broker] branch renamed");
         }

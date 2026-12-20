@@ -140,9 +140,12 @@ function fixedConfig(): string[] {
 
 const SANITIZED = {
   PATH: deps.path, LANG: "C.UTF-8", LC_ALL: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_ATTR_NOSYSTEM: "1", GIT_LITERAL_PATHSPECS: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false", SSH_ASKPASS: "/bin/false",
+  GIT_ATTR_NOSYSTEM: "1", GIT_LITERAL_PATHSPECS: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/nonexistent/git-broker-no-grafts", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false", SSH_ASKPASS: "/bin/false",
 };
 const SANDBOX_ENV = { ...SANITIZED, HOME: fx.home, GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" };
+/** The repository git is told to use, so it never discovers one of its own. */
+const pinned = (worktree: string, gitDir = join(worktree, ".git"), commonDir = gitDir): Record<string, string> =>
+  ({ GIT_DIR: gitDir, GIT_COMMON_DIR: commonDir, GIT_WORK_TREE: worktree });
 
 const sandboxHead = (dirs: string[], networked = false): string[] => [
   "--die-with-parent", "--new-session", "--unshare-all", ...(networked ? ["--share-net"] : []),
@@ -182,7 +185,7 @@ describe("sandbox argv and env", () => {
       "--ro-bind", emptyConfig, join(common, "config"),
       "--chdir", fx.linked, "--", fake("git"), ...fixedConfig(), "-C", fx.linked, "status", "--short", "--branch",
     ]);
-    assert.deepEqual(run!.env, SANDBOX_ENV);
+    assert.deepEqual(run!.env, { ...SANDBOX_ENV, ...pinned(fx.linked, join(common, "worktrees/proj-linked"), common) });
   });
 
   test("https fetch mounts the token dir and names origin on the command line", async () => {
@@ -199,7 +202,7 @@ describe("sandbox argv and env", () => {
       "-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*",
       "-C", fx.repo, "fetch", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*",
     ]);
-    assert.deepEqual(run!.env, SANDBOX_ENV);
+    assert.deepEqual(run!.env, { ...SANDBOX_ENV, ...pinned(fx.repo) });
   });
 
   test("ssh fetch mounts known_hosts and the agent socket", async () => {
@@ -213,7 +216,7 @@ describe("sandbox argv and env", () => {
       ...bind("--ro-bind", fx.sshSock), "--ro-bind", emptyConfig, join(fx.nixos, ".git/config"),
     ]);
     assert.ok(run!.argv.includes("remote.origin.url=git@github.com:jonathanmoregard/nixos-config.git"));
-    assert.deepEqual(run!.env, { ...SANDBOX_ENV, SSH_AUTH_SOCK: fx.sshSock });
+    assert.deepEqual(run!.env, { ...SANDBOX_ENV, ...pinned(fx.nixos), SSH_AUTH_SOCK: fx.sshSock });
   });
 
   test("clone binds its new target through fd 3 and has no repository config to hide", async () => {
@@ -246,7 +249,7 @@ describe("sandbox argv and env", () => {
   });
 
   test("stash and forced worktree_remove run without literal pathspecs", async () => {
-    const { GIT_LITERAL_PATHSPECS: _, ...withoutLiteral } = SANDBOX_ENV;
+    const { GIT_LITERAL_PATHSPECS: _, ...withoutLiteral } = { ...SANDBOX_ENV, ...pinned(fx.repo) };
     fresh({}, [{ do: "write", path: "{repo}/a.txt", text: "changed\n" }]);
     for (const run of bwrapRuns((await call({ operation: "stash" })).log)) assert.deepEqual(run.env, withoutLiteral);
     fresh();
@@ -254,7 +257,7 @@ describe("sandbox argv and env", () => {
     assert.ok(bwrapRuns(removed.log).length >= 3, removed.text);
     for (const run of bwrapRuns(removed.log)) assert.deepEqual(run.env, withoutLiteral);
     fresh();
-    for (const run of bwrapRuns((await call({ operation: "worktree_remove", worktree_path: fx.linked })).log)) assert.deepEqual(run.env, SANDBOX_ENV);
+    for (const run of bwrapRuns((await call({ operation: "worktree_remove", worktree_path: fx.linked })).log)) assert.deepEqual(run.env, { ...SANDBOX_ENV, ...pinned(fx.repo) });
   });
 
   test("a forced worktree_remove that cannot rmdir its mount still reports the stash backup", async () => {
@@ -264,14 +267,14 @@ describe("sandbox argv and env", () => {
     assert.match(removed.text, /worktree_remove backup: stash@\{0\}/);
   });
 
-  test("discovery runs no git on the host; a push resolves only origin there, with a sanitized env", async () => {
+  test("discovery runs no git on the host; a push resolves only origin there, against the identified repository", async () => {
     const hostGit = (log: readonly LogEntry[]): LogEntry[] => log.filter((e) => e.prog === "git" && e.argv[0] === "-C");
     fresh();
     assert.deepEqual(hostGit((await call({ repo_path: fx.linked, operation: "status" })).log), []);
     fresh();
     const pushed = hostGit((await call({ operation: "push" })).log);
     assert.deepEqual(pushed.map((e) => e.argv), [["-C", fx.repo, "remote", "get-url", "--push", "--all", "origin"]]);
-    assert.deepEqual(pushed[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0" });
+    assert.deepEqual(pushed[0]!.env, { ...SANITIZED, HOME: "/nonexistent", GIT_OPTIONAL_LOCKS: "0", ...pinned(fx.repo) });
   });
 
   test("the nixos gate reads in an offline, read-only sandbox with the repository config hidden", async () => {
@@ -285,7 +288,7 @@ describe("sandbox argv and env", () => {
       "--ro-bind", emptyConfig, join(fx.nixos, ".git/config"),
       "--chdir", fx.nixos, "--", fake("git"), ...fixedConfig(), "-C", fx.nixos, "log", "-1", "--format=%B",
     ]);
-    assert.deepEqual(read!.env, SANDBOX_ENV);
+    assert.deepEqual(read!.env, { ...SANDBOX_ENV, ...pinned(fx.nixos) });
   });
 
   test("a broker empty-config file that is not the shipped one breaks the boundary", async () => {

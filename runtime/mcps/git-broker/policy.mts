@@ -74,7 +74,7 @@ const GITHUB_NAME = /^[a-z0-9._-]{1,100}$/;
 /** owner/name, lower-cased, of a remote already passed by checkRemoteUrl. */
 export function githubRepo(remote: URL): string {
   if (remote.hostname.toLowerCase() !== "github.com") refuse("origin-github", "origin must be hosted on github.com");
-  const [owner = "", name = ""] = remote.pathname.slice(1).replace(/\.git$/, "").toLowerCase().split("/");
+  const [owner = "", name = ""] = remote.pathname.slice(1).toLowerCase().replace(/\.git$/, "").split("/");
   if (!GITHUB_OWNER.test(owner) || !GITHUB_NAME.test(name) || name === "." || name === "..") {
     refuse("origin-github", "origin has an unsafe GitHub owner/repository path");
   }
@@ -87,6 +87,11 @@ export interface Identity {
   worktree: string;
   gitDir: string;
   commonDir: string;
+}
+
+/** Tells git which repository to use, so it never discovers one of its own or follows a commondir file. */
+export function repositoryEnv(id: Identity): Record<string, string> {
+  return { GIT_DIR: id.gitDir, GIT_COMMON_DIR: id.commonDir, GIT_WORK_TREE: id.worktree };
 }
 
 /** Runtime config every sandboxed git gets on its command line; repository config is hidden. */
@@ -277,7 +282,8 @@ export function sanitizedEnv(path: string, optionalLocks: boolean): Record<strin
     GIT_ATTR_NOSYSTEM: "1",
     GIT_LITERAL_PATHSPECS: "1",
     GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_GRAFT_FILE: "/dev/null",
+    // A graft file that never exists: no planted info/grafts steers history, and git prints no deprecation hint.
+    GIT_GRAFT_FILE: "/nonexistent/git-broker-no-grafts",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ASKPASS: "/bin/false",
     SSH_ASKPASS: "/bin/false",
@@ -352,8 +358,8 @@ export function githubArgv(gh: string, r: Exclude<GithubRequest, { operation: "w
 // line), and its claims are checked against the diff: two PRs once deployed
 // broken changes whose smoke test ran against a mutated feature-vm.nix.
 
-// GitHub owner and repository names are case-insensitive.
-export const NIXOS_REMOTE = /[:/]jonathanmoregard\/nixos-config(?:\.git)?\/?$/i;
+/** The gated repository, as githubRepo() names it: lower-cased owner/name, no .git. */
+export const NIXOS_REPO = "jonathanmoregard/nixos-config";
 const RISKY = /\bmkIf\b|\boptionals\b|\bExecStart|writeShellApplication|writeShellScriptBin|pass_selection_to_program|\bmicrovm\b|\bvirtiofsd\b|networking\.useDHCP|activationScripts?|systemd\.(?:services|timers|user\.services)\.|\bsh\s+-c\s+|\bbash\s+-c\s+/g;
 const FEATURE_VM = /^diff --git .*modules\/nixos\/feature-vm\.nix\b/m;
 const HEADER = /^Pre-push checklist:\s*$/;

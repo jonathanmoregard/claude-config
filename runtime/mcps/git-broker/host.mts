@@ -8,8 +8,8 @@ import * as z from "zod";
 import { resolveNearest } from "../lib/paths.mts";
 import { run, type RunResult } from "../lib/run.mts";
 import {
-  boundary, bwrapArgv, checkChecklist, checklist, checkRemoteUrl, hasOverride, type Identity,
-  NETWORK_OPERATIONS, NIXOS_HELP, NIXOS_REMOTE, refuse, repositoryBinds, type Sandbox, sandboxEnv, sanitizedEnv, within,
+  boundary, bwrapArgv, checkChecklist, checklist, checkRemoteUrl, githubRepo, hasOverride, type Identity,
+  NETWORK_OPERATIONS, NIXOS_HELP, NIXOS_REPO, refuse, repositoryBinds, repositoryEnv, type Sandbox, sandboxEnv, sanitizedEnv, within,
 } from "./policy.mts";
 import type { GitRequest, Policy } from "./schema.mts";
 
@@ -43,8 +43,10 @@ export function executable(policy: Policy, key: (typeof EXECUTABLES)[number], pa
 // --- discovery ------------------------------------------------------------
 // Where the worktree and git directories are comes from the files git itself
 // follows (.git, gitdir, commondir), read without running git, so repository
-// config plays no part. Only origin's URL and branch refs, which nothing but
-// git can answer, are asked of a host-side git.
+// config plays no part. Every git the broker runs is then pinned to what was
+// found here (repositoryEnv), so git can never load a config other than the
+// one the sandbox hides. Only origin's URL, which nothing but the config can
+// answer, is asked of a host-side git.
 
 function lstatOrUndefined(path: string) {
   try {
@@ -108,6 +110,9 @@ export function identify(repoPath: string, policy: Policy): Identity {
 
   let gitDir = dotGit;
   let commonDir = dotGit;
+  if (st.isDirectory() && lstatOrUndefined(join(dotGit, "commondir"))) {
+    refuse("primary-dot-git", "primary worktree .git must not name another common dir");
+  }
   if (st.isFile()) {
     const pointer = readText(dotGit) ?? refuse("linked-pointer", "linked worktree .git pointer is unreadable");
     if (!pointer.startsWith("gitdir: ")) refuse("linked-pointer", "linked worktree .git pointer is malformed");
@@ -119,23 +124,27 @@ export function identify(repoPath: string, policy: Policy): Identity {
     if (!registry(commonDir).some((e) => e.admin === gitDir && e.worktree === real)) refuse("linked-unregistered", "linked worktree is absent from common-dir registry");
   }
   checkMetadata(commonDir);
-  if (!lstatOrUndefined(join(gitDir, "HEAD"))?.isFile()) refuse("not-a-repo", "repo_path is not a Git worktree: its git dir has no HEAD");
+  // What git requires of a git directory; without it git skips this one and keeps looking upward.
+  if (!lstatOrUndefined(join(gitDir, "HEAD"))?.isFile() || !["refs", "objects"].every((d) => lstatOrUndefined(join(commonDir, d))?.isDirectory())) {
+    refuse("not-a-repo", "repo_path is not a Git worktree: its git dir lacks HEAD, refs/ or objects/");
+  }
   if (!lstatOrUndefined(join(commonDir, "config"))?.isFile()) refuse("repo-config", "Git repository config must be a regular non-symlink file");
   return { worktree: real, gitDir, commonDir };
-}
-
-async function discover(git: string, at: string, args: readonly string[], policy: Policy, host: Host): Promise<RunResult> {
-  const r = await run(git, ["-C", at, ...args], { env: sanitizedEnv(host.path, false), timeoutMs: policy.discoveryTimeoutMs });
-  if (r.timedOut) refuse("discovery", "Git repository discovery timed out; refusing execution");
-  return r;
 }
 
 const firstError = (r: RunResult, fallback: string): string => (r.stderr.trim() || fallback).slice(0, 300);
 const lines = (out: string): string[] => out.split("\n").map((l) => l.trim()).filter(Boolean);
 
-/** The one URL `git remote get-url --all [--push] origin` gives, checked against the policy. */
+/**
+ * The one URL `git remote get-url --all [--push] origin` gives, checked against the policy.
+ * The only host-side git: it parses config (remote.*, url.*.insteadOf, includes) and prints,
+ * reading no objects (so no lazy fetch), opening no transport, running no hook, fsmonitor
+ * or pager (stdout is a pipe).
+ */
 export async function originUrl(id: Identity, policy: Policy, git: string, host: Host, push = false): Promise<URL & { raw: string }> {
-  const r = await discover(git, id.worktree, ["remote", "get-url", ...(push ? ["--push"] : []), "--all", "origin"], policy, host);
+  const r = await run(git, ["-C", id.worktree, "remote", "get-url", ...(push ? ["--push"] : []), "--all", "origin"],
+    { env: { ...sanitizedEnv(host.path, false), ...repositoryEnv(id) }, timeoutMs: policy.discoveryTimeoutMs });
+  if (r.timedOut) refuse("discovery", "Git repository discovery timed out; refusing execution");
   if (r.exitCode !== 0) refuse("origin", `could not resolve origin remote: ${firstError(r, "git remote get-url failed")}`);
   const urls = lines(r.stdout);
   if (urls.length !== 1) refuse("origin", "origin must resolve to exactly one remote URL");
@@ -158,8 +167,12 @@ export async function networkContext(r: GitRequest, id: Identity, policy: Policy
   return { remoteUrl, branch };
 }
 
-export async function branchExists(id: Identity, branch: string, policy: Policy, git: string, host: Host): Promise<boolean> {
-  const r = await discover(git, id.worktree, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], policy, host);
+/** One read-only git run in the request's sandbox: offline, repository config hidden. */
+export type SandboxRead = (sub: readonly string[]) => Promise<RunResult>;
+export const READ_TIMEOUT_MS = 15_000;
+
+export async function branchExists(read: SandboxRead, branch: string): Promise<boolean> {
+  const r = await read(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
   if (r.exitCode !== 0 && r.exitCode !== 1) refuse("discovery", `could not determine branch ref state: ${firstError(r, "git show-ref failed")}`);
   return r.exitCode === 0;
 }
@@ -225,10 +238,6 @@ export async function dcgClears(dcg: string, command: string): Promise<void> {
 
 // --- the nixos-config push gate ------------------------------------------
 
-/** One git read of the gate; the broker runs it in the request's sandbox. */
-export type GateRead = (sub: readonly string[]) => Promise<RunResult>;
-export const GATE_READ_TIMEOUT_MS = 15_000;
-
 const ok = (r: RunResult): boolean => r.exitCode === 0;
 
 /**
@@ -236,9 +245,11 @@ const ok = (r: RunResult): boolean => r.exitCode === 0;
  * `push` is the URL and branch the push itself uses. A read that fails refuses the push:
  * skipping its check would let the push through unchecked.
  */
-export async function nixosGate(push: { remoteUrl?: string; branch?: string }, read: GateRead): Promise<void> {
+export async function nixosGate(push: { remoteUrl?: string; branch?: string }, policy: Policy, read: SandboxRead): Promise<void> {
   if (push.remoteUrl === undefined || push.branch === undefined) throw new Error("push has no validated remote URL and branch");
-  if (!NIXOS_REMOTE.test(push.remoteUrl)) return;
+  // The repository the URL names, as GitHub resolves it: dot segments folded, case and .git ignored.
+  const remote = checkRemoteUrl(push.remoteUrl, policy);
+  if (remote.hostname.toLowerCase() !== "github.com" || githubRepo(remote) !== NIXOS_REPO) return;
   if (push.branch === "main") {
     // The broker pushes the current branch to its own name, so this lands on
     // main, which deploys as root; main's protection does not bind admins.
@@ -394,7 +405,7 @@ export async function runSandboxed(step: Step, git: readonly string[], policy: P
     hideConfig: step.identity ? [host.emptyGitConfig, join(step.identity.commonDir, "config")] : undefined,
     chdir: step.identity?.worktree ?? r.repo_path,
   };
-  const env = { ...sandboxEnv(r, host.path, host.home), ...(sock ? { SSH_AUTH_SOCK: sock } : {}) };
+  const env = { ...sandboxEnv(r, host.path, host.home), ...(step.identity ? repositoryEnv(step.identity) : {}), ...(sock ? { SSH_AUTH_SOCK: sock } : {}) };
   const fd = target === undefined ? undefined : openBindDir(target);
   try {
     const [file, ...args] = bwrapArgv(sandbox, git);
