@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Records its argv and env, then runs the real git from PATH.
+. "$(dirname "$0")/record" git "$@"
+exec git "$@"

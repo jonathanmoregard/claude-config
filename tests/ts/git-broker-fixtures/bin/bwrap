@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Records its argv, then runs the command after `--` in --chdir without any
+# sandbox, so multi-step operations see real git results. A networked
+# sandbox (--share-net) runs nothing: the fixture has no network.
+# mode/bwrap-sleep makes it hang instead, for timeouts.
+. "$(dirname "$0")/record" bwrap "$@"
+[ -e "$mode/bwrap-sleep" ] && exec sleep 30
+dir=/ net=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --share-net) net=1 ;;
+    --chdir) dir=$2; shift ;;
+    --bind | --ro-bind | --bind-fd) shift 2 ;;
+    --tmpfs | --dir | --proc | --dev) shift ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+[ "$net" = 1 ] && exit 0
+cd "$dir" && exec "$@"

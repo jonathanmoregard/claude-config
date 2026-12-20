@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Records its argv, waits while $FIXTURE/mode/wait-hold exists, then prints
+# mode/wait-line (default "watch done") and exits with mode/wait-rc (default 0).
+. "$(dirname "$0")/record" wait-for "$@"
+while [ -e "$mode/wait-hold" ]; do sleep 0.05; done
+cat "$mode/wait-line" 2>/dev/null || echo "watch done"
+exit "$(cat "$mode/wait-rc" 2>/dev/null || echo 0)"
