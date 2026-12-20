@@ -9,14 +9,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
 import {
-  APP_FLASH_BYTES, checkBuild, checkIntelHex, MAX_WAIT_S, parseArgs, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
+  APP_FLASH_BYTES, checkBuild, checkIntelHex, FlashArgs, MAX_WAIT_S, pathsFor, readHex, RUN_SLACK_S, runPathsFor, startArgv,
   STOP_TIMEOUT_S, watchCommand,
 } from "../../runtime/mcps/flash-broker/server.mts";
 import { WATCH_DEADLINE_S } from "../../runtime/skills/flashing-corne/watch.mts";
+import { connect, connectWith, textOf } from "./_lib/mcp.mts";
 
 const SERVER = join(import.meta.dirname, "../../runtime/mcps/flash-broker/server.mts");
 const HALVES = join(import.meta.dirname, "../../runtime/mcps/flash-broker/flash-halves.sh");
@@ -35,14 +36,17 @@ const GOOD = [rec(0, 0, [0x0c, 0x94, 0x34, 0x12]), rec(0, 4, [1, 2]), EOF].join(
 
 const SHA = "ab".repeat(32);
 
-test("parseArgs: defaults, and a valid keymap, wait and sha256", () => {
-  assert.deepEqual(parseArgs({ sha256: SHA }), { keymap: "hands-down-se", waitS: 600, sha256: SHA });
-  assert.deepEqual(parseArgs({ keymap: "via_2", wait_s: 30, sha256: SHA.toUpperCase() }), { keymap: "via_2", waitS: 30, sha256: SHA });
+const args = (raw: object): unknown => FlashArgs.parse(raw);
+const refused = (raw: object): boolean => !FlashArgs.safeParse(raw).success;
+
+test("FlashArgs: defaults, and a valid keymap, wait and sha256", () => {
+  assert.deepEqual(args({ sha256: SHA }), { keymap: "hands-down-se", wait_s: 600, sha256: SHA });
+  assert.deepEqual(args({ keymap: "via_2", wait_s: 30, sha256: SHA.toUpperCase() }), { keymap: "via_2", wait_s: 30, sha256: SHA });
 });
 
-test("parseArgs: the sha256 of the compiled hex is required", () => {
+test("FlashArgs: the sha256 of the compiled hex is required", () => {
   for (const sha256 of [undefined, "", "ab", SHA + "0", "zz".repeat(32), 7]) {
-    assert.throws(() => parseArgs(sha256 === undefined ? {} : { sha256 }), /sha256 must be/, String(sha256));
+    assert.ok(refused(sha256 === undefined ? {} : { sha256 }), String(sha256));
   }
 });
 
@@ -53,12 +57,12 @@ test("checkBuild: accepts the bytes that were hashed, refuses any others", () =>
     /does not have the sha256 given/.test(e.message) && !/[0-9a-f]{64}/.test(e.message));
 });
 
-test("parseArgs: refuses path-like keymaps, bad waits and unknown fields", () => {
-  for (const keymap of ["../x", "a/b", "", ".hidden", "-x", "a b", 7]) {
-    assert.throws(() => parseArgs({ keymap, sha256: SHA }), /keymap must be/, String(keymap));
+test("FlashArgs: refuses path-like keymaps, bad waits and unknown fields", () => {
+  for (const keymap of ["../x", "a/b", "", ".hidden", "-x", "a b", "x".repeat(49), 7]) {
+    assert.ok(refused({ keymap, sha256: SHA }), String(keymap));
   }
-  for (const wait_s of [0, 9, MAX_WAIT_S + 1, 1.5, "60"]) assert.throws(() => parseArgs({ wait_s, sha256: SHA }), /wait_s/);
-  assert.throws(() => parseArgs({ argv: ["sh"] }), /unexpected arguments: argv/);
+  for (const wait_s of [0, 9, MAX_WAIT_S + 1, 1.5, "60"]) assert.ok(refused({ wait_s, sha256: SHA }), String(wait_s));
+  assert.ok(refused({ argv: ["sh"], sha256: SHA }));
 });
 
 test("checkIntelHex: accepts a well-formed image, CRLF included", () => {
@@ -106,7 +110,7 @@ test("readHex: reads a regular file, refuses symlinks, directories and missing f
 test("startArgv: fixed script, the run's own files, hardened, nothing from the session but the wait", () => {
   const p = pathsFor("/home/u");
   const run = runPathsFor(p.stateDir, "1-abcdef01");
-  const argv = startArgv(p.home, run, 120, "u");
+  const argv = startArgv("/home/u", run, 120, "u");
   const at = argv.indexOf("--");
   const props = argv.slice(0, at).filter((_, i, a) => a[i - 1] === "-p");
   const dir = "/home/u/.local/state/flash-broker/run-1-abcdef01";
@@ -371,21 +375,73 @@ test("watchCommand: the Monitor line holds a shared lock on the events file for 
     "/run/current-system/sw/bin/flock -o -s /s/run-1-abcdef01/events.txt /n/node /w/watch.mts /s/run-1-abcdef01/events.txt");
 });
 
-test("server: started through a symlink (as ~/.claude/mcps), lists its one tool and refuses unknown ones", () => {
+/**
+ * A home with a compiled hex, and fake systemctl / systemd-run that record
+ * their argv. systemd-run also prints the unit's first prompt into the events
+ * file, as flash-halves.sh does once the unit starts.
+ */
+function fakeHost(): { home: string; bin: string; calls: () => string[][] } {
+  const home = mkdtempSync(join(dir, "home-"));
+  const build = join(home, "Repos/qmk_firmware/.build");
+  mkdirSync(build, { recursive: true });
+  writeFileSync(join(build, "crkbd_rev1_via.hex"), GOOD);
+  const bin = mkdtempSync(join(dir, "fakebin-"));
+  const log = join(bin, "calls.txt");
+  const record = `printf '%s\\n' "\${0##*/}" "$@" >> ${log}; echo END-OF-CALL >> ${log}`;
+  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\n${record}\n[ "$2" = show ] && echo ActiveState=inactive\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "systemd-run"),
+    `#!/bin/sh\n${record}\nfor a; do case $a in StandardOutput=append:*) echo prompt >> "\${a#StandardOutput=append:}" ;; esac; done\n`,
+    { mode: 0o755 });
+  const calls = (): string[][] => existsSync(log)
+    ? readFileSync(log, "utf8").split("END-OF-CALL\n").filter(Boolean).map((c) => c.trimEnd().split("\n"))
+    : [];
+  return { home, bin, calls };
+}
+
+test("over stdio: a real flash_corne copies the hex into its own run and starts the unit it reports", async () => {
+  const host = fakeHost();
+  const client = await connectWith(SERVER, { home: host.home, user: "u", bin: host.bin });
+  try {
+    const sha256 = createHash("sha256").update(GOOD).digest("hex");
+    const res = await client.callTool({ name: "flash_corne", arguments: { keymap: "via", sha256, wait_s: 60 } });
+    assert.equal(res.isError, undefined, textOf(res));
+    const events = /^Events: (\S+)$/m.exec(textOf(res))?.[1];
+    assert.ok(events, textOf(res));
+    const runDir = dirname(events);
+    assert.equal(readFileSync(join(runDir, "firmware.hex"), "utf8"), GOOD);
+    const run = runPathsFor(pathsFor(host.home).stateDir, runDir.split("/run-")[1]!);
+    const started = host.calls().find((c) => c[0] === "systemd-run");
+    assert.deepEqual(started?.slice(1), startArgv(host.home, run, 60, "u"));
+    assert.ok(textOf(res).includes(`Follow it with Monitor: /run/current-system/sw/bin/flock -o -s ${events} `), textOf(res));
+  } finally {
+    await client.close();
+  }
+});
+
+test("over stdio: a hex with another hash is refused before anything starts", async () => {
+  const host = fakeHost();
+  const client = await connectWith(SERVER, { home: host.home, user: "u", bin: host.bin });
+  try {
+    const res = await client.callTool({ name: "flash_corne", arguments: { keymap: "via", sha256: SHA } });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /does not have the sha256 given/);
+    assert.deepEqual(host.calls(), []);
+    assert.equal(existsSync(pathsFor(host.home).stateDir), false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("server: started through a symlink (as ~/.claude/mcps), lists its one tool and refuses a path-like keymap", async () => {
   const link = join(dir, "server-link.mts");
   symlinkSync(SERVER, link);
-  const input = [
-    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
-    { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "run", arguments: {} } },
-    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "flash_corne", arguments: { keymap: "../../etc" } } },
-  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
-  const done = spawnSync(process.execPath, [link], { input, encoding: "utf8", timeout: 20_000 });
-  const out = done.stdout.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result?: { tools?: { name: string }[]; isError?: boolean; content?: { text: string }[] }; error?: { message: string } });
-  const byId = new Map(out.map((m) => [m.id, m]));
-  assert.equal(byId.size, 4);
-  assert.deepEqual(byId.get(2)!.result!.tools!.map((t) => t.name), ["flash_corne"]);
-  assert.match(byId.get(3)!.error!.message, /Unknown tool: run/);
-  assert.equal(byId.get(4)!.result!.isError, true);
-  assert.match(byId.get(4)!.result!.content![0]!.text, /keymap must be/);
+  const client = await connect([link]);
+  try {
+    assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ["flash_corne"]);
+    const res = await client.callTool({ name: "flash_corne", arguments: { keymap: "../../etc", sha256: SHA } });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /keymap/);
+  } finally {
+    await client.close();
+  }
 });
