@@ -305,10 +305,11 @@ test("an unreadable token file is logged as such, by path and error code, and no
 
 test("origin URLs normalise to one lower-case owner/name, and only GitHub's", () => {
   const same = ["git@github.com:Owner/Repo.git", "https://github.com/owner/repo", "https://x@github.com/Owner/Repo.git/",
-    "ssh://git@github.com/owner/repo.git"];
+    "ssh://git@github.com/owner/repo.git", "ssh://git@github.com:22/owner/repo.git", "https://github.com:443/owner/repo"];
   assert.deepEqual(same.map(parseGithubRemote), same.map(() => ({ owner: "owner", name: "repo" })));
   for (const other of ["https://gitlab.com/o/r", "https://github.com.evil.example/o/r", "https://github.com/o/r/extra",
-    "/srv/git/r.git", "file:///github.com/o/r", "https://github.com:8443/o/r"]) {
+    "/srv/git/r.git", "file:///github.com/o/r", "https://github.com:8443/o/r",
+    "ssh://git@github.com:2222/o/r", "o/r"]) {
     assert.equal(parseGithubRemote(other), null, other);
   }
 });
