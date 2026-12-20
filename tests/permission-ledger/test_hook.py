@@ -1361,9 +1361,15 @@ class TestAutoApprovedRecord(TranscriptMixin, unittest.TestCase):
 
     def test_ignored_tool_approval_is_not_recorded(self):
         self.append(approved_pair("toolu_q", "AskUserQuestion", {"questions": []}))
+        self.append(approved_pair("toolu_h", "SubagentHandback", {"report": "done"}))
         self.append(approved_pair("toolu_r", "Read", {"file_path": "/etc/hosts"}))
         self.stop()
         self.assertEqual([r["tool_name"] for r in self.read_records()], ["Read"])
+
+    def test_session_end_sweeps_a_turn_no_stop_reached(self):
+        self.append(approved_pair("toolu_last"))
+        self.stop(hook_event_name="SessionEnd", reason="prompt_input_exit")
+        self.assertEqual([r["tool_use_id"] for r in self.approved()], ["toolu_last"])
 
     def test_subagent_stop_reads_the_agent_transcript_only(self):
         self.append(approved_pair("toolu_main"))

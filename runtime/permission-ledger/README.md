@@ -32,7 +32,8 @@ No hook event fires when the auto-mode classifier allows a call (Claude Code
 2.1.353 only sends telemetry). The transcript does keep it: the `tool_result`
 line carries `permissionDecision`, e.g.
 `{"decision":"accept","source":"config","reasonType":"classifier"}`. So
-`hook.py` is also registered on `Stop` and `SubagentStop`, where it reads the
+`hook.py` is also registered on `Stop`, `SubagentStop` and `SessionEnd` (which
+catches the last turn of a session that ended without a Stop), where it reads the
 session's transcript (`transcript_path`; a subagent's own
 `agent_transcript_path`) from where its last read ended and appends one
 `"event": "auto_approved"` line per classifier accept. The line has the
@@ -93,6 +94,6 @@ find ~/.local/state/permission-ledger -name '*.jsonl' -mtime +180 -delete
 
 ## Switching it off
 
-Remove the four `permission-ledger/hook.py` entries (`PermissionRequest`,
-`PermissionDenied`, `Stop`, `SubagentStop`) from `runtime/settings.json` in a
+Remove the five `permission-ledger/hook.py` entries (`PermissionRequest`,
+`PermissionDenied`, `Stop`, `SubagentStop`, `SessionEnd`) from `runtime/settings.json` in a
 claude-config worktree.

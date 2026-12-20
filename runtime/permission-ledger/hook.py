@@ -3,8 +3,8 @@
 
 Registered in ~/.claude/settings.json under hooks.PermissionRequest and
 hooks.PermissionDenied (matcher "*", timeout 5), which record the event
-itself, and under hooks.Stop and hooks.SubagentStop (timeout 5), which sweep
-the transcript for calls the auto-mode classifier approved.
+itself, and under hooks.Stop, hooks.SubagentStop and hooks.SessionEnd (timeout 5),
+which sweep the transcript for calls the auto-mode classifier approved.
 
 Contract, in order of importance:
   1. Never blocks, never decides. Always exit 0 with empty stdout, under every
@@ -42,7 +42,7 @@ ERROR_LOG_NAME = "hook-errors.log"
 # noise, and noise here is not free -- the ranking counts friction by group size,
 # so a high-volume no-reach tool crowds out the groups worth acting on.
 # AskUserQuestion reached 106 of 452 records (23%) before being listed.
-IGNORED_TOOLS = frozenset(("AskUserQuestion",))
+IGNORED_TOOLS = frozenset(("AskUserQuestion", "SubagentHandback"))
 
 FILE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit")
 PATH_KEYS = ("file_path", "path", "notebook_path")
@@ -630,7 +630,7 @@ def main():
             # that is not a JSON object is a harness fault, so diagnose it in
             # hook-errors.log and write nothing to the ledger.
             raise TypeError("payload is %s, not an object" % type(payload).__name__)
-        if payload.get("hook_event_name") in ("Stop", "SubagentStop"):
+        if payload.get("hook_event_name") in ("Stop", "SubagentStop", "SessionEnd"):
             sweep(payload)
         else:
             emit(payload)
