@@ -19,6 +19,7 @@ export interface Lists {
   denyRead: string[];
   denyWrite: string[];
   allowWrite: string[];
+  allowRead: string[];
   deniedDomains: string[];
   allowedDomains: string[];
   /** The unit's -p properties. */
@@ -162,8 +163,15 @@ export const CASES: Case[] = [
     })),
   { name: "start: managed settings that are not JSON", tool: "start", args: start(), refuse: /managed-settings\.json/, calls: [],
     setup: (h) => writeJson(join(h.managedDir, "managed-settings.json"), "{not json") },
-  { name: "start: managed settings that widen the sandbox", tool: "start", args: start(), refuse: /managed-settings\.json/, calls: [],
-    setup: (h) => writeJson(join(h.managedDir, "managed-settings.json"), { sandbox: { filesystem: { allowWrite: ["/"] } } }) },
+  { name: "start: managed allowManagedDomainsOnly with user domains it does not allow", tool: "start", args: start(),
+    refuse: /managed-settings\.d\/60\.json.*allowManagedDomainsOnly/s, calls: [],
+    setup: (h) => writeJson(join(h.managedDir, "managed-settings.d/60.json"), { sandbox: { network: { allowManagedDomainsOnly: true, allowedDomains: ["github.com"] } } }) },
+  { name: "start: managed allowManagedReadPathsOnly while the user allows reads", tool: "start", args: start(),
+    refuse: /managed-settings\.json.*allowManagedReadPathsOnly/s, calls: [],
+    setup: (h) => {
+      writeJson(join(h.configDir, "settings.json"), { sandbox: { ...SANDBOX, filesystem: { ...SANDBOX.filesystem, allowRead: ["/srv/ur"] } } });
+      writeJson(join(h.managedDir, "managed-settings.json"), { sandbox: { filesystem: { allowManagedReadPathsOnly: true, allowRead: ["/srv/ur"] } } });
+    } },
   { name: "start: a managed drop-in that is not JSON", tool: "start", args: start(), refuse: /managed-settings\.d\/20\.json/, calls: [],
     setup: (h) => writeJson(join(h.managedDir, "managed-settings.d/20.json"), "{not json") },
   { name: "start: the session project's settings are not JSON", tool: "start", args: start(), refuse: /Repos\/session\/\.claude\/settings\.local\.json/,
@@ -202,6 +210,22 @@ export const CASES: Case[] = [
       writeJson(join(h.managedDir, "managed-settings.d/notes.txt"), "{not json");
     },
     has: () => ({ denyRead: ["/srv/managed"], denyWrite: ["/srv/mw"], deniedDomains: ["drop.example"] }) },
+  { name: "start: a managed full settings file adds its denies and none of its allows", tool: "start", args: start(),
+    reply: /started claude-job-check\.service/, calls: ["show", "systemd-run"],
+    setup: (h) => writeJson(join(h.managedDir, "managed-settings.d/60.json"), {
+      permissions: { allow: ["Edit(//srv/ma/**)"], deny: ["Read(//srv/md)"] },
+      sandbox: {
+        enabled: true, autoAllowBashIfSandboxed: true,
+        filesystem: { allowWrite: ["/", "/srv/mw"], allowRead: ["/srv/mr"], denyRead: ["/srv/mdr"], allowManagedReadPathsOnly: false },
+        network: { allowedDomains: ["managed.example"], allowAllUnixSockets: true, allowManagedDomainsOnly: false },
+      },
+    }),
+    has: () => ({ denyRead: ["/srv/md", "/srv/mdr"] }),
+    lacks: () => ({ allowWrite: ["/", "/srv/mw"], allowRead: ["/srv/mr"], allowedDomains: ["managed.example"] }) },
+  { name: "start: managed allowManagedDomainsOnly that allows every user domain", tool: "start", args: start(),
+    reply: /started claude-job-check\.service/,
+    setup: (h) => writeJson(join(h.managedDir, "managed-settings.d/60.json"), { sandbox: { network: { allowManagedDomainsOnly: true, allowedDomains: SANDBOX.network.allowedDomains } } }),
+    has: () => ({ allowedDomains: SANDBOX.network.allowedDomains }) },
   { name: "start: project denies merge, project allows never widen", tool: "start", args: start(),
     setup: (h) => {
       writeJson(join(h.repo, ".claude/settings.local.json"), {

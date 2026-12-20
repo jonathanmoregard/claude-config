@@ -27,12 +27,18 @@ const UserSettings = z.looseObject({
   }, { error: "no sandbox block; no job runs without the session's sandbox" }),
   permissions: Permissions.optional(),
 });
-// Of managed settings only denies are understood; anything else is refused
-// rather than silently dropped.
+// A managed scope is read like the others: its denies apply and its allows
+// are ignored, since a job never gains more than the user scope allows. A
+// lockdown flag is checked instead (refuseLockdowns): ignored, it would leave
+// the job the user allows the session itself no longer has.
 const ManagedSettings = z.looseObject({
-  sandbox: z.strictObject({ filesystem: z.strictObject(denyLists).optional(), network: z.strictObject(deniedDomains).optional() }).optional(),
+  sandbox: z.looseObject({
+    filesystem: z.looseObject({ ...denyLists, allowManagedReadPathsOnly: z.boolean().optional() }).optional(),
+    network: z.looseObject({ ...deniedDomains, allowedDomains: Strings.optional(), allowManagedDomainsOnly: z.boolean().optional() }).optional(),
+  }).optional(),
   permissions: Permissions.optional(),
 });
+type Managed = ReadonlyArray<readonly [string, z.output<typeof ManagedSettings>]>;
 // A deny only narrows, so Claude Code takes one from any scope, the repo's own
 // settings files included; nothing else in those files is trusted here.
 const ProjectSettings = z.looseObject({
@@ -110,6 +116,25 @@ function merge(into: Denies, path: string, settings: Settings, root: string, hom
 
 const unique = (xs: string[]): string[] => [...new Set(xs)];
 
+// Under allowManagedDomainsOnly the session reaches managed domains only, so
+// every user domain must be one. Under allowManagedReadPathsOnly it reads
+// managed paths only; a path's reading depends on its scope, so any user
+// allowRead is refused rather than compared.
+function refuseLockdowns(managed: Managed, user: z.output<typeof UserSettings>): void {
+  const domains = new Set(managed.flatMap(([, m]) => m.sandbox?.network?.allowedDomains ?? []));
+  const userDomains = user.sandbox.network?.["allowedDomains"];
+  const outside = (Array.isArray(userDomains) ? userDomains : []).filter((d) => !domains.has(d));
+  const userReads = user.sandbox.filesystem?.allowRead ?? [];
+  for (const [path, m] of managed) {
+    if (m.sandbox?.network?.allowManagedDomainsOnly && outside.length > 0) {
+      throw new Error(`${path} sets allowManagedDomainsOnly; the user settings allow ${outside.join(", ")} beyond the managed domains`);
+    }
+    if (m.sandbox?.filesystem?.allowManagedReadPathsOnly && userReads.length > 0) {
+      throw new Error(`${path} sets allowManagedReadPathsOnly; the user settings allow reads this broker cannot check against it`);
+    }
+  }
+}
+
 // Globs go to srt as they are: it expands a read-deny glob and drops a
 // write-deny glob on Linux, for a job as for the session.
 export function srtPolicy(s: Session, repo: string, caches: string[]): SrtPolicy {
@@ -117,10 +142,12 @@ export function srtPolicy(s: Session, repo: string, caches: string[]): SrtPolicy
   const user = read(UserSettings, userPath, true)!;
   const denies: Denies = { denyRead: [], denyWrite: [], deniedDomains: [] };
   merge(denies, userPath, user, repo, s.home);
-  for (const [path, required] of managedSources(s.managedDir)) {
-    const managed = read(ManagedSettings, path, required);
-    if (managed) merge(denies, path, managed, repo, s.home);
-  }
+  const managed: Managed = managedSources(s.managedDir).flatMap(([path, required]) => {
+    const settings = read(ManagedSettings, path, required);
+    return settings ? [[path, settings] as const] : [];
+  });
+  refuseLockdowns(managed, user);
+  for (const [path, settings] of managed) merge(denies, path, settings, repo, s.home);
   for (const root of new Set([s.project, repo])) {
     for (const name of PROJECT_SETTINGS) {
       const project = read(ProjectSettings, join(root, name), false);

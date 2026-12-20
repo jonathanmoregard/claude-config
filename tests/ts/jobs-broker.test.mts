@@ -74,7 +74,7 @@ const ident = (p: string): string => {
 function listsOf(h: Host): Lists {
   const policy = JSON.parse(readFileSync(jobState(h, "claude-job-check.srt.json"), "utf8"));
   return {
-    denyRead: policy.filesystem.denyRead, denyWrite: policy.filesystem.denyWrite, allowWrite: policy.filesystem.allowWrite,
+    denyRead: policy.filesystem.denyRead, denyWrite: policy.filesystem.denyWrite, allowWrite: policy.filesystem.allowWrite, allowRead: policy.filesystem.allowRead,
     deniedDomains: policy.network.deniedDomains, allowedDomains: policy.network.allowedDomains, props: propsOf(startedArgv(h)),
   };
 }
