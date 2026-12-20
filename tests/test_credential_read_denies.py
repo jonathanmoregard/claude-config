@@ -30,6 +30,8 @@ CREDENTIAL_PATHS = [
     # real directory: a rule on the link stops the Bash sandbox from starting,
     # and the Read tool resolves links before matching, so this covers both.
     "/run/agenix.d/1/gcal-ical-url",
+    # The commit-status publisher token: only the status-flush hook reads it.
+    "/run/agenix.d/1/github-commit-status-token",
 ]
 
 

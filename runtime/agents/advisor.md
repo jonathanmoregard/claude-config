@@ -3,7 +3,7 @@ name: advisor
 description: Strongest-tier read-only reviewer (Fable 5.2), dispatched by /advice-refine-test-loop for code review; reports severity-ranked findings as JSON and never fixes. Tools are Read, Grep and Glob only. On a usage-limit error, retry the dispatch with `model="opus"` (a separate quota). For a second opinion when stuck, dispatch it with a prompt opening `CONSULT dispatch`.
 model: claude-fable-5-2
 permissionMode: bypassPermissions
-tools: ["Read", "Grep", "Glob", "StructuredOutput"]
+tools: ["Read", "Grep", "Glob", "StructuredOutput", "mcp__artl_verdict__open_review", "mcp__artl_verdict__submit_verdict"]
 skills: ["test-driven-development", "fix-the-producer"]
 ---
 

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Test stand-in for bubblewrap where real bwrap cannot create namespaces: no
+# isolation at all. Like bwrap on --json-status-fd (the server always passes
+# fd 3), it reports the child as started, runs the command after "--", and
+# then reports the command's exit code.
+status=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    --json-status-fd) status=$2; shift ;;
+  esac
+  shift
+done
+[ "$status" = 3 ] || exec "$@"
+printf '{ "child-pid": %d }\n' "$$" >&3
+"$@" 3>&-
+rc=$?
+printf '{ "exit-code": %d }\n' "$rc" >&3
+exit "$rc"
