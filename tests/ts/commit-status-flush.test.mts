@@ -175,6 +175,32 @@ test("records older than 7 days are ignored", async () => {
   assert.deepEqual(fake.calls, []);
 });
 
+test("the 7-day window holds per commit: an aged-out BLOCKS still outweighs a recent PASS", async () => {
+  const paths = home();
+  const old = new Date(NOW.getTime() - 8 * 86_400_000).toISOString();
+  const recent = new Date(NOW.getTime() - 1 * 86_400_000).toISOString();
+  review(paths, "BLOCKS", 1, { ts: old, nonce: "n1" });
+  review(paths, "PASS", 0, { ts: recent, nonce: "n2", agent: "adv2" });
+  smoke(paths, "FAIL", { ts: old, nonce: "s1", summary: "service crashes on start" });
+  smoke(paths, "PASS", { ts: recent, nonce: "s2", agent: "smk2", summary: "all good" });
+  const fake = new FakeOctokit();
+  await flush({ paths, now: NOW, client: fake });
+  assert.deepEqual(fake.calls.map((c) => [c.context, c.state]).sort(), [
+    ["artl/claude-advisor", "failure"], ["smoke/feature-vm", "failure"],
+  ]);
+});
+
+test("a commit whose records all aged out leaves published.json and posts nothing", async () => {
+  const paths = home();
+  review(paths, "PASS", 0);
+  const fake = new FakeOctokit();
+  await flush({ paths, now: NOW, client: fake });
+  const later = new Date(NOW.getTime() + 8 * 86_400_000);
+  await flush({ paths, now: later, client: fake });
+  assert.equal(fake.calls.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(paths.published, "utf8")), {});
+});
+
 test("two flushes at once post each status once", async () => {
   const paths = home();
   review(paths, "PASS", 0);

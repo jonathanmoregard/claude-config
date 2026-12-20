@@ -13,7 +13,7 @@ import { artlStatuses } from "./artl-state.mts";
 import type { StatePaths } from "./paths.mts";
 import { readJsonl, SmokeStartedRecord, SmokeVerdictRecord, StartedRecord, VerdictRecord } from "./records.mts";
 import { smokeStatuses } from "./smoke.mts";
-import { statusKey, type DesiredStatus, type StatusState } from "./status.mts";
+import { byCommit, statusKey, type DesiredStatus, type StatusState } from "./status.mts";
 
 export const TTL_MS = 7 * 86_400_000;
 
@@ -105,10 +105,21 @@ function writePublished(path: string, published: Published): void {
   renameSync(partial, path);
 }
 
+/**
+ * The TTL holds per commit, not per record: a commit with any record inside
+ * the window counts with all its records, so an aged-out BLOCKS stays sticky
+ * under a recent PASS. A commit whose records are all older is left out.
+ */
+function live<T extends { ts: string; sha: string; origin_url: string | null }>(records: readonly T[], since: Date): T[] {
+  return [...byCommit(records, (r) => r.sha).values()]
+    .filter((c) => c.records.some((r) => Date.parse(r.ts) >= since.getTime()))
+    .flatMap((c) => c.records);
+}
+
 export function desiredStatuses(paths: StatePaths, now: Date): DesiredStatus[] {
   const since = new Date(now.getTime() - TTL_MS);
-  const reviews = readJsonl(paths.artl, z.union([StartedRecord, VerdictRecord]), since);
-  const smokes = readJsonl(paths.artl, z.union([SmokeStartedRecord, SmokeVerdictRecord]), since);
+  const reviews = live(readJsonl(paths.artl, z.union([StartedRecord, VerdictRecord])), since);
+  const smokes = live(readJsonl(paths.artl, z.union([SmokeStartedRecord, SmokeVerdictRecord])), since);
   return [...artlStatuses(reviews), ...smokeStatuses(smokes)];
 }
 
