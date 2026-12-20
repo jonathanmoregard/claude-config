@@ -6,6 +6,7 @@
     "node": ">=22.18"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/server": "2.6.0",
     "execa": "10.2.1",
     "hosted-git-info": "10.1.1",
