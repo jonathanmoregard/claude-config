@@ -45,7 +45,20 @@ export const VerdictRecord = z.object({
 });
 export type VerdictRecord = z.infer<typeof VerdictRecord>;
 
-export const ArtlRecord = z.discriminatedUnion("kind", [DispatchRecord, StartedRecord, VerdictRecord]);
+export const SmokeStartedRecord = z.object({ ...reviewed, kind: z.literal("smoke_started") });
+export type SmokeStartedRecord = z.infer<typeof SmokeStartedRecord>;
+
+export const SmokeVerdictRecord = z.object({
+  ...reviewed,
+  kind: z.literal("smoke_verdict"),
+  verdict: z.enum(["PASS", "FAIL"]),
+  summary: z.string().max(140),
+});
+export type SmokeVerdictRecord = z.infer<typeof SmokeVerdictRecord>;
+
+export const ArtlRecord = z.discriminatedUnion("kind", [
+  DispatchRecord, StartedRecord, VerdictRecord, SmokeStartedRecord, SmokeVerdictRecord,
+]);
 export type ArtlRecord = z.infer<typeof ArtlRecord>;
 
 export function appendRecord(path: string, record: ArtlRecord): void {
