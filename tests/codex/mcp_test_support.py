@@ -10,6 +10,7 @@ GITHUB_EXCLUSIONS = (
 
 
 DEFAULT_OWNER_CHILDREN = {"acme": ["--owner", "acme"]}
+PROFILE_BIN = "/etc/profiles/per-user/jonathan/bin"
 
 
 def write_github_mux_source(
@@ -20,7 +21,6 @@ def write_github_mux_source(
 ) -> Path:
     source = claude / "mcps" / "github-mux"
     source.mkdir(parents=True, exist_ok=True)
-    (source / "server.py").write_text("# github mux\n", encoding="utf-8")
     (source / "config.json").write_text(
         json.dumps(
             {
@@ -51,23 +51,14 @@ def shared_broker_registrations(
     git_env: dict[str, str] | None = None,
     owner_children: dict[str, list[str]] | None = None,
 ) -> dict[str, dict[str, object]]:
-    github_mux = write_github_mux_source(claude, owner_children=owner_children)
+    write_github_mux_source(claude, owner_children=owner_children)
+    # As runtime/mcp-servers.json registers them: nixos-config's packaged
+    # binaries, the mux's launcher supplying its own --config.
     return {
         "git_broker": {
-            "command": "/run/current-system/sw/bin/python3",
-            "args": [str(claude / "mcps" / "git-broker" / "server.py")],
+            "command": f"{PROFILE_BIN}/git-broker-mcp",
+            "args": [],
             "env": dict(git_env or {}),
         },
-        "github": {
-            "command": "/etc/profiles/per-user/jonathan/bin/uv",
-            "args": [
-                "run",
-                "--quiet",
-                "--locked",
-                "--script",
-                str(github_mux / "server.py"),
-                "--config",
-                str(github_mux / "config.json"),
-            ],
-        },
+        "github": {"command": f"{PROFILE_BIN}/github-mux", "args": []},
     }

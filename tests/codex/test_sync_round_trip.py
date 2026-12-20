@@ -163,11 +163,7 @@ def test_check_fails_for_every_corrupted_or_deleted_published_file() -> None:
             kind, payload, _mode = entry
             if kind == "file" and path != rt.config:
                 path.write_bytes(payload + b"\n")
-                drift = (
-                    f"{path}: MCP asset differs from its source"
-                    if path.is_relative_to(rt.codex / "mcps")
-                    else f"{path}: differs from the render plan"
-                )
+                drift = f"{path}: differs from the render plan"
                 result = assert_check_fails(rt, drift, label=f"append {key}")
                 errors = [line for line in result.stdout.splitlines() if line.startswith("- ")]
                 assert errors == [f"- {drift}"], describe(result)
@@ -500,33 +496,6 @@ def test_check_rejects_artifacts_the_render_would_remove_or_repair() -> None:
         )
         return path
 
-    def extra_mcp_file(rt) -> Path:
-        path = rt.codex / "mcps" / "git-broker" / "extra.py"
-        path.write_text("# not from Claude\n", encoding="utf-8")
-        return path
-
-    def extra_in_mcp_tree(kind: str) -> Callable[[object], Path]:
-        # Names the copy itself skips, and entries it never writes: the
-        # publish replaces the tree whole, so each is drift all the same.
-        def mutate(rt) -> Path:
-            broker = rt.codex / "mcps" / "git-broker"
-            if kind == "ignored file":
-                path = broker / "server.log"
-                path.write_text("log\n", encoding="utf-8")
-            elif kind == "ignored directory":
-                path = broker / "__pycache__"
-                path.mkdir()
-                (path / "server.cpython-313.pyc").write_bytes(b"\0")
-            elif kind == "linked directory":
-                path = broker / "linked"
-                path.symlink_to(rt.home / ".claude", target_is_directory=True)
-            else:
-                path = broker / "empty"
-                path.mkdir()
-            return path
-
-        return mutate
-
     def extra_agent_role(rt) -> Path:
         path = rt.codex / "agents" / "claude-imported" / "removed.toml"
         path.write_text('name = "removed"\n', encoding="utf-8")
@@ -548,11 +517,6 @@ def test_check_rejects_artifacts_the_render_would_remove_or_repair() -> None:
     # (mutation, error, whether the next sync repairs it)
     cases = [
         (stale_wrapper, "not in the render plan", True),
-        (extra_mcp_file, "MCP asset not in the render plan", True),
-        *(
-            (extra_in_mcp_tree(kind), "MCP asset not in the render plan", True)
-            for kind in ("ignored file", "ignored directory", "linked directory", "empty directory")
-        ),
         (extra_agent_role, "not in the render plan", True),
         (non_executable_wrapper, "hook wrapper must be mode 0755", True),
         *(
@@ -616,8 +580,11 @@ def test_mirror_prunes_every_unplanned_path_inside_the_managed_paths_only() -> N
         for path, text in {**unplanned, **kept}.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+        # Nothing is planned under mcps/ (the brokers run as packaged
+        # binaries), so the directory itself is what is unplanned there.
         reported = {
-            path.parent if path.parent.name in {"other", "retired", "sub"} else path
+            rt.codex / "mcps" if path.is_relative_to(rt.codex / "mcps")
+            else path.parent if path.parent.name in {"other", "sub"} else path
             for path in unplanned
         }
 
@@ -1966,55 +1933,6 @@ def test_a_generated_name_cannot_aim_a_write_outside_the_mirror() -> None:
         assert_check_fails(rt, "cannot compare with the render plan: ValueError: ")
 
 
-def test_sync_follows_symlinked_mcp_sources_like_the_copy_does() -> None:
-    # ~/.claude is a deploy projection: an MCP source, or a directory inside
-    # it, may be a symlink. The copy follows links, so the check must too.
-    with round_trip(synced=False) as rt:
-        mcps = rt.home / ".claude" / "mcps"
-        real = rt.home / "projection" / "git-broker"
-        real.parent.mkdir()
-        (mcps / "git-broker").rename(real)
-        (mcps / "git-broker").symlink_to(real, target_is_directory=True)
-        shared = rt.home / "projection" / "shared-lib"
-        shared.mkdir()
-        (shared / "helpers.py").write_text("# shared helpers\n", encoding="utf-8")
-        (real / "lib").symlink_to(shared, target_is_directory=True)
-        rt.sync_ok()
-        copied = rt.codex / "mcps" / "git-broker"
-        assert (copied / "lib" / "helpers.py").read_text(encoding="utf-8") == "# shared helpers\n"
-        rt.sync_ok()
-
-
-def test_sync_copies_a_read_only_mcp_source() -> None:
-    # copytree kept a read-only source directory's mode, so the copy could
-    # be neither renamed into place nor written into: every sync failed. The
-    # production snapshot of ~/.claude is made owner-writable (chmod -R u+w)
-    # before its render; the renderer's copy is too.
-    with round_trip(synced=False) as rt:
-        source = rt.home / ".claude" / "mcps" / "git-broker"
-        nested = source / "lib"
-        nested.mkdir()
-        (nested / "helpers.py").write_text("# helpers\n", encoding="utf-8")
-        read_only = (nested / "helpers.py", nested, source)
-        try:
-            for path in read_only:
-                path.chmod(0o555 if path.is_dir() else 0o444)
-            rt.sync_ok()
-            for path in (source, nested):
-                path.chmod(0o755)
-            (source / "server.py").write_text("# structured Git broker v2\n", encoding="utf-8")
-            for path in (nested, source):
-                path.chmod(0o555)
-            rt.sync_ok()
-        finally:
-            for path in reversed(read_only):
-                path.chmod(0o755 if path.is_dir() else 0o644)
-        copied = rt.codex / "mcps" / "git-broker"
-        assert (copied / "server.py").read_text(encoding="utf-8") == "# structured Git broker v2\n"
-        assert (copied / "lib" / "helpers.py").read_text(encoding="utf-8") == "# helpers\n"
-        rt.sync_ok()
-
-
 def test_check_accepts_config_comments_and_reordering() -> None:
     # The comparison is semantic, the same no-op test publish_config uses.
     with round_trip() as rt:
@@ -2154,8 +2072,6 @@ if __name__ == "__main__":
     test_sync_prunes_references_to_removed_agents_and_disabled_plugins()
     test_agents_sharing_a_file_name_get_distinct_references()
     test_a_generated_name_cannot_aim_a_write_outside_the_mirror()
-    test_sync_follows_symlinked_mcp_sources_like_the_copy_does()
-    test_sync_copies_a_read_only_mcp_source()
     test_check_accepts_config_comments_and_reordering()
     test_check_reports_toml_parse_errors_as_invalid_toml()
     test_check_reports_other_failures_with_their_real_type()
