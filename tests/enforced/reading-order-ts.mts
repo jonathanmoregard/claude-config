@@ -37,14 +37,10 @@
 // `{ f }`), `this.m(..)`, `this.m` and `C.m(..)`. Type positions are not
 // calls. Recursion and call cycles are ignored.
 //
-// Fixed items never move: imports, `export` lists, top-level `const`/`let`
-// and statements, and in a class its properties. A fixed item whose value is
-// a function (`const f = () => g()`, an arrow class property) is a caller;
-// other fixed items, tables included, are not. `function` declarations are
-// hoisted, so moving one never changes what runs at import. A class or enum
-// runs where it stands (its static members, decorators and `extends` too),
-// so `--fix` keeps each on the same side of every fixed item: everything that
-// runs at import keeps its order, and only hoisted functions and types move.
+// Fixed items are not ordered by rules 1 to 4: imports, `export` lists,
+// top-level `const`/`let` and statements, and in a class its properties. A
+// fixed item whose value is a function (`const f = () => g()`, an arrow class
+// property) is a caller; other fixed items, tables included, are not.
 //
 // The ratchet: `reading-order-ts.ceilings.json` holds each file's count of
 // misplaced items (an item counts once, however many rules it breaks), and
@@ -54,17 +50,9 @@
 //     node tests/enforced/reading-order-ts.mts                # the ratchet
 //     node tests/enforced/reading-order-ts.mts --lower        # lower ceilings to the counts
 //     node tests/enforced/reading-order-ts.mts --list FILE..  # what is misplaced in each FILE
-//     node tests/enforced/reading-order-ts.mts --fix FILE..   # rewrite each FILE into reading order
 //
-// `--fix` rewrites each scope that breaks rules 1 to 4 into the canonical
-// order: type groups in their current order (the type, its owned functions
-// depth first from the public ones, then its helpers), then a depth-first
-// walk from the public roots, then the private roots. Fixed items keep their
-// slots; items move as whole lines with their comments. A scope that already
-// passes is left alone. A rewrite is kept only if it moves no class or enum
-// past a fixed item, still parses, and then passes. Otherwise, and for rule
-// 5, the scope is reported to be fixed by hand. `--root DIR` runs any of these on
-// another checkout; FILE is relative to it.
+// Misplaced items are reordered by hand. `--root DIR` runs either on another
+// checkout; FILE is relative to it.
 //
 // It loads the TypeScript compiler `@ts-morph/common` bundles (6.0, the
 // language `typescript` 7 ports): the repository's `typescript` 7 offers
@@ -88,46 +76,38 @@ const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
 };
 
-/** One scope's verdict: its name, what breaks rules 1 to 4, and the rule 5 breaches only a person can fix. */
+/** One scope's verdict: its name and the rules its order breaks. */
 export interface Scope {
   name: string;
-  opensAfter: number;
   units: Unit[];
   found: string[];
-  manual: string[];
-  /** The items `found` and `manual` name, each once. */
+  /** The items `found` names, each once. */
   misplaced: number;
-  order: number[] | undefined;
 }
 
 /** Every scope of one source text: the file, then each class body, with its verdict. */
 export function scan(name: string, text: string): Scope[] {
   const { source, checker } = compile(name, text);
   const units = fileUnits(source, checker);
-  const scopes = [judged(name, headerEnd(source), units)];
+  const scopes = [judged(name, units)];
   for (const unit of units) {
     if (unit.kind === 'type' && ts.isClassDeclaration(unit.node)) {
-      scopes.push(judged(`${name}::class ${unit.typeName}`, lineOf(source, unit.node.members.pos), classUnits(source, unit.node, checker)));
+      scopes.push(judged(`${name}::class ${unit.typeName}`, classUnits(unit.node, checker)));
     }
   }
   return scopes;
 }
 
-/** A scope's verdict: what breaks rules 1 to 4, the canonical order if anything does, and the rule 5 breaches only a person can fix. */
-function judged(name: string, opensAfter: number, units: Unit[]): Scope {
-  const graph = callGraph(units);
-  const found = violations(units, graph);
-  const manual = misplacedFixedItems(units);
+function judged(name: string, units: Unit[]): Scope {
+  const found = [...violations(units, callGraph(units)), ...misplacedFixedItems(units)];
   return {
-    name, opensAfter, units,
+    name, units,
     found: found.map(finding => finding.text),
-    manual: manual.map(finding => finding.text),
-    misplaced: new Set([...found, ...manual].map(finding => finding.at)).size,
-    order: found.length === 0 ? undefined : canonical(units, graph),
+    misplaced: new Set(found.map(finding => finding.at)).size,
   };
 }
 
-/** Call-graph facts the rules and the canonical order share. */
+/** Call-graph facts the rules share. */
 function callGraph(units: Unit[]): Graph {
   const unit = (at: number): Unit => item(units, at);
   const callers: number[][] = units.map(() => []);
@@ -165,7 +145,6 @@ function callGraph(units: Unit[]): Graph {
     },
     // The first function of a root cycle, called only from inside it, is its entry point: nothing above can call it.
     entersCycle: at => isRoot(at) && Math.min(...cycle(at)) === at && callersOf(at).every(caller => cycle(at).includes(caller)),
-    calledOnlyByFixedItems: at => callersOf(at).length > 0 && callersOf(at).every(caller => unit(caller).kind === 'fixed'),
   };
 }
 
@@ -230,7 +209,7 @@ function violations(units: Unit[], graph: Graph): Finding[] {
   return found;
 }
 
-/** Rule 5: a fixed item sits below every type it names, and a pinned type below every value it reads. Neither moves, so a person fixes a breach. */
+/** Rule 5: a fixed item sits below every type it names, and a pinned type below every value it reads. */
 function misplacedFixedItems(units: Unit[]): Finding[] {
   const found: Finding[] = [];
   units.forEach((unit, at) => {
@@ -246,61 +225,6 @@ function misplacedFixedItems(units: Unit[]): Finding[] {
   return found;
 }
 
-/**
- * The canonical order of the units that move: each type group as it first
- * appears (the type, its owned functions depth first from its public roots,
- * then its helpers), then a depth-first walk from the public roots, then
- * from the private ones, then from those only fixed items call.
- */
-function canonical(units: Unit[], graph: Graph): number[] {
-  const out: number[] = [];
-  const walk = (at: number, tier: string): void => {
-    const unit = item(units, at);
-    if (unit.kind !== 'fn' || out.includes(at) || graph.tier[at] !== tier) return;
-    out.push(at);
-    for (const callee of unit.calls) walk(callee, tier);
-  };
-  const fromRoots = (tier: string): void => {
-    const roots = units.flatMap((_, at) => graph.tier[at] === tier && graph.isRoot(at) ? [at] : []);
-    const hidden = roots.filter(at => !item(units, at).public);
-    // A root only fixed items call goes last, so its slot falls below the item that calls it.
-    for (const root of [
-      ...roots.filter(at => item(units, at).public),
-      ...hidden.filter(at => !graph.calledOnlyByFixedItems(at)),
-      ...hidden.filter(at => graph.calledOnlyByFixedItems(at)),
-    ]) walk(root, tier);
-    units.forEach((_, at) => walk(at, tier));
-  };
-  for (const group of typeGroups(units)) {
-    out.push(...units.flatMap((unit, at) => unit.kind === 'type' && unit.group === group && unit.moves ? [at] : []));
-    const owned = `owned ${group}`;
-    fromRoots(owned);
-    const helper = `helper ${group}`;
-    const members = [
-      ...units.flatMap((unit, at) => unit.kind === 'type' && unit.group === group ? [at] : []),
-      ...out.filter(at => graph.tier[at] === owned),
-    ];
-    for (const member of members) for (const callee of item(units, member).calls) walk(callee, helper);
-    units.forEach((_, at) => walk(at, helper));
-  }
-  fromRoots('free');
-  return out;
-}
-
-/** The last line of the file's leading comment, when a blank line parts it from the first item; 0 otherwise. */
-function headerEnd(source: ts.SourceFile): number {
-  const [first] = source.statements;
-  if (first === undefined) return 0;
-  const text = source.text;
-  const ranges = ts.getLeadingCommentRanges(text, first.getFullStart()) ?? [];
-  let end = text.startsWith('#!') ? 1 : 0;
-  ranges.forEach((range, at) => {
-    const next = ranges[at + 1]?.pos ?? first.getStart(source);
-    if (text.slice(range.end, next).split('\n').length > 2) end = lineOf(source, range.end);
-  });
-  return end;
-}
-
 interface Unit {
   kind: 'type' | 'fn' | 'fixed';
   label: string;
@@ -308,7 +232,6 @@ interface Unit {
   nodes: ts.Node[];
   symbol: ts.Symbol | undefined;
   public: boolean;
-  moves: boolean;
   calls: number[];
   caller: boolean;
   owner: number | undefined;
@@ -316,8 +239,6 @@ interface Unit {
   typeName: string | undefined;
   names: number[];
   reads: number[];
-  first: number;
-  last: number;
 }
 
 /**
@@ -331,7 +252,6 @@ function fileUnits(source: ts.SourceFile, checker: ts.TypeChecker): Unit[] {
     const previous = units.at(-1);
     if (ts.isFunctionDeclaration(statement) && previous !== undefined && previous.kind === 'fn' && symbol !== undefined && previous.symbol === symbol) {
       previous.nodes.push(statement);
-      previous.last = lineOf(source, statement.getEnd());
     } else units.push(fileUnit(source, statement, symbol));
   }
   const types = new Map<ts.Symbol, number>(), functions = new Map<ts.Symbol, number[]>(), values = new Map<ts.Symbol, number>();
@@ -353,8 +273,7 @@ function fileUnits(source: ts.SourceFile, checker: ts.TypeChecker): Unit[] {
       unit.caller = true;
     } else if (unit.kind === 'type') {
       unit.reads = valueReads(unit.node, checker, values);
-      unit.moves = unit.reads.length === 0;
-      if (!unit.moves) unit.names = namedTypes(unit.node, checker, types, unit.group);
+      if (unit.reads.length > 0) unit.names = namedTypes(unit.node, checker, types, unit.group);
     } else {
       unit.names = namedTypes(unit.node, checker, types, undefined);
       if (holdsFunction(unit.node)) {
@@ -367,19 +286,18 @@ function fileUnits(source: ts.SourceFile, checker: ts.TypeChecker): Unit[] {
 }
 
 function fileUnit(source: ts.SourceFile, statement: ts.Statement, symbol: ts.Symbol | undefined): Unit {
-  const first = lineOf(source, statement.getStart(source));
   const unit: Unit = {
-    kind: 'fixed', label: fixedLabel(statement) ?? `the statement on line ${first}`, node: statement, nodes: [statement], symbol,
-    public: exported(statement), moves: false, calls: [], caller: false, owner: undefined, group: undefined, typeName: undefined,
-    names: [], reads: [], first, last: lineOf(source, statement.getEnd()),
+    kind: 'fixed', label: fixedLabel(statement) ?? `the statement on line ${lineOf(source, statement.getStart(source))}`,
+    node: statement, nodes: [statement], symbol, public: exported(statement), calls: [], caller: false,
+    owner: undefined, group: undefined, typeName: undefined, names: [], reads: [],
   };
   if (symbol === undefined) return unit;
   if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
-    return { ...unit, kind: 'fn', moves: true, label: `function ${statement.name.text}` };
+    return { ...unit, kind: 'fn', label: `function ${statement.name.text}` };
   }
   if (!isTypeDeclaration(statement) || statement.name === undefined) return unit;
   const name = statement.name.text;
-  return { ...unit, kind: 'type', moves: true, label: `${typeKeyword(statement)} ${name}`, typeName: name };
+  return { ...unit, kind: 'type', label: `${typeKeyword(statement)} ${name}`, typeName: name };
 }
 
 /** `export { x }` and `export default x` make `x` public. */
@@ -430,7 +348,7 @@ function typeGroups(units: Unit[]): number[] {
 }
 
 /** A class body's members: overloads and get/set pairs merged; properties fixed. */
-function classUnits(source: ts.SourceFile, declaration: ts.ClassDeclaration, checker: ts.TypeChecker): Unit[] {
+function classUnits(declaration: ts.ClassDeclaration, checker: ts.TypeChecker): Unit[] {
   const classSymbol = declaration.name === undefined ? undefined : checker.getSymbolAtLocation(declaration.name);
   const units: Unit[] = [];
   for (const member of declaration.members) {
@@ -439,10 +357,8 @@ function classUnits(source: ts.SourceFile, declaration: ts.ClassDeclaration, che
     const same = previous !== undefined && previous.kind === 'fn' && (symbol === undefined
       ? ts.isConstructorDeclaration(member) && ts.isConstructorDeclaration(previous.node)
       : previous.symbol === symbol);
-    if (previous !== undefined && same && isMethodLike(member)) {
-      previous.nodes.push(member);
-      previous.last = lineOf(source, member.getEnd());
-    } else units.push(memberUnit(source, member, symbol));
+    if (previous !== undefined && same && isMethodLike(member)) previous.nodes.push(member);
+    else units.push(memberUnit(member, symbol));
   }
   const methods = new Map<ts.Symbol, number[]>();
   units.forEach((unit, at) => {
@@ -454,19 +370,18 @@ function classUnits(source: ts.SourceFile, declaration: ts.ClassDeclaration, che
   return units;
 }
 
-function memberUnit(source: ts.SourceFile, member: ts.ClassElement, symbol: ts.Symbol | undefined): Unit {
+function memberUnit(member: ts.ClassElement, symbol: ts.Symbol | undefined): Unit {
   const unit: Unit = {
-    kind: 'fixed', label: 'a class member', node: member, nodes: [member], symbol, public: false, moves: false,
+    kind: 'fixed', label: 'a class member', node: member, nodes: [member], symbol, public: false,
     calls: [], caller: false, owner: undefined, group: undefined, typeName: undefined, names: [], reads: [],
-    first: lineOf(source, member.getStart(source)), last: lineOf(source, member.getEnd()),
   };
   const hidden = (ts.getCombinedModifierFlags(member) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0
     || (member.name !== undefined && ts.isPrivateIdentifier(member.name));
-  if (ts.isConstructorDeclaration(member)) return { ...unit, kind: 'fn', label: 'constructor', public: true, moves: true, caller: true };
+  if (ts.isConstructorDeclaration(member)) return { ...unit, kind: 'fn', label: 'constructor', public: true, caller: true };
   const name = member.name === undefined ? '' : member.name.getText();
-  if (ts.isMethodDeclaration(member)) return { ...unit, kind: 'fn', label: `method ${name}`, public: !hidden, moves: true, caller: true };
+  if (ts.isMethodDeclaration(member)) return { ...unit, kind: 'fn', label: `method ${name}`, public: !hidden, caller: true };
   if (ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) {
-    return { ...unit, kind: 'fn', label: `accessor ${name}`, public: !hidden, moves: true, caller: true };
+    return { ...unit, kind: 'fn', label: `accessor ${name}`, public: !hidden, caller: true };
   }
   if (ts.isPropertyDeclaration(member)) {
     const arrow = member.initializer !== undefined && isFunctionValue(member.initializer);
@@ -628,7 +543,6 @@ interface Graph {
   isRoot: (at: number) => boolean;
   group: (at: number) => number | undefined;
   entersCycle: (at: number) => boolean;
-  calledOnlyByFixedItems: (at: number) => boolean;
 }
 
 type TypeDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration | ts.EnumDeclaration;
@@ -642,8 +556,6 @@ function typeKeyword(declaration: TypeDeclaration): string {
   if (ts.isTypeAliasDeclaration(declaration)) return 'type';
   return ts.isClassDeclaration(declaration) ? 'class' : 'enum';
 }
-
-type Rewrite = { ok: true; text: string } | { ok: false; error: string };
 
 /** A file's misplaced items, or the syntax error that keeps them from being counted. */
 type Count = { ok: true; misplaced: number } | { ok: false; error: string };
@@ -662,6 +574,12 @@ export function count(name: string, text: string): Count {
   const [error] = syntaxErrors(name, text);
   if (error !== undefined) return { ok: false, error };
   return { ok: true, misplaced: scan(name, text).reduce((sum, scope) => sum + scope.misplaced, 0) };
+}
+
+function syntaxErrors(name: string, text: string): string[] {
+  const { source, program } = compile(name, text);
+  return program.getSyntacticDiagnostics(source).map(diagnostic =>
+    `line ${lineOf(source, diagnostic.start ?? 0)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`);
 }
 
 /** TypeScript sources git tracks, without declaration files, fixtures (out of order on purpose), symlinks or deleted files. */
@@ -691,7 +609,7 @@ function item<T>(list: readonly T[], at: number): T {
 
 function main(): void {
   const { values, positionals } = parseArgs({
-    options: { root: { type: 'string' }, lower: { type: 'boolean' }, list: { type: 'boolean' }, fix: { type: 'boolean' } },
+    options: { root: { type: 'string' }, lower: { type: 'boolean' }, list: { type: 'boolean' } },
     allowPositionals: true,
   });
   const root = resolve(values.root ?? REPO_ROOT);
@@ -701,9 +619,6 @@ function main(): void {
       console.log(file);
       for (const line of listing(file, readFileSync(join(root, file), 'utf8'))) console.log(`  ${line}`);
     }
-  } else if (values.fix === true) {
-    if (files.length === 0) throw new Error('--fix needs the files to rewrite');
-    fixFiles(root, files);
   } else if (values.lower === true) {
     const lowered = lower(root);
     console.log(`${lowered.size} files hold ${[...lowered.values()].reduce((sum, n) => sum + n, 0)} misplaced items`);
@@ -715,107 +630,7 @@ function main(): void {
 }
 
 function listing(name: string, text: string): string[] {
-  return scan(name, text).flatMap(scope => [...scope.found, ...scope.manual].map(line => `${scope.name}: ${line}`));
-}
-
-function fixFiles(root: string, files: string[]): void {
-  const left: string[] = [];
-  for (const file of files) {
-    const path = join(root, file);
-    const before = readFileSync(path, 'utf8');
-    const { text, problems } = fixSource(file, before);
-    if (text !== before) {
-      writeFileSync(path, text);
-      console.log(`rewrote ${file}`);
-    }
-    left.push(...problems, ...scan(file, text).flatMap(scope => scope.manual.map(line => `${scope.name}: ${line}`)));
-  }
-  if (left.length > 0) {
-    console.error(`\nFAIL: ${left.length} item(s) need a person to place them:`);
-    for (const line of left) console.error(`  ${line}`);
-    process.exitCode = 1;
-    return;
-  }
-  console.log('OK: every scope reads top to bottom.');
-}
-
-/**
- * Rewrites, one at a time, each scope of `text` that breaks rules 1 to 4.
- * Returns the new text and what is left for a person.
- */
-export function fixSource(name: string, text: string): { text: string; problems: string[] } {
-  const problems: string[] = [];
-  const skipped = new Set<string>();
-  let current = text;
-  for (let round = 0; round < 1000; round += 1) {
-    const scope = scan(name, current).find(candidate => candidate.found.length > 0 && !skipped.has(candidate.name));
-    if (scope === undefined) return { text: current, problems };
-    skipped.add(scope.name);
-    const rewritten = rewrite(current, scope);
-    if (!rewritten.ok) {
-      problems.push(rewritten.error);
-      continue;
-    }
-    if (syntaxErrors(name, rewritten.text).length > syntaxErrors(name, current).length) {
-      problems.push(`${scope.name}: the canonical order would break the syntax; order it by hand`);
-      continue;
-    }
-    const after = scan(name, rewritten.text).find(candidate => candidate.name === scope.name);
-    if (after === undefined || after.found.length > 0) {
-      problems.push(`${scope.name}: the canonical order still breaks (${after === undefined ? 'scope lost' : after.found.join('; ')}); order it by hand`);
-      continue;
-    }
-    skipped.delete(scope.name);
-    current = rewritten.text;
-  }
-  problems.push(`${name}: no fixed point after 1000 rewrites`);
-  return { text: current, problems };
-}
-
-/** Rewrites `scope`'s items in `text` into its canonical order; fixed items keep their slots. */
-function rewrite(text: string, scope: Scope): Rewrite {
-  const lines = text.split('\n');
-  const chunks: [number, number][] = [];
-  let previousEnd = scope.opensAfter;
-  for (const unit of scope.units) {
-    if (unit.first <= previousEnd) return { ok: false, error: `${scope.name}: two items share line ${unit.first}` };
-    chunks.push([previousEnd + 1, unit.last]);
-    previousEnd = unit.last;
-  }
-  const slots = scope.units.flatMap((unit, at) => unit.moves ? [at] : []);
-  const order = scope.order ?? [];
-  if (slots.length !== order.length) return { ok: false, error: `${scope.name}: the canonical order lost an item` };
-  const placed = scope.units.map((_, at) => at);
-  slots.forEach((slot, index) => {
-    placed[slot] = item(order, index);
-  });
-  const crossed = placed.flatMap((unit, slot) => {
-    const moved = item(scope.units, unit);
-    if (moved.kind !== 'type' || !(ts.isClassDeclaration(moved.node) || ts.isEnumDeclaration(moved.node))) return [];
-    const passed = scope.units.find((fixed, at) => fixed.kind === 'fixed' && at > Math.min(unit, slot) && at < Math.max(unit, slot));
-    return passed === undefined ? [] : [`${moved.label} past ${passed.label}`];
-  });
-  if (crossed.length > 0) {
-    return { ok: false, error: `${scope.name}: the canonical order would move ${crossed.join(', ')}, which can break load order; order it by hand` };
-  }
-  const leadingBlanks = ([first, last]: [number, number]): number => {
-    let blanks = 0;
-    while (first + blanks <= last && (lines[first + blanks - 1] ?? '').trim() === '') blanks += 1;
-    return blanks;
-  };
-  const out = lines.slice(0, scope.opensAfter);
-  placed.forEach((unit, slot) => {
-    const [first, last] = item(chunks, unit);
-    out.push(...new Array<string>(leadingBlanks(item(chunks, slot))).fill(''), ...lines.slice(first - 1 + leadingBlanks(item(chunks, unit)), last));
-  });
-  out.push(...lines.slice(previousEnd));
-  return { ok: true, text: out.join('\n') };
-}
-
-function syntaxErrors(name: string, text: string): string[] {
-  const { source, program } = compile(name, text);
-  return program.getSyntacticDiagnostics(source).map(diagnostic =>
-    `line ${lineOf(source, diagnostic.start ?? 0)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`);
+  return scan(name, text).flatMap(scope => scope.found.map(line => `${scope.name}: ${line}`));
 }
 
 /** A program over one in-memory file, for its checker. */
@@ -892,7 +707,7 @@ export function check(root: string): string[] {
     const { misplaced } = counted;
     if (misplaced > ceiling) {
       const lines = listing(path, readFileSync(join(root, path), 'utf8')).map(line => `    ${line}`);
-      problems.push(`${path}: ${misplaced} misplaced, ceiling ${ceiling}; run \`${SELF} --fix ${path}\`, then place by hand what it reports:\n${lines.join('\n')}`);
+      problems.push(`${path}: ${misplaced} misplaced, ceiling ${ceiling}; reorder these by hand:\n${lines.join('\n')}`);
     } else if (misplaced < ceiling) {
       problems.push(`${path}: ${misplaced} misplaced, ceiling ${ceiling}; lower the ceiling with \`${SELF} --lower\``);
     }

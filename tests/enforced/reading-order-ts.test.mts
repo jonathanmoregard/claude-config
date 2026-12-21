@@ -13,14 +13,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { count, fixSource, ownership, scan, type Scope } from './reading-order-ts.mts';
+import { count, ownership, scan } from './reading-order-ts.mts';
 
 const SCRIPT = join(import.meta.dirname, 'reading-order-ts.mts');
 const CEILINGS = 'tests/enforced/reading-order-ts.ceilings.json';
 const OUT_OF_ORDER = 'function helper() {}\nexport function run() { helper(); }\n';
 const IN_ORDER = 'export function run() { helper(); }\nfunction helper() {}\n';
 const TWO_OUT_OF_ORDER = 'function one() {}\nfunction two() {}\nexport function run() { one(); two(); }\n';
-const BEFORE = 'function helper() {}\n\n/** Entry. */\nexport function run() { helper(); }\n\nclass S {\n  private h() {}\n  m() { this.h(); }\n}\n';
 
 test('rule 1 puts a type and its code before free functions', () => {
   // Break: types are not judged against free functions, or a type's owned
@@ -102,24 +101,6 @@ test('a call cycle reached from outside has no entry point of its own', () => {
   ]);
 });
 
-test('a function only a fixed item calls is placed after the other roots, below its caller', () => {
-  // Break: such a root is walked in position order and lands in a slot above
-  // the const that calls it, so the fixer gives up on the scope.
-  assert.equal(fixed([
-    'function helper() { return 1; }',
-    'export function api() { return 2; }',
-    'export const run = () => helper();',
-    'function tail() {}',
-    '',
-  ].join('\n')), [
-    'export function api() { return 2; }',
-    'function tail() {}',
-    'export const run = () => helper();',
-    'function helper() { return 1; }',
-    '',
-  ].join('\n'));
-});
-
 test('rule 3 lays a tree out depth first', () => {
   // Break: a single-use helper may drift away from its caller.
   assert.deepEqual(found('export function a() { x(); }\nexport function b() {}\nfunction x() {}\n'), [
@@ -164,13 +145,6 @@ test('a type derived from a value is pinned below that value', () => {
   assert.deepEqual(found('type Block = (typeof BLOCKS)[number];\nconst BLOCKS = ["day"] as const;\n'), [
     'rule 5: type Block reads const BLOCKS before its definition',
   ]);
-});
-
-test('the fix leaves a fixed item for a person to place', () => {
-  // Break: rule 5 breaches are counted as fixable, so the fixer would try to move a const.
-  const [scope]: Scope[] = scan('f.ts', 'const C: S = { n: 1 };\ninterface S { n: number }\n');
-  assert.deepEqual(scope?.found, []);
-  assert.deepEqual(scope?.manual, ['rule 5: const C names type S before its definition']);
 });
 
 test('the rules hold inside a class body', () => {
@@ -228,59 +202,17 @@ test('an item counts once, however many rules it breaks', () => {
   assert.deepEqual(count('f.ts', source), { ok: true, misplaced: 2 });
 });
 
-test('the fix moves items with their comments', () => {
-  // Break: a moved item loses its comment, or the const moves.
-  const source = 'import { b } from "./b.ts";\n\n// Helper.\nfunction helper() {}\n\nconst C = 1;\n\n/** Entry. */\nexport function run() {\n  helper();\n}\n';
-  assert.equal(fixed(source),
-    'import { b } from "./b.ts";\n\n/** Entry. */\nexport function run() {\n  helper();\n}\n\nconst C = 1;\n\n// Helper.\nfunction helper() {}\n');
-});
-
-test('a file\'s top comment stays at the top', () => {
-  // Break: the file comment travels with the first item.
-  assert.equal(fixed('/** The file. */\n\nfunction helper() {}\nexport function run() { helper(); }\n'),
-    '/** The file. */\n\nexport function run() { helper(); }\nfunction helper() {}\n');
-});
-
-test('the fix lays out types, their code, then free functions depth first', () => {
-  // Break: the canonical order differs from the Rust fixer's.
-  const source = [
-    'export function run(): void { bind(); log(); }',
-    'function log(): void {}',
-    'function bind(): void {}',
-    'export interface Session { id: string }',
-    'export function sessionText(s: Session): string { return quote(s.id); }',
-    'function quote(text: string): string { return text; }',
-    'export function parseSession(v: unknown): Session { return { id: String(v) }; }',
-    '',
-  ].join('\n');
-  assert.equal(fixed(source), [
-    'export interface Session { id: string }',
-    'export function sessionText(s: Session): string { return quote(s.id); }',
-    'export function parseSession(v: unknown): Session { return { id: String(v) }; }',
-    'function quote(text: string): string { return text; }',
-    'export function run(): void { bind(); log(); }',
-    'function bind(): void {}',
-    'function log(): void {}',
-    '',
-  ].join('\n'));
-});
-
-test('overloads and a get/set pair move as one unit', () => {
-  // Break: one overload or accessor half moves without the other.
-  assert.equal(fixed([
+test('overloads and a get/set pair count as one item', () => {
+  // Break: each overload or accessor half is an item of its own, so one
+  // misplaced function counts as several.
+  assert.deepEqual(found([
     'function helper(n: number): number;',
     'function helper(n: string): string;',
     'function helper(n: number | string) { return n; }',
     'export function run() { helper(1); }',
     '',
-  ].join('\n')), [
-    'export function run() { helper(1); }',
-    'function helper(n: number): number;',
-    'function helper(n: string): string;',
-    'function helper(n: number | string) { return n; }',
-    '',
-  ].join('\n'));
-  assert.equal(fixed([
+  ].join('\n')), ['rule 2: function helper comes before every caller (function run)']);
+  assert.deepEqual(found([
     'class S {',
     '  private n = 0;',
     '  private get value() { return this.n; }',
@@ -288,71 +220,7 @@ test('overloads and a get/set pair move as one unit', () => {
     '  run() { this.value = this.value + 1; }',
     '}',
     '',
-  ].join('\n')), [
-    'class S {',
-    '  private n = 0;',
-    '  run() { this.value = this.value + 1; }',
-    '  private get value() { return this.n; }',
-    '  private set value(v: number) { this.n = v; }',
-    '}',
-    '',
-  ].join('\n'));
-});
-
-test('a scope that already passes is left alone', () => {
-  // Break: the fixer rewrites every scope into canonical order, so a
-  // hand-placed diamond is lost.
-  const source = 'export function a() { c(); }\nfunction c() {}\nexport function b() { c(); }\n';
-  assert.equal(fixed(source), source);
-});
-
-test('two items on one line are reported, never rewritten', () => {
-  // Break: the fixer splices a line it cannot split.
-  const source = 'function helper() {} export function run() { helper(); }\n';
-  const result = fixSource('f.ts', source);
-  assert.equal(result.text, source);
-  assert.deepEqual(result.problems, ['f.ts: two items share line 1']);
-});
-
-test('the fix never moves a class below a statement that uses it at load time', () => {
-  // Break: the fixer trusts the canonical order and leaves `new A()` above `class A`.
-  const source = 'interface B { n: number }\nclass A {}\nconst a = new A();\nfunction bText(b: B): string { return String(b.n); }\n';
-  const result = fixSource('f.ts', source);
-  assert.equal(result.text, source);
-  assert.equal(result.problems.length, 1);
-  assert.match(result.problems[0] ?? '', /f\.ts: .*load order/);
-});
-
-test('the fix never moves a class below a statement that uses it through a function', () => {
-  // Break: only the checker's direct "used before its declaration" errors
-  // guard load order, so `const a = make()` ends up above `class A` and the
-  // module throws at import.
-  const source = 'interface B { n: number }\nclass A {}\nconst a = make();\nfunction bText(b: B): string { return String(b.n); }\nfunction make() { return new A(); }\n';
-  const result = fixSource('f.ts', source);
-  assert.equal(result.text, source);
-  assert.deepEqual(result.problems, [
-    'f.ts: the canonical order would move class A past const a, which can break load order; order it by hand',
-  ]);
-});
-
-test('the fix never lifts a class above a statement its static code reads', () => {
-  // Break: only moves down are guarded, so `class A { static x = look() }`
-  // rises above `const T`, and `look()` reads T before it is initialised.
-  const source = 'export function run() {}\nconst T = { x: 1 };\nfunction look() { return T.x; }\nclass A { static x = look(); }\n';
-  const result = fixSource('f.ts', source);
-  assert.equal(result.text, source);
-  assert.deepEqual(result.problems, [
-    'f.ts: the canonical order would move class A past const T, which can break load order; order it by hand',
-  ]);
-});
-
-test('the fix never keeps a rewrite that breaks the syntax', () => {
-  // Break: a class whose closing brace shares the last method's line loses a
-  // method to the file scope, and the fixer reports the scope fixed.
-  const source = 'class S {\n  private h() {}\n  m() { this.h(); } }\n';
-  const result = fixSource('f.ts', source);
-  assert.equal(result.text, source);
-  assert.deepEqual(result.problems, ['f.ts::class S: the canonical order would break the syntax; order it by hand']);
+  ].join('\n')), ['rule 2: accessor value comes before every caller (method run)']);
 });
 
 test('the ratchet fails on a rise, names the site, and reads only tracked TypeScript sources', () => {
@@ -367,7 +235,7 @@ test('the ratchet fails on a rise, names the site, and reads only tracked TypeSc
     writeFileSync(join(root, 'src/untracked.mts'), OUT_OF_ORDER);
     const { status, output } = cli(root);
     assert.equal(status, 1);
-    assert.match(output, /src\/a\.ts: 1 misplaced, ceiling 0; run `node tests\/enforced\/reading-order-ts\.mts --fix src\/a\.ts`/);
+    assert.match(output, /src\/a\.ts: 1 misplaced, ceiling 0; reorder these by hand/);
     assert.match(output, /src\/a\.ts: rule 2: function helper comes before every caller \(function run\)/);
     assert.doesNotMatch(output, /fixtures|c\.d\.mts|untracked/);
   } finally {
@@ -421,30 +289,14 @@ test('a file the lint cannot parse fails the ratchet and keeps its ceiling', () 
   }
 });
 
-test('the fixer is idempotent and its output passes the ratchet', () => {
-  // Break: a second run still finds something to move, or the rewrite breaks a rule.
-  const root = repo({ 'src/a.ts': BEFORE });
-  try {
-    assert.equal(cli(root, '--fix', 'src/a.ts').status, 0);
-    const once = readFileSync(join(root, 'src/a.ts'), 'utf8');
-    assert.notEqual(once, BEFORE);
-    assert.equal(cli(root, '--fix', 'src/a.ts').status, 0);
-    assert.equal(readFileSync(join(root, 'src/a.ts'), 'utf8'), once);
-    assert.equal(cli(root).status, 0);
-  } finally {
-    rmSync(root, { recursive: true });
-  }
-});
-
-test('the fixer takes a path in any spelling of the same file', () => {
+test('--list takes a path in any spelling of the same file', () => {
   // Break: `./src/a.ts` never matches the in-memory program's file, every
-  // item reads as fixed, and the fixer reports OK without rewriting.
+  // item reads as fixed, and the listing comes back empty.
   const root = repo({ 'src/a.ts': OUT_OF_ORDER });
   try {
-    const { status, output } = cli(root, '--fix', './src/a.ts');
+    const { status, output } = cli(root, '--list', './src/a.ts');
     assert.equal(status, 0);
-    assert.match(output, /rewrote src\/a\.ts/);
-    assert.equal(readFileSync(join(root, 'src/a.ts'), 'utf8'), IN_ORDER);
+    assert.match(output, /src\/a\.ts: rule 2: function helper comes before every caller \(function run\)/);
   } finally {
     rmSync(root, { recursive: true });
   }
@@ -465,13 +317,7 @@ test('the ratchet runs when started through a symlink', () => {
 });
 
 function found(source: string, name = 'f.ts'): string[] {
-  return scan(name, source).flatMap(scope => [...scope.found, ...scope.manual]);
-}
-
-function fixed(source: string, name = 'f.ts'): string {
-  const result = fixSource(name, source);
-  assert.deepEqual(result.problems, []);
-  return result.text;
+  return scan(name, source).flatMap(scope => scope.found);
 }
 
 /** A git checkout of a small tree, every file staged. */
