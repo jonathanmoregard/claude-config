@@ -30,8 +30,8 @@ function below it, lambdas inside it included; a trailing
 calls (decorators included) is pinned with everything it calls. One it only
 names, or names inside a lambda, is pinned alone and stays the caller of what
 it calls: a table of handlers keeps the handlers' helpers judged. A named
-function that load-time code runs anyway (`sorted(key=f)`) is the one case
-this can get wrong.
+function that load-time code runs anyway (`sorted(key=f)`) can get this wrong,
+and so can a class instantiated at load time (the `Known gap` in `_pin`).
 
 `reading_order.ceilings.json` holds each file's count of misplaced items, and
 `test_reading_order.py` fails when a count differs from its ceiling either way,
@@ -264,6 +264,9 @@ def _decorator_refs(decorators: list[ast.expr], bound: frozenset[str]) -> list[t
     refs: list[tuple[str, bool]] = []
     for decorator in decorators:
         if isinstance(decorator, ast.Name):
+            # Known gap: no test fails if this `True` (pin what `@_register` calls)
+            # turns `False`. Test to add: `_note`, `_register(f)` calling it,
+            # `@_register def handler`, `main` -> no breaches.
             refs += [] if decorator.id in bound else [(decorator.id, True)]
         else:
             refs += _load_refs(decorator, bound)
@@ -401,6 +404,11 @@ def _pin(units: list[Unit]) -> None:
     for at, unit in enumerate(units):
         if unit.kind == STATEMENT and all(later.kind == STATEMENT for later in units[at + 1 :]):
             continue
+        # Known gap: a load-time call to a class (`class Table: default = Config()`)
+        # resolves to no function, so nothing `Config.__init__` calls is pinned, and
+        # the only order that imports breaks rule 1. Fix: also seed `called` with
+        # the calls of each class the name means (`_index(units, TYPE)`), with that
+        # module as the regression test.
         called.update(callee for name in unit.load_calls for callee in _targets(functions, units, name, unit))
         named.update(callee for name in unit.load_names for callee in _targets(functions, units, name, unit))
     for at in named | called | _reachable(units, called):
