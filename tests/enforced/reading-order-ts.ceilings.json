@@ -1,0 +1,10 @@
+{
+  "runtime/hooks/compact-handoff.mts": 5,
+  "runtime/hooks/login-expiry.mts": 10,
+  "runtime/hooks/scheduled-workflow-health.mts": 3,
+  "runtime/hooks/self-contained-ask.mts": 4,
+  "runtime/mcps/flash-broker/server.mts": 19,
+  "runtime/mcps/xed-draft/server.mts": 6,
+  "runtime/skills/flashing-corne/watch.mts": 2,
+  "tests/ts/flash-broker.test.mts": 3
+}
