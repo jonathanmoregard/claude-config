@@ -272,8 +272,8 @@ def test_a_class_body_pins_the_function_it_calls():
     assert _rules(source) == []
 
 
-def test_a_load_time_call_pins_only_the_function_it_calls():
-    above = """
+def test_a_load_time_call_pins_what_the_function_calls():
+    source = """
     def _part():
         return 1
 
@@ -288,23 +288,35 @@ def test_a_load_time_call_pins_only_the_function_it_calls():
     def main():
         return TABLE
     """
-    under = """
-    def _build():
-        return _part()
+    assert _rules(source) == []
 
 
-    def _part():
+def test_a_class_body_call_pins_what_the_function_calls():
+    source = """
+    def _make():
+        return _helper()
+
+
+    def _helper():
         return 1
 
 
-    TABLE = _build()
-
-
-    def main():
-        return TABLE
+    class Config:
+        value = _make()
     """
-    assert _rules(above) == [2]
-    assert _rules(under) == []
+    assert _rules(source) == []
+
+
+def test_a_lambda_in_a_class_body_pins_what_it_names():
+    source = """
+    def _norm(item):
+        return item
+
+
+    class Table:
+        ORDER = sorted([2, 1], key=lambda item: _norm(item))
+    """
+    assert _rules(source) == []
 
 
 def test_a_table_of_lambdas_pins_only_the_functions_it_names():

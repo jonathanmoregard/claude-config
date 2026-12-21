@@ -26,9 +26,12 @@ runs while the module loads needs what it uses defined above it, so a function
 load-time code names is pinned: it becomes a statement too. Load-time code is a
 decorator, a default value, a class body, or a statement with a class or
 function below it, lambdas inside it included; a trailing
-`if __name__ == "__main__": main()` pins nothing. Only the named function is
-pinned, not what it calls: it stays their caller, so rule 2 can always be met
-right under it, above the code that needs them.
+`if __name__ == "__main__": main()` pins nothing. A function load-time code
+calls (decorators included) is pinned with everything it calls. One it only
+names, or names inside a lambda, is pinned alone and stays the caller of what
+it calls: a table of handlers keeps the handlers' helpers judged. A named
+function that load-time code runs anyway (`sorted(key=f)`) is the one case
+this can get wrong.
 
 `reading_order.ceilings.json` holds each file's count of misplaced items, and
 `test_reading_order.py` fails when a count differs from its ceiling either way,
@@ -70,7 +73,8 @@ class Unit:
     line: int
     public: bool
     refs: set[str]
-    load_refs: set[str]
+    load_calls: set[str]
+    load_names: set[str]
     names: set[str] = field(default_factory=set)
     calls: set[int] = field(default_factory=set)
     pinned: bool = False
@@ -203,41 +207,67 @@ def _module_units(body: list[ast.stmt], table: symtable.SymbolTable) -> list[Uni
     children = table.get_children()
     units = []
     for node in body:
-        load_refs = _load_refs(node)
+        load_calls, load_names = _split(_load_refs(node))
         if isinstance(node, DEFS):
             refs = _deferred_refs(_tables_of(children, node))
             public = _is_public(node.name) or node.name == "main"
-            units.append(Unit(FUNCTION, node.name, f"function {node.name}", _first_line(node), public, refs, load_refs))
+            units.append(Unit(FUNCTION, node.name, f"function {node.name}", _first_line(node), public, refs, load_calls, load_names))
         elif isinstance(node, ast.ClassDef):
-            refs = _deferred_refs(child for table in _tables_of(children, node) for child in table.get_children())
-            units.append(Unit(TYPE, node.name, f"class {node.name}", _first_line(node), False, refs, load_refs))
+            refs = _deferred_refs(child for table in _tables_of(children, node) for child in _methods(table))
+            units.append(Unit(TYPE, node.name, f"class {node.name}", _first_line(node), False, refs, load_calls, load_names))
         else:
             end = node.end_lineno or node.lineno
             inside = [child for child in children if node.lineno <= child.get_lineno() <= end]
-            units.append(_statement(node, load_refs | _deferred_refs(inside)))
+            units.append(_statement(node, load_calls, load_names | _deferred_refs(inside)))
     return units
 
 
-def _load_refs(node: ast.AST, bound: frozenset[str] = frozenset()) -> set[str]:
-    """The names `node` reads while the module loads."""
-    if isinstance(node, DEFS + (ast.Lambda,)):
-        decorators = getattr(node, "decorator_list", [])
+def _split(refs: list[tuple[str, bool]]) -> tuple[set[str], set[str]]:
+    return {name for name, called in refs if called}, {name for name, called in refs if not called}
+
+
+def _load_refs(node: ast.AST, bound: frozenset[str] = frozenset()) -> list[tuple[str, bool]]:
+    """(name, whether it is called) for each name `node` reads while the module loads.
+
+    Names in a lambda's body count as read, not called: the lambda may only be stored."""
+    if isinstance(node, DEFS):
         defaults = node.args.defaults + [default for default in node.args.kw_defaults if default is not None]
-        return {ref for expression in decorators + defaults for ref in _load_refs(expression, bound)}
+        return _decorator_refs(node.decorator_list, bound) + [ref for default in defaults for ref in _load_refs(default, bound)]
+    if isinstance(node, ast.Lambda):
+        defaults = node.args.defaults + [default for default in node.args.kw_defaults if default is not None]
+        parameters = {argument.arg for argument in ast.walk(node.args) if isinstance(argument, ast.arg)}
+        body = [(name, False) for name, _ in _load_refs(node.body, bound | parameters)]
+        return [ref for default in defaults for ref in _load_refs(default, bound)] + body
     if isinstance(node, ast.ClassDef):
-        heads = node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]
+        heads = node.bases + [keyword.value for keyword in node.keywords]
         inner = bound | _bound_in(node.body)
-        return {ref for head in heads for ref in _load_refs(head, bound)} | {
-            ref for statement in node.body for ref in _load_refs(statement, inner)
-        }
+        return (
+            _decorator_refs(node.decorator_list, bound)
+            + [ref for head in heads for ref in _load_refs(head, bound)]
+            + [ref for statement in node.body for ref in _load_refs(statement, inner)]
+        )
     if isinstance(node, COMPREHENSIONS):
         targets = {name.id for generator in node.generators for name in ast.walk(generator.target) if isinstance(name, ast.Name)}
-        return {ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound | targets)}
+        return [ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound | targets)]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        arguments = node.args + [keyword.value for keyword in node.keywords]
+        called = [] if node.func.id in bound else [(node.func.id, True)]
+        return called + [ref for argument in arguments for ref in _load_refs(argument, bound)]
     if isinstance(node, ast.Name):
-        return {node.id} if isinstance(node.ctx, ast.Load) and node.id not in bound else set()
+        return [(node.id, False)] if isinstance(node.ctx, ast.Load) and node.id not in bound else []
     if isinstance(node, ast.AnnAssign):
-        return _load_refs(node.value, bound) if node.value is not None else set()
-    return {ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound)}
+        return _load_refs(node.value, bound) if node.value is not None else []
+    return [ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound)]
+
+
+def _decorator_refs(decorators: list[ast.expr], bound: frozenset[str]) -> list[tuple[str, bool]]:
+    refs: list[tuple[str, bool]] = []
+    for decorator in decorators:
+        if isinstance(decorator, ast.Name):
+            refs += [] if decorator.id in bound else [(decorator.id, True)]
+        else:
+            refs += _load_refs(decorator, bound)
+    return refs
 
 
 def _bound_in(body: list[ast.stmt]) -> frozenset[str]:
@@ -260,10 +290,15 @@ def _deferred_refs(tables) -> set[str]:
     for table in tables:
         kind = str(table.get_type())
         if kind == "class":
-            names |= _deferred_refs(table.get_children())
+            names |= _deferred_refs(_methods(table))
         elif kind == "function" and table.get_name() not in IMMEDIATE_TABLES:
             names |= _global_refs(table)
     return names
+
+
+def _methods(table: symtable.SymbolTable) -> list[symtable.SymbolTable]:
+    """A class's child tables, less the lambdas of its body: load-time code may run those."""
+    return [child for child in table.get_children() if child.get_name() != "lambda"]
 
 
 def _global_refs(table: symtable.SymbolTable) -> set[str]:
@@ -287,9 +322,9 @@ def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> 
     return min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
 
 
-def _statement(node: ast.stmt, load_refs: set[str]) -> Unit:
+def _statement(node: ast.stmt, load_calls: set[str], load_names: set[str]) -> Unit:
     names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
-    return Unit(STATEMENT, "", f"the statement at line {node.lineno}", node.lineno, False, set(), load_refs, names)
+    return Unit(STATEMENT, "", f"the statement at line {node.lineno}", node.lineno, False, set(), load_calls, load_names, names)
 
 
 def _class_scopes(node: ast.ClassDef, name: str, found: list[tuple[str, list[Unit]]]) -> None:
@@ -302,15 +337,15 @@ def _class_scopes(node: ast.ClassDef, name: str, found: list[tuple[str, list[Uni
 def _class_units(node: ast.ClassDef) -> list[Unit]:
     units = []
     for item in node.body:
-        load_refs = _load_refs(item)
+        load_calls, load_names = _split(_load_refs(item))
         if isinstance(item, DEFS):
             refs = _attribute_refs(item.body, {node.name} | _instance_name(item))
-            units.append(Unit(FUNCTION, item.name, f"method {item.name}", _first_line(item), _is_public(item.name), refs, load_refs))
+            units.append(Unit(FUNCTION, item.name, f"method {item.name}", _first_line(item), _is_public(item.name), refs, load_calls, load_names))
         elif isinstance(item, ast.ClassDef):
             refs = _attribute_refs(item.body, {node.name})
-            units.append(Unit(TYPE, item.name, f"class {item.name}", _first_line(item), False, refs, load_refs))
+            units.append(Unit(TYPE, item.name, f"class {item.name}", _first_line(item), False, refs, load_calls, load_names))
         else:
-            units.append(_statement(item, load_refs | _attribute_refs([item], {node.name})))
+            units.append(_statement(item, load_calls, load_names | _attribute_refs([item], {node.name})))
     return units
 
 
@@ -362,12 +397,13 @@ def _targets(index: dict[str, list[int]], units: list[Unit], name: str, user: Un
 
 def _pin(units: list[Unit]) -> None:
     functions = _index(units, FUNCTION)
-    pinned = set()
+    called, named = set(), set()
     for at, unit in enumerate(units):
         if unit.kind == STATEMENT and all(later.kind == STATEMENT for later in units[at + 1 :]):
             continue
-        pinned.update(callee for name in unit.load_refs for callee in _targets(functions, units, name, unit))
-    for at in pinned:
+        called.update(callee for name in unit.load_calls for callee in _targets(functions, units, name, unit))
+        named.update(callee for name in unit.load_names for callee in _targets(functions, units, name, unit))
+    for at in named | called | _reachable(units, called):
         units[at].kind, units[at].pinned = STATEMENT, True
 
 
