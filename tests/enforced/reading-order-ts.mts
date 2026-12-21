@@ -40,9 +40,10 @@
 // Fixed items never move: imports, `export` lists, top-level `const`/`let`
 // and statements, and in a class its properties. A fixed item whose value is
 // a function (`const f = () => g()`, an arrow class property) is a caller;
-// other fixed items, tables included, are not. Load order needs nothing more:
-// `function` declarations are hoisted, so moving one never changes what runs
-// at import, and what does run there never moves.
+// other fixed items, tables included, are not. `function` declarations are
+// hoisted, so moving one never changes what runs at import; a class or enum
+// is not, so `--fix` never moves one below a fixed item, which may use it at
+// import, even through a function.
 //
 // The ratchet: `reading-order-ts.ceilings.json` holds each file's count of
 // misplaced items (an item counts once, however many rules it breaks), and
@@ -59,17 +60,17 @@
 // depth first from the public ones, then its helpers), then a depth-first
 // walk from the public roots, then the private roots. Fixed items keep their
 // slots; items move as whole lines with their comments. A scope that already
-// passes is left alone. A rewrite is kept only if the scope then passes and
-// the checker reports no new "used before its declaration" error, so a class
-// never moves below a statement that uses it at load time. Otherwise, and for
-// rule 5, the scope is reported to be fixed by hand. `--root DIR` runs any of
-// these on another checkout.
+// passes is left alone. A rewrite is kept only if it moves no class or enum
+// below a fixed item, still parses, then passes, and the checker reports no
+// new "used before its declaration" error. Otherwise, and for rule 5, the
+// scope is reported to be fixed by hand. `--root DIR` runs any of these on
+// another checkout; FILE is relative to it.
 //
 // It loads `typescript5` (typescript@5.9): the repository's `typescript` 7
 // offers only an `unstable/*` API.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import ts from 'typescript5';
@@ -670,14 +671,15 @@ function main(): void {
     allowPositionals: true,
   });
   const root = resolve(values.root ?? REPO_ROOT);
+  const files = positionals.map(file => relative(root, resolve(root, file)).split(sep).join('/'));
   if (values.list === true) {
-    for (const file of positionals) {
+    for (const file of files) {
       console.log(file);
-      for (const line of listing(file, readFileSync(resolve(root, file), 'utf8'))) console.log(`  ${line}`);
+      for (const line of listing(file, readFileSync(join(root, file), 'utf8'))) console.log(`  ${line}`);
     }
   } else if (values.fix === true) {
-    if (positionals.length === 0) throw new Error('--fix needs the files to rewrite');
-    fixFiles(root, positionals);
+    if (files.length === 0) throw new Error('--fix needs the files to rewrite');
+    fixFiles(root, files);
   } else if (values.lower === true) {
     const lowered = lower(root);
     console.log(`${lowered.size} files hold ${[...lowered.values()].reduce((sum, n) => sum + n, 0)} misplaced items`);
@@ -695,7 +697,7 @@ function listing(name: string, text: string): string[] {
 function fixFiles(root: string, files: string[]): void {
   const left: string[] = [];
   for (const file of files) {
-    const path = resolve(root, file);
+    const path = join(root, file);
     const before = readFileSync(path, 'utf8');
     const { text, problems } = fixSource(file, before);
     if (text !== before) {
@@ -728,6 +730,10 @@ export function fixSource(name: string, text: string): { text: string; problems:
     const rewritten = rewrite(current, scope);
     if (!rewritten.ok) {
       problems.push(rewritten.error);
+      continue;
+    }
+    if (syntaxErrors(name, rewritten.text) > syntaxErrors(name, current)) {
+      problems.push(`${scope.name}: the canonical order would break the syntax; order it by hand`);
       continue;
     }
     const after = scan(name, rewritten.text).find(candidate => candidate.name === scope.name);
@@ -764,6 +770,15 @@ function rewrite(text: string, scope: Scope): Rewrite {
   slots.forEach((slot, index) => {
     placed[slot] = item(order, index);
   });
+  const sunk = placed.flatMap((unit, slot) => {
+    const moved = item(scope.units, unit);
+    if (moved.kind !== 'type' || !(ts.isClassDeclaration(moved.node) || ts.isEnumDeclaration(moved.node))) return [];
+    const passed = scope.units.find((fixed, at) => fixed.kind === 'fixed' && at > unit && at < slot);
+    return passed === undefined ? [] : [`${moved.label} below ${passed.label}`];
+  });
+  if (sunk.length > 0) {
+    return { ok: false, error: `${scope.name}: the canonical order would move ${sunk.join(', ')}, which can break load order; order it by hand` };
+  }
   const leadingBlanks = ([first, last]: [number, number]): number => {
     let blanks = 0;
     while (first + blanks <= last && (lines[first + blanks - 1] ?? '').trim() === '') blanks += 1;
@@ -778,22 +793,8 @@ function rewrite(text: string, scope: Scope): Rewrite {
   return { ok: true, text: out.join('\n') };
 }
 
-/** The checker's "used before its declaration" errors `after` has and `before` did not. */
-function newLoadOrderErrors(name: string, before: string, after: string): string[] {
-  const was = loadOrderErrors(name, before);
-  return loadOrderErrors(name, after).filter(message => {
-    const at = was.indexOf(message);
-    if (at === -1) return true;
-    was.splice(at, 1);
-    return false;
-  });
-}
-
-function loadOrderErrors(name: string, text: string): string[] {
-  const { source, program } = compile(name, text);
-  return program.getSemanticDiagnostics(source)
-    .filter(diagnostic => LOAD_ORDER.has(diagnostic.code))
-    .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
+function syntaxErrors(name: string, text: string): number {
+  return compile(name, text).program.getSyntacticDiagnostics().length;
 }
 
 /** A program over one in-memory file, for its checker. */
@@ -812,7 +813,26 @@ function compile(name: string, text: string): { source: ts.SourceFile; program: 
     readFile: () => undefined,
   };
   const program = ts.createProgram([fileName], OPTIONS, host);
+  if (program.getSourceFile(fileName) !== source) throw new Error(`${name}: the checker did not load the file; give its path relative to the root`);
   return { source, program, checker: program.getTypeChecker() };
+}
+
+/** The checker's "used before its declaration" errors `after` has and `before` did not. */
+function newLoadOrderErrors(name: string, before: string, after: string): string[] {
+  const was = loadOrderErrors(name, before);
+  return loadOrderErrors(name, after).filter(message => {
+    const at = was.indexOf(message);
+    if (at === -1) return true;
+    was.splice(at, 1);
+    return false;
+  });
+}
+
+function loadOrderErrors(name: string, text: string): string[] {
+  const { source, program } = compile(name, text);
+  return program.getSemanticDiagnostics(source)
+    .filter(diagnostic => LOAD_ORDER.has(diagnostic.code))
+    .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
 }
 
 /** Lowers each ceiling to its file's count, dropping those that reach 0; never adds or raises one. */
@@ -887,4 +907,4 @@ function lineOf(source: ts.SourceFile, position: number): number {
   return source.getLineAndCharacterOfPosition(position).line + 1;
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

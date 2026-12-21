@@ -8,7 +8,7 @@
 // repository's.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -19,6 +19,7 @@ const SCRIPT = join(import.meta.dirname, 'reading-order-ts.mts');
 const CEILINGS = 'tests/enforced/reading-order-ts.ceilings.json';
 const OUT_OF_ORDER = 'function helper() {}\nexport function run() { helper(); }\n';
 const IN_ORDER = 'export function run() { helper(); }\nfunction helper() {}\n';
+const TWO_OUT_OF_ORDER = 'function one() {}\nfunction two() {}\nexport function run() { one(); two(); }\n';
 const BEFORE = 'function helper() {}\n\n/** Entry. */\nexport function run() { helper(); }\n\nclass S {\n  private h() {}\n  m() { this.h(); }\n}\n';
 
 test('rule 1 puts a type and its code before free functions', () => {
@@ -322,6 +323,27 @@ test('the fix never moves a class below a statement that uses it at load time', 
   assert.match(result.problems[0] ?? '', /f\.ts: .*load order/);
 });
 
+test('the fix never moves a class below a statement that uses it through a function', () => {
+  // Break: only the checker's direct "used before its declaration" errors
+  // guard load order, so `const a = make()` ends up above `class A` and the
+  // module throws at import.
+  const source = 'interface B { n: number }\nclass A {}\nconst a = make();\nfunction bText(b: B): string { return String(b.n); }\nfunction make() { return new A(); }\n';
+  const result = fixSource('f.ts', source);
+  assert.equal(result.text, source);
+  assert.deepEqual(result.problems, [
+    'f.ts: the canonical order would move class A below const a, which can break load order; order it by hand',
+  ]);
+});
+
+test('the fix never keeps a rewrite that breaks the syntax', () => {
+  // Break: a class whose closing brace shares the last method's line loses a
+  // method to the file scope, and the fixer reports the scope fixed.
+  const source = 'class S {\n  private h() {}\n  m() { this.h(); } }\n';
+  const result = fixSource('f.ts', source);
+  assert.equal(result.text, source);
+  assert.deepEqual(result.problems, ['f.ts::class S: the canonical order would break the syntax; order it by hand']);
+});
+
 test('the ratchet fails on a rise, names the site, and reads only tracked TypeScript sources', () => {
   // Break: the ratchet exits 0 on a new breach, or counts fixtures, declaration
   // files or files git does not track.
@@ -348,8 +370,10 @@ test('a fall fails until --lower, which lowers and drops ceilings but never adds
   const root = repo({
     'src/a.ts': OUT_OF_ORDER,
     'src/b.ts': IN_ORDER,
+    'src/c.ts': OUT_OF_ORDER,
+    'src/two.ts': TWO_OUT_OF_ORDER,
     'src/new.ts': OUT_OF_ORDER,
-    [CEILINGS]: JSON.stringify({ 'src/a.ts': 1, 'src/b.ts': 2, 'src/gone.ts': 3 }),
+    [CEILINGS]: JSON.stringify({ 'src/a.ts': 1, 'src/b.ts': 2, 'src/c.ts': 3, 'src/gone.ts': 3, 'src/two.ts': 1 }),
   });
   try {
     const before = cli(root);
@@ -357,11 +381,12 @@ test('a fall fails until --lower, which lowers and drops ceilings but never adds
     assert.match(before.output, /src\/b\.ts: 0 misplaced, ceiling 2; lower the ceiling/);
     assert.match(before.output, /src\/gone\.ts: has a ceiling but is not a tracked TypeScript file/);
     assert.equal(cli(root, '--lower').status, 0);
-    assert.equal(readFileSync(join(root, CEILINGS), 'utf8'), '{\n  "src/a.ts": 1\n}\n');
+    assert.equal(readFileSync(join(root, CEILINGS), 'utf8'), '{\n  "src/a.ts": 1,\n  "src/c.ts": 1,\n  "src/two.ts": 1\n}\n');
     const after = cli(root);
     assert.equal(after.status, 1);
     assert.match(after.output, /src\/new\.ts: 1 misplaced, ceiling 0/);
-    assert.doesNotMatch(after.output, /src\/(a|b|gone)\.ts/);
+    assert.match(after.output, /src\/two\.ts: 2 misplaced, ceiling 1/);
+    assert.doesNotMatch(after.output, /src\/(a|b|c|gone)\.ts/);
   } finally {
     rmSync(root, { recursive: true });
   }
@@ -377,6 +402,34 @@ test('the fixer is idempotent and its output passes the ratchet', () => {
     assert.equal(cli(root, '--fix', 'src/a.ts').status, 0);
     assert.equal(readFileSync(join(root, 'src/a.ts'), 'utf8'), once);
     assert.equal(cli(root).status, 0);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test('the fixer takes a path in any spelling of the same file', () => {
+  // Break: `./src/a.ts` never matches the in-memory program's file, every
+  // item reads as fixed, and the fixer reports OK without rewriting.
+  const root = repo({ 'src/a.ts': OUT_OF_ORDER });
+  try {
+    const { status, output } = cli(root, '--fix', './src/a.ts');
+    assert.equal(status, 0);
+    assert.match(output, /rewrote src\/a\.ts/);
+    assert.equal(readFileSync(join(root, 'src/a.ts'), 'utf8'), IN_ORDER);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test('the ratchet runs when started through a symlink', () => {
+  // Break: the main guard compares the symlink's path with the real one,
+  // so nothing runs and the ratchet exits 0 with no output.
+  const root = repo({ 'src/a.ts': OUT_OF_ORDER });
+  try {
+    symlinkSync(SCRIPT, join(root, 'lint.mts'));
+    const result = spawnSync(process.execPath, [join(root, 'lint.mts'), '--root', root], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(`${result.stdout}${result.stderr}`, /src\/a\.ts: 1 misplaced, ceiling 0/);
   } finally {
     rmSync(root, { recursive: true });
   }
