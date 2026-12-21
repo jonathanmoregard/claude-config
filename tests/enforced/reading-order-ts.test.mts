@@ -225,7 +225,7 @@ test('an item counts once, however many rules it breaks', () => {
     'rule 1: function sName belongs with type S but comes after function f',
     'rule 1: function sName is separated from the rest of type S',
   ]);
-  assert.equal(count('f.ts', source), 2);
+  assert.deepEqual(count('f.ts', source), { ok: true, misplaced: 2 });
 });
 
 test('the fix moves items with their comments', () => {
@@ -387,6 +387,24 @@ test('a fall fails until --lower, which lowers and drops ceilings but never adds
     assert.match(after.output, /src\/new\.ts: 1 misplaced, ceiling 0/);
     assert.match(after.output, /src\/two\.ts: 2 misplaced, ceiling 1/);
     assert.doesNotMatch(after.output, /src\/(a|b|c|gone)\.ts/);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test('a file the lint cannot parse fails the ratchet and keeps its ceiling', () => {
+  // Break: syntax newer than the bundled TypeScript parses into a broken tree
+  // and is miscounted, or --lower takes the unknown count as 0 and drops it.
+  const root = repo({
+    'src/bad.ts': 'export function (\n',
+    [CEILINGS]: JSON.stringify({ 'src/bad.ts': 2 }),
+  });
+  try {
+    const { status, output } = cli(root);
+    assert.equal(status, 1);
+    assert.match(output, /src\/bad\.ts: does not parse with the lint's TypeScript [\d.]+ \(line 1: /);
+    assert.equal(cli(root, '--lower').status, 0);
+    assert.equal(readFileSync(join(root, CEILINGS), 'utf8'), '{\n  "src/bad.ts": 2\n}\n');
   } finally {
     rmSync(root, { recursive: true });
   }

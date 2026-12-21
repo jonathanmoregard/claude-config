@@ -66,14 +66,17 @@
 // scope is reported to be fixed by hand. `--root DIR` runs any of these on
 // another checkout; FILE is relative to it.
 //
-// It loads `typescript5` (typescript@5.9): the repository's `typescript` 7
-// offers only an `unstable/*` API.
+// It loads the TypeScript compiler `@ts-morph/common` bundles (6.0, the
+// language `typescript` 7 ports): the repository's `typescript` 7 offers
+// only an `unstable/*` API, and a second `typescript` package would take the
+// `tsc` command. A file the bundled parser cannot read fails the ratchet, so
+// syntax newer than it shows up as a failure, never as a miscount.
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import ts from 'typescript5';
+import { ts } from '@ts-morph/common';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CEILINGS = 'tests/enforced/reading-order-ts.ceilings.json';
@@ -649,6 +652,34 @@ function typeKeyword(declaration: TypeDeclaration): string {
 
 type Rewrite = { ok: true; text: string } | { ok: false; error: string };
 
+/** A file's misplaced items, or the syntax error that keeps them from being counted. */
+type Count = { ok: true; misplaced: number } | { ok: false; error: string };
+
+/** Misplaced items per TypeScript file git tracks under `root`. */
+export function counts(root: string): Map<string, Count> {
+  return new Map(tracked(root).map(path => [path, count(path, readFileSync(join(root, path), 'utf8'))]));
+}
+
+/**
+ * Misplaced items in one source text, each once however many rules it breaks,
+ * or the first syntax error the lint's TypeScript finds: a file it cannot
+ * parse would be miscounted, so it fails instead.
+ */
+export function count(name: string, text: string): Count {
+  const [error] = syntaxErrors(name, text);
+  if (error !== undefined) return { ok: false, error };
+  return { ok: true, misplaced: scan(name, text).reduce((sum, scope) => sum + scope.misplaced, 0) };
+}
+
+/** TypeScript sources git tracks, without declaration files, fixtures (out of order on purpose), symlinks or deleted files. */
+function tracked(root: string): string[] {
+  const listed = execFileSync('git', ['ls-files', '-z', '--', '*.ts', '*.mts', '*.cts'], { cwd: root, encoding: 'utf8' });
+  return listed.split('\0').filter(path => path !== ''
+    && !/\.d\.[cm]?ts$/.test(path)
+    && !path.split('/').includes('fixtures')
+    && lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true).sort();
+}
+
 /** Each top-level function of `text`, with the name of the type that owns it, or `undefined` when it is free. */
 export function ownership(name: string, text: string): Record<string, string | undefined> {
   const [file] = scan(name, text);
@@ -732,7 +763,7 @@ export function fixSource(name: string, text: string): { text: string; problems:
       problems.push(rewritten.error);
       continue;
     }
-    if (syntaxErrors(name, rewritten.text) > syntaxErrors(name, current)) {
+    if (syntaxErrors(name, rewritten.text).length > syntaxErrors(name, current).length) {
       problems.push(`${scope.name}: the canonical order would break the syntax; order it by hand`);
       continue;
     }
@@ -793,8 +824,10 @@ function rewrite(text: string, scope: Scope): Rewrite {
   return { ok: true, text: out.join('\n') };
 }
 
-function syntaxErrors(name: string, text: string): number {
-  return compile(name, text).program.getSyntacticDiagnostics().length;
+function syntaxErrors(name: string, text: string): string[] {
+  const { source, program } = compile(name, text);
+  return program.getSyntacticDiagnostics(source).map(diagnostic =>
+    `line ${lineOf(source, diagnostic.start ?? 0)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`);
 }
 
 /** A program over one in-memory file, for its checker. */
@@ -815,6 +848,10 @@ function compile(name: string, text: string): { source: ts.SourceFile; program: 
   const program = ts.createProgram([fileName], OPTIONS, host);
   if (program.getSourceFile(fileName) !== source) throw new Error(`${name}: the checker did not load the file; give its path relative to the root`);
   return { source, program, checker: program.getTypeChecker() };
+}
+
+function lineOf(source: ts.SourceFile, position: number): number {
+  return source.getLineAndCharacterOfPosition(position).line + 1;
 }
 
 /** The checker's "used before its declaration" errors `after` has and `before` did not. */
@@ -840,30 +877,13 @@ export function lower(root: string): Map<string, number> {
   const found = counts(root);
   const lowered = new Map<string, number>();
   for (const [path, ceiling] of readCeilings(join(root, CEILINGS))) {
-    const kept = Math.min(ceiling, found.get(path) ?? 0);
+    const counted = found.get(path);
+    // A file that does not parse keeps its ceiling: its count is unknown, not 0.
+    const kept = counted === undefined ? 0 : counted.ok ? Math.min(ceiling, counted.misplaced) : ceiling;
     if (kept > 0) lowered.set(path, kept);
   }
   writeCeilings(join(root, CEILINGS), lowered);
   return lowered;
-}
-
-/** Misplaced items per TypeScript file git tracks under `root`. */
-export function counts(root: string): Map<string, number> {
-  return new Map(tracked(root).map(path => [path, count(path, readFileSync(join(root, path), 'utf8'))]));
-}
-
-/** TypeScript sources git tracks, without declaration files, fixtures (out of order on purpose), symlinks or deleted files. */
-function tracked(root: string): string[] {
-  const listed = execFileSync('git', ['ls-files', '-z', '--', '*.ts', '*.mts', '*.cts'], { cwd: root, encoding: 'utf8' });
-  return listed.split('\0').filter(path => path !== ''
-    && !/\.d\.[cm]?ts$/.test(path)
-    && !path.split('/').includes('fixtures')
-    && lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true).sort();
-}
-
-/** Misplaced items in one source text, each once however many rules it breaks. */
-export function count(name: string, text: string): number {
-  return scan(name, text).reduce((sum, scope) => sum + scope.misplaced, 0);
 }
 
 function readCeilings(path: string): Map<string, number> {
@@ -889,11 +909,18 @@ export function check(root: string): string[] {
   const ceilings = readCeilings(join(root, CEILINGS));
   const problems: string[] = [];
   for (const path of [...new Set([...found.keys(), ...ceilings.keys()])].sort()) {
-    const misplaced = found.get(path);
+    const counted = found.get(path);
     const ceiling = ceilings.get(path) ?? 0;
-    if (misplaced === undefined) {
+    if (counted === undefined) {
       problems.push(`${path}: has a ceiling but is not a tracked TypeScript file; run \`${SELF} --lower\``);
-    } else if (misplaced > ceiling) {
+      continue;
+    }
+    if (!counted.ok) {
+      problems.push(`${path}: does not parse with the lint's TypeScript ${ts.version} (${counted.error}); bump @ts-morph/common if the syntax is newer`);
+      continue;
+    }
+    const { misplaced } = counted;
+    if (misplaced > ceiling) {
       const lines = listing(path, readFileSync(join(root, path), 'utf8')).map(line => `    ${line}`);
       problems.push(`${path}: ${misplaced} misplaced, ceiling ${ceiling}; run \`${SELF} --fix ${path}\`, then place by hand what it reports:\n${lines.join('\n')}`);
     } else if (misplaced < ceiling) {
@@ -901,10 +928,6 @@ export function check(root: string): string[] {
     }
   }
   return problems;
-}
-
-function lineOf(source: ts.SourceFile, position: number): number {
-  return source.getLineAndCharacterOfPosition(position).line + 1;
 }
 
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

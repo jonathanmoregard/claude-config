@@ -26,7 +26,7 @@ def test_every_typescript_count_sits_at_its_ceiling():
 
 def _node(*args: str) -> subprocess.CompletedProcess[str]:
     node = shutil.which("node")
-    if node is None or not (ROOT / "node_modules" / "typescript5").is_dir():
+    if node is None or not (ROOT / "node_modules" / "@ts-morph" / "common").is_dir():
         if os.environ.get("CI"):
             pytest.fail("node and `npm ci` must run before this test in CI")
         pytest.skip("needs node and `npm ci`")

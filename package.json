@@ -5,8 +5,8 @@
     "node": ">=22.18"
   },
   "devDependencies": {
+    "@ts-morph/common": "0.29.1",
     "@types/node": "22.20.5",
-    "typescript": "7.0.2",
-    "typescript5": "npm:typescript@5.9.3"
+    "typescript": "7.0.2"
   }
 }
