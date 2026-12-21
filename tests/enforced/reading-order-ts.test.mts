@@ -331,7 +331,18 @@ test('the fix never moves a class below a statement that uses it through a funct
   const result = fixSource('f.ts', source);
   assert.equal(result.text, source);
   assert.deepEqual(result.problems, [
-    'f.ts: the canonical order would move class A below const a, which can break load order; order it by hand',
+    'f.ts: the canonical order would move class A past const a, which can break load order; order it by hand',
+  ]);
+});
+
+test('the fix never lifts a class above a statement its static code reads', () => {
+  // Break: only moves down are guarded, so `class A { static x = look() }`
+  // rises above `const T`, and `look()` reads T before it is initialised.
+  const source = 'export function run() {}\nconst T = { x: 1 };\nfunction look() { return T.x; }\nclass A { static x = look(); }\n';
+  const result = fixSource('f.ts', source);
+  assert.equal(result.text, source);
+  assert.deepEqual(result.problems, [
+    'f.ts: the canonical order would move class A past const T, which can break load order; order it by hand',
   ]);
 });
 

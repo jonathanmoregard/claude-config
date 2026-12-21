@@ -41,9 +41,10 @@
 // and statements, and in a class its properties. A fixed item whose value is
 // a function (`const f = () => g()`, an arrow class property) is a caller;
 // other fixed items, tables included, are not. `function` declarations are
-// hoisted, so moving one never changes what runs at import; a class or enum
-// is not, so `--fix` never moves one below a fixed item, which may use it at
-// import, even through a function.
+// hoisted, so moving one never changes what runs at import. A class or enum
+// runs where it stands (its static members, decorators and `extends` too),
+// so `--fix` keeps each on the same side of every fixed item: everything that
+// runs at import keeps its order, and only hoisted functions and types move.
 //
 // The ratchet: `reading-order-ts.ceilings.json` holds each file's count of
 // misplaced items (an item counts once, however many rules it breaks), and
@@ -61,9 +62,8 @@
 // walk from the public roots, then the private roots. Fixed items keep their
 // slots; items move as whole lines with their comments. A scope that already
 // passes is left alone. A rewrite is kept only if it moves no class or enum
-// below a fixed item, still parses, then passes, and the checker reports no
-// new "used before its declaration" error. Otherwise, and for rule 5, the
-// scope is reported to be fixed by hand. `--root DIR` runs any of these on
+// past a fixed item, still parses, and then passes. Otherwise, and for rule
+// 5, the scope is reported to be fixed by hand. `--root DIR` runs any of these on
 // another checkout; FILE is relative to it.
 //
 // It loads the TypeScript compiler `@ts-morph/common` bundles (6.0, the
@@ -81,13 +81,6 @@ import { ts } from '@ts-morph/common';
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CEILINGS = 'tests/enforced/reading-order-ts.ceilings.json';
 const SELF = 'node tests/enforced/reading-order-ts.mts';
-
-/**
- * Checker codes for reading a value before its declaration ran: a
- * block-scoped variable, a class, an enum, and a class property read before
- * its initialiser.
- */
-const LOAD_ORDER = new Set([2448, 2449, 2450, 2729]);
 
 /** One file alone: every name the rules resolve is declared in it, so neither imports nor the standard library are loaded. */
 const OPTIONS: ts.CompilerOptions = {
@@ -772,11 +765,6 @@ export function fixSource(name: string, text: string): { text: string; problems:
       problems.push(`${scope.name}: the canonical order still breaks (${after === undefined ? 'scope lost' : after.found.join('; ')}); order it by hand`);
       continue;
     }
-    const broken = newLoadOrderErrors(name, current, rewritten.text);
-    if (broken.length > 0) {
-      problems.push(`${scope.name}: the canonical order would break load order (${broken.join('; ')}); order it by hand`);
-      continue;
-    }
     skipped.delete(scope.name);
     current = rewritten.text;
   }
@@ -801,14 +789,14 @@ function rewrite(text: string, scope: Scope): Rewrite {
   slots.forEach((slot, index) => {
     placed[slot] = item(order, index);
   });
-  const sunk = placed.flatMap((unit, slot) => {
+  const crossed = placed.flatMap((unit, slot) => {
     const moved = item(scope.units, unit);
     if (moved.kind !== 'type' || !(ts.isClassDeclaration(moved.node) || ts.isEnumDeclaration(moved.node))) return [];
-    const passed = scope.units.find((fixed, at) => fixed.kind === 'fixed' && at > unit && at < slot);
-    return passed === undefined ? [] : [`${moved.label} below ${passed.label}`];
+    const passed = scope.units.find((fixed, at) => fixed.kind === 'fixed' && at > Math.min(unit, slot) && at < Math.max(unit, slot));
+    return passed === undefined ? [] : [`${moved.label} past ${passed.label}`];
   });
-  if (sunk.length > 0) {
-    return { ok: false, error: `${scope.name}: the canonical order would move ${sunk.join(', ')}, which can break load order; order it by hand` };
+  if (crossed.length > 0) {
+    return { ok: false, error: `${scope.name}: the canonical order would move ${crossed.join(', ')}, which can break load order; order it by hand` };
   }
   const leadingBlanks = ([first, last]: [number, number]): number => {
     let blanks = 0;
@@ -852,24 +840,6 @@ function compile(name: string, text: string): { source: ts.SourceFile; program: 
 
 function lineOf(source: ts.SourceFile, position: number): number {
   return source.getLineAndCharacterOfPosition(position).line + 1;
-}
-
-/** The checker's "used before its declaration" errors `after` has and `before` did not. */
-function newLoadOrderErrors(name: string, before: string, after: string): string[] {
-  const was = loadOrderErrors(name, before);
-  return loadOrderErrors(name, after).filter(message => {
-    const at = was.indexOf(message);
-    if (at === -1) return true;
-    was.splice(at, 1);
-    return false;
-  });
-}
-
-function loadOrderErrors(name: string, text: string): string[] {
-  const { source, program } = compile(name, text);
-  return program.getSemanticDiagnostics(source)
-    .filter(diagnostic => LOAD_ORDER.has(diagnostic.code))
-    .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
 }
 
 /** Lowers each ceiling to its file's count, dropping those that reach 0; never adds or raises one. */
