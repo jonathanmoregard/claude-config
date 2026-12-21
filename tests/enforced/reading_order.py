@@ -21,16 +21,18 @@ resolved with `symtable`, so a local that shadows a function is not one; in a
 class body, `self.m`, `cls.m` and `Class.m` from its methods. Same-name
 definitions (a property and its setter) are twins: a call reaches both.
 
-Statements never move, and only rule 5 judges them. Code that runs while the
-module loads needs what it uses defined above it, so a function load-time code
-names is pinned: it becomes a statement too. Load-time code is a decorator, a
-default value, a class body, or a statement with a class or function below it;
-a trailing `if __name__ == "__main__": main()` pins nothing. Calling a function
-at load time pins everything it calls as well.
+Statements never move, call nothing, and only rule 5 judges them. Code that
+runs while the module loads needs what it uses defined above it, so a function
+load-time code names is pinned: it becomes a statement too. Load-time code is a
+decorator, a default value, a class body, or a statement with a class or
+function below it, lambdas inside it included; a trailing
+`if __name__ == "__main__": main()` pins nothing. Only the named function is
+pinned, not what it calls: it stays their caller, so rule 2 can always be met
+right under it, above the code that needs them.
 
-`reading_order.ceilings.json` holds each file's count of misplaced items (a
-file that does not parse counts one), and `test_reading_order.py` fails when a
-count differs from its ceiling either way. A file with no entry has ceiling 0.
+`reading_order.ceilings.json` holds each file's count of misplaced items, and
+`test_reading_order.py` fails when a count differs from its ceiling either way,
+and when a file does not parse. A file with no entry has ceiling 0.
 
     python3 tests/enforced/reading_order.py              # the ratchet
     python3 tests/enforced/reading_order.py --lower      # lower ceilings to the counts
@@ -68,8 +70,7 @@ class Unit:
     line: int
     public: bool
     refs: set[str]
-    load_calls: set[str]
-    load_names: set[str]
+    load_refs: set[str]
     names: set[str] = field(default_factory=set)
     calls: set[int] = field(default_factory=set)
     pinned: bool = False
@@ -99,12 +100,13 @@ class Graph:
         return unit.name if unit.kind == TYPE else self.helper_of[at]
 
     def is_root(self, at: int) -> bool:
+        """A free function no other function reaches, except through a call cycle it is part of."""
         return (
             self.units[at].kind == FUNCTION
             and self.helper_of[at] is None
             and not any(
-                self.units[caller].kind == FUNCTION or self.units[caller].pinned
-                for caller in self.outer_callers(at)
+                (other.kind == FUNCTION or other.pinned) and at in self.reach[index] and index not in self.reach[at]
+                for index, other in enumerate(self.units)
             )
         )
 
@@ -141,8 +143,10 @@ def check(root: Path, ceilings_path: Path, paths: list[str] | None = None) -> li
     problems = []
     for path in sorted(found.keys() | ceilings.keys()):
         count, ceiling = found.get(path), ceilings.get(path, 0)
-        if count is None:
+        if path not in found:
             problems.append(f"{path}: has a ceiling but is not a tracked Python file; run `{LOWER}`")
+        elif count is None:
+            problems.append(f"{path}: {_listing(root / path)[0]}")
         elif count > ceiling:
             listing = "\n".join(f"    {line}" for line in _listing(root / path))
             problems.append(f"{path}: {count} misplaced, ceiling {ceiling}; put these in reading order:\n{listing}")
@@ -151,8 +155,8 @@ def check(root: Path, ceilings_path: Path, paths: list[str] | None = None) -> li
     return problems
 
 
-def counts(root: Path, paths: list[str] | None = None) -> dict[str, int]:
-    """Misplaced items per file: `paths` under `root`, or every Python file git tracks there."""
+def counts(root: Path, paths: list[str] | None = None) -> dict[str, int | None]:
+    """Misplaced items per file (None: it does not parse): `paths` under `root`, or every Python file git tracks there."""
     return {path: _count_file(root / path) for path in (paths if paths is not None else _tracked_python(root))}
 
 
@@ -163,20 +167,20 @@ def _tracked_python(root: Path) -> list[str]:
     return [path for path in listed.split("\0") if path and (root / path).is_file() and not (root / path).is_symlink()]
 
 
-def _count_file(path: Path) -> int:
+def _count_file(path: Path) -> int | None:
     try:
         source = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        return 1
+        return None
     return count(source)
 
 
-def count(source: str) -> int:
-    """Misplaced items in `source`: each counts once, however many rules it breaks."""
+def count(source: str) -> int | None:
+    """Misplaced items in `source`, each once however many rules it breaks; None if it does not parse."""
     try:
         return len({(breach.scope, breach.at) for breach in breaches(source)})
     except (SyntaxError, ValueError):
-        return 1
+        return None
 
 
 def breaches(source: str) -> list[Breach]:
@@ -199,61 +203,41 @@ def _module_units(body: list[ast.stmt], table: symtable.SymbolTable) -> list[Uni
     children = table.get_children()
     units = []
     for node in body:
-        load_calls, load_names = _split(_load_refs(node))
+        load_refs = _load_refs(node)
         if isinstance(node, DEFS):
             refs = _deferred_refs(_tables_of(children, node))
             public = _is_public(node.name) or node.name == "main"
-            units.append(Unit(FUNCTION, node.name, f"function {node.name}", _first_line(node), public, refs, load_calls, load_names))
+            units.append(Unit(FUNCTION, node.name, f"function {node.name}", _first_line(node), public, refs, load_refs))
         elif isinstance(node, ast.ClassDef):
             refs = _deferred_refs(child for table in _tables_of(children, node) for child in table.get_children())
-            units.append(Unit(TYPE, node.name, f"class {node.name}", _first_line(node), False, refs, load_calls, load_names))
+            units.append(Unit(TYPE, node.name, f"class {node.name}", _first_line(node), False, refs, load_refs))
         else:
             end = node.end_lineno or node.lineno
             inside = [child for child in children if node.lineno <= child.get_lineno() <= end]
-            units.append(_statement(node, _deferred_refs(inside), load_calls, load_names))
+            units.append(_statement(node, load_refs | _deferred_refs(inside)))
     return units
 
 
-def _split(refs: list[tuple[str, bool]]) -> tuple[set[str], set[str]]:
-    return {name for name, called in refs if called}, {name for name, called in refs if not called}
-
-
-def _load_refs(node: ast.AST, bound: frozenset[str] = frozenset()) -> list[tuple[str, bool]]:
-    """(name, whether it is called) for each name `node` reads while the module loads."""
+def _load_refs(node: ast.AST, bound: frozenset[str] = frozenset()) -> set[str]:
+    """The names `node` reads while the module loads."""
     if isinstance(node, DEFS + (ast.Lambda,)):
         decorators = getattr(node, "decorator_list", [])
         defaults = node.args.defaults + [default for default in node.args.kw_defaults if default is not None]
-        return _decorator_refs(decorators, bound) + [ref for default in defaults for ref in _load_refs(default, bound)]
+        return {ref for expression in decorators + defaults for ref in _load_refs(expression, bound)}
     if isinstance(node, ast.ClassDef):
-        heads = node.bases + [keyword.value for keyword in node.keywords]
+        heads = node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]
         inner = bound | _bound_in(node.body)
-        return (
-            _decorator_refs(node.decorator_list, bound)
-            + [ref for head in heads for ref in _load_refs(head, bound)]
-            + [ref for statement in node.body for ref in _load_refs(statement, inner)]
-        )
+        return {ref for head in heads for ref in _load_refs(head, bound)} | {
+            ref for statement in node.body for ref in _load_refs(statement, inner)
+        }
     if isinstance(node, COMPREHENSIONS):
         targets = {name.id for generator in node.generators for name in ast.walk(generator.target) if isinstance(name, ast.Name)}
-        return [ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound | targets)]
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        arguments = node.args + [keyword.value for keyword in node.keywords]
-        called = [] if node.func.id in bound else [(node.func.id, True)]
-        return called + [ref for argument in arguments for ref in _load_refs(argument, bound)]
+        return {ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound | targets)}
     if isinstance(node, ast.Name):
-        return [(node.id, False)] if isinstance(node.ctx, ast.Load) and node.id not in bound else []
+        return {node.id} if isinstance(node.ctx, ast.Load) and node.id not in bound else set()
     if isinstance(node, ast.AnnAssign):
-        return _load_refs(node.value, bound) if node.value is not None else []
-    return [ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound)]
-
-
-def _decorator_refs(decorators: list[ast.expr], bound: frozenset[str]) -> list[tuple[str, bool]]:
-    refs = []
-    for decorator in decorators:
-        if isinstance(decorator, ast.Name):
-            refs += [] if decorator.id in bound else [(decorator.id, True)]
-        else:
-            refs += _load_refs(decorator, bound)
-    return refs
+        return _load_refs(node.value, bound) if node.value is not None else set()
+    return {ref for child in ast.iter_child_nodes(node) for ref in _load_refs(child, bound)}
 
 
 def _bound_in(body: list[ast.stmt]) -> frozenset[str]:
@@ -303,9 +287,9 @@ def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> 
     return min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
 
 
-def _statement(node: ast.stmt, refs: set[str], load_calls: set[str], load_names: set[str]) -> Unit:
+def _statement(node: ast.stmt, load_refs: set[str]) -> Unit:
     names = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
-    return Unit(STATEMENT, "", f"the statement at line {node.lineno}", node.lineno, False, refs, load_calls, load_names, names)
+    return Unit(STATEMENT, "", f"the statement at line {node.lineno}", node.lineno, False, set(), load_refs, names)
 
 
 def _class_scopes(node: ast.ClassDef, name: str, found: list[tuple[str, list[Unit]]]) -> None:
@@ -318,15 +302,15 @@ def _class_scopes(node: ast.ClassDef, name: str, found: list[tuple[str, list[Uni
 def _class_units(node: ast.ClassDef) -> list[Unit]:
     units = []
     for item in node.body:
-        load_calls, load_names = _split(_load_refs(item))
+        load_refs = _load_refs(item)
         if isinstance(item, DEFS):
             refs = _attribute_refs(item.body, {node.name} | _instance_name(item))
-            units.append(Unit(FUNCTION, item.name, f"method {item.name}", _first_line(item), _is_public(item.name), refs, load_calls, load_names))
+            units.append(Unit(FUNCTION, item.name, f"method {item.name}", _first_line(item), _is_public(item.name), refs, load_refs))
         elif isinstance(item, ast.ClassDef):
             refs = _attribute_refs(item.body, {node.name})
-            units.append(Unit(TYPE, item.name, f"class {item.name}", _first_line(item), False, refs, load_calls, load_names))
+            units.append(Unit(TYPE, item.name, f"class {item.name}", _first_line(item), False, refs, load_refs))
         else:
-            units.append(_statement(item, _attribute_refs([item], {node.name}), load_calls, load_names))
+            units.append(_statement(item, load_refs | _attribute_refs([item], {node.name})))
     return units
 
 
@@ -377,29 +361,14 @@ def _targets(index: dict[str, list[int]], units: list[Unit], name: str, user: Un
 
 
 def _pin(units: list[Unit]) -> None:
-    functions, classes = _index(units, FUNCTION), _index(units, TYPE)
-    called, named = set(), set()
+    functions = _index(units, FUNCTION)
+    pinned = set()
     for at, unit in enumerate(units):
         if unit.kind == STATEMENT and all(later.kind == STATEMENT for later in units[at + 1 :]):
             continue
-        for name in unit.load_calls:
-            called.update(_targets(functions, units, name, unit))
-            called.update(callee for cls in classes.get(name, []) for callee in units[cls].calls)
-        for name in unit.load_names:
-            named.update(_targets(functions, units, name, unit))
-    for at in named | called | _reachable(units, called):
+        pinned.update(callee for name in unit.load_refs for callee in _targets(functions, units, name, unit))
+    for at in pinned:
         units[at].kind, units[at].pinned = STATEMENT, True
-
-
-def _reachable(units: list[Unit], start: set[int]) -> set[int]:
-    seen: set[int] = set()
-    stack = list(start)
-    while stack:
-        at = stack.pop()
-        if at not in seen:
-            seen.add(at)
-            stack.extend(units[at].calls)
-    return seen
 
 
 def _graph(units: list[Unit]) -> Graph:
@@ -418,6 +387,17 @@ def _graph(units: list[Unit]) -> Graph:
         for helper in helpers:
             helper_of[helper] = unit.name
     return Graph(units, callers, reach, helper_of)
+
+
+def _reachable(units: list[Unit], start: set[int]) -> set[int]:
+    seen: set[int] = set()
+    stack = list(start)
+    while stack:
+        at = stack.pop()
+        if at not in seen:
+            seen.add(at)
+            stack.extend(units[at].calls)
+    return seen
 
 
 def _rule_1(scope: str, graph: Graph, order: list[int]) -> list[Breach]:
@@ -503,13 +483,16 @@ def _listing(path: Path) -> list[str]:
 
 
 def lower(root: Path, ceilings_path: Path, paths: list[str] | None = None) -> dict[str, int]:
-    """Lower each ceiling to its file's count, dropping those that reach 0; never add or raise one."""
+    """Lower each ceiling to its file's count, dropping those that reach 0; never add or raise one.
+
+    A file that does not parse keeps its ceiling: its count is unknown, not 0."""
     found = counts(root, paths)
-    lowered = {
-        path: min(ceiling, found[path])
-        for path, ceiling in _read_ceilings(ceilings_path).items()
-        if min(ceiling, found.get(path, 0)) > 0
-    }
+    lowered = {}
+    for path, ceiling in _read_ceilings(ceilings_path).items():
+        count = found.get(path, 0)
+        kept = ceiling if count is None else min(ceiling, count)
+        if kept > 0:
+            lowered[path] = kept
     _write_ceilings(ceilings_path, lowered)
     return lowered
 

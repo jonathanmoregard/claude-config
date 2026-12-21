@@ -272,8 +272,8 @@ def test_a_class_body_pins_the_function_it_calls():
     assert _rules(source) == []
 
 
-def test_a_load_time_call_pins_what_the_function_calls():
-    source = """
+def test_a_load_time_call_pins_only_the_function_it_calls():
+    above = """
     def _part():
         return 1
 
@@ -288,7 +288,42 @@ def test_a_load_time_call_pins_what_the_function_calls():
     def main():
         return TABLE
     """
-    assert _rules(source) == []
+    under = """
+    def _build():
+        return _part()
+
+
+    def _part():
+        return 1
+
+
+    TABLE = _build()
+
+
+    def main():
+        return TABLE
+    """
+    assert _rules(above) == [2]
+    assert _rules(under) == []
+
+
+def test_a_table_of_lambdas_pins_only_the_functions_it_names():
+    source = """
+    def _parse(arguments):
+        return arguments
+
+
+    def _on_start(arguments):
+        return _parse(arguments)
+
+
+    HANDLERS = {"start": lambda arguments: _on_start(arguments)}
+
+
+    def main():
+        return HANDLERS
+    """
+    assert _rules(source) == [2]
 
 
 def test_a_load_time_name_pins_only_the_function_it_names():
@@ -308,6 +343,49 @@ def test_a_load_time_name_pins_only_the_function_it_names():
         return HANDLERS
     """
     assert _rules(source) == [2]
+
+
+def test_a_lambda_in_a_load_time_statement_pins_what_it_calls():
+    mid_file = """
+    def _norm(item):
+        return item
+
+
+    ORDER = sorted([2, 1], key=lambda item: _norm(item))
+
+
+    def main():
+        return ORDER
+    """
+    trailing = """
+    def _rank(item):
+        return item
+
+
+    ORDER = sorted([2, 1], key=lambda item: _rank(item))
+    """
+    assert _rules(mid_file) == []
+    assert _rules(trailing) == []
+
+
+def test_a_call_cycle_reached_from_an_entry_point_holds_no_entry_point():
+    source = """
+    def main():
+        _walk()
+
+
+    def _walk():
+        _visit()
+
+
+    def _visit():
+        _walk()
+
+
+    def report():
+        pass
+    """
+    assert _rules(source) == []
 
 
 def test_a_trailing_main_guard_pins_nothing():
@@ -340,8 +418,13 @@ def test_a_misplaced_item_counts_once_however_many_rules_it_breaks():
         """)) == 1
 
 
-def test_a_file_that_does_not_parse_counts_one():
-    assert reading_order.count("def (") == 1
+def test_a_file_that_does_not_parse_fails_the_check_and_keeps_its_ceiling(tmp_path):
+    assert reading_order.count("def (") is None
+    ceilings = _tree(tmp_path, {"a.py": "def ("}, {"a.py": 5})
+    [problem] = reading_order.check(tmp_path, ceilings, ["a.py"])
+    assert problem.startswith("a.py: does not parse")
+    reading_order.lower(tmp_path, ceilings, ["a.py"])
+    assert json.loads(ceilings.read_text()) == {"a.py": 5}
 
 
 def test_the_ratchet_holds_when_every_count_is_at_its_ceiling(tmp_path):
