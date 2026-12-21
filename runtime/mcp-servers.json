@@ -38,34 +38,22 @@
   },
   "git_broker": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
-    "args": [
-      "/home/jonathan/.claude/mcps/git-broker/server.py"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/git-broker-mcp",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
   "agent_e2e_broker": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
-    "args": [
-      "/home/jonathan/.claude/mcps/agent-e2e-broker/server.py"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/agent-e2e-broker-mcp",
+    "args": [],
     "env": {},
     "timeout": 7260000
   },
   "github": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/uv",
-    "args": [
-      "run",
-      "--quiet",
-      "--locked",
-      "--script",
-      "/home/jonathan/.claude/mcps/github-mux/server.py",
-      "--config",
-      "/home/jonathan/.claude/mcps/github-mux/config.json"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/github-mux",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
@@ -88,20 +76,22 @@
   },
   "jobs_broker": {
     "type": "stdio",
-    "command": "/run/current-system/sw/bin/python3",
-    "args": [
-      "/home/jonathan/.claude/mcps/jobs-broker/server.py"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/jobs-broker-mcp",
+    "args": [],
     "env": {},
     "timeout": 600000
   },
   "flash_broker": {
     "type": "stdio",
-    "command": "/etc/profiles/per-user/jonathan/bin/node",
-    "args": [
-      "/home/jonathan/.claude/mcps/flash-broker/server.mts"
-    ],
+    "command": "/etc/profiles/per-user/jonathan/bin/flash-broker-mcp",
+    "args": [],
     "env": {},
     "timeout": 120000
+  },
+  "xed_draft": {
+    "type": "stdio",
+    "command": "/etc/profiles/per-user/jonathan/bin/xed-draft-mcp",
+    "args": [],
+    "env": {}
   }
 }

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Records its argv, then runs the command after `--` in --chdir without any
+# sandbox, so multi-step operations see real git results. A `--ro-bind SRC
+# DST` onto another path (the broker's empty file over the repository config)
+# is modelled by swapping SRC's content in at DST for the run, so repository
+# config is as invisible here as inside the real sandbox. A networked sandbox
+# (--share-net) runs nothing: the fixture has no network.
+# mode/bwrap-sleep makes it hang instead, for timeouts.
+. "$(dirname "$0")/record" bwrap "$@"
+[ -e "$mode/bwrap-sleep" ] && exec sleep 30
+dir=/ net=0 hide=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --share-net) net=1 ;;
+    --chdir) dir=$2; shift ;;
+    --ro-bind) [ "$2" != "$3" ] && hide+=("$2" "$3"); shift 2 ;;
+    --bind | --bind-fd) shift 2 ;;
+    --tmpfs | --dir | --proc | --dev) shift ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+[ "$net" = 1 ] && exit 0
+cd "$dir" || exit 1
+unhide() {
+  for ((i = 0; i < ${#hide[@]}; i += 2)); do mv -f "${hide[i + 1]}.fake-bwrap-hidden" "${hide[i + 1]}"; done
+}
+for ((i = 0; i < ${#hide[@]}; i += 2)); do
+  mv "${hide[i + 1]}" "${hide[i + 1]}.fake-bwrap-hidden" && cp "${hide[i]}" "${hide[i + 1]}" || exit 1
+done
+trap unhide EXIT
+trap 'exit 143' TERM
+# mode/bwrap-keep-mount: `worktree remove` leaves its (bind-mounted) target behind and fails, as rmdir does there.
+if [ -e "$mode/bwrap-keep-mount" ] && case " $* " in *" worktree remove "*) true ;; *) false ;; esac; then
+  "$@"; mkdir -p "${@: -1}"; exit 1
+fi
+"$@"

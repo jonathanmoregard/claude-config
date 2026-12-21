@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake gpg.program: signs with a canned signature; a --verify call leaves gpg-ran beside it.
+case " $* " in
+  *" --verify "*) touch "$(dirname "$0")/gpg-ran"; exit 1 ;;
+esac
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED D 1 8 00 1 x x" >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nZmFrZQ==\n-----END PGP SIGNATURE-----\n'

@@ -50,7 +50,7 @@ LIVE_CONFIG = [
     "~/.claude/agents/some-agent.md",
     "~/.claude/commands/some-command.md",
     "~/.claude/scripts/some-script.sh",
-    "~/.claude/mcps/git-broker/server.py",
+    "~/.claude/mcps/git-broker/server.mts",
     "~/.claude/templates/some-template.md",
     "~/.claude/bin/some-bin",
     "~/.claude/vendor/superpowers/skills/brainstorming/SKILL.md",

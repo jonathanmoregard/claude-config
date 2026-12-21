@@ -1,0 +1,814 @@
+{
+  "about": "Decision table of the agent-e2e-broker `run` tool, extracted from server.py and tests/mcps/agent-e2e-broker. Placeholders: {HOME} the broker's home, {STATE} its stateDir, {ORIGIN} the bare origin, {CLAUDE} the stub claude, {BIN} the fake bin dir. `refuse` is a regex the refusal must match; a case without it is allowed and runs a campaign through the fake unit.",
+  "baseRequest": {
+    "scenario": "demo",
+    "old_ref": "origin/master",
+    "new_ref": "origin/feat/x",
+    "model": "haiku"
+  },
+  "policy": [
+    {
+      "name": "missing key",
+      "unset": [
+        "models"
+      ],
+      "refuse": "→ at agentE2eBroker\\.models$"
+    },
+    {
+      "name": "unknown key",
+      "set": {
+        "extra": 1
+      },
+      "refuse": "Unrecognized key: \"extra\""
+    },
+    {
+      "name": "wrong version",
+      "set": {
+        "version": 2
+      },
+      "refuse": "→ at agentE2eBroker\\.version(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxSamples zero",
+      "set": {
+        "maxSamples": 0
+      },
+      "refuse": "→ at agentE2eBroker\\.maxSamples(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxJobs boolean",
+      "set": {
+        "maxJobs": true
+      },
+      "refuse": "→ at agentE2eBroker\\.maxJobs(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxTimeoutSec string",
+      "set": {
+        "maxTimeoutSec": "900"
+      },
+      "refuse": "→ at agentE2eBroker\\.maxTimeoutSec(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxCallSec negative",
+      "set": {
+        "maxCallSec": -1
+      },
+      "refuse": "→ at agentE2eBroker\\.maxCallSec(\\[\\d+\\])?$"
+    },
+    {
+      "name": "outputLimitChars fraction",
+      "set": {
+        "outputLimitChars": 1.5
+      },
+      "refuse": "→ at agentE2eBroker\\.outputLimitChars(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxCampaigns zero",
+      "set": {
+        "maxCampaigns": 0
+      },
+      "refuse": "→ at agentE2eBroker\\.maxCampaigns(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxCampaigns string",
+      "set": {
+        "maxCampaigns": "3"
+      },
+      "refuse": "→ at agentE2eBroker\\.maxCampaigns(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxQueueSec boolean",
+      "set": {
+        "maxQueueSec": true
+      },
+      "refuse": "→ at agentE2eBroker\\.maxQueueSec(\\[\\d+\\])?$"
+    },
+    {
+      "name": "maxQueueSec fraction",
+      "set": {
+        "maxQueueSec": 1.5
+      },
+      "refuse": "→ at agentE2eBroker\\.maxQueueSec(\\[\\d+\\])?$"
+    },
+    {
+      "name": "budget zero",
+      "set": {
+        "maxBudgetUsd": 0
+      },
+      "refuse": "→ at agentE2eBroker\\.maxBudgetUsd(\\[\\d+\\])?$"
+    },
+    {
+      "name": "budget boolean",
+      "set": {
+        "maxBudgetUsd": true
+      },
+      "refuse": "→ at agentE2eBroker\\.maxBudgetUsd(\\[\\d+\\])?$"
+    },
+    {
+      "name": "no models",
+      "set": {
+        "models": []
+      },
+      "refuse": "→ at agentE2eBroker\\.models(\\[\\d+\\])?$"
+    },
+    {
+      "name": "model alias with a space",
+      "set": {
+        "models": [
+          "haiku 4"
+        ]
+      },
+      "refuse": "→ at agentE2eBroker\\.models(\\[\\d+\\])?$"
+    },
+    {
+      "name": "empty path",
+      "set": {
+        "path": []
+      },
+      "refuse": "→ at agentE2eBroker\\.path(\\[\\d+\\])?$"
+    },
+    {
+      "name": "relative path entry",
+      "set": {
+        "path": [
+          "bin"
+        ]
+      },
+      "refuse": "→ at agentE2eBroker\\.path(\\[\\d+\\])?$"
+    },
+    {
+      "name": "path entry with a colon",
+      "set": {
+        "path": [
+          "/a:/b"
+        ]
+      },
+      "refuse": "→ at agentE2eBroker\\.path(\\[\\d+\\])?$"
+    },
+    {
+      "name": "absolute harness",
+      "set": {
+        "harness": "/etc/agent_e2e.py"
+      },
+      "refuse": "→ at agentE2eBroker\\.harness(\\[\\d+\\])?$"
+    },
+    {
+      "name": "harness with ..",
+      "set": {
+        "harness": "runtime/../x.py"
+      },
+      "refuse": "→ at agentE2eBroker\\.harness(\\[\\d+\\])?$"
+    },
+    {
+      "name": "empty scenarioRoot",
+      "set": {
+        "scenarioRoot": ""
+      },
+      "refuse": "→ at agentE2eBroker\\.scenarioRoot(\\[\\d+\\])?$"
+    },
+    {
+      "name": "readOnlyPaths not a list",
+      "set": {
+        "readOnlyPaths": "/x"
+      },
+      "refuse": "→ at agentE2eBroker\\.readOnlyPaths(\\[\\d+\\])?$"
+    },
+    {
+      "name": "readOnlyPaths outside the roots",
+      "set": {
+        "readOnlyPaths": [
+          "{ORIGIN}"
+        ]
+      },
+      "refuse": "is not inside ~/Repos or ~/worktrees"
+    },
+    {
+      "name": "readOnlyPaths not a path",
+      "set": {
+        "readOnlyPaths": [
+          7
+        ]
+      },
+      "refuse": "→ at agentE2eBroker\\.readOnlyPaths\\[0\\]"
+    },
+    {
+      "name": "ext:: remote",
+      "set": {
+        "remoteUrl": "ext::sh -c touch% /tmp/x"
+      },
+      "refuse": "→ at agentE2eBroker\\.remoteUrl(\\[\\d+\\])?$"
+    },
+    {
+      "name": "remote with an option",
+      "set": {
+        "remoteUrl": "file://{ORIGIN} --upload-pack=x"
+      },
+      "refuse": "→ at agentE2eBroker\\.remoteUrl(\\[\\d+\\])?$"
+    },
+    {
+      "name": "remote of another protocol",
+      "set": {
+        "remoteUrl": "https://example.invalid/x.git"
+      },
+      "refuse": "→ at agentE2eBroker\\.remoteUrl(\\[\\d+\\])?$"
+    },
+    {
+      "name": "stateDir relative",
+      "set": {
+        "stateDir": "state"
+      },
+      "refuse": "→ at agentE2eBroker\\.stateDir(\\[\\d+\\])?$"
+    },
+    {
+      "name": "stateDir under ~/worktrees",
+      "set": {
+        "stateDir": "{HOME}/worktrees/mirror"
+      },
+      "refuse": "stateDir must lie outside ~/Repos and ~/worktrees"
+    },
+    {
+      "name": "stateDir is ~/Repos",
+      "set": {
+        "stateDir": "{HOME}/Repos"
+      },
+      "refuse": "stateDir must lie outside ~/Repos and ~/worktrees"
+    },
+    {
+      "name": "claudeExecutable relative",
+      "set": {
+        "claudeExecutable": "claude"
+      },
+      "refuse": "→ at agentE2eBroker\\.claudeExecutable(\\[\\d+\\])?$"
+    }
+  ],
+  "request": [
+    {
+      "name": "unknown field",
+      "args": {
+        "command": "x"
+      },
+      "refuse": "Unrecognized key: \"command\""
+    },
+    {
+      "name": "no model",
+      "drop": [
+        "model"
+      ],
+      "refuse": "^Input validation error: .*\\bmodel: "
+    },
+    {
+      "name": "scenario with ..",
+      "args": {
+        "scenario": "../etc"
+      },
+      "refuse": "→ at scenario$"
+    },
+    {
+      "name": "scenario with capitals",
+      "args": {
+        "scenario": "Demo"
+      },
+      "refuse": "→ at scenario$"
+    },
+    {
+      "name": "bare branch",
+      "args": {
+        "old_ref": "master"
+      },
+      "refuse": "→ at old_ref$"
+    },
+    {
+      "name": "branch with ..",
+      "args": {
+        "old_ref": "origin/../x"
+      },
+      "refuse": "→ at old_ref$"
+    },
+    {
+      "name": "branch with .. inside a name",
+      "args": {
+        "old_ref": "origin/a..b"
+      },
+      "refuse": "→ at old_ref$"
+    },
+    {
+      "name": "option as a ref",
+      "args": {
+        "new_ref": "--upload-pack=x"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "HEAD",
+      "args": {
+        "new_ref": "HEAD"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "branch with //",
+      "args": {
+        "new_ref": "origin/a//b"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "branch ending in /",
+      "args": {
+        "new_ref": "origin/a/"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "branch ending in .",
+      "args": {
+        "new_ref": "origin/a."
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "branch ending in .lock",
+      "args": {
+        "new_ref": "origin/a.lock"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "short sha",
+      "args": {
+        "new_ref": "abcdef12"
+      },
+      "refuse": "→ at new_ref$"
+    },
+    {
+      "name": "model not allowed",
+      "args": {
+        "model": "opus"
+      },
+      "refuse": "→ at model$"
+    },
+    {
+      "name": "too many samples",
+      "args": {
+        "n": 3
+      },
+      "refuse": "→ at n$"
+    },
+    {
+      "name": "boolean samples",
+      "args": {
+        "n": true
+      },
+      "refuse": "^Input validation error: .*\\bn: "
+    },
+    {
+      "name": "no jobs",
+      "args": {
+        "jobs": 0
+      },
+      "refuse": "→ at jobs$"
+    },
+    {
+      "name": "budget over the cap",
+      "args": {
+        "budget_usd": 3.5
+      },
+      "refuse": "→ at budget_usd$"
+    },
+    {
+      "name": "budget zero",
+      "args": {
+        "budget_usd": 0
+      },
+      "refuse": "→ at budget_usd$"
+    },
+    {
+      "name": "timeout over the cap",
+      "args": {
+        "timeout_sec": 901
+      },
+      "refuse": "→ at timeout_sec$"
+    },
+    {
+      "name": "worst case over maxCallSec",
+      "set": {
+        "maxCallSec": 1800
+      },
+      "args": {
+        "n": 2,
+        "jobs": 1,
+        "timeout_sec": 900
+      },
+      "refuse": "worst-case"
+    },
+    {
+      "name": "defaults",
+      "args": {},
+      "harness": {
+        "--n": "1",
+        "--jobs": "1",
+        "--model": "haiku",
+        "--budget": "3",
+        "--timeout": "900"
+      },
+      "runtimeMaxSec": 1920
+    },
+    {
+      "name": "worst case exactly maxCallSec",
+      "args": {
+        "n": 2,
+        "jobs": 1,
+        "timeout_sec": 900,
+        "model": "sonnet"
+      },
+      "harness": {
+        "--n": "2",
+        "--jobs": "1",
+        "--model": "sonnet",
+        "--budget": "3",
+        "--timeout": "900"
+      },
+      "runtimeMaxSec": 3720
+    },
+    {
+      "name": "parallel, small budget",
+      "args": {
+        "n": 2,
+        "jobs": 2,
+        "timeout_sec": 30,
+        "budget_usd": 0.5
+      },
+      "harness": {
+        "--n": "2",
+        "--jobs": "2",
+        "--model": "haiku",
+        "--budget": "0.5",
+        "--timeout": "30"
+      },
+      "runtimeMaxSec": 180
+    },
+    {
+      "name": "pushed sha as old_ref",
+      "args": {
+        "old_ref": "{MASTER_SHA}"
+      },
+      "harness": {
+        "--n": "1",
+        "--model": "haiku"
+      },
+      "runtimeMaxSec": 1920
+    }
+  ],
+  "setup": [
+    {
+      "name": "claude not executable",
+      "fixture": "claude-not-executable",
+      "refuse": "claude is not executable"
+    },
+    {
+      "name": "no scanner on the policy path",
+      "fixture": "empty-path",
+      "refuse": "BROKEN safety boundary: not on the policy path: .*secret-redact"
+    },
+    {
+      "name": "stateDir another user could read",
+      "fixture": "open-state-dir",
+      "refuse": "not a private directory"
+    },
+    {
+      "name": "every slot busy past maxQueueSec",
+      "fixture": "slots-held",
+      "refuse": "all 2 agent-e2e campaign slots stayed busy for 3s"
+    },
+    {
+      "name": "mirror lock busy past the shared deadline",
+      "fixture": "mirror-held",
+      "refuse": "mirror lock stayed busy"
+    },
+    {
+      "name": "slot planted as a symlink",
+      "fixture": "slot-symlink",
+      "refuse": "ELOOP|symbolic link"
+    },
+    {
+      "name": "mirror lock planted as a symlink",
+      "fixture": "lock-symlink",
+      "refuse": "ELOOP|symbolic link"
+    },
+    {
+      "name": "unreachable origin",
+      "fixture": "origin-gone",
+      "refuse": "git fetch .* failed"
+    },
+    {
+      "name": "unpushed commit",
+      "fixture": "unpushed-sha",
+      "refuse": "not a commit on origin"
+    },
+    {
+      "name": "commit no origin branch holds any more",
+      "fixture": "deleted-branch-sha",
+      "refuse": "not reachable from any origin branch"
+    },
+    {
+      "name": "branch not on origin",
+      "args": {
+        "new_ref": "origin/nope"
+      },
+      "refuse": "origin/nope does not exist on origin"
+    },
+    {
+      "name": "remote-tracking ref planted in the checkout",
+      "fixture": "planted-ref",
+      "args": {
+        "new_ref": "origin/zz"
+      },
+      "refuse": "does not exist on origin"
+    },
+    {
+      "name": "scenario not on new_ref",
+      "args": {
+        "scenario": "absent"
+      },
+      "refuse": "origin/feat/x has no tests/agent-e2e/absent/prompt.md"
+    },
+    {
+      "name": "no harness on origin/master",
+      "fixture": "no-harness",
+      "refuse": "BROKEN safety boundary: origin/master has no runtime/scripts/agent-e2e/agent_e2e.py"
+    }
+  ],
+  "supervisor": "unit=$1; systemctl=$2; shift 2; trap \"$systemctl --user stop $unit.service; kill -KILL 0\" TERM; \"$@\" & wait $!",
+  "unitArgv": [
+    "{TOOL:setpriv}",
+    "--pdeathsig",
+    "TERM",
+    "--",
+    "{TOOL:bash}",
+    "-c",
+    "{SUPERVISOR}",
+    "agent-e2e-supervisor",
+    "claude-agent-e2e-{CAMPAIGN_NAME}",
+    "{TOOL:systemctl}",
+    "{TOOL:systemd-run}",
+    "--user",
+    "--unit=claude-agent-e2e-{CAMPAIGN_NAME}",
+    "--wait",
+    "--collect",
+    "--expand-environment=no",
+    "-p",
+    "Type=exec",
+    "-p",
+    "Description=agent-e2e campaign",
+    "-p",
+    "RuntimeMaxSec={RUNTIME_MAX_SEC}",
+    "-p",
+    "KillSignal=SIGKILL",
+    "-p",
+    "WorkingDirectory={CAMPAIGN}/out",
+    "-p",
+    "StandardOutput=append:{CAMPAIGN}/harness.out",
+    "-p",
+    "StandardError=append:{CAMPAIGN}/harness.err",
+    "-p",
+    "ProtectSystem=strict",
+    "-p",
+    "ProtectHome=tmpfs",
+    "-p",
+    "PrivateTmp=yes",
+    "-p",
+    "PrivateUsers=self",
+    "-p",
+    "NoNewPrivileges=yes",
+    "-p",
+    "PrivatePIDs=yes",
+    "-p",
+    "PrivateIPC=yes",
+    "-p",
+    "PrivateDevices=yes",
+    "-p",
+    "ProtectKernelModules=yes",
+    "-p",
+    "ProtectControlGroups=yes",
+    "-p",
+    "ProtectClock=yes",
+    "-p",
+    "LockPersonality=yes",
+    "-p",
+    "RestrictRealtime=yes",
+    "-p",
+    "RestrictSUIDSGID=yes",
+    "-p",
+    "CapabilityBoundingSet=",
+    "-p",
+    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+    "-p",
+    "SystemCallFilter=@system-service @mount",
+    "-p",
+    "SystemCallErrorNumber=EPERM",
+    "-p",
+    "RestrictNamespaces=user mnt pid net",
+    "-p",
+    "InaccessiblePaths=-/run/github-app",
+    "-p",
+    "InaccessiblePaths=-/run/dbus",
+    "-p",
+    "InaccessiblePaths=-/run/nscd",
+    "-p",
+    "InaccessiblePaths=-/run/agenix",
+    "-p",
+    "InaccessiblePaths=-/run/agenix.d",
+    "-p",
+    "InaccessiblePaths=-/run/secrets",
+    "-p",
+    "BindPaths={CAMPAIGN}/out",
+    "-p",
+    "BindPaths=-{HOME}/.claude/.credentials.json",
+    "-p",
+    "BindReadOnlyPaths={CAMPAIGN}/harness",
+    "-p",
+    "BindReadOnlyPaths={CAMPAIGN}/scenarios",
+    "-p",
+    "BindReadOnlyPaths={STATE}/mirror.git",
+    "-p",
+    "BindReadOnlyPaths={READ_ONLY}",
+    "-p",
+    "BindReadOnlyPaths=-{HOME}/.claude/plugins",
+    "-p",
+    "BindReadOnlyPaths=-{HOME}/.config/caveman",
+    "-p",
+    "BindReadOnlyPaths=-{HOME}/.config/dcg",
+    "-p",
+    "BindReadOnlyPaths=-{HOME}/.claude/dcg.toml",
+    "-p",
+    "BindReadOnlyPaths=-{CLAUDE_DIR}",
+    "-p",
+    "BindReadOnlyPaths=-{CLAUDE_REAL_DIR}",
+    "--",
+    "{TOOL:env}",
+    "-i",
+    "HOME={HOME}",
+    "USER={USER}",
+    "LOGNAME={USER}",
+    "PATH={POLICY_PATH}",
+    "LANG=C.UTF-8",
+    "{TOOL:bash}",
+    "-c",
+    "{VERIFY_BINDS_SH}",
+    "agent-e2e-broker",
+    "{TOOL:stat}",
+    "{READ_ONLY}",
+    "{READ_ONLY_IDENT}",
+    "--",
+    "{TOOL:python3}",
+    "-I",
+    "-c",
+    "{SCOPE_PY}",
+    "{TOOL:python3}",
+    "-I",
+    "{CAMPAIGN}/harness/runtime/scripts/agent-e2e/agent_e2e.py",
+    "run",
+    "{CAMPAIGN}/scenarios/tests/agent-e2e/demo",
+    "--arm",
+    "old={OLD_SHA}",
+    "--arm",
+    "new={NEW_SHA}",
+    "--n",
+    "{--n}",
+    "--jobs",
+    "{--jobs}",
+    "--model",
+    "{--model}",
+    "--budget",
+    "{--budget}",
+    "--timeout",
+    "{--timeout}",
+    "--out",
+    "{CAMPAIGN}/out/runs",
+    "--claude",
+    "{CLAUDE}"
+  ],
+  "gitOverrides": [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "fetch.recurseSubmodules=false"
+  ],
+  "gitCalls": [
+    [
+      "init",
+      "--quiet",
+      "--bare",
+      "--template=",
+      "{STATE}/mirror.git"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "fetch",
+      "--quiet",
+      "--prune",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "file://{ORIGIN}",
+      "+refs/heads/*:refs/remotes/origin/*"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "refs/remotes/origin/master^{commit}"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "refs/remotes/origin/master^{commit}"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "refs/remotes/origin/feat/x^{commit}"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "cat-file",
+      "-e",
+      "{NEW_SHA}:tests/agent-e2e/demo/prompt.md"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "cat-file",
+      "-e",
+      "{NEW_SHA}:tests/agent-e2e/demo/setup.sh"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "cat-file",
+      "-e",
+      "{NEW_SHA}:tests/agent-e2e/demo/check.sh"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "archive",
+      "--format=tar",
+      "--output={CAMPAIGN}/scenarios.tar",
+      "{NEW_SHA}",
+      "--",
+      "tests/agent-e2e"
+    ],
+    [
+      "--git-dir={STATE}/mirror.git",
+      "cat-file",
+      "-e",
+      "{MASTER_SHA}:runtime/scripts/agent-e2e/agent_e2e.py"
+    ],
+    [
+      "clone",
+      "--quiet",
+      "--shared",
+      "--no-checkout",
+      "--template=",
+      "{STATE}/mirror.git",
+      "{CAMPAIGN}/harness"
+    ],
+    [
+      "-C",
+      "{CAMPAIGN}/harness",
+      "checkout",
+      "--quiet",
+      "--detach",
+      "{MASTER_SHA}"
+    ]
+  ],
+  "gitEnv": {
+    "local": {
+      "PATH": "{POLICY_PATH}",
+      "LANG": "C.UTF-8",
+      "HOME": "{STATE}/home",
+      "GIT_CONFIG_NOSYSTEM": "1",
+      "GIT_CONFIG_GLOBAL": "{STATE}/gitconfig",
+      "GIT_TERMINAL_PROMPT": "0",
+      "GIT_ALLOW_PROTOCOL": "file",
+      "GIT_PROTOCOL_FROM_USER": "0",
+      "GIT_NO_LAZY_FETCH": "1"
+    },
+    "fetch": {
+      "GIT_ALLOW_PROTOCOL": "{REMOTE_PROTOCOL}"
+    }
+  }
+}

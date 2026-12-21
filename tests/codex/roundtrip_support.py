@@ -108,7 +108,6 @@ def write_claude_inputs(home: Path, inputs: Inputs) -> None:
 
     broker = claude / "mcps" / "git-broker"
     broker.mkdir(parents=True)
-    (broker / "server.py").write_text("# structured Git broker\n", encoding="utf-8")
     (broker / "config.json").write_text(
         json.dumps({"gitBroker": {"repositoryRoots": [str(home / "Repos")]}}) + "\n",
         encoding="utf-8",
@@ -116,7 +115,6 @@ def write_claude_inputs(home: Path, inputs: Inputs) -> None:
     if inputs.optional_broker:
         e2e = claude / "mcps" / "agent-e2e-broker"
         e2e.mkdir(parents=True)
-        (e2e / "server.py").write_text("# agent-e2e broker\n", encoding="utf-8")
         (e2e / "config.json").write_text(
             json.dumps({"agentE2eBroker": {"version": 1}}) + "\n", encoding="utf-8"
         )

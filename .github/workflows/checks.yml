@@ -182,10 +182,26 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      # runtime/mcps is its own npm package (the MCP servers' dependencies,
+      # one lock nixos-config builds from); the root program imports it, so
+      # both installs come before either check.
       - name: The TypeScript helpers type-check
         run: |
           npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix runtime/mcps
           npx tsc -p tsconfig.json
+          npx tsc -p runtime/mcps
+
+      # The MCP servers' suites and the other TypeScript tests, every file by
+      # the glob. What needs this host's NixOS layout or a systemd user
+      # manager skips itself and says why (the real-unit suites; flash-halves
+      # without flock(1)). git-broker keeps its SSH agent socket in the user
+      # runtime dir it hard-codes, /run/user/UID, which a runner may lack.
+      - name: The TypeScript suites pass
+        run: |
+          rt="/run/user/$(id -u)"
+          [ -d "$rt" ] || sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$rt"
+          node --test 'tests/ts/*.test.mts'
 
       # The whole tree, never a list of files. A suite that guards one of this
       # repository's own guards is itself a measuring instrument, and an
@@ -246,31 +262,10 @@ jobs:
       #                              traceback -- the guard reports itself
       #                              BROKEN, correctly, and the suite is
       #                              measuring a guard that cannot run.
-      #   git-broker (12 entries)    `dcg`, for 37 cases: the broker refuses to
-      #                              build a sandbox without its validator --
-      #                              "BROKEN safety boundary", server.py:949 --
-      #                              which is the right behaviour and leaves
-      #                              nothing to test. The other 8 were first
-      #                              held out as needing `bwrap`, which a runner
-      #                              in fact has; what they really need is
-      #                              /home/jonathan/worktrees, since every
-      #                              black-box class builds its fixture there
-      #                              with an explicit `dir=`. Either way they
-      #                              cannot run here. Six whole classes plus six
-      #                              single cases, so 103 of the file's 152 stay
-      #                              enforced here. The better fix is for the
-      #                              suite to resolve those two the way it
-      #                              already resolves `git`
-      #                              (`shutil.which(...) or ...`, line 1007) and
-      #                              stubs the validator elsewhere; that is a
-      #                              rework of argv assertions across 49
-      #                              containment cases, not a path repair, so it
-      #                              is a follow-up rather than part of this
-      #                              change.
       #
       # GROUP 2 -- correctly reporting a real defect in shipped code or config.
       #
-      # Of the five, FOUR are tests correctly reporting a real problem in
+      # All four are tests correctly reporting a real problem in
       # shipped code or config. They are held out because this change is not
       # authorized to alter that code, not because they are wrong. Fix the
       # underlying defect and the deselect line goes away:
@@ -291,15 +286,6 @@ jobs:
       #     No `.gitignore` rule covers `remote-control` -- a genuine gap. But
       #     ~/.claude is no longer a git checkout at all, so whether this suite
       #     still guards anything live is itself the open question.
-      #   git_broker::real_policy_reaches_claude_and_nixos_worktree_roots
-      #     Asserts `/home/jonathan/.claude` is a `repositoryRoot`. It is not,
-      #     deliberately: 5580ea9 is literally "drop the dead ~/.claude entries
-      #     from the allowlists". The test also uses that path as its exemplar
-      #     for protected-primary behaviour, so repairing it means choosing a
-      #     new exemplar -- a security-semantics decision, not a path swap. The
-      #     invariant itself is already covered by
-      #     tests/enforced/test_git_broker_protects_config_checkout.py, which
-      #     reasons about the cutover explicitly, so nothing is uncovered here.
       #   ai-router/test_jobs::quota_failure_writes_rejected_and_retries_once
       #     A time bomb, not a flake: the stub's quota reset time is now in the
       #     past, so the router correctly treats the bucket as reset. The runner
@@ -332,25 +318,11 @@ jobs:
         run: |
           # graphql-core: the coderabbit-* gh stub parses GraphQL with it (tests/agent-e2e/_lib/gh-coderabbit).
           python3 -m pip install --disable-pip-version-check --quiet 'pytest>=8,<9' 'graphql-core>=3.2,<4'
-          GB=tests/mcps/git-broker/test_git_broker.py
           python3 -m pytest tests -q \
             --ignore=tests/agent-e2e \
             --ignore=tests/test_arftl_gate_cascade.py \
             --ignore=tests/test_tool_output_redact.py \
             --ignore=tests/test_bash_guards.py \
-            --deselect "$GB::BlackBoxBrokerTests" \
-            --deselect "$GB::BlackBoxParityTests" \
-            --deselect "$GB::ContainmentArgvTests" \
-            --deselect "$GB::IgnoredWorktreeRemovalTests" \
-            --deselect "$GB::DestructiveOperationSafetyTests" \
-            --deselect "$GB::CloneDispatchTests" \
-            --deselect "$GB::ToolExecutionTests::test_branch_set_upstream_config_failure_exits_one" \
-            --deselect "$GB::ToolExecutionTests::test_git_tool_validates_every_boundary_before_running" \
-            --deselect "$GB::ToolExecutionTests::test_push_keeps_success_when_recording_upstream_fails" \
-            --deselect "$GB::ToolExecutionTests::test_validator_refusal_prevents_sandbox_build_and_spawn" \
-            --deselect "$GB::ParityOperationArgvTests::test_clone_sandbox_binds_only_the_new_target_writable" \
-            --deselect "$GB::ParityOperationArgvTests::test_local_sequencer_runs_offline_with_editor_disabled" \
-            --deselect "$GB::PolicySchemaTests::test_real_policy_reaches_claude_and_nixos_worktree_roots" \
             --deselect 'tests/test_fail_open_paths.py::test_registered_server_carries_no_policy_or_state_override' \
             --deselect 'tests/test_aggregator_recall_health_hook.py::test_a_probe_file_with_no_permissions_is_still_found_and_reported_on' \
             --deselect 'tests/test_harness_runtime_dirs_ignored.py::HarnessRuntimeIsIgnored::test_every_exclusion_is_ignored' \

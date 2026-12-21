@@ -3,7 +3,7 @@
 
 WHAT IT GUARDS. `mcps/git-broker/config.json` lists `protectedWorktrees`, and
 the broker refuses git mutations whose worktree is in that list
-(`server.py`, `Git mutation denied in protected primary worktree`). The list
+(`git-broker/policy.mts`, `Git mutation denied in protected primary worktree`). The list
 names absolute paths, and membership is an exact match on the resolved
 worktree — not a prefix test — so a path that stops being a checkout stops
 protecting anything, silently.
@@ -24,12 +24,12 @@ So both paths are required, and this is not transitional duplication:
     `runtime/` is projected and `test_no_tests_in_runtime.py` never sees it,
     because that guard reads `git ls-files`.
 
-Keeping the live entry after cutover costs nothing: paths are resolved with
-`strict=False` (`server.py`), so naming a path that does not exist, or no
-longer holds a repository, is not an error.
+Keeping the live entry after cutover costs nothing: paths are resolved
+without requiring them to exist (`resolveNearest`, `git-broker/schema.mts`),
+so naming a path that does not exist, or no longer holds a repository, is not
+an error.
 
-WHY HERE. Every test under `tests/mcps/git-broker/` builds its own policy
-dict, which is right for behaviour but means none of them reads the config
+WHY HERE. `tests/ts/git-broker.test.mts` builds its own fixture policy, which is right for behaviour but means none of them reads the config
 this repository actually ships. `tests/enforced` is the suite CI runs, and
 this is a property of the shipped file, not of the server's logic.
 
@@ -55,11 +55,12 @@ entry can never match and protects nothing — it is self-deactivating. Deleting
 it is therefore cosmetic AFTER cutover and actively harmful BEFORE it, because
 until the cutover runs `~/.claude` is still the live checkout and that entry is
 what stops an agent committing in it. It costs nothing to keep (paths resolve
-with `strict=False`), so it is kept and the cleanup belongs to the cutover
+without requiring them to exist), so it is kept and the cleanup belongs to the cutover
 runbook, not to this change.
 
-WHAT IT DOES NOT CHECK. That the broker enforces the list — `tests/mcps/
-git-broker/test_git_broker.py` covers that against a synthesised policy. This
+WHAT IT DOES NOT CHECK. That the broker enforces the list —
+`tests/ts/git-broker.test.mts` ("protected primary refuses add") covers that
+against a synthesised policy. This
 guard is about the contents of one tracked file.
 """
 

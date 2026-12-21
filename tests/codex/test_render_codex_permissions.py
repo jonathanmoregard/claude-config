@@ -348,7 +348,7 @@ def rename_server(server: str):
     return edit
 
 
-def test_check_rejects_stale_git_broker_config_and_assets() -> None:
+def test_check_rejects_stale_git_broker_config_and_copies() -> None:
     connector = render_codex.BUILTIN_GITHUB_CONNECTOR_APP_ID
 
     def enable_connector(config: dict[str, object]) -> None:
@@ -361,11 +361,9 @@ def test_check_rejects_stale_git_broker_config_and_assets() -> None:
             "mcp_servers.git_broker must be required",
         ),
         (
-            "broker asset",
-            lambda rt: (rt.codex / "mcps" / "git-broker" / "server.py").write_text(
-                "# stale broker\n", encoding="utf-8"
-            ),
-            "git-broker/server.py: MCP asset differs from its source",
+            "broker copy left by an earlier sync",
+            lambda rt: (rt.codex / "mcps" / "git-broker").mkdir(parents=True),
+            ".codex/mcps: not in the render plan",
         ),
         (
             "github renamed",
@@ -509,7 +507,7 @@ if __name__ == "__main__":
     test_check_accepts_round_tripped_output()
     test_check_rejects_missing_generated_execpolicy()
     test_check_rejects_runtime_allow_execpolicy()
-    test_check_rejects_stale_git_broker_config_and_assets()
+    test_check_rejects_stale_git_broker_config_and_copies()
     test_check_accepts_per_tool_approvals_from_claude_allow_rules()
     test_check_rejects_missing_per_tool_approvals()
     test_check_rejects_leftover_per_tool_approvals()

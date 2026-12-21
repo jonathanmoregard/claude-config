@@ -272,11 +272,6 @@ def copy_tree(src: Path, dst: Path) -> None:
             path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
-def copy_tree_clean(src: Path, dst: Path) -> None:
-    """dst becomes a copy of src, whatever else it held, swapped in whole."""
-    replace_entry(dst, lambda staged: copy_tree(src, staged))
-
-
 def link_or_copy(src: Path, dst: Path) -> str:
     dst = located(dst)
     assert_not_claude_write(dst)

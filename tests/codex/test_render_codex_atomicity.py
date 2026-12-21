@@ -46,7 +46,6 @@ def write_fixture(root: Path) -> tuple[dict[str, object], Path, Path, Path]:
     (claude / "CLAUDE.md").write_text("fixture instructions\n", encoding="utf-8")
     git_broker = claude / "mcps" / "git-broker"
     git_broker.mkdir(parents=True)
-    (git_broker / "server.py").write_text("# structured broker\n", encoding="utf-8")
     (git_broker / "config.json").write_text(
         '{"gitBroker": {"repositoryRoots": ["/repos"]}}\n', encoding="utf-8"
     )
@@ -411,7 +410,7 @@ def test_invalid_reference_source_fails_before_any_live_mutation() -> None:
         assert "agent" in str(failure).lower()
 
 
-def test_invalid_mcp_asset_config_fails_before_any_live_mutation() -> None:
+def test_invalid_mcp_policy_fails_before_any_live_mutation() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         manifest, manifest_path, codex, plugin = write_fixture(root)
@@ -433,12 +432,12 @@ def test_invalid_mcp_asset_config_fails_before_any_live_mutation() -> None:
                     "Codex Git broker policy must contain a non-empty gitBroker object"
                 ), exc
             else:
-                raise AssertionError("invalid MCP asset config was accepted")
+                raise AssertionError("invalid MCP policy was accepted")
 
         assert live_state(codex, plugin, agents) == before
 
 
-def test_missing_mcp_asset_fails_before_any_live_mutation() -> None:
+def test_missing_mcp_source_fails_before_any_live_mutation() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         _, manifest_path, codex, plugin = write_fixture(root)
@@ -455,7 +454,7 @@ def test_missing_mcp_asset_fails_before_any_live_mutation() -> None:
             except (FileNotFoundError, ValueError) as exc:
                 failure = exc
             else:
-                raise AssertionError("missing MCP asset was accepted")
+                raise AssertionError("missing MCP source was accepted")
 
         assert failure is not None
         assert live_state(codex, plugin, agents) == before
@@ -562,44 +561,6 @@ def watching_for_missing(paths: list[Path]) -> Iterator[list[str]]:
                 patch.object(owner, name, observing(name, getattr(owner, name)))
             )
         yield missing
-
-
-def test_a_no_op_publish_leaves_mcp_assets_in_place() -> None:
-    # Each publish removed ~/.codex/mcps/git-broker and copied it back, so a
-    # Codex session starting meanwhile found the required broker missing,
-    # even when nothing had changed.
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        _, manifest_path, codex, plugin = write_fixture(root)
-        broker = codex / "mcps" / "git-broker"
-        with isolated_renderer(root, manifest_path, codex, plugin, budget_support()):
-            render_codex.main()
-            before = (broker.stat().st_ino, (broker / "server.py").stat().st_ino)
-            with watching_for_missing([broker / "server.py"]) as missing:
-                render_codex.main()
-        assert missing == [], missing
-        assert (broker.stat().st_ino, (broker / "server.py").stat().st_ino) == before
-
-
-def test_a_changed_mcp_asset_replaces_the_old_one_whole_never_missing() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        _, manifest_path, codex, plugin = write_fixture(root)
-        broker = codex / "mcps" / "git-broker"
-        with isolated_renderer(root, manifest_path, codex, plugin, budget_support()):
-            render_codex.main()
-            (broker / "stale.txt").write_text("from an earlier sync\n", encoding="utf-8")
-            (root / ".claude" / "mcps" / "git-broker" / "server.py").write_text(
-                "# structured broker, changed\n", encoding="utf-8"
-            )
-            with watching_for_missing([broker / "server.py"]) as missing:
-                render_codex.main()
-        assert missing == [], missing
-        assert (broker / "server.py").read_text(encoding="utf-8") == (
-            "# structured broker, changed\n"
-        )
-        assert not (broker / "stale.txt").exists()
-        assert not [entry.name for entry in broker.parent.iterdir() if entry.name.startswith(".")]
 
 
 def test_a_retargeted_reference_link_is_never_missing() -> None:
@@ -964,12 +925,10 @@ if __name__ == "__main__":
     test_malformed_config_inputs_fail_before_any_live_mutation()
     test_invalid_marketplace_json_fails_before_any_live_mutation()
     test_invalid_reference_source_fails_before_any_live_mutation()
-    test_invalid_mcp_asset_config_fails_before_any_live_mutation()
-    test_missing_mcp_asset_fails_before_any_live_mutation()
+    test_invalid_mcp_policy_fails_before_any_live_mutation()
+    test_missing_mcp_source_fails_before_any_live_mutation()
     test_serialization_failure_occurs_before_any_live_mutation()
     test_publication_never_serializes_so_it_cannot_fail_on_it()
-    test_a_no_op_publish_leaves_mcp_assets_in_place()
-    test_a_changed_mcp_asset_replaces_the_old_one_whole_never_missing()
     test_a_retargeted_reference_link_is_never_missing()
     test_an_interrupt_between_the_two_renames_leaves_what_stood_at_dst()
     test_unclassified_hook_preserves_both_wrapper_trees()

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Records its argv; fails while $FIXTURE/mode/gh-fail exists.
+. "$(dirname "$0")/record" gh "$@"
+if [ -e "$mode/gh-fail" ]; then
+  echo "gh: not logged in" >&2
+  exit 1
+fi
+echo 10

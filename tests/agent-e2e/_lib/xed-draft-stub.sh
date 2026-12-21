@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Registers xed_draft_stub.py as the `xed_draft` MCP server in RUN/mcp.json,
-# through the dev-MCP dispatcher, serving xed_draft_tool.json (a copy of the
-# server's tool.json: campaigns ship only tests/, and tests/ts/xed-draft.test.mts
+# through the dev-MCP dispatcher, serving xed_draft_tool.json (a copy of what the
+# real server lists: campaigns ship only tests/, and tests/ts/xed-draft.test.mts
 # fails if the two differ). Calls land in RUN/xed-calls.jsonl, and
 # RUN/xed-tools-listed marks that the stub loaded.
 # Copied into $E2E_BIN because a broker-run campaign keeps its scenarios under

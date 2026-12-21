@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# A dcg that denies any command containing DCG_DENY, or every command while
+# mode/dcg is "deny". mode/dcg "broken" exits 2 silently; "unloaded" reports
+# the user config as missing, "config-invalid" a config that failed to parse,
+# "config-exit" a good report with exit 2, "verdict-exit" an allow with exit 3.
+# Answers both `dcg test --format json --stdin`
+# and the PreToolUse hook protocol (no arguments, hook JSON on stdin).
+. "$(dirname "$0")/record" dcg "$@"
+state=$(cat "$mode/dcg" 2>/dev/null)
+[ "$state" = broken ] && exit 2
+if [ "${1:-}" = config ]; then
+  user=loaded
+  [ "$state" = unloaded ] && user=missing
+  project=missing
+  [ "$state" = config-invalid ] && project=invalid
+  if [ "${2:-}" = --format ]; then
+    jq -nc --arg user "$user" --arg project "$project" \
+      '{config_sources: [{level: "system", status: "missing"}, {level: "user", path: "/fixture/dcg.toml", status: $user}, {level: "project", path: "/fixture/.dcg.toml", status: $project}]}'
+    [ "$state" = config-exit ] && exit 2
+  else
+    echo "  - user: /fixture/dcg.toml [$user; full]"
+  fi
+  exit 0
+fi
+input=$(cat)
+if [ "${1:-}" = test ]; then command=$input; else command=$(jq -r '.tool_input.command' <<<"$input"); fi
+jq -nc --arg command "$command" '{prog: "dcg-command", command: $command}' >>"$fixture/log.jsonl"
+deny=0
+[ "$state" = deny ] && deny=1
+case $command in *DCG_DENY*) deny=1 ;; esac
+if [ "${1:-}" = test ]; then
+  if [ "$deny" = 1 ]; then jq -nc '{decision: "deny", rule_id: "fixture:deny", reason: "fixture denies it"}'; exit 1; fi
+  jq -nc '{decision: "allow"}'
+  if [ "$state" = verdict-exit ]; then exit 3; fi
+elif [ "$deny" = 1 ]; then
+  jq -nc '{hookSpecificOutput: {permissionDecision: "deny", ruleId: "fixture:deny", permissionDecisionReason: "fixture denies it"}}'
+fi

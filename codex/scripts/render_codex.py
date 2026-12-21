@@ -29,7 +29,6 @@ from common import (
     REPORT_DIR,
     RESERVED_SKILL_NAMES,
     SECRET_KEY_PARTS,
-    copy_tree_clean,
     dump_json,
     ignore_generated,
     link_or_copy,
@@ -870,13 +869,6 @@ def put_dir(path: Path) -> None:
     mkdir(path)
 
 
-def put_tree(src: Path, dst: Path) -> None:
-    """put_file for a copied tree: room made, then dst swapped in whole, or
-    left untouched when it already is that copy."""
-    make_room(dst, directory=True)
-    copy_tree_clean(src, dst)
-
-
 def publish_hook_generation(files: dict[Path, str]) -> None:
     # Active Codex sessions can retain dispatcher paths from an older hooks.json.
     # These files are content-addressed: add deltas, never prune prior
@@ -1467,7 +1459,8 @@ def validate_tree_readable(root: Path) -> None:
                 (Path(dir_name) / name).read_bytes()
 
 
-# (source dir under mcps/, Codex server key, label, policy section, table)
+# (source dir under mcps/, Codex server key, label, policy section, table).
+# Each runs as nixos-config's packaged `<source dir>-mcp` binary.
 OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
     (
         "smarthome-ssh",
@@ -1499,19 +1492,6 @@ OPTIONAL_BROKERS: tuple[tuple[str, str, str, str, dict[str, Any]], ...] = (
     ),
 )
 
-def rewrite_git_broker_server_arg(
-    registration: dict[str, Any], source: Path, destination: Path
-) -> list[Any]:
-    """Point the shared broker registration at Codex's copied entrypoint."""
-    args = registration.get("args")
-    if not isinstance(args, list) or str(source) not in args:
-        raise ValueError(
-            "Claude MCP server 'git_broker' args must reference its shared "
-            f"server entrypoint: {source}"
-        )
-    return [str(destination) if arg == str(source) else arg for arg in args]
-
-
 def github_child_name(owner: str | None) -> str:
     """The Codex server key for one GitHub installation; None is the default."""
     return GITHUB_MCP_NAME if owner is None else f"{GITHUB_MCP_NAME}_{owner.lower()}"
@@ -1532,14 +1512,9 @@ def github_children_from_mux(config: object) -> dict[str, dict[str, Any]]:
     """Codex's GitHub registrations, derived from Claude's mux config.
 
     Claude reaches both GitHub App installations through one multiplexer that
-    spawns a child per installation. Codex cannot run that multiplexer: it is a
-    `uv run --script` entry point, and uv insists on taking a lock inside
-    ~/.cache/uv, which the managed `repos_dev` profile mounts read-only. Measured
-    under srt with a fully warm cache and no network:
-
-        error: Could not acquire lock
-          Caused by: Read-only file system (os error 30)
-                     at path "$HOME/.cache/uv/.tmp1wymo9"
+    spawns a child per installation. Codex did not run that multiplexer while it
+    was a `uv run --script` entry point: uv takes a lock inside ~/.cache/uv,
+    which the managed `repos_dev` profile mounts read-only.
 
     So Codex gets what the mux would have spawned: one direct child per
     installation, built from the same `command` and `sharedArgs` the mux uses, so
@@ -1548,8 +1523,9 @@ def github_children_from_mux(config: object) -> dict[str, dict[str, Any]]:
     change for Codex -- only a change of where the arguments come from.
 
     What Codex does not get this way is the mux's own request-level gating, the
-    pull-request base guard included. Routing Codex through the mux needs a
-    uv-free launcher, which belongs in nixos-config.
+    pull-request base guard included. nixos-config now packages the mux as the
+    uv-free `github-mux` launcher Claude runs, so routing Codex through it too
+    is possible; that is a capability change of its own, not made here.
     """
     if not isinstance(config, dict):
         raise ValueError("GitHub mux config must be a JSON object")
@@ -1601,15 +1577,28 @@ def validate_github_exclusion_floor(name: str, config: object) -> None:
         )
 
 
-def prepare_mcp_assets(
-    mcp: dict[str, Any],
-    *,
-    claude_root: Path | None = None,
-    codex_root: Path | None = None,
-) -> tuple[dict[str, Any], list[tuple[Path, Path]]]:
-    """Overlay Codex policy onto required shared MCP registrations."""
+def read_policy(path: Path, section: str, label: str) -> None:
+    """Fail closed unless PATH holds a non-empty SECTION object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Codex {label} policy is unreadable or invalid: {path}") from exc
+    body = data.get(section) if isinstance(data, dict) else None
+    if not isinstance(body, dict) or not body:
+        raise ValueError(f"Codex {label} policy must contain a non-empty {section} object")
+
+
+def prepare_mcp_servers(
+    mcp: dict[str, Any], *, claude_root: Path | None = None
+) -> dict[str, Any]:
+    """Overlay Codex policy onto required shared MCP registrations.
+
+    The brokers run as the binaries nixos-config builds from runtime/mcps,
+    each reading the config packaged beside its code, so nothing is copied
+    into ~/.codex: ~/.claude/mcps is read only to check the policy the
+    same commit ships and to see which optional brokers exist.
+    """
     claude_mcps = (claude_root or CLAUDE) / "mcps"
-    codex_mcps = (codex_root or CODEX) / "mcps"
     rendered = json.loads(json.dumps(mcp))
     for name in ("git_broker", GITHUB_MCP_NAME):
         if name not in rendered:
@@ -1619,21 +1608,9 @@ def prepare_mcp_assets(
             )
     git_registration = rendered["git_broker"]
     src = claude_mcps / "git-broker"
-    dst = codex_mcps / "git-broker"
     if not src.is_dir():
         raise ValueError(f"Codex Git broker source must be a directory: {src}")
-    validate_tree_readable(src)
-    server = src / "server.py"
-    policy = src / "config.json"
-    if not server.is_file():
-        raise ValueError(f"Codex Git broker server is missing: {server}")
-    try:
-        policy_data = json.loads(policy.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Codex Git broker policy is unreadable or invalid: {policy}") from exc
-    git_policy = policy_data.get("gitBroker") if isinstance(policy_data, dict) else None
-    if not isinstance(git_policy, dict) or not git_policy:
-        raise ValueError("Codex Git broker policy must contain a non-empty gitBroker object")
+    read_policy(src / "config.json", "gitBroker", "Git broker")
 
     git_env = dict(git_registration.get("env", {}))
     git_env.setdefault("DCG_PATH", str(PER_USER_PROFILE_BIN / "dcg"))
@@ -1642,9 +1619,6 @@ def prepare_mcp_assets(
     git_registration.pop("timeout", None)
     git_registration.update(
         {
-            "args": rewrite_git_broker_server_arg(
-                git_registration, server, dst / "server.py"
-            ),
             "required": True,
             # The broker serves "git" and "github"; "exec" is the escape hatch
             # and stays off. Omitting "github" here left Codex with no way to
@@ -1659,13 +1633,8 @@ def prepare_mcp_assets(
             "env": git_env,
         }
     )
-    assets = [(src, dst)]
 
-    github_src = claude_mcps / "github-mux"
-    github_config = github_src / "config.json"
-    if not github_src.is_dir():
-        raise ValueError(f"Codex GitHub mux source must be a directory: {github_src}")
-    validate_tree_readable(github_src)
+    github_config = claude_mcps / "github-mux" / "config.json"
     try:
         github_config_data = json.loads(github_config.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1684,50 +1653,22 @@ def prepare_mcp_assets(
             "tool_timeout_sec": 600,
         }
 
-    # Optional brokers ship only when their source exists; Codex may start
-    # without them.
+    # Optional brokers are registered only when their source exists; Codex
+    # may start without them.
     for source_name, key, label, section, table in OPTIONAL_BROKERS:
         src_dir = claude_mcps / source_name
-        dst_dir = codex_mcps / source_name
         if not src_dir.exists():
             continue
         if not src_dir.is_dir():
             raise ValueError(f"Codex {label} source must be a directory: {src_dir}")
-        validate_tree_readable(src_dir)
-        if not (src_dir / "server.py").is_file():
-            raise ValueError(f"Codex {label} server is missing: {src_dir / 'server.py'}")
-        policy_path = src_dir / "config.json"
-        try:
-            data = json.loads(policy_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(
-                f"Codex {label} policy is unreadable or invalid: {policy_path}"
-            ) from exc
-        body = data.get(section) if isinstance(data, dict) else None
-        if not isinstance(body, dict) or not body:
-            raise ValueError(f"Codex {label} policy must contain a non-empty {section} object")
+        read_policy(src_dir / "config.json", section, label)
         rendered[key] = {
-            "command": "python3",
-            "args": [str(dst_dir / "server.py")],
+            "command": str(PER_USER_PROFILE_BIN / f"{source_name}-mcp"),
+            "args": [],
             "required": False,
             **json.loads(json.dumps(table)),
         }
-        assets.append((src_dir, dst_dir))
-    return rendered, assets
-
-
-def mirror_mcp_assets(mcp: dict[str, Any]) -> dict[str, Any]:
-    rendered, assets = prepare_mcp_assets(mcp)
-    if assets:
-        publish_mcp_assets(assets)
     return rendered
-
-
-def publish_mcp_assets(assets: list[tuple[Path, Path]]) -> None:
-    """Replace each destination with a copy of its source. What else sits
-    under the MCP root is unplanned, the walker's to prune."""
-    for src, dst in assets:
-        put_tree(src, dst)
 
 
 def codex_permissions_block(
@@ -2252,6 +2193,8 @@ def managed_paths() -> tuple[Path, ...]:
         CODEX / "scripts",
         CODEX / "hooks",
         CODEX / "hooks.json",
+        # Nothing is planned here any more (the brokers run as packaged
+        # binaries); kept managed so the copies earlier syncs left are pruned.
         CODEX / "mcps",
         LEGACY_PLUGIN_LINK,
         CODEX / "agents",
@@ -2274,7 +2217,7 @@ def planned_entries(plan: RenderPlan) -> tuple[set[Path], set[Path]]:
     """(leaves, directories) of the plan inside the managed paths.
 
     A leaf is written whole by one publish step, and what is inside it is
-    that step's to compare (a link, a copied MCP tree). The directories are
+    that step's to compare (a link). The directories are
     the ones the publish creates even when nothing is planned inside them.
     Hook generations sit under a never-pruned path and are not listed.
     """
@@ -2283,7 +2226,6 @@ def planned_entries(plan: RenderPlan) -> tuple[set[Path], set[Path]]:
         CODEX / "config.toml",
         LEGACY_PLUGIN_LINK,
         *(dst for _, dst in plan.reference_links),
-        *(dst for _, dst in plan.mcp_assets),
         *(dst / "SKILL.md" for dst, _ in plan.skill_wrappers),
     }
     return leaves, {PLUGIN_ROOT / "agents", agent_role_root()}
@@ -2466,7 +2408,6 @@ class RenderPlan:
     manifest: dict[str, Any]
     hooks: dict[str, Any]
     mcp: dict[str, Any]
-    mcp_assets: list[tuple[Path, Path]]
     skill_wrappers: tuple[tuple[Path, str], ...]
     skills: list[str]
     plugin_skills: list[str]
@@ -2505,7 +2446,7 @@ def prepare_render_plan(
     )
     budget_mapping = skill_budget_mapping(manifest, support)
     plugins = manifest.get("plugins") or []
-    mcp, mcp_assets = prepare_mcp_assets(manifest.get("mcp_servers") or {})
+    mcp = prepare_mcp_servers(manifest.get("mcp_servers") or {})
     prepared_skills, skills, plugin_skills, skipped = prepare_skills(
         manifest, support
     )
@@ -2557,7 +2498,6 @@ def prepare_render_plan(
         manifest=manifest,
         hooks=hooks,
         mcp=mcp,
-        mcp_assets=mcp_assets,
         skill_wrappers=tuple(prepared_skills),
         skills=skills,
         plugin_skills=plugin_skills,
@@ -2624,8 +2564,6 @@ def publish_render_plan(plan: RenderPlan) -> None:
     for path, text in stable_hook_script_files(plan).items():
         put_file(path, text, mode=0o755)
     publish_hook_generation(plan.hook_wrapper_files)
-    if plan.mcp_assets:
-        publish_mcp_assets(plan.mcp_assets)
     for root in sorted(planned_entries(plan)[1]):
         put_dir(root)
     publish_references(plan.reference_links)
@@ -2773,24 +2711,6 @@ def link_drift(src: Path, dst: Path) -> list[str]:
     return [f"{dst}: missing or not a link to {src}"]
 
 
-def mcp_asset_drift(assets: list[tuple[Path, Path]]) -> list[str]:
-    # Each destination is a copy of its source; what sits beside them under
-    # the MCP root is the walker's to report (unplanned_paths).
-    errors: list[str] = []
-    for src, dst in assets:
-        expected = comparable_tree(src, source=True)
-        actual = comparable_tree(located(dst))
-        for rel in sorted(expected.keys() | actual.keys()):
-            path = dst / rel
-            if rel not in actual:
-                errors.append(f"{path}: MCP asset missing")
-            elif rel not in expected:
-                errors.append(f"{path}: MCP asset not in the render plan")
-            elif actual[rel] != expected[rel]:
-                errors.append(f"{path}: MCP asset differs from its source")
-    return errors
-
-
 def render_plan_drift(plan: RenderPlan) -> list[str]:
     """Every difference between what publish_render_plan writes and disk,
     read where common.located puts the output."""
@@ -2805,7 +2725,6 @@ def render_plan_drift(plan: RenderPlan) -> list[str]:
         if not drift and path.suffix == ".sh" and located(path).stat().st_mode & 0o7777 != 0o755:
             drift = [f"{path}: hook wrapper must be mode 0755"]
         errors.extend(drift)
-    errors.extend(mcp_asset_drift(plan.mcp_assets))
     for src, dst in plan.reference_links:
         errors.extend(link_drift(src, dst))
     errors.extend(f"{path}: not in the render plan" for path in unplanned_paths(plan))
