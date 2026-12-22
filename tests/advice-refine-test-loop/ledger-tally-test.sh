@@ -24,7 +24,6 @@ expect() { # NAME EXPECTED ACTUAL
   fi
 }
 
-# --- empty: no ledger files at all --------------------------------------
 out=$("$TALLY" --root "$ROOT"); rc=$?
 expect "empty root exits 0" 0 "$rc"
 expect "empty root prints nothing" "" "$out"

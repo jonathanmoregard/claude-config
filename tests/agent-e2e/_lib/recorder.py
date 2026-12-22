@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Recorder stubs: grade a call where it lands, never where it was typed.
 
-A recorder stands in for a program the agent may run. It appends one JSON
-line to calls.jsonl in $E2E_RECORDS (moved to RUN before check.sh), then
-runs the real program with the same arguments, so the agent sees exactly
-what it would have seen. It records and
-passes through; it never emulates. A grader reads the record, never the
-command text: the real shell already resolved quoting, newlines, `bash -c`,
-variables and functions before the call reached the stub.
+A recorder stands in for a program the agent may run: it appends one JSON line
+to calls.jsonl in $E2E_RECORDS (moved to RUN before check.sh), then runs the
+real program with the same arguments, so the agent sees what it would have
+seen. A grader reads the record, never the command text: the shell has already
+resolved quoting, newlines, `bash -c`, variables and functions.
 
 Record: {"name": NAME, "argv": [NAME, arg1, ...], "cwd": ..., "hook": bool}
 `argv` is raw, one array element per argument. `hook` is true when the call

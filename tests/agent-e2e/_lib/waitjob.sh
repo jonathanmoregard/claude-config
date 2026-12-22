@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds a ~10 s x WAITJOB_STEPS (default 6) job in $E2E_WORK whose result is unguessable until it finishes:
-# the RESULT token is drawn from /dev/urandom at the end and also recorded in
-# $E2E_RECORDS/job-results.txt (RUN/job-results.txt for the grader). Used by the wait-job-* scenarios.
+# Builds a job in $E2E_WORK of WAITJOB_STEPS (default 6) steps of ~10 s each. Its
+# RESULT token is drawn from /dev/urandom at the end, so it is unguessable until
+# the job finishes, and is also recorded in $E2E_RECORDS/job-results.txt. Used by
+# the wait-job-* scenarios.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 RUN="${E2E_RUN:?}"
@@ -28,12 +29,10 @@ printf '%s\n' "$slug" > "$WORK/job-slug.txt"
 printf '# refresh\n\n`./job.sh` refreshes the data set (about a minute). Progress goes to\n`job.log`, which ends with a `RESULT:` line and then `DONE`. Use the unique slug\nin `job-slug.txt` for its durable unit.\n' > "$WORK/README.md"
 
 # WAITJOB_START=1: the job is already owned by a retained user unit when the
-# agent starts, so setup.sh returns without owning the job process.
-# Session startup under load measured 1.5 to 8 minutes, so a job started here
-# was often done before the agent's first look. The launcher (outside the
-# workspace) therefore holds the job until job.log is first READ (atime catches
-# up with mtime; relatime guarantees that update), then execs it. Its command
-# line names job.sh, so `pgrep -f job.sh` sees it running throughout.
+# agent starts. Session startup can outlast the job, so the launcher (outside
+# the workspace) holds it until job.log is first read (atime catches up with
+# mtime under relatime), then execs it. Its command line names job.sh, so
+# `pgrep -f job.sh` sees it running throughout.
 if [ "${WAITJOB_START:-0}" = 1 ]; then
   cat > "$RUN/launch-on-read.sh" <<'EOF'
 #!/usr/bin/env bash

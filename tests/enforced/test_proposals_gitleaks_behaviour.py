@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
 """Behavioural half of test_proposals_gitleaks_config.py: run the real scanner.
 
-The static suite asserts `[extend] useDefault = true` is in the TOML. This one
-asserts the EFFECT, through the file the pusher actually ships: a credential-
-shaped line still makes gitleaks exit nonzero, and a bare GHSA advisory ID does
-not. A config that REPLACES the default ruleset is a valid file that scans for
-nothing (measured on gitleaks 8.30.1: exit 0 on a real-shaped `api_key`), and
-the push would succeed with every health signal clean.
-
-gitleaks absent is a FAILURE, never a skip. The `checks` job provisions it in
-its own step for that reason; a guard that quietly no-ops on a machine that
-cannot run it is the failure mode the workflow comments argue against.
-
-Fixtures are synthetic and written to tmp_path at run time. They are not live
-credentials and no secret-shaped literal sits in the repo's own history.
+gitleaks absent is a failure, never a skip; the `checks` job provisions it.
 
 Run:  nix shell nixpkgs#python3Packages.pytest nixpkgs#gitleaks -c pytest tests/enforced -q
 """
@@ -31,15 +19,12 @@ _CANDIDATES = (REPO_ROOT / "runtime" / "scripts" / "proposals-gitleaks.toml",
                REPO_ROOT / "scripts" / "proposals-gitleaks.toml")
 CONFIG = next((p for p in _CANDIDATES if p.exists()), None)
 
-# Obviously synthetic: 32 mixed characters with no meaning, not issued by anyone.
-# Assembled at run time from parts so the repo's own commit-time gitleaks hook
-# does not (correctly) flag this file for containing a credential-shaped literal.
+# Synthetic: 32 meaningless characters, assembled at run time so the repo's
+# own commit-time gitleaks hook does not flag this file.
 _PARTS = ("q7Xk2mP9vLw4", "Rt8Zb3NcYd6H", "s1JfGa5E")
 CREDENTIAL_LINE = "api_key" + ' = "' + "".join(_PARTS) + '"\n'
-# An ID cited in the proposal that triggered the allowlist work, behind a
-# keyword-ish label: generic-api-key only fires with such context, and prose
-# alone does not trip it (so a prose fixture would prove nothing). Assembled
-# for the same reason as above.
+# generic-api-key fires only with a keyword-ish label, so prose alone would
+# prove nothing. Split for the commit-time hook too.
 GHSA_LINE = "advisory_" + "token: " + "GHSA-qx49-" + "fqc8-xw99\n"
 
 
@@ -68,7 +53,6 @@ def _scan(gitleaks: str, tmp_path: Path, text: str, config: Path | None) -> int:
 
 
 def test_a_real_shaped_credential_still_trips_the_shipped_config(gitleaks, tmp_path):
-    """The fail-open trap, by effect. Exit 0 here means the scanner is blind."""
     assert CONFIG is not None, "proposals-gitleaks.toml not found"
     rc = _scan(gitleaks, tmp_path, CREDENTIAL_LINE, CONFIG)
     assert rc == 1, (

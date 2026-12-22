@@ -1,19 +1,9 @@
 """`hooks/login-expiry.mts`: an expired login is told to the desktop once and to
 the stalled session when it resumes.
 
-StopFailure carries `error: "authentication_failed"` when the login is gone
-(measured on Claude Code 2.1.334 with a logged-out HOME). Its output is ignored,
-so the session hears about it on its next UserPromptSubmit.
-
-Invariants:
-  * one critical toast per outage, however many sessions and subagents fail,
-    together or apart;
-  * a toast that did not reach the desktop is owed to the next failure;
-  * a failure after a quiet gap is a new outage and toasts again;
-  * only authentication_failed counts;
-  * the stalled session, and only it, gets the context once, every failure in
-    it included, however they interleave with its prompts;
-  * bad input and a missing notify-send never fail the hook.
+StopFailure carries `error: "authentication_failed"` when the login is gone.
+Its output is ignored, so the session hears about it on its next
+UserPromptSubmit.
 """
 from __future__ import annotations
 

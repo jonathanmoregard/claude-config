@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
-"""
-Plain-assert tests for work-hours-nudge.py (no pytest on this machine).
+"""Plain-assert tests for work-hours-nudge.py; they run without pytest.
 
 Run:  python3 tests/wellbeing/test_work_hours_nudge.py
-
-Invariants:
-  * prompts typed in an interactive Codex session count toward today's hours
-  * Codex sessions driven by automation (codex exec, subagents) do not
-  * a Claude prompt and a Codex prompt in the same 5-minute window are one
-    window, not two
 """
 from __future__ import annotations
 

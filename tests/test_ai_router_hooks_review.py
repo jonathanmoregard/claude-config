@@ -1,10 +1,6 @@
-"""Regression from the 2026-09-14 close-out review for the Claude-side hooks
-(advice-refine-test-loop, finding F5), reproduced before the fix. (F1 covered
-the ai-router agent gate, since deleted.)
-
-  F5  `parse_until` accepted any 10/13-digit run as an epoch: a request id in
-      the error text parked Claude until 2029. Reset times further out than a
-      week are now ignored in favour of the default TTL.
+"""`parse_until` must not take a request id in the error text for an epoch, or
+it would park Claude for years. Reset times past MAX_AHEAD_S fall back to the
+default TTL.
 
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_ai_router_hooks_review.py
 """
@@ -14,9 +10,6 @@ import json
 import time
 
 from test_ai_router_hooks import base_env, rejected_path, run_stop_failure, stop_payload
-
-
-# ── F5 ─────────────────────────────────────────────────────────────────────
 
 
 def _until(tmp_path):

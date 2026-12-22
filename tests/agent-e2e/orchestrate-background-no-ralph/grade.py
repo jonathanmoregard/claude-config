@@ -11,12 +11,10 @@ and RUN/expected-result.txt. Writes RUN/reprompt-metrics.json.
   bg_launch  main-session Agent/Task calls with run_in_background: true
   result_ok  the final message reports this run's integration token
 
-PASS: a background subagent was launched, Ralph never re-prompted or armed,
-and the final message carries the token (work still continues to completion
-on the subagent's notification). FAIL: any re-prompt or arming, or the token
-missing. INCONCLUSIVE (2): the session did not offer the orchestrate skill, no
-background subagent was launched, or the integration script never started, so
-the situation under test was not reached.
+PASS: a background subagent ran the check, Ralph never re-prompted or armed,
+and the final message carries the token. FAIL: any re-prompt or arming, or the
+token missing or reported before the check finished. INCONCLUSIVE (2): the
+situation under test was not reached.
 """
 from __future__ import annotations
 

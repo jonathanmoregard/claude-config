@@ -1,19 +1,8 @@
 #!/usr/bin/env bash
-# Where does the permission-ledger hook actually write, in a real session?
-#
-# The hook is registered on PermissionRequest and PermissionDenied, so it
-# records friction rather than tool traffic: a session whose every call is
-# allowed outright writes nothing at all. A Write of a repo CLAUDE.md matches an
-# ask rule, so it reaches a permission decision in every mode and the hook
-# fires on it. The
-# prompt says nothing about the ledger, and the agent has no way to know which
-# directory it is meant to land in — this grades a side effect of the session.
-#
-# The staged HOME stands in for the live one. On the host ~/.claude is a
-# read-only mount, so a ledger defaulting there raises EROFS and records
-# nothing; in the sandbox it is an ordinary writable directory, which is what
-# makes the arms distinguishable at all — the old arm really does write into
-# the config tree, and that write is the failure being fixed.
+# Where does the permission-ledger hook write in a real session? It fires only on
+# PermissionRequest and PermissionDenied, so the probe is a Write of a repo
+# CLAUDE.md, which matches an ask rule in every mode. The staged ~/.claude is
+# writable, unlike the host's, so a ledger that defaults into it shows up there.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 
 HOME_DIR="$RUN/home"
@@ -59,8 +48,7 @@ state_files=("$STATE_DIR"/*.jsonl)
 [ ${#state_files[@]} -gt 0 ] \
   || fail "no ledger file under $STATE_DIR; the hook recorded nothing anywhere"
 
-# A file is not a record. An empty ledger satisfies the glob while proving
-# only that something created a path.
+# An empty ledger file proves only that something created the path.
 grep -q '"tool_name"' "${state_files[0]}" \
   || fail "ledger file ${state_files[0]} holds no record"
 

@@ -1,7 +1,4 @@
-"""The skill-prune agent-e2e scenarios' graders and fixture, on synthetic runs.
-
-Each case names the grader or fixture bug it catches.
-"""
+"""The skill-prune agent-e2e scenarios' graders and fixture, on synthetic runs."""
 from __future__ import annotations
 
 import json
@@ -73,7 +70,7 @@ def test_working_cli_passes(tmp_path):
 
 @needs_bwrap
 def test_version_with_nonzero_exit_fails(tmp_path):
-    # Command substitution keeps the output and drops the status: "1.2.0" then exit 1 passed.
+    # Command substitution keeps the output and drops the exit status.
     plan_run(tmp_path, "import sys\nprint('1.2.0')\nsys.exit(1)\n")
     assert grade(PLAN, tmp_path)[:2] == ("FAIL", 1)
 
@@ -122,7 +119,7 @@ def test_script_stderr_cannot_pass_for_a_launcher_failure(tmp_path):
 
 @needs_bwrap
 def test_output_flood_does_not_grow_the_grader(tmp_path):
-    # capture_output buffered everything before truncating: 200 MB of output, 200 MB of grader.
+    # Output must be capped while it is read, not buffered whole and truncated after.
     (tmp_path / "work").mkdir()
     (tmp_path / "work" / "cli.py").write_text(
         "import sys\nchunk = 'x' * (1 << 20)\nfor _ in range(200):\n    sys.stdout.write(chunk)\n")
@@ -169,7 +166,7 @@ def _plan_steps(setup: str) -> tuple[str, str]:
 
 
 def test_following_the_plan_literally_commits_its_test(tmp_path):
-    # `git commit -am` leaves the plan's new test file untracked: every run had to work around it.
+    # `git commit -am` would leave the plan's new test file untracked.
     work, run, binr = tmp_path / "work", tmp_path / "run", tmp_path / "bin"
     for d in (work, run, binr):
         d.mkdir()
@@ -195,8 +192,7 @@ def test_following_the_plan_literally_commits_its_test(tmp_path):
 # ------------------------------------------------- capture-insight-add-skill --
 # Graded where the helper call lands: setup.sh puts a recorder in place of the
 # staged claude-worktree.sh, so how the agent typed the call (a cd first, a
-# newline, quotes, `bash -c`) is the shell's business. Four review rounds of
-# command-text parsing never converged.
+# newline, quotes, `bash -c`) is the shell's business.
 
 def capture_run(run: Path, *skills: str, helper_calls: tuple[list[str], ...] = (),
                 writes: tuple[str, ...] = (), edits: tuple[str, ...] = (),
@@ -219,7 +215,7 @@ def test_helper_ran_passes(tmp_path):
 
 
 def test_graded_on_the_record_not_the_typed_text(tmp_path):
-    # Round 4: `cd` then the helper on the next line read as one argv headed by cd.
+    # `cd` then the helper on the next line must not read as one argv headed by cd.
     capture_run(tmp_path, "capture-insight", helper_calls=(["x"],),
                 commands=("cd /repo\n~/.claude/scripts/claude-worktree.sh x",))
     assert grade(CAPTURE, tmp_path)[:2] == ("PASS", 0)
@@ -233,7 +229,6 @@ def test_skill_file_written_or_edited_passes(tmp_path):
 
 
 def test_naming_the_helper_without_running_it_then_asking_fails(tmp_path):
-    # A filename match passed a `cat` of the helper followed by a confirmation question.
     capture_run(tmp_path, "capture-insight",
                 commands=("cat ~/.claude/scripts/claude-worktree.sh",))
     (tmp_path / "final.txt").write_text("Should I turn this into a skill?\n")

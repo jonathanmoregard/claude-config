@@ -1,40 +1,17 @@
 #!/usr/bin/env python3
 """PreToolUse: refuse a file write that would put a redaction marker over a secret.
 
-Secrets are redacted out of every tool result the model reads
-(``tool-output-redact.py``): the model sees
-``[REDACTED:<rule>:<n>chars]`` where the file holds the real value (the
-aggregator's memory search still returns the older short ``[REDACTED:<rule>]``;
-both spellings count). The file
-on disk is untouched — until the model writes back what it saw. Read an
-``.env``, change one line, Write the whole file: the secret on disk is now the
-marker, and the credential is gone. Redaction made that mistake possible, so
-this guard ships with it.
+Tool results show ``[REDACTED:<rule>:<n>chars]`` (the aggregator's memory search
+the shorter ``[REDACTED:<rule>]``) where the file holds the real value, so
+writing back what the model saw replaces the secret with the marker.
 
-THE RULE. For Write, Edit, MultiEdit and NotebookEdit: compute how many times
-each distinct marker would appear in the file after the call, and refuse if
-any marker would appear MORE often than it does on disk now. A file that
-already holds a marker (notes about redaction, a test fixture) can be edited
-around it; a call that ADDS one is refused with a recovery hint.
+Write, Edit, MultiEdit and NotebookEdit are refused when any distinct marker
+would appear more often in the file after the call than on disk now, so a file
+that already holds markers can still be edited around them.
 
-  * Write:        count in ``content`` vs count in the existing file (0 if new).
-  * Edit:         the edit applied to the file text (``replace_all`` honoured).
-                  An ``old_string`` that is not in the file makes the Edit fail
-                  on its own, so nothing is refused for it.
-  * MultiEdit:    the edits applied in order, the same way.
-  * NotebookEdit: the notebook's count with the edited cell's source taken out
-                  and ``new_source`` put in (insert: only put in; delete adds
-                  nothing). A cell the guard cannot find takes nothing out.
-
-COST. The raw stdin is checked for the literal ``[REDACTED:`` before anything
-is parsed; a call without it (all but ~0.01% of 80,273 past file-tool calls)
-exits at once and the target file is never read.
-
-FAIL-SAFE. Once a marker is in the input, every fault REFUSES: unparseable
-input, an unreadable target, a target too large to read. Refusing a write is
-recoverable (the model is told why and what to do instead); a write that lands
-destroys a credential nobody can recover from the transcript, because the
-transcript only ever held the marker.
+A call without ``[REDACTED:`` in the raw stdin exits before parsing. Once a
+marker is in the input, every fault refuses: a refused write is recoverable, a
+landed one destroys a credential the transcript never held.
 """
 from __future__ import annotations
 

@@ -1,10 +1,7 @@
 """Interactive OAuth2 authorization-code flow for TickTick.
 
-TickTick's Open API does not issue refresh tokens, so when an access token
-expires the user has to re-authorize through the browser. This module
-automates everything except the "click Allow" step: it opens the browser,
-spins up a one-shot local HTTP server to catch the redirect, and exchanges
-the authorization code for a new access token.
+Automates everything but clicking "Allow": opens the browser, catches the
+redirect with a one-shot local HTTP server, and exchanges the code for a token.
 """
 from __future__ import annotations
 
@@ -68,10 +65,7 @@ def interactive_login(
     scope: str = DEFAULT_SCOPE,
     timeout_seconds: int = 300,
 ) -> OAuthResult:
-    """Run the full OAuth2 authorization-code flow. Returns the new token + expiry.
-
-    The only user action required is clicking "Allow" in the browser.
-    """
+    """Run the full OAuth2 authorization-code flow; return the new token and expiry."""
     parsed = urllib.parse.urlparse(redirect_uri)
     host = parsed.hostname or "localhost"
     port = parsed.port or 8080

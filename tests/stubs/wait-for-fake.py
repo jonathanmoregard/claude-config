@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scripted stand-in for external commands in the wait-for tests.
 
-Installed on PATH under both names. `FAKE_SCRIPT` names a JSON file:
+Installed on PATH under each faked command's name. `FAKE_SCRIPT` names a JSON file:
 
     {"gh": {"run watch": [<response>, ...], "run view": [...], ...},
      "systemctl": [{"LoadState": "loaded", "ActiveState": "active", ...}, ...],
@@ -11,9 +11,7 @@ Installed on PATH under both names. `FAKE_SCRIPT` names a JSON file:
 A gh response is `{"rc": 0, "stdout": <json value or str>, "stderr": ""}`;
 each call to a subcommand consumes the next response and the last one repeats.
 When the caller passes `--jq`, a JSON stdout is filtered through the real `jq -r`,
-as gh does. Every `systemctl show -p ActiveState` advances the systemctl phase;
-other properties are read from the current phase. Calls are logged to
-`FAKE_LOG`.
+as gh does. Calls are logged to `FAKE_LOG`.
 """
 from __future__ import annotations
 
@@ -87,16 +85,13 @@ def _write_counter(key: str, value: int) -> None:
 
 
 def fake_systemctl(argv: list[str]) -> int:
-    """`systemctl show` with one or several `-p`, matching real output shape.
+    """`systemctl show` with one or several `-p`, as `KEY=value` lines or, with
+    `--value`, bare values. Callers must read values back by key: real systemd
+    prints its own property order, not the requested one.
 
-    Without `--value`, real systemd prints `KEY=value` lines in ITS OWN property
-    order, not the requested one, so callers must read values back by key; the
-    stub prints the same shape. With `--value` it prints bare values.
-
-    One phase is one iteration of wait-for's wait loop. The loop's snapshot is
-    the only one that asks for `Type`, so that request is what advances the
-    phase: the arming snapshot and the final verdict snapshot then read the
-    unit as it was when the loop decided, which is how a real unit behaves.
+    One phase is one iteration of wait-for's wait loop. Only the loop's snapshot
+    asks for `Type`, so that request advances the phase; the arming and verdict
+    snapshots read the unit as it was when the loop decided.
     """
     script, _ = _state()
     phases = script["systemctl"]
@@ -105,10 +100,9 @@ def fake_systemctl(argv: list[str]) -> int:
     props = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-p"]
     idx = _read_counter("systemctl")
     phase = phases[min(idx, len(phases) - 1)]
-    # A phase may carry `rc` to script systemctl ITSELF failing — no user bus,
-    # no systemd. Real systemctl then exits non-zero with empty output, which is
-    # not the same as answering `LoadState=not-found` with exit 0. Such a phase
-    # prints nothing and does not advance: nothing was observed.
+    # `rc` scripts systemctl itself failing (no user bus): non-zero with empty
+    # output, unlike `LoadState=not-found` with exit 0. Nothing was observed, so
+    # the phase does not advance.
     if phase.get("rc"):
         return int(phase["rc"])
     if "Type" in props:

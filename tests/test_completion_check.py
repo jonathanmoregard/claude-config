@@ -187,9 +187,8 @@ def test_private_repo_without_pr_ci_still_needs_a_pr(w):
     assert "has no PR" in ctx(w.run())
 
 
-# The measured visibility goes in the sentence the agent reads. 2026-10-27: an
-# agent read "pushed but has no PR" eight times on a public repo, called it
-# "private" anyway, and asked permission to open the PR.
+# The measured visibility goes in the sentence the agent reads, so it does not
+# guess "private".
 
 def test_no_pr_gap_names_public_visibility(w):
     repo = w.repo()
@@ -357,10 +356,7 @@ def test_no_git_activity_makes_no_calls(w):
 # --------------------------------------------------------- informs, never forces
 
 def test_output_carries_no_way_to_block_a_turn(w):
-    """Jonathan, 2026-10-25: the delivery-state hook informs, it never forces.
-
-    Whatever the payload says, the only thing the hook may hand back is context.
-    """
+    """Whatever the payload says, the hook hands back only context, never a block."""
     repo = w.repo()
     w.feature(repo, push=False)
     w.bash("git commit -m work", repo)
@@ -385,8 +381,6 @@ def test_unparseable_input_is_silent(w, raw):
     p = subprocess.run([sys.executable, str(HOOK)], input=raw, capture_output=True, text=True)
     assert p.returncode == 0 and p.stdout == ""
 
-
-# ------------------------------------------------------------ review 2026-10-12 (N1-N4)
 
 def _others_dirty_worktree(w, repo):
     wt = w.tmp / "wt-other"
@@ -453,8 +447,6 @@ def test_n1_successful_worktree_add_still_claims(w):
 
 
 def test_worktree_add_does_not_claim_the_anchor_checkouts_branch(w):
-    """Adding a worktree from a checkout that sits on someone else's pushed
-    branch claims only the new worktree, not the anchor's branch."""
     repo = w.repo()
     w.feature(repo)
     w.gh(visibility="PUBLIC")
@@ -629,8 +621,6 @@ def test_gaps_found_before_a_failed_read_are_kept(w):
 
 
 def test_a_slow_checkout_discovery_is_reported_not_silent(w):
-    # CodeRabbit on #132: a git read that outran the budget while finding the
-    # session's checkouts escaped every handler, and the hook said nothing.
     repo = w.repo()
     w.feature(repo)
     w.bash("gh pr create --fill", repo)

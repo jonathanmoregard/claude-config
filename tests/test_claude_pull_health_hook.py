@@ -1,40 +1,10 @@
 #!/usr/bin/env python3
 """The SessionStart hook that tells a session its checkouts have gone stale.
 
-WHAT THIS GUARDS. ``scripts/claude-pull.sh`` had exactly one outbound channel
-for "I could not pull": ``notify-send``. That reaches Jonathan's desktop and no
-Claude session. So a checkout unpullable for a week looks, from inside a
-session, precisely like one that fast-forwarded a minute ago — and the session
-is the party that suffers. It branches new worktrees off a master weeks behind,
-or resolves a plugin from a marketplace clone 35 commits stale, and reports
-success either way.
-
-That is the aggregator-embed shape: a unit failing every tick for hours behind
-a 24-hour notification debounce, with no session any the wiser. The fix taken
-here is the one already merged for that class of failure — a SessionStart hook
-stating the fact in the session's own context (PR #29,
-``hooks/aggregator-recall-health.py``) — pointed at the durable status records
-the puller now writes.
-
-The hook's two failure modes are opposites and both are silent, so each gets
-tests here:
-
-  * speaking when healthy — burns the one budget it has. Eight other
-    SessionStart entries already compete for attention, and a check that fires
-    every session is one nobody reads on the session it matters.
-  * staying quiet when it could not tell — the failure the whole thing exists
-    to fix. No record, an unparseable record and a record nobody has refreshed
-    in half a day all have to speak, because silence must mean "checked and
-    healthy" and never "could not tell".
-
-Every check below was run RED first, against a hook that did not exist.
-
-Run: python3 tests/test_claude_pull_health_hook.py
-Exits 0 on success; 1 with a failure list otherwise.
-
-Plain asserts rather than pytest: there is no pytest on this machine, and the
-repo's other direct suites (tests/test_bash_guards.py,
-tests/permission-ledger/) use this same check/section harness.
+Both of the hook's failure modes are silent, and both are tested: speaking when
+healthy (a message every session is one nobody reads), and staying quiet when it
+could not tell (no record, an unparseable record, or one nobody refreshed in
+half a day must all speak).
 """
 from __future__ import annotations
 
@@ -46,12 +16,8 @@ import tempfile
 import time
 from pathlib import Path
 
-# A script suite, not a pytest module. Every check runs at import time and the
-# file ends in `sys.exit`, so a pytest import would run the whole suite inside
-# collection and then raise SystemExit, which aborts the ENTIRE pytest session
-# with INTERNALERROR. Under pytest the module therefore stops here with a
-# visible skip naming the real invocation. The verdict is this script's exit
-# status; CI runs it as a script.
+# A script suite: every check runs at import and the file ends in `sys.exit`,
+# which would abort a whole pytest session, so under pytest it skips instead.
 if __name__ != "__main__":
     import pytest
     pytest.skip("script suite: run `python3 tests/test_claude_pull_health_hook.py` "
@@ -59,17 +25,10 @@ if __name__ != "__main__":
                 allow_module_level=True)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = REPO_ROOT / "runtime" if (REPO_ROOT / "runtime").is_dir() else REPO_ROOT
 HOOK = RUNTIME / "hooks" / "claude-pull-health.py"
 
-# Mirrored from the hook. Twelve hours is chosen against the machine this runs
-# on: a laptop that suspends overnight, whose claude-pull.timer is
-# OnCalendar + Persistent and therefore catches up within a minute of resume. A
-# threshold under a normal night's sleep would fire on the first session after
-# every wake — and a check that cries wolf on a healthy machine is one that
-# gets ignored on the day it is right.
+# Mirrored from the hook's staleness threshold.
 STALE_S = 12 * 3600
 
 FAILURES: list[str] = []
@@ -115,19 +74,16 @@ def run_hook(
 ) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["CLAUDE_PULL_STATE_ROOT"] = str(state_root)
-    # The config repo's puller is a SYSTEM unit writing a system state root, so
-    # the hook reads two roots. Both seams are pinned in every run: left to the
-    # real defaults, a test would read /var/lib/claude-runtime on the host and
-    # pass or fail on whatever that machine happens to hold.
+    # The hook also reads the system puller's state root; both are pinned so no
+    # test reads the host's real /var/lib/claude-runtime.
     env["CLAUDE_PULL_SYSTEM_STATE_ROOT"] = str(
         system_state_root if system_state_root is not None else state_root / "no-system-root"
     )
     env["CLAUDE_DEPLOY_CHECKOUT"] = str(
         deploy_checkout if deploy_checkout is not None else state_root / "no-deploy-checkout"
     )
-    # `home` is the seam for the post-cutover arm: with no CLAUDE_HOME set, the
-    # hook derives both the config directory and the checkout it falls back to
-    # from HOME, exactly as it does on the host.
+    # With no CLAUDE_HOME set, the hook derives the config directory and the
+    # checkout it falls back to from HOME.
     if home is not None:
         env["HOME"] = str(home)
     if targets is not None:
@@ -166,12 +122,10 @@ class Sandbox:
         self.state_root.mkdir()
 
     def repo(self, name: str = "checkout") -> Path:
-        """A fake checkout — with a `.git`, because that is what makes it one.
+        """A fake checkout, with the `.git` that makes it one.
 
-        The hook reads that marker to tell whether the config DIRECTORY is
-        still the config CHECKOUT (see `_config_checkout`), so a fake checkout
-        without one is a fake of the wrong thing: it would stand for a
-        post-cutover `~/.claude` in every test that only means "a repo".
+        The hook reads that marker (`_config_checkout`) to tell whether the config
+        directory is also the config checkout.
         """
         d = self.root / name
         d.mkdir(parents=True, exist_ok=True)
@@ -186,9 +140,7 @@ class Sandbox:
         return False
 
 
-# ----------------------------------------------------------------------
 section("The earned silence")
-# ----------------------------------------------------------------------
 
 with Sandbox() as sb:
     repo = sb.repo()
@@ -216,9 +168,7 @@ with Sandbox() as sb:
           proc.stdout == "", detail=repr(proc.stdout))
 
 
-# ----------------------------------------------------------------------
 section("The states that must speak")
-# ----------------------------------------------------------------------
 
 with Sandbox() as sb:
     repo = sb.repo()
@@ -230,9 +180,7 @@ with Sandbox() as sb:
           detail=msg[:200])
     check("alert announcement names the repo", str(repo) in msg, detail=msg[:200])
 
-# No record at all is the 'nobody is pulling this' case — exactly the
-# marketplace clone's situation before it got a unit. Treating an absent record
-# as good news is what kept it invisible for 35 commits.
+# No record at all means nothing is pulling this, which is not good news.
 with Sandbox() as sb:
     repo = sb.repo()
     msg = announcement(run_hook(sb.state_root, [repo])).get("systemMessage", "")
@@ -266,12 +214,8 @@ with Sandbox() as sb:
     check("an unparseable record is announced, not swallowed", str(repo) in msg,
           detail=msg[:200])
 
-# 'This record carries no timestamp' and 'this record is 55 years old' are
-# different facts, and only one of them is true. `float(doc.get(key) or 0)`
-# turned a null/absent `checked_at_epoch` into epoch zero, so the hook reported
-# "last checked 490000h ago - the puller appears to have stopped running" about
-# a record that had simply never carried a timestamp. Right alarm, wrong text,
-# and the wrong text sends the reader to journalctl for a unit that is fine.
+# A missing timestamp is not a 55-year-old one: the message says there is no
+# readable timestamp, not that the puller stopped.
 for label, fields in (("null", {"checked_at_epoch": None}),
                       ("absent", {"checked_at_epoch": "__DELETE__"}),
                       ("empty", {"checked_at_epoch": ""})):
@@ -289,7 +233,7 @@ for label, fields in (("null", {"checked_at_epoch": None}),
         check(f"a {label} timestamp does not claim the puller stopped",
               "appears to have stopped" not in msg, detail=msg[:300])
 
-# Per-target verdicts, not one aggregate — the message has to say WHICH.
+# Per-target verdicts: the message names which target is sick.
 with Sandbox() as sb:
     healthy, sick = sb.repo("healthy"), sb.repo("sick")
     write_status(sb.state_root, healthy)
@@ -299,14 +243,10 @@ with Sandbox() as sb:
     check("the healthy target is not named", str(healthy) not in msg, detail=msg[:200])
 
 
-# ----------------------------------------------------------------------
 section("Target discovery — marketplace clones find themselves")
-# ----------------------------------------------------------------------
 
-# A second marketplace must be covered without editing this hook.
-# ~/.claude/plugins/marketplaces/* is the set of checkouts the harness resolves
-# plugins from; hardcoding today's one would mean the next one is silently
-# uncovered, which is the bug rather than the fix.
+# Discovered from the pullers' state directories, so a new marketplace is
+# covered without editing the hook.
 with Sandbox() as sb:
     claude_home = sb.repo("dot-claude")
     mkt = claude_home / "plugins" / "marketplaces" / "jonathanmoregard"
@@ -341,11 +281,8 @@ with Sandbox() as sb:
     check("a covered clone with no verdict is announced", str(mkt) in msg,
           detail=msg[:250])
 
-# The coverage filter. Measured 2026-08-31: this machine has six marketplace
-# clones, five of them third-party and pinned on purpose. Nothing auto-pulls
-# third-party plugin code here and a health check must not make that decision by
-# implication — nor spend five permanent lines of the attention budget saying so
-# every session.
+# The coverage filter: third-party clones are pinned on purpose and nothing
+# pulls them, so they are not targets.
 with Sandbox() as sb:
     claude_home = sb.repo("dot-claude")
     third_party = claude_home / "plugins" / "marketplaces" / "trailofbits"
@@ -365,17 +302,10 @@ with Sandbox() as sb:
           detail=repr(proc.stdout))
 
 
-# ----------------------------------------------------------------------
 section("Direction — the same channel, both ways")
-# ----------------------------------------------------------------------
 
-# The proposals sink (~/.local/state/claude-proposals) is pushed to a private
-# GitHub remote by claude-proposals-push.timer. Its failure is the same SHAPE as
-# a failed pull — an unattended git operation that stops and tells nobody — but
-# the consequence is the opposite: nothing is going stale, something is not
-# being backed up. Two notification systems for one class of failure would be
-# its own bug, so it writes the same record with direction="push" and this hook
-# reads both.
+# The proposals sink is pushed, not pulled. Its pusher writes the same record
+# with direction="push", and this hook reads both.
 with Sandbox() as sb:
     sink = sb.repo("claude-proposals")
     write_status(sb.state_root, sink, direction="push", state="alert",
@@ -404,9 +334,6 @@ with Sandbox() as sb:
           "auto-push" in msg.lower() and "auto-pull" not in msg.lower(),
           detail=msg[:300])
 
-# Back-compat. claude-pull.sh's records predate the field; an absent direction
-# has to keep meaning "pull" rather than turning every existing record into an
-# unrecognised one.
 with Sandbox() as sb:
     repo = sb.repo()
     p = write_status(sb.state_root, repo, state="alert", reason="diverged")
@@ -417,11 +344,8 @@ with Sandbox() as sb:
     check("a record with no direction still reads as a pull",
           "auto-pull" in msg.lower(), detail=msg[:250])
 
-# Discovery has to reach a repo that is not under ~/.claude at all. The sink
-# lives in ~/.local/state, so a hook that only walks the config tree would never
-# see it — and hardcoding it would mean the NEXT repo to get a sync unit is
-# silently uncovered, which is the bug rather than the fix. The producer's own
-# state directory is the declaration of coverage, for either direction.
+# Discovery reaches repos outside ~/.claude: a producer's state directory is
+# what declares coverage, in either direction.
 with Sandbox() as sb:
     claude_home = sb.repo("dot-claude")
     sink = sb.repo("elsewhere/claude-proposals")
@@ -442,9 +366,7 @@ with Sandbox() as sb:
           proc.stdout == "", detail=repr(proc.stdout))
 
 
-# ----------------------------------------------------------------------
 section("Shape and safety")
-# ----------------------------------------------------------------------
 
 with Sandbox() as sb:
     repo = sb.repo()
@@ -456,9 +378,8 @@ with Sandbox() as sb:
     check("announcement carries additionalContext",
           str(repo) in hso.get("additionalContext", ""), detail=str(hso)[:250])
 
-# Reasons are assembled from git's stderr, which quotes file names. A repo can
-# therefore steer arbitrary text into a session's context via a crafted path.
-# It is reported as bounded data, not pasted whole.
+# Reasons come from git's stderr, which quotes file names, so a crafted path can
+# steer text into a session's context. The reason is bounded, not pasted whole.
 with Sandbox() as sb:
     repo = sb.repo()
     write_status(sb.state_root, repo, state="alert", reason="X" * 4000)
@@ -483,32 +404,16 @@ with Sandbox() as sb:
     check("every path exits 0", codes == [0, 0, 0], detail=str(codes))
 
 
-# ----------------------------------------------------------------------
 section("The config repo is followed, not the path")
-# ----------------------------------------------------------------------
 
-# The runtime-projection cutover splits the config DIRECTORY from the config
-# CHECKOUT: ~/.claude keeps Claude Code's own state and receives read-only bind
-# mounts, while the repository the puller fast-forwards lives elsewhere. A hook
-# that keeps naming ~/.claude unconditionally would report the config repo as
-# never-pulled every session for the rest of time — a permanent false alarm in
-# the one channel that reports a broken sync. So the unconditional target
-# follows the repository, and `.git` is what tells the two eras apart without a
-# flag to keep in sync.
-#
-# WHICH repository that is changed again on 2026-10-27, and these assertions
-# changed with it. The served tree is now a DEPLOY clone under
-# /var/lib/claude-runtime, fast-forwarded every ten minutes by a system unit
-# that publishes to a system state root; ~/Repos/claude-config went back to
-# being the DEV checkout and is pulled by nothing, because branches and
-# worktrees live there and an unattended fast-forward of a tree someone may be
-# mid-rebase on is not a service. Naming the dev checkout would therefore be
-# the same permanent false alarm with a different path in it — truthful and
-# useless. Jonathan's framing: "Repos/claude-config is the dev version, and
-# .claude is the deployed artefact."
+# The config directory (~/.claude) and the config checkout can differ. When
+# ~/.claude has no `.git`, the served tree is a deploy clone under
+# /var/lib/claude-runtime, pulled by a system unit into a system state root.
+# The dev checkout ~/Repos/claude-config is pulled by nothing and is never a
+# target. Naming a path nothing pulls would be a permanent false alarm.
 
 with Sandbox() as sb:
-    home = sb.repo("home")                       # pre-cutover: .claude IS the repo
+    home = sb.repo("home")                       # .claude is the checkout
     claude_home = home / ".claude"
     claude_home.mkdir()
     (claude_home / ".git").mkdir()
@@ -521,7 +426,7 @@ with Sandbox() as sb:
 with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
-    claude_home.mkdir()                          # no .git: post-cutover
+    claude_home.mkdir()                          # no .git: a deploy clone serves it
     deploy = sb.root / "deploy" / "checkout"
     deploy.mkdir(parents=True)
     (deploy / ".git").mkdir()
@@ -535,9 +440,8 @@ with Sandbox() as sb:
     check("after the cutover a healthy deploy clone is what satisfies it",
           proc.stdout == "", detail=repr(proc.stdout))
 
-# The record lives ONLY in the system root here, which is the half that would
-# silently not work if the hook still read one root: the deploy puller does not
-# run as Jonathan and never writes his state directory.
+# The record lives only in the system root: the deploy puller never writes the
+# user's state directory.
 with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
@@ -560,7 +464,7 @@ with Sandbox() as sb:
 with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
-    claude_home.mkdir()                          # post-cutover
+    claude_home.mkdir()                          # no .git
     deploy = sb.root / "deploy" / "checkout"
     deploy.mkdir(parents=True)
     (deploy / ".git").mkdir()
@@ -570,11 +474,8 @@ with Sandbox() as sb:
     check("after the cutover an unpulled deploy clone is the finding",
           str(deploy) in msg and str(claude_home) not in msg, detail=msg[:250])
 
-# The dev checkout is NOT a target, and the test that proves it has to be the
-# one with a leftover state directory: the retired user timer wrote one, and
-# ordinary coverage would resurrect it as permanently stale. A repo that was
-# synced and then stopped normally SHOULD speak — this is the narrow exception
-# for the two paths whose repo is already named by where it moved to.
+# The dev checkout is not a target even with a stale state directory of its
+# own; ordinary coverage would report it stale forever.
 with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
@@ -588,7 +489,7 @@ with Sandbox() as sb:
     system_root = sb.root / "deploy" / "state"
     system_root.mkdir(parents=True)
     write_status(system_root, deploy)
-    write_status(sb.state_root, dev,             # the retired timer's leftover
+    write_status(sb.state_root, dev,             # a leftover record
                  checked_at_epoch=int(time.time()) - STALE_S - 600,
                  last_ok_epoch=int(time.time()) - STALE_S - 600)
     proc = run_hook(
@@ -598,21 +499,18 @@ with Sandbox() as sb:
     check("a leftover state directory for the DEV checkout does not speak",
           proc.stdout == "", detail=repr(proc.stdout))
 
-# The state directory the puller wrote before the cutover keeps naming
-# ~/.claude. Coverage normally outlives a puller on purpose, so discovery would
-# resurrect that leftover as a repo nothing will ever pull again — the same
-# permanent false alarm, reached by the other road.
+# Likewise a leftover state directory for ~/.claude once it is not the checkout.
 with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
-    claude_home.mkdir()                          # post-cutover
+    claude_home.mkdir()                          # no .git
     deploy = sb.root / "deploy" / "checkout"
     deploy.mkdir(parents=True)
     (deploy / ".git").mkdir()
     system_root = sb.root / "deploy" / "state"
     system_root.mkdir(parents=True)
     write_status(system_root, deploy)
-    write_status(sb.state_root, claude_home,     # the pre-cutover leftover
+    write_status(sb.state_root, claude_home,     # a leftover record
                  checked_at_epoch=int(time.time()) - STALE_S - 600,
                  last_ok_epoch=int(time.time()) - STALE_S - 600)
     proc = run_hook(
@@ -628,7 +526,7 @@ with Sandbox() as sb:
     home = sb.repo("home")
     claude_home = home / ".claude"
     claude_home.mkdir()
-    (claude_home / ".git").mkdir()               # pre-cutover
+    (claude_home / ".git").mkdir()               # .claude is the checkout
     write_status(sb.state_root, claude_home,
                  checked_at_epoch=int(time.time()) - STALE_S - 600,
                  last_ok_epoch=int(time.time()) - STALE_S - 600)
@@ -637,9 +535,7 @@ with Sandbox() as sb:
           str(claude_home) in msg, detail=msg[:250])
 
 
-# ----------------------------------------------------------------------
 section("Summary")
-# ----------------------------------------------------------------------
 if FAILURES:
     print(f"\nFAIL: {len(FAILURES)} failure(s):")
     for f in FAILURES:

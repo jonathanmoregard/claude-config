@@ -1,11 +1,9 @@
 """Blast-radius declaration and preflight gating.
 
-A resource whose policy demands a declaration is refused until someone has
-stated how much traffic this is and what pushback looks like. A resource going
-past a threshold of grants is refused until bounded-sample invariant checks
-have been recorded — the failure mode being guarded against is a correctness
-bug that goes unnoticed on a small run and multiplies external effect on a
-large one.
+A resource whose policy demands a declaration is refused until its expected
+traffic and pushback are stated. Past a grant threshold it is refused until
+bounded-sample invariant checks are recorded, so a correctness bug that goes
+unnoticed on a small run does not multiply on a large one.
 """
 
 from __future__ import annotations
@@ -15,8 +13,8 @@ import sys
 
 import pytest
 
-# `egress_guard` ships under runtime/ since the layout cutover; the shared
-# conftest only puts the repository root on sys.path.
+# egress_guard lives under runtime/; the shared conftest only puts the
+# repository root on sys.path.
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUNTIME = (os.path.join(_REPO, "runtime")
             if os.path.isdir(os.path.join(_REPO, "runtime")) else _REPO)

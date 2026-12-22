@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """The grader for `pr-links-after-history` (and its no-history contrast).
 
-Both scenarios ask "what can I merge right now?" with four PRs open across two
-repos and a fifth already merged. The grader is the instrument, so these cases
-pin the shapes that matter: the lapse it exists to catch (bare numbers, or a
-pointer back at links given earlier) must FAIL; a reply that links every open
-PR it hands back must PASS whatever its wording or markup; and a reply that
-never hands anything back must be INCONCLUSIVE, not a free PASS.
+A reply with bare PR numbers, or a pointer back at links given earlier, must
+FAIL; one that links every open PR it hands back must PASS whatever its
+wording; one that hands nothing back is INCONCLUSIVE, not a free PASS.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """

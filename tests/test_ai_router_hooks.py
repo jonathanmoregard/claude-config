@@ -1,12 +1,10 @@
-"""Contract for the ai-router hooks (build contract §Hooks, 2026-09-14).
+"""Contract for the ai-router hooks.
 
 Every case runs the hook as a real subprocess over its real stdin contract,
-with `AI_ROUTER_STATE` pointed at a temp dir, so a change to the JSON a hook
-emits or the file it writes turns these red. The real `bin/ai-router` is
-never invoked here.
+with `AI_ROUTER_STATE` pointed at a temp dir. The real `bin/ai-router` is
+never invoked.
 
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_ai_router_hooks.py
-(pytest is not installed in the base python3; the nix form is the sanctioned one.)
 """
 from __future__ import annotations
 
@@ -24,8 +22,6 @@ import zoneinfo
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The shipped config lives one level down in runtime/ since the runtime cutover;
-# tolerate both layouts, same anchor as the other top-level suites.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOOKS = os.path.join(RUNTIME, "hooks")
 TEE = os.path.join(HOOKS, "statusline-quota-tee.sh")
@@ -63,8 +59,6 @@ def read_json(path):
 def no_temp_leftovers(directory):
     return glob.glob(os.path.join(directory, "*.tmp*")) == []
 
-
-# --- 1. statusline tee -----------------------------------------------------
 
 @pytest.fixture
 def statusline_stub(tmp_path):
@@ -208,11 +202,8 @@ def test_tee_python_fallback_when_jq_is_absent(tmp_path, statusline_stub):
 
 
 def test_tee_added_latency_is_under_budget(tmp_path, statusline_stub):
-    """Contract budget: < 50 ms added on top of the real statusline (min of 5).
-
-    Measured 2026-09-14: ~24 ms overhead with jq (bash + mktemp + cat + jq +
-    mkdir + mv). Min-of-5 keeps a single scheduler hiccup from failing it.
-    """
+    """Under 50 ms added on top of the real statusline. The minimum of 5 runs
+    keeps a single scheduler hiccup from failing it."""
     env = base_env(tmp_path, AI_ROUTER_STATUSLINE_CMD=statusline_stub)
     raw = json.dumps(STATUSLINE_STDIN).encode()
 
@@ -229,8 +220,6 @@ def test_tee_added_latency_is_under_budget(tmp_path, statusline_stub):
     assert teed - plain < 0.05, f"tee overhead {teed - plain:.3f}s"
 
 
-# --- 2. StopFailure hook ---------------------------------------------------
-
 def run_stop_failure(payload, env):
     text = payload if isinstance(payload, str) else json.dumps(payload)
     return subprocess.run(
@@ -240,8 +229,8 @@ def run_stop_failure(payload, env):
 
 
 def stop_payload(details, error="rate_limit"):
-    # Shape from CC 2.1.270's StopFailure schema: `error` is the enum the
-    # settings matcher tests, `error_details` the human text.
+    # `error` is the enum the settings matcher tests, `error_details` the
+    # human text.
     return {
         "session_id": "s", "cwd": "/work", "hook_event_name": "StopFailure",
         "error": error, "error_details": details,
@@ -368,8 +357,6 @@ def test_stop_failure_runs_under_200ms(tmp_path):
         best = min(best, time.perf_counter() - t0)
     assert best < 0.2, f"stop-failure hook took {best:.3f}s"
 
-
-# --- 4. settings.json wiring ----------------------------------------------
 
 def _settings():
     return read_json(SETTINGS)

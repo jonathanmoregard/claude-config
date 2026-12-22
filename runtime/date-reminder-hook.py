@@ -3,9 +3,7 @@
 UserPromptSubmit hook: injects a pending date-night suggestion, rarely.
 
 Fires on the first prompt after a suggestion (or calendar error) appears, then
-on every NUDGE_EVERY-th prompt after that, counted across all sessions. It used
-to fire once per session from a single `last_nudge_session` slot; with several
-sessions open each overwrote the slot and the others re-fired on every prompt.
+on every NUDGE_EVERY-th prompt after that, counted across all sessions.
 
 Config: ~/.config/claude-dates/config.json (personal data, never in the repo)
 State:  ~/.local/state/claude-dates/state.json (`prompts_since_nudge`, `nudged_for`)

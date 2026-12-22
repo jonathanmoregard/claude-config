@@ -23,18 +23,11 @@
 # Exit: 0 all cases passed · 1 a case failed · 2 bad invocation.
 #
 # shellcheck disable=SC2319
-# `[[ -f x ]]; assert $?` is the house idiom here and the $? IS the condition's
-# status — that is precisely what is being asserted. SC2319 warns because that
-# pattern usually means someone lost a command's status to an intervening test;
-# here there is no intervening command, and spelling each one out as
-# `if [[ ... ]]; then ok ...; else bad ...; fi` would triple the file for no
-# added signal. Cases that DO need a command's status capture it explicitly
-# (`rc=$?` right after the dispatcher call).
+# `[[ ... ]]; assert $?` asserts the test's own status; no command runs in
+# between for SC2319 to warn about.
 set -u
 set -o pipefail
 
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 SKILL_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)/runtime/skills/session-reflect"
 REFLECT_SH="$SKILL_DIR/reflect.sh"
 LIB_SH="$SKILL_DIR/lib.sh"
@@ -55,14 +48,9 @@ ok()   { PASS=$(( PASS + 1 )); printf '  ok   %s\n' "$*"; }
 bad()  { FAILED=$(( FAILED + 1 )); printf '  FAIL %s: %s\n' "$CURRENT" "$*" >&2; }
 note() { printf '  ..   %s\n' "$*"; }
 
-# assert <predicate-rc> <description> — the single assertion primitive, so a
-# failure never aborts the run: every remaining case still reports, which is
-# what makes one run enough to see the whole state of the work.
+# assert <predicate-rc> <description>: never aborts, so one run reports every case.
 assert() { if (( $1 == 0 )); then ok "$2"; else bad "$2"; fi; }
 
-# ---------------------------------------------------------------------------
-# Isolation. HARD requirement: this suite may not write into the live tree.
-# ---------------------------------------------------------------------------
 SCRATCH="$(mktemp -d -t reflect-lastmile-XXXXXX)"
 export TMPDIR="$SCRATCH"            # every mktemp below (ours and the code's)
 export XDG_RUNTIME_DIR="$SCRATCH"    # Codex scratch homes stay hermetic too
@@ -80,33 +68,14 @@ for guard_dir in "$REFLECT_ROOT" "$CLAUDE_SESSIONS_DIR" "$PAYLOAD_CWD"; do
   esac
 done
 
-# setsid spawn, not systemd-run: a transient unit gets an explicitly-built
-# environment, and this harness steers the stub through STUB_MODE in the
-# ambient env. The setsid path also keeps the worker inside this suite's
-# process tree, so the bounded polls below are waiting on something we own.
+# setsid spawn, not systemd-run: a transient unit gets a freshly built
+# environment, and the stub is steered through STUB_MODE in the ambient env.
 export REFLECT_NO_SYSTEMD_RUN=1
 export REFLECT_MODEL="stub-model"
 unset REFLECT_FORCE
 
-# ---------------------------------------------------------------------------
-# Stub `claude`. One script, steered by STUB_MODE at CALL time so a single
-# fixture drives the whole matrix:
-#   ok             a well-formed envelope for every call
-#   fail_resume    fail ONLY the call that carries --resume, with the SPEND-CAP
-#                  429 envelope. A fresh -p would have succeeded here, which is
-#                  what makes it the sharp G1 case: the dispatcher must decline
-#                  the second call anyway, because on a real capped account that
-#                  stub's optimism is a lie the API does not tell.
-#   fail_transient fail ONLY the --resume call with a NON-quota error envelope
-#                  (is_error, no api_error_status). The D2 shape, and the one the
-#                  B1 fallback exists for: the account is fine, the fork is not.
-#   error429       fail every call with the observed monthly-spend-limit envelope
-#   garbage        exit 0 with a body that is not an envelope at all
-#   timeout        block past any budget the caller set
-# It records argv and the piped prompt so the assertions can be about what was
-# actually sent (--resume present? transcript inlined?) rather than about
-# timing.
-# ---------------------------------------------------------------------------
+# Stub `claude`, steered by STUB_MODE at call time. It logs argv and the piped
+# prompt, so assertions are about what was sent.
 STUB_DIR="$SCRATCH/bin"
 mkdir -p "$STUB_DIR"
 export STUB_ARGV_LOG="$SCRATCH/stub-argv.log"
@@ -122,7 +91,6 @@ export STUB_CODEX_STATE_LOG="$SCRATCH/stub-codex-state.log"
 
 cat > "$STUB_DIR/claude" <<'STUB'
 #!/usr/bin/env bash
-# Test stub for `claude -p --output-format json`. Never touches the network.
 {
   printf '=== call ==='
   for a in "$@"; do printf ' %s' "$a"; done
@@ -138,16 +106,12 @@ emit_ok() {
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"patterns\":[\"stubbed pattern\"],\"discoveries\":[],\"turning_points\":[],\"digressions\":[],\"obstacles_to_autonomy\":[]}","usage":{"input_tokens":5,"output_tokens":50}}'
 }
 emit_429() {
-  # Verbatim shape of the 25 sessionend errors in the live corpus: a JSON
-  # envelope on stdout AND a non-zero exit, which is why the exit code alone
-  # was never enough to diagnose them.
+  # A JSON envelope on stdout and a non-zero exit, as real spend-cap errors arrive.
   printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached: monthly spend cap exhausted, resets 2026-10-01"}'
 }
 emit_transient() {
-  # A per-REQUEST failure: well-formed error envelope, NO api_error_status. The
-  # account is not capped, so a second call on the same credentials is a
-  # different bet than the first — this is the shape the B1 fallback is for, and
-  # the control that keeps the G1 quota-skip from swallowing it.
+  # Per-request failure: an error envelope without api_error_status. The account
+  # is not capped, so a second call may succeed.
   printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"stub: the fork-resume died before it produced a reflection"}'
 }
 
@@ -169,8 +133,8 @@ chmod +x "$STUB_DIR/claude"
 
 cat > "$STUB_DIR/codex" <<'STUB'
 #!/usr/bin/env bash
-# Test stub for `codex exec resume`. Never touches network. It mutates only the
-# rollout visible through CODEX_HOME, making source-copy isolation observable.
+# Mutates only the rollout visible through CODEX_HOME, so source-copy isolation
+# is observable.
 {
   printf '=== call ==='
   for a in "$@"; do printf ' %s' "$a"; done
@@ -219,9 +183,8 @@ reset_logs() {
   : > "$STUB_CODEX_PROMPT_LOG"
   : > "$STUB_CODEX_STATE_LOG"
 }
-# `grep -c` already prints 0 when it finds nothing; the `|| true` is only there
-# so its exit-1-on-no-match does not become the function's failure. An `|| echo 0`
-# would print a SECOND zero and turn `(( $(call_count) == 0 ))` into a syntax error.
+# `|| true`, not `|| echo 0`: grep -c already prints 0, and a second 0 breaks
+# `(( $(call_count) == 0 ))`.
 call_count() { grep -c '^=== call ===' "$STUB_ARGV_LOG" 2>/dev/null || true; }
 resume_calls() { grep -c -- '--resume' "$STUB_ARGV_LOG" 2>/dev/null || true; }
 # Calls missing either half of the tool closure. The stub logs argv joined by
@@ -239,9 +202,6 @@ persisting_calls() {
 }
 codex_call_count() { grep -c '^=== call ===' "$STUB_CODEX_ARGV_LOG" 2>/dev/null || true; }
 
-# ---------------------------------------------------------------------------
-# Fixtures — the REAL 2.1.260 payload shapes (tasks/mission.md "Ground truth").
-# ---------------------------------------------------------------------------
 PARENT_SID="8ea0c109-1a2b-4c3d-9e8f-000000000001"
 AGENT_ID="a1cb625829c68ce11"
 DECOY_SID="dec0y000-1a2b-4c3d-9e8f-000000000002"
@@ -269,14 +229,12 @@ rows = [
         {"type": "tool_result", "tool_use_id": "t1", "content": long_body}]}},
     {"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "text", "text": "FIXTURE-MARKER-AGENT-CONCLUSION loader is fine"}]}},
-    # F1 — the patsub_replacement hazard, spelled out in transcript text.
-    # Since bash 5.2 an UNQUOTED `&` in a `${x//pat/repl}` replacement expands to
-    # the MATCHED PATTERN. These three shapes are what that does to real text:
-    #   AMP-A  a&b   -> a{{AGENT_TRANSCRIPT_BLOCK}}b   (placeholder re-injected)
-    #   AMP-B  c\&d  -> c&d                            (the backslash is eaten)
+    # F1: since bash 5.2 an unquoted `&` in a `${x//pat/repl}` replacement expands
+    # to the match. Mishandled, these become:
+    #   AMP-A  a&b   -> a{{AGENT_TRANSCRIPT_BLOCK}}b
+    #   AMP-B  c\&d  -> c&d
     #   AMP-C  PAT&{{...}} -> PAT{{AGENT_TRANSCRIPT_BLOCK}}{{...}}
-    # The literal in AMP-C is deliberately NOT a real placeholder name: a real one
-    # would make the "no placeholder survives" assertion below unfalsifiable.
+    # AMP-C's literal is not a real placeholder, or "no placeholder survives" could not fail.
     {"type": "assistant", "message": {"role": "assistant", "content": [
         {"type": "text", "text":
          "FIXTURE-AMP-A a&b | FIXTURE-AMP-B c\\&d | "
@@ -287,10 +245,8 @@ with open(path, "w") as fh:
         fh.write(json.dumps(r) + "\n")
 PY
 
-# Parent transcript: the DECOY half of the anti-scan assertion lives here too.
-# The retired sibling scan matched any transcript merely MENTIONING the sid, so
-# a decoy that names both the parent sid and the agent id is exactly what used
-# to mis-nest an artifact.
+# Parent transcript, and a decoy naming both the parent sid and the agent id,
+# which a scan for transcripts mentioning the sid would mis-nest.
 {
   printf '%s\n' '{"type":"user","message":{"role":"user","content":"FIXTURE-PARENT-HEAD start of the parent session"}}'
   printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}'
@@ -302,7 +258,7 @@ PY
     "$PARENT_SID" "$AGENT_ID"
 } > "$PROJECTS_DIR/$DECOY_SID.jsonl"
 
-# subagentstop payload, field-for-field the 2.1.260 shape.
+# SubagentStop payload, field for field as Claude Code sends it.
 subagent_payload() {
   # $1=session_id(parent) $2=agent_id $3=agent_transcript_path
   # Empty $2 / $3 are OMITTED, which is how an older harness's payload looks.
@@ -327,10 +283,8 @@ sessionend_payload() {
       hook_event_name:"SessionEnd", reason:"other"}'
 }
 
-# wait_terminal <manifest> <mode> [timeout_s] — bounded poll for the DETACHED
-# worker's terminal write. Condition-driven, not a fixed sleep: the stub
-# returns instantly, so a pass costs milliseconds and only a real regression
-# pays the bound.
+# wait_terminal <manifest> <mode> [timeout_s]: bounded poll for the detached
+# worker's terminal write.
 wait_terminal() {
   local mpath="$1" mode="$2" timeout="${3:-25}" start=$SECONDS st
   while (( SECONDS - start < timeout )); do
@@ -345,9 +299,6 @@ wait_terminal() {
 
 jqe() { jq -e "$@" >/dev/null 2>&1; }
 
-# ===========================================================================
-# A1/A3 — the 2.1.260 payload lands under sessions/<parent>/subagents/<agent_id>/
-# ===========================================================================
 t_begin "A1/A3: subagentstop consumes agent_id + agent_transcript_path"
 reset_logs
 STUB_MODE=ok bash "$REFLECT_SH" subagentstop <<<"$(subagent_payload "$PARENT_SID" "$AGENT_ID" "$AGENT_TRANSCRIPT")"
@@ -374,11 +325,11 @@ jqe '.modes.subagentstop.agent_type == "general-purpose"' "$SUB_MANIFEST"; asser
 jqe --arg t "$AGENT_TRANSCRIPT" '.source_transcript == $t' "$SUB_MANIFEST"; assert $? "source_transcript is the AGENT transcript"
 jqe --arg t "$PARENT_TRANSCRIPT" '.modes.subagentstop.parent_transcript == $t' "$SUB_MANIFEST"; assert $? "parent transcript recorded separately"
 
-# A3: the agent transcript is fed INLINE — no --resume, because an agent
-# transcript is not a resumable session.
+# A3: the agent transcript is fed inline, without --resume: an agent transcript
+# is not a resumable session.
 (( $(resume_calls) == 0 )); assert $? "no --resume on the subagent call ($(resume_calls) seen)"
-# K06: `--tools ""` removes built-ins only; inherited MCP servers stay offered
-# unless --strict-mcp-config drops them. Every call must carry both.
+# `--tools ""` removes built-ins only; inherited MCP servers stay unless
+# --strict-mcp-config drops them, so every call needs both.
 (( $(call_count) > 0 && $(unclosed_calls) == 0 )); assert $? "inline call carries --tools \"\" + --strict-mcp-config ($(unclosed_calls) unclosed)"
 (( $(call_count) > 0 && $(persisting_calls) == 0 )); assert $? "inline call carries --no-session-persistence ($(persisting_calls) persisting)"
 grep -qF 'FIXTURE-MARKER-AGENT-REPLY' "$STUB_PROMPT_LOG"; assert $? "agent transcript text reached the prompt"
@@ -390,21 +341,14 @@ else
   ok "tool_result body is excerpted, not inlined whole"
 fi
 
-# The parent must NOT be reflected by a SubagentStop (D1's headline defect).
 [[ ! -f "$REFLECT_ROOT/sessions/$PARENT_SID/final.json" ]]; assert $? "the PARENT session was not reflected"
 [[ ! -d "$REFLECT_ROOT/sessions/$AGENT_ID" ]]; assert $? "no top-level session dir minted for the agent id"
 
-# ===========================================================================
-# F1 — `&` in substituted text survives literally (bash 5.2 patsub_replacement).
-# Rides on the prompt log the A1/A3 run just produced: no reset_logs, no second
-# dispatcher call. Pre-fix every assertion below fails.
-# ===========================================================================
+# Reuses the prompt log of the A1/A3 case: no reset_logs, no second call.
 t_begin "F1: an ampersand in transcript text is not expanded into the placeholder"
 grep -qF 'FIXTURE-AMP-A a&b' "$STUB_PROMPT_LOG"; assert $? "a bare & reaches the prompt literally"
 grep -qF 'FIXTURE-AMP-B c\&d' "$STUB_PROMPT_LOG"; assert $? "a backslash-escaped \\& is not unescaped"
 grep -qF 'FIXTURE-AMP-C PAT&{{NOT_A_REAL_PLACEHOLDER}}' "$STUB_PROMPT_LOG"; assert $? "& next to a brace literal is left alone"
-# The headline symptom: patsub re-injects the placeholder NAME into the body it
-# was supposed to be replacing. A correctly-substituted prompt has none left.
 if grep -qF '{{AGENT_TRANSCRIPT_BLOCK}}' "$STUB_PROMPT_LOG"; then
   bad "the {{AGENT_TRANSCRIPT_BLOCK}} literal survived into the prompt (& expanded to the match?)"
 else
@@ -416,11 +360,8 @@ else
   ok "no {{AGENT_TYPE}} literal anywhere in the prompt"
 fi
 
-# ===========================================================================
-# A1 control — a SECOND subagent of the same parent must not be latched out by
-# the first. Pre-fix, final_complete latched on the parent sid, so every later
-# SubagentStop in the session became skipped_duplicate.
-# ===========================================================================
+# The final_complete latch must not key on the parent sid, or every later
+# SubagentStop of the session is skipped_duplicate.
 t_begin "A1 control: a second subagent of the same parent still reflects"
 reset_logs
 AGENT_ID2="b2dc736930d79df22"
@@ -435,9 +376,6 @@ else
 fi
 [[ -f "$REFLECT_ROOT/sessions/$PARENT_SID/subagents/$AGENT_ID2/final.json" ]]; assert $? "second subagent final.json written"
 
-# ===========================================================================
-# A2 — no agent fields => structured record, no scan, no parent-as-subagent
-# ===========================================================================
 t_begin "A2: missing agent fields => structured skip record, never a scan"
 reset_logs
 MALF_BEFORE=$(find "$REFLECT_ROOT/malformed" -type f -name '*.json' 2>/dev/null | wc -l)
@@ -473,12 +411,8 @@ fi
 [[ ! -d "$REFLECT_ROOT/sessions/$GHOST_SID/subagents/c3ed847041e8aea33" ]]; assert $? "no artifact dir minted for the unreadable agent"
 
 t_begin "A2c: the retired sibling-transcript scan is gone from the source"
-# CODE, not comments. lib.sh keeps a tombstone at the address the function used to
-# occupy, explaining what the scan did and why a guess about parentage is worse
-# than no artifact — that is this codebase's idiom and it is the one place a future
-# reader will look before reinventing it. What must be gone is any LIVE use: a
-# definition, a call, or an env read. So strip comment lines before matching, and
-# assert on the executable remainder.
+# Comment lines are stripped first: only live use (a definition, a call, an env
+# read) must be gone.
 uncommented() { grep -hvE '^[[:space:]]*#' "$@"; }
 if uncommented "$LIB_SH" "$REFLECT_SH" | grep -q 'find_parent_session_id'; then
   bad "find_parent_session_id is still defined or called in lib.sh/reflect.sh"
@@ -490,24 +424,16 @@ if uncommented "$LIB_SH" "$REFLECT_SH" | grep -q 'CLAUDE_PARENT_SESSION_ID'; the
 else
   ok "CLAUDE_PARENT_SESSION_ID is no longer read"
 fi
-# The README is prose with no comment syntax, so it gets the blunt check: an env
-# var a user can read about in the table is one they will try to set, and the
-# harness has never exported it.
+# README is prose, so any mention fails: a documented env var is one a user
+# will try to set.
 if grep -q 'CLAUDE_PARENT_SESSION_ID' "$SKILL_DIR/README.md"; then
   bad "README.md still documents CLAUDE_PARENT_SESSION_ID"
 else
   ok "README.md documents no CLAUDE_PARENT_SESSION_ID strategy"
 fi
 
-# ===========================================================================
-# B1 — sessionend primary failure falls back to a no-resume reflection.
-#
-# Driven by `fail_transient`, NOT `fail_resume`: since G1 a 429 primary is a
-# spend cap and deliberately gets no second call, so a 429-shaped stub would
-# make this case prove the opposite of what it is for. B1's job is unchanged —
-# a per-request primary failure must still buy the fallback and land final.json
-# — and a non-quota envelope is the shape that actually asks that question.
-# ===========================================================================
+# Driven by fail_transient, not fail_resume: a 429 primary is a spend cap and
+# gets no second call, so only a non-quota failure exercises the fallback.
 t_begin "B1: primary fork-resume fails => fallback reflection still lands"
 reset_logs
 FB_SID="40fbb4a9-1a2b-4c3d-9e8f-000000000003"
@@ -544,9 +470,6 @@ jqe '(.modes.sessionend.fallback_used // false) == false' "$OK_MANIFEST"; assert
 (( $(unclosed_calls) == 0 )); assert $? "resumed call carries --tools \"\" + --strict-mcp-config ($(unclosed_calls) unclosed)"
 (( $(persisting_calls) == 0 )); assert $? "resumed call carries --no-session-persistence ($(persisting_calls) persisting)"
 
-# ===========================================================================
-# B2 — an oversize transcript skips the doomed primary attempt
-# ===========================================================================
 t_begin "B2: oversize transcript skips the primary and goes straight to fallback"
 reset_logs
 BIG_SID="40fbb4a9-1a2b-4c3d-9e8f-000000000005"
@@ -587,13 +510,8 @@ else
 fi
 (( $(resume_calls) == 1 )); assert $? "the resumed path was used"
 
-# ===========================================================================
-# B2-mission — the same pre-check for the handoff writer. Mission is the mode
-# where a doomed resume costs the most: no fallback means NO handoff at all.
-# Observed 18 times in the live corpus (2026-09-04..09-28) as a 400 "Prompt is
-# too long" on transcripts of 1.25-15 MB, while sessionend on the very same
-# transcripts took the B2 path and completed.
-# ===========================================================================
+# Mission has no fallback, so a doomed resume (400 "Prompt is too long" on a
+# multi-MB transcript) means no handoff at all.
 t_begin "B2-mission: oversize transcript writes the handoff without --resume"
 reset_logs
 MBIG_SID="0c4e1897-1a2b-4c3d-9e8f-000000000015"
@@ -622,15 +540,7 @@ jqe '.modes.mission.status == "complete"' "$MSMALL_MANIFEST"; assert $? "mission
 jqe '.modes.mission.primary_skipped_oversize == false' "$MSMALL_MANIFEST"; assert $? "primary_skipped_oversize:false recorded"
 if grep -qF 'FIXTURE-PARENT-TAIL-MARKER' "$STUB_PROMPT_LOG"; then bad "resumed mission prompt inlined the transcript"; else ok "resumed mission prompt does not inline the transcript"; fi
 
-# ===========================================================================
-# C1 + G1 — a 429 primary ends the run: error manifest WITH a reason, and no
-# second call. The old contract here was "the fallback was attempted before
-# giving up"; that assertion is retired because attempting it was the defect.
-# A 429 is the account's spend cap, so the fallback re-dialed the same capped
-# account in the same minute and 429'd too — a doomed call per ended session,
-# every session, all day. What must still hold is everything C1 was actually
-# about: the envelope's own account of the failure reaches the manifest.
-# ===========================================================================
+# A 429 is the account's spend cap, so a fallback call would 429 too.
 t_begin "C1/G1: a 429 primary yields a reasoned error manifest and NO fallback call"
 reset_logs
 ERR_SID="40fbb4a9-1a2b-4c3d-9e8f-000000000007"
@@ -652,11 +562,8 @@ jqe '.modes.sessionend.fallback_skipped_quota == true' "$ERR_MANIFEST"; assert $
 jqe '.modes.sessionend.primary_api_error_status == 429' "$ERR_MANIFEST"; assert $? "the primary's status is queryable under primary_* too"
 (( $(call_count) == 1 )); assert $? "exactly ONE model call ($(call_count) seen)"
 
-# The sharper half of G1: the stub would have ANSWERED the fallback here
-# (fail_resume 429s only the --resume call). Pre-fix this session ended
-# `complete` on a second call; post-fix the dispatcher declines to place it,
-# because on a genuinely capped account that success is not available — the
-# 429 is about the account, not about `--resume`.
+# fail_resume 429s only the --resume call, so the stub would answer a fallback.
+# The dispatcher must still not place it: the 429 is about the account.
 t_begin "G1 control: 429 on the resumed call alone still buys no second call"
 reset_logs
 Q_SID="40fbb4a9-1a2b-4c3d-9e8f-00000000000d"
@@ -697,45 +604,29 @@ else
   bad "no terminal manifest at $GARB_MANIFEST"
 fi
 
-# ===========================================================================
-# F2 — a leading-zero knob is normalized, not fatal.
-# `(( 08 < 1 ))` aborts with "value too great for base" (bash reads 0-prefixed
-# literals as octal), and the clamp whose job is to make a bad value safe was
-# doing that arithmetic itself, at SOURCE time. Because the failing `(( ))` sat
-# in an `if A || B` condition it did not kill the shell — it just returned false,
-# so the value was never reset and `08` travelled on to every consumer. Which
-# consumer breaks depends on the knob: an assignment like
-# `raw_cap=$(( cap * 4 ))` dies outright, an `if (( ... ))` silently takes the
-# wrong branch. So the assertions below are on the NORMALIZED VALUE itself,
-# which is the one thing every consumer depends on.
-# ===========================================================================
+# A leading 0 means octal: `(( 08 < 1 ))` fails with "value too great for base",
+# and inside `if A || B` that is only false, so the raw value travels on.
 t_begin "F2: a leading-zero knob is normalized, and the clamp survives it"
-# Unit leg. `f2_val` prints what a fresh source of lib.sh normalizes a knob to;
-# `f2_err` captures what that source said on stderr. Sourcing in a child keeps
-# the harness's own environment out of it.
+# f2_val: what a fresh source of lib.sh normalizes a knob to. f2_err: what that
+# source prints on stderr. A child shell keeps the harness's environment out.
 f2_val() { env "$1=$2" bash -c 'source "$0" >/dev/null 2>&1; printf "%s" "${!1}"' "$LIB_SH" "$1"; }
-# Only stdout is discarded inside the child — stderr is the whole point here, so
-# it stays open and the OUTER 2>&1 is what captures it.
+# Only stdout is discarded in the child; the outer 2>&1 captures stderr.
 f2_err() { env "$1=$2" bash -c 'source "$0" >/dev/null' "$LIB_SH" 2>&1; }
 
 [[ "$(f2_val REFLECT_EXCERPT_BYTES 08)" == "8" ]]; assert $? "REFLECT_EXCERPT_BYTES=08 normalizes to 8 (got '$(f2_val REFLECT_EXCERPT_BYTES 08)')"
-# The clamp used to do `(( 08 < 1 ))` itself and abort on it. Nothing may say so.
 if grep -qF 'value too great for base' <<<"$(f2_err REFLECT_EXCERPT_BYTES 08)"; then
   bad "the clamp still evaluates the raw value as octal arithmetic"
 else
   ok "no octal arithmetic error from sourcing lib.sh with a leading-zero knob"
 fi
-# The three knobs F2 adds to the clamp family. Unclamped, each stays '08'.
+# Unclamped, each of these stays '08'.
 [[ "$(f2_val REFLECT_STALE_STARTED_SECONDS 08)" == "8" ]]; assert $? "REFLECT_STALE_STARTED_SECONDS is clamped (got '$(f2_val REFLECT_STALE_STARTED_SECONDS 08)')"
 [[ "$(f2_val REFLECT_REAP_MAX_PER_RUN 08)" == "8" ]]; assert $? "REFLECT_REAP_MAX_PER_RUN is clamped (got '$(f2_val REFLECT_REAP_MAX_PER_RUN 08)')"
 [[ "$(f2_val REFLECT_MISSION_RETENTION_DAYS 08)" == "8" ]]; assert $? "REFLECT_MISSION_RETENTION_DAYS is clamped (got '$(f2_val REFLECT_MISSION_RETENTION_DAYS 08)')"
-# Control: the reset path still fires for genuinely bad values, and a good value
-# is passed through untouched.
 [[ "$(f2_val REFLECT_MISSION_RETENTION_DAYS abc)" == "30" ]]; assert $? "a non-numeric value still resets to the shipped default"
 [[ "$(f2_val REFLECT_MISSION_RETENTION_DAYS 0)" == "30" ]]; assert $? "zero still resets to the shipped default"
 [[ "$(f2_val REFLECT_MISSION_RETENTION_DAYS 45)" == "45" ]]; assert $? "a valid override is left alone"
 
-# Integration leg: the dispatcher still produces a reflection with such a knob set.
 reset_logs
 ZERO_AGENT_ID="d4fe958152f9bfb44"
 ZERO_TRANSCRIPT="$PROJECTS_DIR/$PARENT_SID/subagents/agent-$ZERO_AGENT_ID.jsonl"
@@ -751,10 +642,8 @@ else
   bad "no terminal manifest at $ZERO_MANIFEST"
 fi
 [[ -f "$REFLECT_ROOT/sessions/$PARENT_SID/subagents/$ZERO_AGENT_ID/final.json" ]]; assert $? "final.json written"
-# Regression guards, not discriminators: `jq --argjson` happens to accept `08`
-# and coerce it to 8, so this leg passed even before the clamp was fixed. It is
-# here because the finding asks that a dispatcher fire with such a knob set still
-# produce a reflection — which is the thing an operator would notice going away.
+# Not a discriminator: `jq --argjson` accepts `08` as 8, so this passes without
+# the clamp too. It guards that a dispatcher with such a knob still reflects.
 grep -qF 'FIXTURE-MARKER-AGENT-REPLY' "$STUB_PROMPT_LOG"; assert $? "the transcript extract still ran"
 if grep -qF 'held no legible message content' "$STUB_PROMPT_LOG"; then
   bad "the extract collapsed to the empty-block placeholder"
@@ -762,19 +651,14 @@ else
   ok "the extract did not collapse to the empty-block placeholder"
 fi
 
-# ===========================================================================
-# F3 — a transcript whose newest line alone exceeds the raw slice window.
-# The slice paths drop the half-cut edge line; when that line is the ONLY one in
-# the window, the slice empties, jq gets nothing, and the caller used to tell the
-# model the transcript "could not be read" about a file sitting right there.
-# The caps are shrunk via env so the fixture stays small and the case stays
-# sub-second — the shape is what matters, not the byte count.
-# ===========================================================================
+# The slice drops a half-cut edge line; when that is the only line in the
+# window the slice is empty, and the caller must fall back to a raw excerpt.
+# Caps are shrunk via env to keep the fixture small.
 t_begin "F3: an unparseable-at-this-window transcript degrades to a raw excerpt"
 reset_logs
 RAW_SID="40fbb4a9-1a2b-4c3d-9e8f-00000000000b"
 RAW_TRANSCRIPT="$PROJECTS_DIR/$RAW_SID.jsonl"
-# ONE line, body well past the 1024-char cap x4 = 4096-byte raw window below.
+# One line, longer than the raw window (4 x REFLECT_FALLBACK_TAIL_CAP_BYTES).
 python3 - "$RAW_TRANSCRIPT" <<'PY'
 import json, sys
 body = "Z" * 8000 + "FIXTURE-RAW-TAIL-MARKER"
@@ -804,8 +688,8 @@ fi
 t_begin "F3 control: a parseable transcript gets the extract, never the raw note"
 reset_logs
 RAWC_SID="40fbb4a9-1a2b-4c3d-9e8f-00000000000c"
-# fail_transient, not fail_resume: this control needs the FALLBACK prompt to
-# exist, and since G1 a 429 primary produces no fallback prompt at all.
+# fail_transient, not fail_resume: this control needs the fallback prompt, and
+# a 429 primary produces none.
 STUB_MODE=fail_transient bash "$REFLECT_SH" sessionend <<<"$(sessionend_payload "$RAWC_SID")"
 RAWC_MANIFEST="$REFLECT_ROOT/sessions/$RAWC_SID/manifest.json"
 wait_terminal "$RAWC_MANIFEST" sessionend; assert $? "fallback reached a terminal status"
@@ -816,25 +700,17 @@ else
   ok "no raw-excerpt note on a transcript that parses"
 fi
 
-# ===========================================================================
-# F4 — REFLECT_MISSION_RETENTION_DAYS reaches the detached worker.
-# It is read inside mission_gc, which DELETES; a worker that does not inherit the
-# override collects at the shipped 30 days regardless of what the operator set.
-# Asserted on the propagation lists themselves rather than by aging a fixture out
-# — the defect was a missing name in those lists, and that is what regresses.
-# ===========================================================================
+# mission_gc deletes, so a worker that misses the override collects at the
+# default retention. Asserted on the propagation lists, where the name goes missing.
 t_begin "F4: the mission retention knob is propagated to detached workers"
 grep -q 'REFLECT_MISSION_RETENTION_DAYS' <<<"$(sed -n '/for v in SESSION_ID/,/^[[:space:]]*done$/p' "$REFLECT_SH")"
 assert $? "listed in spawn_detached_worker's systemd-run --setenv loop"
 grep -qE '^export .*REFLECT_MISSION_RETENTION_DAYS' "$REFLECT_SH"
 assert $? "exported for the setsid spawn path"
 
-# ===========================================================================
-# H1 — Codex rollouts use a different JSONL envelope from Claude transcripts.
-# Reflection may keep human-visible messages and bounded tool outcomes, but it
-# must never degrade to raw JSON: Codex reasoning records carry encrypted model
-# state and token telemetry carries large irrelevant counters.
-# ===========================================================================
+# Codex rollouts use a different JSONL envelope. Extraction keeps visible
+# messages and bounded tool outcomes and never degrades to raw JSON: reasoning
+# records carry encrypted model state.
 t_begin "H1: Codex transcript detection and safe extraction"
 CODEX_HOME_FIXTURE="$SCRATCH/codex-home"
 CODEX_TRANSCRIPT="$CODEX_HOME_FIXTURE/sessions/2026/09/09/rollout-2026-09-09T12-00-00-01a087b7-6be9-70a0-83a5-30ca54f394a9.jsonl"
@@ -910,12 +786,8 @@ else
   bad "schema hard-bound assertions could not run"
 fi
 
-# ===========================================================================
-# H2 — Codex SessionEnd resumes a private rollout COPY. `codex exec resume
-# --ephemeral` still appends to the resumed rollout, so pointing it at the live
-# transcript would corrupt immutable session history. Copying preserves exact
-# cache-eligible prefix while containing that mutation.
-# ===========================================================================
+# `codex exec resume --ephemeral` still appends to the resumed rollout, so
+# SessionEnd resumes a private copy: same cache-eligible prefix, source untouched.
 t_begin "H2: Codex SessionEnd resumes a secure copy without touching source"
 reset_logs
 printf '%s\n' '{"auth_mode":"fixture"}' > "$CODEX_HOME_FIXTURE/auth.json"
@@ -1044,14 +916,8 @@ else
   ok "Codex scratch home removed after failed reflection"
 fi
 
-# ===========================================================================
-# G2 — empty stdin is a bad input like any other, and leaves a record.
-# It used to be the ONE that did not: `exit 0` with nothing written, so a hook
-# mis-wired to feed the dispatcher nothing was indistinguishable from a hook
-# that never fired. The exit status is part of the contract and is asserted
-# alongside — a diagnostic that turned the no-op into a failure would be worse
-# than the missing record.
-# ===========================================================================
+# Without a record, a hook wired to feed nothing looks like one that never
+# fired. Exit stays 0: failing the hook would be worse than a missing record.
 t_begin "G2: empty stdin leaves a structured record, and still exits 0"
 reset_logs
 EMPTY_BEFORE=$(find "$REFLECT_ROOT/malformed" -type f -name '*.json' 2>/dev/null | wc -l)
@@ -1078,21 +944,15 @@ fi
 (( $(call_count) == 0 )); assert $? "no model call was made ($(call_count) seen)"
 [[ ! -d "$REFLECT_ROOT/sessions/unknown" ]]; assert $? "no session dir minted for a payload that named none"
 
-# ===========================================================================
-# G3 — two same-second recursion skips leave TWO markers.
-# The marker name was timestamp + (parent, child, mode) written with `>`, and
-# every one of those is identical across the fires of a single burst — which is
-# the normal shape, one claude subprocess emitting several hook events as it
-# exits. So the counter undercounted exactly the bursts it exists to measure.
-# ===========================================================================
+# One exiting claude process can fire several hook events in the same second,
+# with the same parent, child and mode; each fire must still leave a marker.
 t_begin "G3: two recursion skips in the same second leave two markers"
 reset_logs
 REC_DIR="$REFLECT_ROOT/skipped-recursions"
 REC_SID="8ea0c109-1a2b-4c3d-9e8f-00000000000e"
 REC_BEFORE=$(find "$REC_DIR" -type f -name '*.json' 2>/dev/null | wc -l)
-# Fire both near the START of a second so the pair cannot straddle a boundary
-# and pass for the wrong reason (two seconds => two names even pre-fix). Bounded
-# so a busy machine cannot hang the suite here.
+# Fire both early in a second so the pair cannot straddle a boundary and pass
+# for the wrong reason. Bounded so a busy machine cannot hang here.
 for _ in $(seq 1 40); do
   (( 10#$(date -u +%N) < 300000000 )) && break
   sleep 0.05
@@ -1108,7 +968,7 @@ REC_AFTER=$(find "$REC_DIR" -type f -name '*.json' 2>/dev/null | wc -l)
 (( REC_AFTER - REC_BEFORE == 2 )); assert $? "two markers written, not one ($(( REC_AFTER - REC_BEFORE )) seen)"
 (( $(call_count) == 0 )); assert $? "the recursion break made no model call"
 [[ ! -d "$REFLECT_ROOT/sessions/$REC_SID" ]]; assert $? "the recursed child was not reflected"
-# Chronology: the timestamp must remain a PREFIX, or `ls` stops being ordered.
+# The timestamp must stay a prefix, or `ls` stops being chronological.
 REC_NAMES=$(find "$REC_DIR" -type f -name "*-${REC_SID}-sessionend-*.json" -printf '%f\n' 2>/dev/null | sort)
 (( $(printf '%s\n' "$REC_NAMES" | grep -cE '^[0-9]{8}T[0-9]{6}Z-') == 2 )); assert $? "both names still start with the UTC second stamp"
 REC_P1=$(printf '%s\n' "$REC_NAMES" | sed -n '1s/^\([0-9]\{8\}T[0-9]\{6\}Z\).*/\1/p')
@@ -1119,18 +979,14 @@ else
   note "the two fires straddled a second boundary ($REC_P1 vs $REC_P2); the count above is a weaker check this run"
 fi
 
-# ===========================================================================
-# N1 — no transcript, no model call. A `--no-session-persistence` run (every
-# agent-config-e2e session) fires SessionEnd for a transcript that was never
-# written; the fallback then reflected on a placeholder and minted a
-# "complete" artifact out of nothing.
-# ===========================================================================
 # resume_call_config_dir — the CLAUDE_CONFIG_DIR the stub saw on the --resume call.
 resume_call_config_dir() {
   awk '/^=== call ===/ { r = / --resume / } r && /^=== env CLAUDE_CONFIG_DIR=/ {
          sub(/^=== env CLAUDE_CONFIG_DIR=/, ""); print; exit }' "$STUB_ARGV_LOG"
 }
 
+# N1: a --no-session-persistence run (every agent-config-e2e session) fires
+# SessionEnd for a never-written transcript: no model call, no final.json.
 no_transcript_case() {
   # $1=label $2=mode $3=sid $4=transcript_path $5=expected reason
   local label="$1" mode="$2" sid="$3" tp="$4" reason="$5" mpath rc
@@ -1175,13 +1031,9 @@ STUB_MODE=ok bash "$REFLECT_SH" sessionend <<<"$(sessionend_payload "$NC_SID" "$
 jqe '.modes.sessionend.status == "complete"' "$REFLECT_ROOT/sessions/$NC_SID/manifest.json"
 assert $? "status stays complete"
 
-# ===========================================================================
-# K1 — a session started under another config root (the editor extension runs
-# with CLAUDE_CONFIG_DIR=~/.local/state/claude-codium) is stored under THAT
-# root's projects/. `claude --resume` only looks under its own config root, so
-# the worker's resume failed with "No conversation found" and every such
-# session fell back to the capped-tail reflection.
-# ===========================================================================
+# K1: a session started under another config root (the editor extension sets
+# CLAUDE_CONFIG_DIR) is stored under that root's projects/, and
+# `claude --resume` only looks under its own root.
 t_begin "K1: a transcript under another config root resumes against that root"
 reset_logs
 K_SID="c0d1e000-1a2b-4c3d-9e8f-000000000201"
@@ -1207,14 +1059,9 @@ wait_terminal "$REFLECT_ROOT/sessions/$KD_SID/manifest.json" sessionend
 [[ "$(resume_call_config_dir)" == "<unset>" ]]
 assert $? "resume call inherits no CLAUDE_CONFIG_DIR (saw '$(resume_call_config_dir)')"
 
-# ===========================================================================
-# P1 — pipeline-internal sessions never mint a reflection.
-# The step-back classifier, the homunculus observer and the nightly RSI
-# cron runs are machine sessions; reflecting on them filled
-# the corpus the daily review reads with the pipeline's own telemetry. They are
-# recognized by an explicit sentinel (cron wrappers) or by running from a
-# machine-owned state dir under ~/.claude (helpers that cd there on purpose).
-# ===========================================================================
+# P1: machine sessions never mint a reflection, or the review's corpus fills
+# with the pipeline's own telemetry. Recognized by an explicit sentinel (cron
+# wrappers) or a cwd in a machine-owned state dir under ~/.claude.
 PIPE_HOME="$SCRATCH/home"
 mkdir -p "$PIPE_HOME/.claude/step-back" "$PIPE_HOME/.claude/homunculus/projects/abc123" \
   "$PIPE_HOME/.claude/step-backup"
@@ -1273,9 +1120,6 @@ jq -cn --arg sid "$PIPE_DOT_SID" --arg tp "$PARENT_TRANSCRIPT" --arg cwd "$PIPE_
 wait_terminal "$REFLECT_ROOT/sessions/$PIPE_DOT_SID/manifest.json" sessionend
 assert $? "a step-back/../step-backup cwd is normalized before the prefix test"
 
-# ===========================================================================
-# T2 — syntax + lint
-# ===========================================================================
 t_begin "T2: bash -n and shellcheck"
 bash -n "$REFLECT_SH"; assert $? "bash -n reflect.sh"
 bash -n "$LIB_SH"; assert $? "bash -n lib.sh"
@@ -1286,7 +1130,6 @@ else
   note "shellcheck not on PATH — skipped (install it to cover this leg)"
 fi
 
-# ===========================================================================
 t_begin "teardown"
 if [[ "${REFLECT_DEBUG:-}" == "1" ]]; then
   note "REFLECT_DEBUG=1 — keeping $SCRATCH"

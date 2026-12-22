@@ -1,11 +1,11 @@
-"""Tests for tools/ai-router/update_ranking.py (build contract §RANK).
+"""Tests for runtime/tools/ai-router/update_ranking.py.
 
-Run from the worktree root (pytest is nix-provided, not in the base python3):
+Run from the worktree root:
 
     nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/ai-router/test_update_ranking.py
 
-Every run is offline: `--offline-fixture` payloads under fixtures/ranking/, and
-the network / app-server paths get injected fakes (`urlopen`, `spawn`).
+Offline: `--offline-fixture` payloads under fixtures/ranking/, and injected
+`urlopen` / `spawn` fakes for the network and app-server paths.
 """
 from __future__ import annotations
 
@@ -23,10 +23,7 @@ from pathlib import Path
 
 import pytest
 
-# conftest.py beside this file already inserts the tool on sys.path; this
-# insert keeps the module runnable standalone when that file is absent. The
-# tool lives under runtime/, which is projected into ~/.claude, and this suite
-# does not, so it reaches across rather than up.
+# conftest.py inserts this too; repeated so the module also runs standalone.
 _TOOLS_DIR = Path(__file__).resolve().parents[2] / "runtime" / "tools" / "ai-router"
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
@@ -91,8 +88,6 @@ def read_out(rank_state: Path) -> dict:
     return json.loads((rank_state / "ranking.auto.json").read_text())
 
 
-# --- offline end-to-end -----------------------------------------------------
-
 def test_offline_run_writes_ranking_auto_json_with_documented_keys(tmp_path, rank_state, pending):
     assert run_offline(FIXTURES, pending) == 0
     out = read_out(rank_state)
@@ -124,8 +119,6 @@ def test_missing_models_toml_is_a_usage_error(tmp_path, pending, capsys):
     assert rc == 2
     assert "nope.toml" in capsys.readouterr().err
 
-
-# --- name reconciliation ---------------------------------------------------
 
 def test_match_name_by_id_alias_family_and_rejections():
     cat = ur.load_models(FIXTURES / "models.toml")
@@ -160,8 +153,6 @@ def test_unknown_names_are_listed_never_guessed(rank_state, pending):
     matched = {n for m in out["models"].values() for n in m["matched_names"]}
     assert not matched & {u["name"] for u in out["unknown"]}
 
-
-# --- evidence ---------------------------------------------------------------
 
 def test_evidence_order_from_lmarena_text_rank(rank_state, pending):
     run_offline(FIXTURES, pending)
@@ -211,8 +202,6 @@ def test_no_disagreement_when_evidence_matches_pins(tmp_path, rank_state, pendin
     assert not pending.exists()
 
 
-# --- proposal + pending ------------------------------------------------------
-
 def test_proposal_and_pending_written_once_not_duplicated(tmp_path, rank_state, pending):
     pending.parent.mkdir(parents=True)
     pending.write_text("# Pending for human — `~/.claude`\n\n## 2026-09-01: older entry\n"
@@ -232,12 +221,10 @@ def test_proposal_and_pending_written_once_not_duplicated(tmp_path, rank_state, 
     assert str(proposal) in new_entry and str(FIXTURES / "models.toml") in new_entry
     assert not list(rank_state.glob("*.tmp"))
 
-    # identical second run: nothing appended, proposal reported unchanged
     assert run_offline(FIXTURES, pending) == 0
     assert pending.read_text() == text
     assert read_out(rank_state)["proposal"]["changed"] is False
 
-    # evidence changes → a new entry
     fx = fixture_copy(tmp_path)
     (fx / "lmarena_text.json").write_text(json.dumps(lmarena_page([
         text_row("Claude Opus 5 (High)", "Anthropic", 1, 0.13),
@@ -255,8 +242,6 @@ def test_pending_created_when_absent_and_hash_persisted(rank_state, pending):
     out = read_out(rank_state)
     assert out["proposal"]["written"] is True and out["proposal"]["pending_appended"] is True
 
-
-# --- source failures --------------------------------------------------------
 
 def test_missing_fixture_source_is_ok_false_and_run_still_exits_zero(tmp_path, rank_state, pending):
     fx = fixture_copy(tmp_path)
@@ -279,8 +264,6 @@ def test_all_sources_missing_still_writes_output(tmp_path, rank_state, pending):
     assert all(s["ok"] is False for s in out["sources"])
     assert out["evidence_order"] == [] and out["disagreements"] == []
 
-
-# --- availability -----------------------------------------------------------
 
 def test_availability_applied_from_model_list(tmp_path, rank_state, pending):
     run_offline(FIXTURES, pending)
@@ -305,8 +288,6 @@ def test_extract_model_ids_accepts_envelope_result_and_bare_list():
     assert ur.extract_model_ids({"id": 2, "result": data}) == ["gpt-5.6-sol", "gpt-5.5"]
     assert ur.extract_model_ids(["a", {"model": "b"}]) == ["a", "b"]
 
-
-# --- network path (fakes only) ----------------------------------------------
 
 class FakeHTTP:
     def __init__(self, routes: dict[str, bytes | Exception]):
@@ -398,8 +379,6 @@ def test_parse_epoch_csv_long_and_wide_formats():
     with pytest.raises(ValueError):
         ur.parse_epoch_csv("foo,bar\n1,2\n")
 
-
-# --- codex app-server helper ------------------------------------------------
 
 class FakeSpawn:
     """Stands in for subprocess.Popen: scripted JSON-RPC replies, records stdin."""

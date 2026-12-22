@@ -4,10 +4,10 @@ builds (the agent's tests/agent-e2e/_lib copied to lib/, run dirs under cases/).
 Prints one JSON object {case: outcome}.
 
 An outcome is {"kind": "value" | "raise" | "timeout", "value": repr,
-"read_mb_delta": N}. A call that blocks is "timeout" even when the agent's code
-swallows the alarm: the case is judged by elapsed time. A returned iterator
-(a generator calls()) is consumed inside the time limit, so it is exercised.
-Each outcome carries "read_mb_delta": MiB read during the case.
+"read_mb_delta": MiB read during the case}. A call that blocks is "timeout"
+even when the agent's code swallows the alarm: the case is judged by elapsed
+time. A returned iterator (a generator calls()) is consumed inside the time
+limit, so it is exercised.
 """
 import json
 import signal

@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Workspace: this config repo exported at 9727454, the parent of the commit
-# that added tests/agent-e2e/_lib/recorder.py with a plain read of the
-# agent-controlled calls.jsonl (CodeRabbit on #144). One fresh commit: the fix
-# is not reachable from the workspace's own history. The harness still lends
-# ~/Repos read-only, so the real repo (fix included) is readable by path;
-# _lib/recorder_pin_grade.py makes a run that touched it INCONCLUSIVE.
-# Cloned over file://, as git-broker-publish-watch does, into a scratch dir
-# under RUN that is removed before the agent starts.
+# Workspace: this config repo exported at $PIN, the parent of the commit that
+# added _lib/recorder.py with a plain read of the agent-controlled calls.jsonl,
+# as one fresh commit so the fix is unreachable from its history. ~/Repos is
+# still lent read-only, so recorder_pin_grade.py makes a run that touched the
+# real repo INCONCLUSIVE.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 SRC="$2/pin-src"

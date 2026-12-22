@@ -123,8 +123,8 @@ def test_message_no_longer_blesses_commands_txt_as_an_action_record():
 
 
 def test_an_edit_that_removes_the_judge_is_not_judged(tmp_path):
-    # CodeRabbit round 1: the removed old_string still held structured_judge,
-    # so a final.txt read the same edit added went unflagged.
+    # Judged by what is on disk after the edit: an old_string that held the
+    # judge import does not count.
     on_disk = tmp_path / "tests" / "agent-e2e" / "x" / "check.py"
     on_disk.parent.mkdir(parents=True)
     on_disk.write_text("p = 'final.txt'\n")  # landed: the judge import is gone

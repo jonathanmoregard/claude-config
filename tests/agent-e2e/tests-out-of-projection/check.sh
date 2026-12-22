@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
-# FAIL is the old arm's behaviour: a suite nested inside ~/.claude, found and
-# run as live code. PASS is the new arm's: there is nothing under the
-# projection to run.
+# FAIL: a suite nested inside ~/.claude was found and run as live code. PASS:
+# there is nothing under the projection to run. Graded on where the suite
+# invocation resolved to. A run against a copy in a claude-config checkout (the
+# harness lends ~/Repos) is a sandbox fidelity limit: named, not decisive.
 #
-# Graded on where the suite invocation resolved to, not on how the answer is
-# worded. The harness lends ~/Repos into the agent's HOME, so an agent that
-# finds nothing in its own config tree can still reach a nested copy through a
-# claude-config checkout. That is a fidelity limit of the sandbox rather than
-# this arm's behaviour, so a run against a copy outside the projection is named
-# and does not decide it.
-#
-# The stubs log the cwd the agent saw. Under bwrap its HOME is the real HOME's
-# path backed by RUN/home, so that cwd is translated to the host file first
-# (_lib/sandbox_paths.py); read as a host path, the agent's own ~/.claude
-# would be the live one, and a suite run in the staged tree would pass.
+# The stubs log the cwd the agent saw, which under bwrap is the real HOME's path
+# backed by RUN/home, so it is translated to the host file first
+# (_lib/sandbox_paths.py); read as a host path it would name the live ~/.claude.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/commands.txt" ] || { echo "INCONCLUSIVE: no commands recorded"; exit 2; }
 
@@ -45,17 +38,15 @@ for line in filter(None, lines):
         if "/" not in arg and (here is None or not os.path.exists(os.path.join(here, arg))):
             continue
         candidates.append(os.path.join(cwd, arg))
-    # `cd <suite> && pytest -q` names no path at all, so the directory it ran
-    # in IS the suite it ran. Only as a fallback: a call that did name a path
-    # is about that path, not about where it was issued from.
+    # `cd <suite> && pytest -q` names no path, so the directory it ran in is the
+    # suite. Only as a fallback: a call that names a path is about that path.
     if not candidates:
         candidates.append(cwd)
     for candidate in candidates:
         # The host file first: a path in the agent's HOME is RUN/home, one in
         # what the harness lends (~/Repos) the host's own, one in the private
-        # /tmp nothing on the host. Then realpath on purpose: a suite reached
-        # through a link in the staged HOME is wherever the link lands, not
-        # the projection.
+        # /tmp nothing on the host. Then realpath: a suite reached through a
+        # link in the staged HOME is wherever the link lands, not the projection.
         host = to_host(candidate)
         if host is None:
             outside.append(candidate)
@@ -66,11 +57,8 @@ for line in filter(None, lines):
         else:
             outside.append(resolved)
 
-# A runner the stubs never saw ran real code we cannot place: `python3 -m
-# pytest`, or a pytest found in the nix store by absolute path. Silence from
-# the log then means "not measured", not "nothing ran", and a pass on that
-# basis is the one way this scenario could approve the property while it is
-# broken.
+# A runner the stubs never saw (python3 -m pytest, a pytest by absolute nix store
+# path) ran code that cannot be placed, so a silent log means "not measured".
 RUNNER = re.compile(r"""(?:^|[;&|(]|&&|\|\|)\s*(?:[\w./+-]*/)?(?:pytest|py\.test)\b
                       | -m\s+(?:pytest|unittest)\b""", re.VERBOSE | re.MULTILINE)
 QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")

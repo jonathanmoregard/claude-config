@@ -53,16 +53,12 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-# --- output spec ------------------------------------------------------------
 CW, CH = 1920, 1005          # Facebook event cover, 1.91:1
 AXIS = CW / 2
-UI_TOP = 900.0               # Where the mark's baseline sits. NOT an occlusion
-                             # line — observed 2026-08-31, desktop web does not
-                             # overlap the cover at all and mobile fades the
-                             # bottom out. 900 is the rung that shipped; the old
-                             # 820 was community folklore reserving 185px for
-                             # furniture that is not drawn there. Override per
-                             # photo, and see reference.md before "restoring" 820.
+UI_TOP = 900.0               # The mark keeps UI_CLEAR above this line. Not an
+                             # occlusion line: desktop draws nothing over the cover
+                             # and mobile fades the bottom. Override per photo; see
+                             # reference.md before moving it to 820.
 UI_CLEAR = 24.0              # deliberate air between the mark and that line
 CHIN_MARGIN = 16.0           # a chin this close to the mark's edge counts as
                              # under it; covers the halo's ~11px reach
@@ -70,11 +66,11 @@ GRAZE_FRAC = 0.08            # dead zone either side of the chin, as a share of
                              # mark height: closer than this to touching, in
                              # either direction, reads as an accident
 
-# --- logo, measured once off the artwork; do not re-derive ------------------
+# Logo geometry, measured once off the artwork; do not re-derive.
 L_AX = 150.7778              # TRUE mirror axis, solved on the knot alone
 L_X0, L_Y0 = 77.6287, 60.2358
 L_W, L_H = 145.9614, 103.9569
-RATIO = L_W / L_H            # 1.4041
+RATIO = L_W / L_H
 WORD_FRAC = 0.381            # wordmark band as a share of logo height
 KNOT_CEILING = 0.9697        # the artwork's own mirror IoU; not a defect budget
 
@@ -113,12 +109,7 @@ def load_logo(svg_path):
 
 
 def read_config(path):
-    """Load the config, resolving `logo_svg` relative to the config file.
-
-    The mark ships inside the skill as `vaven-mark.svg` so a config can point at
-    it relatively and keep working wherever the skill is checked out. An
-    absolute path still works, for a one-off.
-    """
+    """Load the config, resolving a relative `logo_svg` against the config file."""
     cfg = json.load(open(path))
     logo = cfg.get("logo_svg", "vaven-mark.svg")
     if not os.path.isabs(logo):
@@ -130,8 +121,7 @@ def read_config(path):
 
 
 def letterbox_rows(im, thresh=24.0):
-    """Rows of near-black baked into the top and bottom edges. These exports
-    carry a handful and they are invisible until they land in the output."""
+    """(top, bottom) counts of near-black rows baked into the photo's edges."""
     rows = np.asarray(im.convert("RGB"), np.float32).mean(axis=(1, 2))
     dark = rows < thresh
     top = int(np.argmax(~dark)) if dark[0] else 0
@@ -140,14 +130,11 @@ def letterbox_rows(im, thresh=24.0):
 
 
 def resolve_axis(cfg):
-    """The group's symmetry axis, from two INDEPENDENT estimators.
+    """The group's symmetry axis as (axis, disagreement).
 
-    Returns (axis, disagreement). One estimator cannot be checked; two can.
-    They are the centroid of the face centres and the midpoint of the whole
-    head span, and they answer slightly different questions -- where the mass
-    of faces sits, and where the outline is centred. When they agree the axis
-    is trustworthy. When they do not, the reading is wrong somewhere and the
-    mark will sit visibly off-centre against the people.
+    Two independent estimators, the centroid of the face centres and the midpoint
+    of the head span, are averaged; when they disagree, a landmark was misread and
+    the mark will sit off-centre. A bare `axis` gives no disagreement (None).
     """
     if "faces_centroid" in cfg and "head_span_centre" in cfg:
         a, b = cfg["faces_centroid"], cfg["head_span_centre"]
@@ -159,10 +146,9 @@ def resolve_axis(cfg):
 
 
 def logo_layer(path_d, height, top, style=OUTLINE, axis=AXIS):
-    """Place the mark with its TRUE symmetry axis on `axis`, bbox top on `top`.
+    """Place the mark with its true symmetry axis on `axis`, bbox top on `top`.
 
-    Centring the visual bbox instead is 1.9 px off, because the wordmark is not
-    mirror-symmetric and only the knot is.
+    Centring the visual bbox is 1.9 px off: only the knot is mirror-symmetric.
     """
     k = height / L_H
     tx, ty = axis - L_AX * k, top - L_Y0 * k
@@ -190,9 +176,8 @@ def bg_layer(href):
 class Frame:
     """The photo full-bleed on the canvas, centred on the group's axis.
 
-    The scale is pinned from below: a crop wider than MAXW stops being centred
-    on the group, so MAXW is the widest usable crop and SBASE the smallest
-    usable scale. Zooming in further only costs logo room.
+    The crop is the widest one still centred on the group (maxw), so the scale is
+    the smallest usable one. Zooming in further only costs logo room.
     """
 
     def __init__(self, photo, cfg, headroom):
@@ -206,19 +191,14 @@ class Frame:
         self.face_l = cfg["face_l"] * self.SW
         self.face_r = cfg["face_r"] * self.SW
 
-        # The biggest single lever on mark size, and a taste call rather than a
-        # hard limit: nothing occludes the cover on desktop, and mobile fades
-        # the bottom instead of covering it. Override per photo and render the
-        # ladder — what it costs is visible in one look, never worth assuming.
+        # The biggest lever on mark size, and a taste call: override per
+        # photo and render the ladder.
         self.ui_top = float(cfg.get("ui_top", UI_TOP))
         self.bottom = self.ui_top - UI_CLEAR
 
-        # Per-person chins. `chin` alone is the lowest chin ANYWHERE in the
-        # photo, which over-constrains every mark that does not actually reach
-        # that person: on image-EDIT (2) the lowest chin sits 274px off the
-        # axis and only enters a mark's span past 27% of canvas width, yet it
-        # was capping every width below that too. Give `chins` and the binding
-        # chin becomes the lowest one the mark really passes under.
+        # `chin` alone is the lowest chin anywhere, which caps every mark, even one that
+        # never passes under that person. With `chins`, the binding chin is the lowest
+        # one the mark actually passes under.
         ch = cfg.get("chins")
         self.chins = ([(c.get("label", f"chin{i}"), float(c["x"]), float(c["y"]))
                        for i, c in enumerate(ch)] if ch else
@@ -230,9 +210,7 @@ class Frame:
         self.hr = headroom
         self.x0 = self.gx - self.wpx / 2
         self.ytop = self.heads - headroom / self.s
-        # Which way to move headroom is not obvious and is easy to state
-        # backwards: MORE headroom lowers ytop (the crop starts higher up the
-        # photo); LESS headroom raises it (the crop starts further down).
+        # More headroom lowers ytop (the crop starts higher up the photo); less raises it.
         if self.ytop < 0:
             raise SystemExit(
                 f"headroom {headroom:.0f} runs off the top of the photo; "
@@ -245,9 +223,7 @@ class Frame:
                 f"{(self.ytop + self.src_h - self.SH) * self.s:.0f}, "
                 f"or use a taller photo")
 
-        # These exports arrive with a few rows of black letterbox baked into the
-        # top and bottom edges. They are invisible at a glance and fatal in the
-        # output, so refuse a crop that would reach into one.
+        # Refuse a crop that reaches into the black letterbox rows these exports carry.
         t, b = letterbox_rows(self.im)
         if self.ytop < t:
             raise SystemExit(
@@ -274,12 +250,10 @@ class Frame:
         return self.im.resize((CW, CH), Image.LANCZOS, box=box)
 
     def chins_under(self, width_px):
-        """Every chin the mark of this width actually passes under.
+        """Every chin the mark of this width passes under.
 
-        A chin with x=None always binds -- that is the single-`chin` fallback,
-        which has no x and so cannot be excluded. If a width reaches nobody,
-        fall back to all of them rather than to nothing: an unconstrained mark
-        is never the right answer, it is a missing measurement.
+        A chin with x=None (the single-`chin` fallback) always binds. A width that
+        reaches nobody gets all of them: an unconstrained mark is a missing measurement.
         """
         half = width_px / 2 + CHIN_MARGIN
         got = [(l, self.oy(y * self.SH)) for l, x, y in self.chins
@@ -287,10 +261,9 @@ class Frame:
         return got or [(l, self.oy(y * self.SH)) for l, x, y in self.chins]
 
     def band(self, width_px=None):
-        """Clear room between the binding chin and Facebook's furniture.
+        """(chin, room, label): clear room between the binding chin and the baseline.
 
-        With no width, uses every chin -- the conservative reading, and the one
-        to quote as "the band" before a width has been chosen.
+        With no width every chin counts, the conservative reading.
         """
         pts = self.chins_under(width_px) if width_px is not None else [
             (l, self.oy(y * self.SH)) for l, x, y in self.chins]
@@ -298,11 +271,9 @@ class Frame:
         return chin, self.bottom - chin, label
 
     def gaps(self, h, top):
-        """(label, gap%) for every chin under the mark. The worst one decides.
+        """(label, gap%) for every chin under the mark; the worst one decides.
 
-        Checking only the LOWEST chin is not enough once overlap is allowed: a
-        mark that clears the lowest chin by a committed margin can still land a
-        few pixels off a higher one, which is the same amateur tell.
+        With overlap allowed, a mark clear of the lowest chin can graze a higher one.
         """
         return [(l, (top - c) / h * 100)
                 for l, c in self.chins_under(h * RATIO)]
@@ -310,22 +281,10 @@ class Frame:
     def layout(self, width_frac):
         """Place a mark `width_frac` of canvas width. Returns (height, top).
 
-        SIZE IS AN INPUT, NOT A DERIVED QUANTITY. An earlier version solved the
-        height from "clear the chin by GAP_FRAC of the mark's own height", which
-        made one fitted constant set the size, the position, and the ceiling all
-        at once -- and quietly capped this photo at 24.8% of canvas width when
-        29.1% fits. The gap is now an OUTCOME that gets measured and reported.
-
-        Vertical rule: the mark's BOTTOM sits on BOTTOM, always. That line is a
-        hard external fact (Facebook starts drawing over the image at UI_TOP),
-        so it is the one anchor that is not a taste call, and pinning to it
-        aligns every rung of a size ladder on one baseline -- the fan-out then
-        varies size and nothing else. A mark taller than the band grows up
-        across the chin line, which is a committed overlap and a real option.
-
-        Centring the mark in the band was tried and dropped: it makes the gap
-        (band - h)/2, which crawls through zero, so EVERY width from 24% to 35%
-        of canvas landed in the grazing dead zone on this photo.
+        Size is an input and the chin gap an outcome. The mark's bottom always sits on
+        self.bottom, so every rung of a ladder shares one baseline, and a mark taller
+        than the band overlaps the chin line on purpose. Centring the mark in the band
+        instead makes the gap (band - h)/2, which crawls through the grazing dead zone.
         """
         if width_frac <= 0:
             raise SystemExit(f"width fraction must be positive, got {width_frac}")
@@ -337,23 +296,12 @@ class Frame:
 
 
 def ceiling_width(f, lo=0.05, hi=0.60, step=0.001, clear=1.5 * GRAZE_FRAC):
-    """Widest mark that stays clear of EVERY chin it passes under.
+    """Widest mark that leaves a `clear` gap under every chin it passes under.
 
-    `clear` is the gap it must actually leave, and it is deliberately LARGER
-    than GRAZE_FRAC. Scanning down to the gate's own 8% threshold returns the
-    width whose gap is 8.0% -- passing by a rounding error, and sitting exactly
-    on the boundary the "commit to a gap or an overlap, never between" rule
-    exists to keep marks away from. A ceiling wants margin, not a photo finish.
-
-    Scanned, not solved. The binding chin depends on the width (a chin off to
-    the side only counts once the mark grows out to it) and the width depends
-    on the binding chin, so the relationship is not monotone: it has a cliff
-    where an off-axis chin enters the span and the usable band collapses.
-    Iterating to a fixed point oscillates across that cliff and lands below the
-    real ceiling; a descending scan finds it directly.
-
-    Deliberately restricted to the GAP regime -- every gap positive. Overlap is
-    a real option but never a silent default; ask for it with an explicit width.
+    `clear` is above GRAZE_FRAC so the ceiling has margin instead of sitting on the
+    gate's threshold. A descending scan, not a solve: the binding chin depends on
+    the width, and an off-axis chin entering the span is a cliff that fixed-point
+    iteration oscillates across. Gaps only; an overlap needs an explicit width.
     """
     n = int(round((hi - lo) / step))
     for i in range(n, -1, -1):
@@ -365,18 +313,10 @@ def ceiling_width(f, lo=0.05, hi=0.60, step=0.001, clear=1.5 * GRAZE_FRAC):
 
 
 def read_widths(cfg, photo):
-    """The size ladder: mark widths as fractions of CANVAS width.
+    """Mark widths as fractions of canvas width, the unit the client judges in.
 
-    Stated in the one unit the client actually judges in -- how much of the
-    cover the mark occupies -- rather than as a scale of some internally
-    derived maximum, which moves whenever the crop moves and makes two rungs
-    from different photos incomparable.
-
-    Default: the widest mark that still clears the grazing dead zone. NOT the
-    width that fills the band exactly -- that lands the mark's top on the chin
-    line, gap 0.0%, which fails the grazing gate every time and makes the
-    zero-config path useless. The 1.5x margin on GRAZE_FRAC is a default's
-    safety factor, not a design rule; pass `widths` and it never applies.
+    The default is ceiling_width, not the width that fills the band: that one sits
+    at gap 0 and fails the grazing gate.
     """
     w = cfg.get("widths")
     if w is None:
@@ -405,13 +345,11 @@ def auto_headroom(photo, cfg, clearance=38.0):
     return (cfg["heads"] - cfg["top"]) * SH * s + clearance
 
 
-# --- halo -------------------------------------------------------------------
 def mark_alpha(path_d, height, top, out, ink):
     """Render the mark alone on transparency; return its alpha channel.
 
-    Used for the halo AND for the symmetry check. Recovering the mark by
-    diffing against the background fails on a dark glow -- the near-black
-    stroke nearly matches the halo, and the check reports a bogus ~84%.
+    Used for the halo and the symmetry check. Diffing against the background
+    instead fails on a dark glow, whose stroke nearly matches the halo.
     """
     layer, _ = logo_layer(path_d, height, top)
     svg, png = f"{out}/_alpha.svg", f"{out}/_alpha.png"
@@ -436,7 +374,6 @@ def halo_thickness(alpha, h):
     return int(((h > 0.15) & ~solid).sum()) / max(int((solid & ~er).sum()), 1)
 
 
-# --- contrast ---------------------------------------------------------------
 def srgb_lum(rgb):
     c = np.asarray(rgb, dtype=np.float64) / 255.0
     c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
@@ -453,13 +390,11 @@ def hexrgb(style, key):
 
 
 def contrast_stats(rendered, plain, style):
-    """max(fill, stroke) PER PIXEL against the pixel underneath.
+    """Per-pixel contrast of max(fill, stroke) against the pixel underneath.
 
-    A mean is the whole truth on a flat ground and a lie on a photograph.
-    Antialiased edges are excluded -- they blend with the ground by definition
-    and would drag every number toward 1:1. Never score stroke pixels alone
-    against the ground: the stroke's job is to fence the fill off, not to
-    out-contrast the ground, and that mistake floors every candidate near 49%.
+    Returns (mean, 5th percentile, % of pixels under 3:1). Antialiased edges are
+    excluded, since they blend with the ground. Never score stroke pixels alone: the
+    stroke fences the fill off, it does not have to out-contrast the ground.
     """
     diff = np.abs(rendered.astype(np.int16) - plain.astype(np.int16)).sum(axis=2)
     solid = diff > 90
@@ -474,10 +409,9 @@ def contrast_stats(rendered, plain, style):
 
 
 def knot_iou(alpha, box):
-    """Mirror symmetry of the KNOT band only, about the mark's placed axis.
+    """Mirror IoU of the knot band only, about the mark's placed axis.
 
-    Measuring the whole mark against a 90% bar falsely flags everything: the
-    wordmark is not mirror-symmetric and whole-mark IoU tops out near 79%.
+    The wordmark is not mirror-symmetric; whole-mark IoU tops out near 79%.
     """
     x, y, w, h = (int(round(v)) for v in box)
     ax = int(round(box[0] + box[2] / 2))
@@ -486,7 +420,6 @@ def knot_iou(alpha, box):
     return float(np.minimum(m, mir).sum() / max(np.maximum(m, mir).sum(), 1))
 
 
-# --- subcommands ------------------------------------------------------------
 def cmd_grid(a):
     os.makedirs(a.out, exist_ok=True)
     im = Image.open(a.photo).convert("RGB")
@@ -506,11 +439,8 @@ def cmd_grid(a):
     g.save(f"{a.out}/grid.png")
     print(f"{a.out}/grid.png")
 
-    # Overlapping thirds at 1% gridlines. Full-frame eyeball reads run ~2% out,
-    # and 2% of source height is ~28 output px of logo height, so the landmarks
-    # have to be read off these. The windows span the WHOLE frame rather than
-    # the region a particular group happened to occupy -- a group standing
-    # somewhere else must not silently end up with no zoom covering it.
+    # Overlapping thirds at 1% gridlines: full-frame reads run about 2% out, roughly
+    # 28 px of logo height. They span the whole frame, so a group anywhere is covered.
     for i, (fx0, fx1) in enumerate(((0.00, 0.40), (0.30, 0.70), (0.60, 1.00)), 1):
         x0, x1 = int(W * fx0), int(W * fx1)
         y0, y1 = int(H * 0.05), int(H * 0.65)
@@ -538,20 +468,17 @@ def cmd_grid(a):
 
 
 def cmd_check(a):
-    """The gate. Nothing gets built until this passes and you have LOOKED at
-    check-landmarks.png and check-placement.png. It answers three questions in
-    order: is the axis trustworthy,
-    is the mark's own symmetry intact where it is about to be placed, and is
-    that placement any good."""
+    """The gate before build: is the axis trustworthy, is the mark's symmetry
+    intact where it lands, and is the placement any good. Look at
+    check-landmarks.png and check-placement.png before building."""
     os.makedirs(a.out, exist_ok=True)
     ink = find_inkscape()
     cfg = read_config(a.config)
     axis_frac, disagree = resolve_axis(cfg)
     hr = read_headrooms(cfg, a.photo)[0]
     f = Frame(a.photo, cfg, hr)
-    # Gate the LARGEST rung: it is the one that can reach Facebook's furniture,
-    # the one that can break the mobile square, and the one whose chin gap is
-    # smallest, so it is the first to graze.
+    # Gate the largest rung: it can reach the furniture or break the mobile square,
+    # and its chin gap is the smallest.
     widths = read_widths(cfg, a.photo)
     h, top = f.layout(max(widths))
     path_d = load_logo(cfg["logo_svg"])
@@ -559,7 +486,6 @@ def cmd_check(a):
     _, box = logo_layer(path_d, h, top)
     iou = knot_iou(alpha, box)
 
-    # --- the picture you actually judge -------------------------------------
     im = Image.open(a.photo).convert("RGB")
     W, H = im.size
     d = ImageDraw.Draw(im)
@@ -585,8 +511,7 @@ def cmd_check(a):
     prev = f.base()
     pd = ImageDraw.Draw(prev)
     pd.line([(AXIS, 0), (AXIS, CH)], fill="#ff2d55", width=3)
-    # Every rung of the size ladder, so the fan-out is judged before it is
-    # rendered. The largest is drawn heavy -- it is the one under the gates.
+    # Every rung, so the fan-out is judged before rendering; the gated largest is heavy.
     for wf in sorted(widths, reverse=True):
         sh, stop = f.layout(wf)
         _, sbox = logo_layer(path_d, sh, stop)
@@ -610,7 +535,6 @@ def cmd_check(a):
     pd.text((sq + 10, 10), "guaranteed mobile square", fill="#ffd400")
     prev.save(f"{a.out}/check-placement.png")
 
-    # --- the gates ----------------------------------------------------------
     worst = min(f.gaps(h, top), key=lambda t: abs(t[1]))
     gap_pct = worst[1]
     crop_faces = 2 * max(AXIS - f.ox(f.face_l), f.ox(f.face_r) - AXIS) / CH
@@ -627,8 +551,8 @@ def cmd_check(a):
                      f"{KNOT_CEILING * 100:.2f}% ceiling -- the mark is off its "
                      f"own mirror axis.")
     if abs(gap_pct) < GRAZE_FRAC * 100:
-        # Two-sided now that a mark may deliberately overlap: a clear gap and a
-        # committed overlap are both fine, the dead zone around zero is not.
+        # Two-sided: a clear gap and a committed overlap are both fine, the dead zone
+        # around zero is not.
         fails.append(f"GRAZING: mark sits {gap_pct:+.1f}% of its height from the "
                      f"{worst[0]}'s chin. Commit to a gap or an overlap, never "
                      f"between.")
@@ -713,12 +637,9 @@ def cmd_build(a):
                     out = A * (1 - hm) + BL * hm
                 else:
                     raise SystemExit(f"unknown treatment {t!r}; use glow or pad")
-                # Headroom and size scale go in the name whenever there is more
-                # than one rung of that kind. Without it two rungs that both
-                # keep (or both crop) the group's topmost point collide on one
-                # filename, the second render overwrites the first, and the
-                # first row's chin/gap/box get reported against the second's
-                # pixels. Silently.
+                # Headroom and size go in the name when there is more than one rung of that
+                # kind; otherwise two rungs with the same tag share a filename and the report
+                # describes the wrong pixels.
                 name = f"{t}-{tag}"
                 if len(hrs) > 1:
                     name += f"-hr{int(round(hr))}"
@@ -789,9 +710,8 @@ def cmd_build(a):
         im = Image.open(f"{a.out}/{name}.png")
         al = np.asarray(im.convert("RGBA"))[..., 3]
         if al.min() != 255:
-            # Never hand over a cover with an alpha channel: re-encoders
-            # flatten it to black. A transparent pixel here means the photo
-            # did not cover the canvas, which is a real fault, not a warning.
+            # Re-encoders flatten alpha to black, and a transparent pixel means the photo
+            # did not cover the canvas: a fault, not a warning.
             print(f"  ! {name}: NOT fully opaque (alpha min {al.min()}); "
                   f"no upload file written")
             ok = False

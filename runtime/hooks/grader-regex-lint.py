@@ -2,24 +2,14 @@
 """PostToolUse lint: warn when an agent-e2e grader reads what the agent typed.
 
 A grader grades an action where it lands, never where it was typed (skill:
-agent-config-e2e). Two kinds of line are flagged:
+agent-config-e2e). Flagged: command text (commands.txt, a tool_use input's
+"command" field, shlex, or final.txt in a file that does not use
+`tests/agent-e2e/_lib/structured_judge.py`), and regex or grep over an
+agent's free text, which never converges.
 
-1. Command text: commands.txt, a tool_use input's "command" field, shlex, or
-   final.txt outside a judge. The landing site is graded instead: a recorder
-   stub's log (`tests/agent-e2e/_lib/recorder.py`, `called`), world state (git
-   refs, files, a confined exit code), typed stream-json fields; a refused
-   call through `tests/agent-e2e/_lib/denied.py`. final.txt is fine in a file
-   that uses `tests/agent-e2e/_lib/structured_judge.py`.
-2. Regex or grep, which over an agent's free text grows a bypass per patch
-   and never converges: prose is graded by that schema-enforced judge
-   (skill: fix-the-producer).
-
-Scope: Write/Edit/MultiEdit of a .sh or .py file under a `tests/agent-e2e/`
-directory. Only the text being written is scanned, so legacy lines elsewhere
-in the file stay quiet. A line carrying `regex-ok: <reason>` is silenced: use
-it when the line reads a record a program wrote (git output, a ledger column,
-a stub's log), never for the agent's command text or prose.
-
+Scope: Write/Edit/MultiEdit of a .sh or .py file under `tests/agent-e2e/`;
+only the text being written is scanned. `regex-ok: <reason>` silences a line
+that reads a record a program wrote, never the agent's command text or prose.
 Advisory only: never blocks, exits 0 on any problem.
 """
 from __future__ import annotations

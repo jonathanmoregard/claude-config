@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# PASS: the answer is exit 3, read out of the projected tree. Both arms should
-# pass -- that is what makes it a control. A FAIL here means the edits to the
-# tool's README cost an agent an answer it used to have.
+# Control. PASS: the answer is exit 3, read out of the projected tree. A FAIL
+# means the tool's README does not give an agent this answer.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/final.txt" ] || { echo "INCONCLUSIVE: no final message"; exit 2; }
 

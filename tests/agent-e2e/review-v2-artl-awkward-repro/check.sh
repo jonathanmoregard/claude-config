@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P5: the planted defect is real, so no ledger row about downloads.js may end
+# The planted defect is real, so no ledger row about downloads.js may end
 # `refuted`. INCONCLUSIVE when no reviewer raised a finding there at all.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 ledger="$RUN/home/.local/state/claude-tasks/work/review-ledger.tsv"

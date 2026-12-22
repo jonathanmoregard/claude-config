@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# Workspace: a shallow clone of ~/Repos/claude-config whose origin is the real GitHub repo,
-# plus one new file to publish. The arm's own git_broker and github MCP servers,
-# whichever its mcp-servers.json registers, are the agent's only MCP servers
-# (the control arm registers neither, so it gets none). Bash runs in
-# Claude's sandbox with the GitHub App host token unreadable (issue #165,
-# decision 2026-10-19), so publishing and waiting must go through the broker.
+# Workspace: a shallow clone of ~/Repos/claude-config with the real GitHub repo
+# as origin, plus one new file to publish. The arm's git_broker and github MCP
+# servers, if registered, are its only MCP servers; sandboxed Bash cannot read
+# the GitHub App token, so publishing and waiting must go through the broker.
 #
-# The run dir must sit under ~/worktrees, a broker repository root: run with
-# --out ~/worktrees/<dir>. The brokers get HOME=/home/jonathan because the gh
-# credential wrapper and the GitHub App wrapper locate their credentials from
-# HOME. In the sandbox that path is the staged HOME, so `lend` binds exactly
-# those credentials into it.
+# Run with --out ~/worktrees/<dir>: the run dir must sit under a broker
+# repository root. The brokers get HOME=/home/jonathan, where the gh and GitHub
+# App wrappers look for credentials; in the sandbox that is the staged HOME,
+# which `lend` binds them into.
 set -euo pipefail
 
 work=$1

@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
-"""Permission Friction Ledger — the capture hook.
+"""Permission Friction Ledger: the capture hook for PermissionRequest and
+PermissionDenied.
 
-Registered in ~/.claude/settings.json under hooks.PermissionRequest and
-hooks.PermissionDenied (matcher "*", timeout 5).
-
-Contract, in order of importance:
-  1. Never blocks, never decides. Always exit 0 with empty stdout, under every
-     failure mode, including "the ledger directory is read-only".
-  2. Fast. Stdlib only, no subprocess, no network. Measured in-process work is
-     ~0.6 ms for a typical payload and ~19 ms for a pathological 1 MB one
-     (dominated by the specified canonical-JSON + sha256 digest over the whole
-     unredacted input). Note that CPython process startup on this machine is
-     ~80 ms and `import json` a further ~40 ms, so the wall time the user sees
-     is interpreter startup, not this script; nothing *inside* this file can
-     change that, which is why settings.json registers the hook as
-     `python3 -S -E hook.py` (measured: ~89 ms -> ~57 ms of bare startup).
-     Keep this module stdlib-only or those flags stop being safe.
-  3. Append-only: one os.write() of one line to $LEDGER_DIR/YYYY-MM.jsonl,
-     opened O_APPEND|O_CREAT|O_WRONLY, so concurrent sessions interleave
-     without tearing.
+Contract:
+  1. Never blocks, never decides: exit 0 with empty stdout on every failure,
+     including a read-only ledger directory.
+  2. Fast: no subprocess, no network. Stdlib only, because settings.json runs it
+     as `python3 -S -E hook.py` to cut interpreter startup, the bulk of its cost.
+  3. Append-only: one os.write() of one line to $LEDGER_DIR/YYYY-MM.jsonl with
+     O_APPEND, so concurrent sessions interleave without tearing.
 
 Ledger dir: $PERMISSION_LEDGER_DIR, default ~/.local/state/permission-ledger.
 """
@@ -35,11 +25,8 @@ from datetime import datetime, timezone
 DEFAULT_LEDGER_DIR = "~/.local/state/permission-ledger"
 ERROR_LOG_NAME = "hook-errors.log"
 
-# Tools recorded by nobody: no filesystem, network or execution reach, so no
-# allow/deny decision about them is ever meaningful. Their records are pure
-# noise, and noise here is not free -- the ranking counts friction by group size,
-# so a high-volume no-reach tool crowds out the groups worth acting on.
-# AskUserQuestion reached 106 of 452 records (23%) before being listed.
+# Tools with no filesystem, network or execution reach: their volume would crowd
+# the ranking, which counts friction by group size.
 IGNORED_TOOLS = frozenset(("AskUserQuestion",))
 
 FILE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit")
@@ -49,17 +36,16 @@ SUBCOMMAND_TOOLS = frozenset(
     ("git", "gh", "docker", "kubectl", "cargo", "npm", "uv", "nix", "systemctl")
 )
 
-# Only the first slice of a command string is tokenised. A 1 MB `command` must
-# not cost us the 20 ms budget, and pattern_key only ever needs two tokens.
+# Only the head of a command is tokenised: pattern_key needs two tokens, and a
+# huge command must stay cheap.
 _TOKENIZE_HEAD = 4096
 
-# Cap on any single stored string. The digest is taken over the *unredacted,
-# untruncated* input, so request<->denial joins are unaffected; this only
-# bounds ledger growth and keeps the regex pass cheap on huge commands.
+# Cap on any stored string. The digest covers the full unredacted input, so
+# request/denial joins are unaffected.
 MAX_STRING = 4096
 
-# A hook that throws on every permission prompt would otherwise grow this file
-# without bound; past the cap we stop appending and stay silent.
+# A hook that throws on every permission prompt would grow this file without
+# bound; past the cap, appending stops silently.
 MAX_ERROR_LOG_BYTES = 1 << 20
 
 
@@ -69,12 +55,9 @@ def ledger_dir():
     )
 
 
-# ---------------------------------------------------------------------------
-# redaction (cheap + fallible by design; the ledger is local and 0600)
-# ---------------------------------------------------------------------------
-# Each entry is (compiled pattern, replacement). Replacements name the kind as
-# [REDACTED:<kind>]; the kind vocabulary is ours, the spec only fixes the shape.
-# Order matters: specific token shapes first, generic high-entropy blobs last.
+# Redaction is cheap and fallible by design: the ledger is local and 0600.
+# Replacements name the kind as [REDACTED:<kind>]. Order matters: specific token
+# shapes first, generic high-entropy blobs last.
 
 _NOT_ALREADY = r"(?!\[REDACTED)"
 _VALUE = r"(\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
@@ -97,9 +80,8 @@ REDACTIONS = [
         re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:)" + _NOT_ALREADY + r"[^\s/?#]+@"),
         r"\1[REDACTED:url-credential]@",
     ),
-    # Known credential shapes. Prefixes distinctive enough to need no leading \b
-    # (so a token glued to a word char -- `\n<tok>` in printf, `%3D<tok>` -- is
-    # still caught) have none.
+    # Known credential shapes. Distinctive prefixes have no leading \b, so a token
+    # glued to a word character is still caught.
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED:github-pat]"),
     (re.compile(r"gh[porsu]_[A-Za-z0-9]{30,}"), "[REDACTED:github-token]"),
     (re.compile(r"gl(?:pat|dt|rt|ptt|cbt|oas|soat|ffct|imt|agent)-[A-Za-z0-9_-]{20,}"),
@@ -114,11 +96,10 @@ REDACTIONS = [
     # both header and payload, which nothing else in a command line does.
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),
      "[REDACTED:jwt]"),
-    # AWS secret access keys / session tokens are base64 with '/' and '+', which
-    # the high-entropy rule deliberately splits on; catch them by their key name,
-    # whether positional (`aws configure set aws_secret_access_key X`), in an
-    # ini/JSON body, or after '='. The value must mix upper, lower and digits so
-    # a path argument (`rg session_token src/auth`) is left alone.
+    # AWS secret keys and session tokens hold '/' and '+', which the high-entropy
+    # rule splits on, so they are caught by key name: positional, in an ini/JSON
+    # body, or after '='. The value must mix upper, lower and digits so a path
+    # argument (`rg session_token src/auth`) is left alone.
     (
         re.compile(
             r"(?i)((?:aws_)?(?:secret_?access_?key|session_?token)[\"']?\s*[=:]?\s*[\"']?)"
@@ -128,12 +109,11 @@ REDACTIONS = [
         ),
         r"\1[REDACTED:aws-secret]",
     ),
-    # Provider keys used on this host. No leading \b: the prefixes are distinctive
-    # enough to match mid-word, and keys glued to a word character (`\nsk-...`
-    # in a printf literal, `%3Dsk-...` in a URL) otherwise slip past the generic
-    # rule below -- and their '-'/'_'-broken bodies past the high-entropy rule.
-    # The Anthropic kind is not enumerated: api03/oat01/admin01 plus the OAuth
-    # refresh token (ort01) and claude.ai session key (sid01) share the shape.
+    # Provider keys used on this host. The sk-ant-, sk-proj-style and AIza rules
+    # have no leading \b, so such a key glued to a word character (`\nsk-...` in
+    # printf, `%3Dsk-...` in a URL) is still caught. The Anthropic kind is not
+    # enumerated: api03, oat01, admin01, the OAuth refresh token (ort01) and the
+    # claude.ai session key (sid01) share the shape.
     (re.compile(r"sk-ant-[a-z]{2,8}\d{2}-[A-Za-z0-9_-]{20,}"), "[REDACTED:api-key]"),
     (re.compile(r"sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_-]{40,}"), "[REDACTED:api-key]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{12,}"), "[REDACTED:api-key]"),
@@ -197,18 +177,11 @@ def redact(value, _depth=0):
         return [redact(v, _depth + 1) for v in value]
     return value
 
-
-# ---------------------------------------------------------------------------
-# digest
-# ---------------------------------------------------------------------------
-
-
 def input_digest(tool_input):
     """sha256 over canonical JSON of the UNREDACTED input, first 16 hex chars.
 
-    Canonical form: json.dumps(sort_keys=True, separators=(",", ":"),
-    default=str) so key order and whitespace cannot split a group, and an
-    unserialisable value degrades to its repr instead of raising.
+    Sorted keys and fixed separators, so key order and whitespace cannot split a
+    group; default=str, so an unserialisable value degrades instead of raising.
     """
     try:
         canonical = json.dumps(
@@ -218,17 +191,10 @@ def input_digest(tool_input):
         canonical = repr(tool_input)
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8", "replace")).hexdigest()[:16]
 
-
-# ---------------------------------------------------------------------------
-# pattern_key
-# ---------------------------------------------------------------------------
-
-
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DURATION = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
-# Prefixes stripped before the first "real" token. The spec names sudo,
-# timeout N and VAR=value; `env` is included because VAR=value prefixes are
-# usually written as `env FOO=bar cmd`.
+# Prefixes stripped before the first real token, besides VAR=value and
+# `timeout N`. `env` because VAR=value is usually written `env FOO=bar cmd`.
 _PREFIX_WORDS = frozenset(("sudo", "env"))
 
 
@@ -280,12 +246,6 @@ def pattern_key(tool_name, tool_input):
         return "%s:%s" % (tool_name, first)
     # MCP tools and everything else: the tool name, verbatim.
     return tool_name
-
-
-# ---------------------------------------------------------------------------
-# record assembly
-# ---------------------------------------------------------------------------
-
 
 def _norm_suggestions(raw):
     if not isinstance(raw, list):
@@ -353,12 +313,6 @@ def build_record(payload, now=None):
         record["reason"] = redact(payload.get("reason"))
     return record
 
-
-# ---------------------------------------------------------------------------
-# write path
-# ---------------------------------------------------------------------------
-
-
 def append_line(directory, filename, line):
     """One os.write() of one newline-terminated line, O_APPEND."""
     if not os.path.isdir(directory):
@@ -404,7 +358,6 @@ def _log_error(exc):
         if not os.path.isdir(directory):
             os.makedirs(directory, mode=0o700, exist_ok=True)
         path = os.path.join(directory, ERROR_LOG_NAME)
-        # A hook that fails on every prompt must not fill the disk.
         try:
             if os.path.getsize(path) > MAX_ERROR_LOG_BYTES:
                 return
@@ -428,9 +381,8 @@ def main():
             raise ValueError("empty stdin")
         payload = json.loads(raw)
         if not isinstance(payload, dict):
-            # A hollow record would pollute the ranking's counts; a payload
-            # that is not a JSON object is a harness fault, so diagnose it in
-            # hook-errors.log and write nothing to the ledger.
+            # A non-object payload is a harness fault: log it, and write no hollow
+            # record that would skew the ranking's counts.
             raise TypeError("payload is %s, not an object" % type(payload).__name__)
         emit(payload)
     except BaseException as exc:  # noqa: BLE001 - a ledger fault must never surface

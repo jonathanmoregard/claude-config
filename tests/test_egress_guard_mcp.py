@@ -21,8 +21,6 @@ import pytest
 # resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 SERVER = os.path.join(RUNTIME, "mcps", "egress-guard", "server.py")
@@ -32,12 +30,9 @@ RESOURCE = "forum.example.test"
 def mcp_session(calls, state_dir, policy, timeout=60):
     """Spawn the server once, run N tools/call requests, return their results.
 
-    STRICTLY SEQUENTIAL: each request is written only after the previous one's
-    response has been read. The server dispatches tools/call on worker threads,
-    so writing every request up front lets them execute in any order — and the
-    behaviour under test here (a floor that ratchets, a budget that accumulates)
-    is order-dependent by definition. A real client interleaves request and
-    response the same way.
+    Strictly sequential, like a real client: the server dispatches tools/call on
+    worker threads, and the behaviour under test (a ratcheting floor, an
+    accumulating budget) depends on order.
     """
     env = dict(os.environ)
     env["EGRESS_GUARD_STATE"] = str(state_dir)
@@ -141,8 +136,6 @@ def is_error(response) -> bool:
     return bool(response["result"].get("isError"))
 
 
-# ---------------------------------------------------------------------------
-
 
 def test_server_advertises_the_gate_tools(state_dir, policy_file):
     responses, _ = mcp_session([], state_dir, policy_file())
@@ -196,17 +189,11 @@ def test_acquire_enforces_the_floor_across_calls(state_dir, policy_file):
     # until the clock reaches it, so this holds exactly, for both calls.
     assert first["granted_at"] >= first["slot_at"]
     assert second["granted_at"] >= second["slot_at"]
-    # Therefore the second request really does go out a full floor after the
-    # first one's reserved slot. Measured against that slot and not against
-    # `first["granted_at"]`, which is stamped after the first call's own state
-    # write and so trails its slot by however long an fsync took: the 50ms this
-    # line used to allow for that was exceeded (86ms) under a loaded
-    # whole-corpus run, and no fixed allowance is sound here.
+    # Measured from the first call's slot, not its `granted_at`, which is stamped
+    # after its state write and trails the slot by however long an fsync takes.
     assert second["granted_at"] - first["slot_at"] >= 5.0 - 1e-9
-    # The second call parked rather than being granted straight away. Its
-    # `waited_s` counts from its own arrival, which is an unbounded IPC delay
-    # after the first call returned, so it carries no floor of its own -- the
-    # spacing claim above is the one with teeth.
+    # `waited_s` counts from the call's own arrival, after an unbounded IPC
+    # delay, so it only shows that the call parked.
     assert second["waited_s"] > 0
 
 

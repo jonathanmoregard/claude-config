@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Gate publication of a rendered Codex tree.
 
-Two independent layers, both must pass:
+Two layers, both must pass: drift against the renderer's own plan
+(prepare_render_plan + render_plan_drift), and safety invariants on the
+parsed output. The invariants import only constants from the renderer, plus
+the fan-out's plan loader, so a renderer bug the plan reproduces still cannot
+publish an unsafe config.
 
-1. Drift: the expected output comes from the renderer's own plan
-   (prepare_render_plan + render_plan_drift), never from re-composing renderer
-   helpers here, so a new render step cannot be missed by the check.
-2. Safety invariants: properties of the published files themselves. They read
-   parsed output and import only constants, so a renderer bug that the plan
-   faithfully reproduces still cannot publish an unsafe Codex config. The one
-   function they borrow is the hook fan-out's own plan loader: what it
-   rejects, the runtime rejects.
-
-Run by itself, the check judges the home. sync_codex runs it on the stage it
-rendered into, before anything reaches the home: every read of the output
-goes through common.located, and every path it names is the one under HOME.
+Run alone, the check judges the home; sync_codex runs it on its stage. Reads
+go through common.located, and reported paths are the ones under HOME.
 """
 from __future__ import annotations
 
@@ -59,10 +53,9 @@ UNSUPPORTED_TOP_LEVEL_BUDGET_CONFIG_KEYS = (
 LEGACY_SANDBOX_KEYS = ("sandbox_mode", "approvals_reviewer", "sandbox_workspace_write")
 GIT_BROKER = "git_broker"
 GIT_BROKER_GENERIC_TOOL = "exec"
-# Safety floors, stated here on purpose rather than imported from the
-# renderer: loosening one must take an edit in both places, so a change to the
-# renderer alone makes every sync (and the round-trip tests) fail. The
-# renderer may be stricter than these; it may never be looser.
+# Safety floors, stated here rather than imported from the renderer, so that
+# loosening one takes an edit in both places. The renderer may be stricter
+# than these, never looser.
 CODEX_PERMISSION_PROFILE = "repos_dev"
 CODEX_APPROVAL_POLICY = "never"
 GITHUB_MCP_NAME = "github"
@@ -79,12 +72,10 @@ GITHUB_MCP_EXCLUDED_TOOLS = (
     "update_pull_request_branch",
     "actions_run_trigger",
 )
-# The Codex execpolicy builtins that carry a decision, as Codex 0.161.0
-# parses them (`codex execpolicy check`): name -> (positional index of
-# decision, decision when omitted, decisions Codex accepts). Both can grant
-# allow: prefix_rule by default, network_rule when told to. The third builtin,
-# host_executable, carries no decision. Stated here, not imported, for the
-# same reason as the floors above; a test holds the renderer's table to it.
+# The Codex execpolicy builtins that carry a decision: name -> (positional
+# index of decision, decision when omitted, decisions Codex accepts).
+# host_executable carries none. Not imported, like the floors; a test holds the
+# renderer's table to this one.
 EXECPOLICY_DECISION_BUILTINS: dict[str, tuple[int, str | None, tuple[str, ...]]] = {
     "prefix_rule": (1, "allow", ("allow", "prompt", "forbidden")),
     "network_rule": (2, None, ("allow", "deny", "forbidden", "prompt")),
@@ -158,11 +149,8 @@ def unsupported_budget_config_keys(config: dict[str, object]) -> list[str]:
 
 
 def mcp_servers_invariant_errors(servers: object, table: str) -> list[str]:
-    """MCP floors on one server table Codex loads, named by its key.
-
-    The same floors hold wherever Codex reads a server registration:
-    config.toml's mcp_servers and the plugin's .mcp.json mcpServers.
-    """
+    """MCP floors on one server table Codex loads: config.toml's mcp_servers or
+    the plugin's .mcp.json mcpServers."""
     if servers is not None and not isinstance(servers, dict):
         return [f"{table} must be an object"]
     servers = servers or {}
@@ -243,20 +231,17 @@ def config_invariant_errors(config: dict[str, Any]) -> list[str]:
 def profile_paths() -> list[Path]:
     """Every file `codex --profile <name>` can layer over config.toml.
 
-    Codex 0.161.0 reads $CODEX_HOME/<name>.config.toml and nothing else: the
-    name must be plain (no `/`, no leading `.`), so none is nested, and a
-    `.codex/<name>.config.toml` in a project is not read. A missing file is
-    no layer. The glob is a superset of the names Codex accepts.
+    Codex reads only $CODEX_HOME/<name>.config.toml with a plain name (no `/`, no
+    leading `.`), so none is nested and a project's `.codex/<name>.config.toml` is
+    not read. The glob is a superset of the names Codex accepts.
     """
     return [path for path in output_glob(CODEX, "*.config.toml") if located(path).is_file()]
 
 
 def profile_invariant_errors(profile: dict[str, Any]) -> list[str]:
-    """Codex 0.161.0 layers a profile file over config.toml (tables merge key
-    by key), so a key outside PROFILE_KEYS could widen the session: a new or
-    replaced MCP server, a shell or web policy, an agent role, a trusted
-    project. An allowlist, as for agent role files, not config.toml's floors
-    re-checked on the merge: those name only what the mirror renders.
+    """Keys outside PROFILE_KEYS. A profile file merges over config.toml key by
+    key, so any other key could widen the session. An allowlist, because
+    config.toml's floors name only what the mirror renders.
     """
     return [
         f"{key} must not be set in a profile file"
@@ -266,14 +251,12 @@ def profile_invariant_errors(profile: dict[str, Any]) -> list[str]:
 
 
 def agent_role_invariant_errors(role: dict[str, Any]) -> list[str]:
-    """Codex layers an agent role file over the session config, so a role key
-    outside this allowlist could loosen the session (mcp_servers,
-    permissions, default_permissions, features, shell policy, ...).
+    """Role keys outside the allowlist: a role file layers over the session
+    config, so any other key could loosen it.
 
-    sandbox_mode is ignored while the managed permission profile is active
-    (`codex debug prompt-input` shows the profile's roots for every value);
-    it is floored anyway. approval_policy is honored, and anything but never
-    re-enables escalation out of the sandbox.
+    sandbox_mode is ignored while the managed permission profile is active, but is
+    floored anyway. approval_policy is honored, and anything but never re-enables
+    escalation out of the sandbox.
     """
     errors: list[str] = []
     for key, value in role.items():
@@ -566,9 +549,8 @@ JSON_KINDS = {
 def read_json(path: Path, errors: list[str]) -> dict[str, Any] | None:
     """The JSON object in path, or None with the reason in errors.
 
-    Every document the check reads is an object. Anything else is an error
-    here, not left to the caller: a literal null parses to None, which reads
-    as "already reported" and would skip every floor on that file.
+    A non-object is an error here: a literal null would otherwise read as
+    "already reported" and skip every floor on that file.
     """
     text = read_text(path, errors)
     if text is None:
@@ -608,16 +590,12 @@ def hook_generation_paths(text: str) -> list[Path]:
 def hook_wrapper_invariant_errors(
     documents: list[tuple[Path, object]], errors: list[str]
 ) -> list[str]:
-    """Command invariants on the text Codex actually runs for hooks documents.
+    """Command invariants on the text Codex runs for hooks documents.
 
-    A rendered command only names a dispatcher; the Claude command text is in
-    the wrappers its fan-out plan lists. Follow the chain from the document
-    (command -> dispatcher -> plan -> wrappers) and scan each wrapper and
-    plan. Earlier generations, retained for live sessions, are not reached.
-    The chain is followed only under the generation root, so a command or a
-    plan wrapper that leads anywhere else is itself a finding: what it runs
-    would go unread. (A wrapper's own text is the Claude command, which may
-    name any path; it is scanned as it stands.)
+    A command names only a dispatcher, so follow command -> dispatcher -> plan ->
+    wrappers and scan each. Only paths under the generation root are followed;
+    one leading elsewhere is itself a finding. A wrapper's own text is scanned
+    as it stands. Earlier generations are not reached.
     """
     found: list[str] = []
     queue: list[Path] = []
@@ -650,10 +628,8 @@ def hook_wrapper_invariant_errors(
         if text is None:
             continue
         if path.suffix == ".json":
-            # A plan the fan-out cannot load runs no hook of its event (it
-            # exits 64), the effect of the blanket disable guard. Its own
-            # loader decides, so the check accepts exactly what runs; the
-            # drift check holds the deployed runtime to this source.
+            # A plan the fan-out cannot load runs no hook of its event
+            # (exit 64), so the fan-out's own loader decides what it accepts.
             plan = json_object(path, text, errors)
             if plan is None:
                 continue

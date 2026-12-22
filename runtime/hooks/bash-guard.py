@@ -1,90 +1,20 @@
 #!/usr/bin/env python3
-"""PreToolUse guard for native ``Bash``. FAIL-CLOSED.
+"""PreToolUse guard for native ``Bash``. Fail-closed.
 
-Replaces the deny path of the ``safe-bash`` MCP with a stock hook. A
-``PreToolUse`` deny outranks every permission mode and gates subagent tool
-calls too (measured on CLI 2.1.222), which is what the MCP existed for.
+A PreToolUse deny outranks every permission mode and gates subagent tool
+calls too. An allow is silence: PreToolUse fires before the permission
+system, so an explicit "allow" would bypass every ``permissions.deny`` rule.
 
-Layers, in order:
+Every way the guard can fail to reach a verdict denies. The exception is the
+foreground-wait layer (``_local_poll_reason``), which fails open.
 
-  1. ``dcg`` (destructive-command guard, a Rust binary speaking hook JSON)
-  2. ``find ... -delete`` with no filter predicate
-  3. a network fetch piped into a shell (``curl ... | bash``)  [arftl-allow: curl-pipe-shell]
-     — documentation of the shape, not a command: the matcher is
-     ``_check_pipe_to_shell``, which reads tokenised pipeline stages and never
-     this literal. The intent of six ported deny rules that the CLI's matcher
-     structurally cannot enforce
-  3b. a ``run_in_background`` command that captures ``$?`` and then ends on
-     ``echo``/``printf``, so its completion notice always reads exit code 0
-  4. the nixos-config push gate (``Pre-push checklist:`` trailer, with its
-     claim-vs-diff and merge-base cross-checks)
-  4b. foreground hand-rolled waits: ``sleep`` plus a CI/unit status snapshot
-     (``_check_ci_poll``), then ``sleep`` in a wait loop or next to a read of
-     local state (``_check_local_poll``) — the background form is allowed.
-     The one FAIL-OPEN layer: a heuristic about style, not safety
-  5. allow — by emitting NOTHING
+There is no agent-reachable bypass variable; the operator runs the command
+with ``! <cmd>``. The push gate honours ``Override: [skip-vm-gate] <reason>``
+in the HEAD commit message, which the agent writes; git history is its record.
+``DCG_PATH`` is read from the harness environment, which a Bash call cannot set.
 
-Layer 5 is silent on purpose. ``PreToolUse`` fires BEFORE the permission
-system, so returning ``permissionDecision: "allow"`` would bypass every
-``permissions.deny`` rule in settings.json — including the ``Bash(...)``
-globs this migration ported there. A hook that has nothing to say must say
-nothing.
-
-FAIL-CLOSED, and that is the whole point of this file
------------------------------------------------------
-safe-bash's ``_check_denied_by_dcg`` returned "allow" whenever dcg was
-missing or misbehaving — fail-open by explicit design. The consequence was
-that ``dcg`` vanished during the NixOS migration and the first and richest
-deny layer sat inert for months without a single symptom. Every way this
-guard can fail to reach a verdict now DENIES:
-
-  * dcg binary absent, or present but not executable
-  * dcg present and answering, but its user config did not load — absent
-    or unparseable. dcg falls back to built-in packs, still denies
-    `rm -rf /`, and permits every rule the operator wrote in
-    `[overrides] block`. Present and answering is not guarding.
-  * dcg exceeded the guard's own timeout
-  * dcg emitted output that could not be parsed
-  * dcg exited non-zero without rendering a decision
-  * dcg rendered a decision value the guard does not understand. NOT
-    ``ask``, which is a value it does understand: dcg's own "I reached no
-    verdict" answer. That one blocks as dcg's answer, with dcg's reason,
-    rather than as a broken guard — see ``_check_dcg``.
-  * hook stdin was unparseable, or carried no command to check
-  * a pipeline stage downstream of a network fetch could not be tokenised, so
-    the guard could not tell whether the fetch feeds a shell
-  * the nixos push gate could not run a git command it needed (git absent,
-    hung, or refused by the OS), could not read the HEAD commit message,
-    could not diff the branch against either origin/main or main, or could
-    not resolve the refs its `Rebased on origin/main` check compares
-  * any unhandled exception anywhere in this file
-  * the guard's own timeout constants no longer hold their invariant
-
-There is deliberately NO agent-reachable bypass environment variable. The
-operator's escape is to run the command themselves with ``! <cmd>``.
-
-One bypass DOES exist and it is not an environment variable: the nixos push
-gate honours ``Override: [skip-vm-gate] <reason>`` in the HEAD commit
-message, which the agent writes. That is deliberate and documented in the
-gate's own help text as "Bypass (audited)" — but note what "audited" buys
-today: the audit line goes to STDERR, which this file measures elsewhere as
-discarded by the CLI. The commit message itself is the durable record, since
-the override has to be written into it and survives in the history.
-
-``DCG_PATH`` is an operator/test seam, not a bypass: it is read from the
-hook process's environment, which is the harness environment, and a Bash
-tool call cannot set it — each call gets a fresh shell whose exports die
-with it.
-
-Timeouts, and the trap they hide
---------------------------------
-A harness-level hook timeout CANCELS the hook and DISCARDS its output, so
-NO decision is rendered — which is fail-OPEN. A fail-closed guard can
-therefore never lean on the harness timeout; it must render its own deny
-strictly earlier. The three constants below encode that ordering, the
-module refuses to run if the ordering ever inverts, and
-``tests/test_bash_guards.py`` asserts that settings.json still declares
-``HARNESS_HOOK_TIMEOUT_S`` for this hook.
+A harness hook timeout discards the hook's output, which is fail-open, so the
+guard renders its own deny earlier (the timeout ladder below).
 """
 from __future__ import annotations
 
@@ -100,56 +30,30 @@ import sys
 import time
 from types import MappingProxyType
 
-# --- Timeout ladder. Read this as one unit; the invariant below is checked
-# --- at runtime and asserted against settings.json by the test suite.
-#
-#   HARNESS_HOOK_TIMEOUT_S  what settings.json declares for this hook. When
-#                           it expires the harness discards our output and
-#                           renders NO decision => fail-OPEN. Never reach it.
-#   GUARD_DEADLINE_S        whole-hook watchdog. We emit our own deny here.
-#   DCG_TIMEOUT_S           cap on the dcg subprocess alone, so the normal
-#                           hang path is handled with a clean kill rather
-#                           than by the watchdog.
-#   NIXOS_GIT_TIMEOUT_S     cap on any ONE git call made by the nixos push
-#                           gate. It is a ceiling, not an allowance: every
-#                           call is additionally clamped to whatever is left
-#                           of GUARD_DEADLINE_S, so the gate cannot spend
-#                           budget the watchdog has already committed. On
-#                           this host the whole gate measures ~0.3s.
+# Timeout ladder, its ordering checked at runtime (_TIMEOUTS_SANE). Past
+# HARNESS_HOOK_TIMEOUT_S (settings.json's value, checked by the tests) the
+# harness discards the output, which is fail-open. Each push-gate git call is
+# also clamped to what is left of GUARD_DEADLINE_S.
 HARNESS_HOOK_TIMEOUT_S = 10
 GUARD_DEADLINE_S = HARNESS_HOOK_TIMEOUT_S - 4  # 6
 DCG_TIMEOUT_S = GUARD_DEADLINE_S - 1  # 5
 NIXOS_GIT_TIMEOUT_S = 4
 
-# The SECOND deny channel, for when the first one cannot be written.
-#
-# Exit status 2 is the ONLY non-zero status that blocks. Measured in the CLI
-# 2.1.251 bundle: at offset 180961465 the hook runner maps `nr.status === 2`
-# to `yield {blockingError: {...`[hook]`: ${nr.stderr || "No stderr output"}`},
-# outcome:"blocking"}`, and the PreToolUse consumer turns a blockingError into
-# `{kind:"deny", reason: ...}`. Every OTHER non-zero status yields
-# `hook_non_blocking_error` and execution CONTINUES — so exit 1, or the 120
-# CPython returns when its shutdown flush fails, are both ALLOW.
-#
-# The one downgrade path, `L1t` at offset 180925958, fires only for
-# Stop / SubagentStop / TaskCompleted / TeammateIdle (and plugin
-# UserPromptSubmit) with empty stdout and a "no such file" stderr. PreToolUse
-# is not in that list, so exit 2 from this hook always blocks — including when
-# a partial write left unparseable JSON on stdout, because the status-2 branch
-# is reached whether or not stdout parsed.
+# Exit 2 is the only non-zero status that blocks; any other (1, or CPython's
+# 120 on a failed shutdown flush) is non-blocking and the command runs.
+# PreToolUse is not among the events whose exit 2 can be downgraded, so it
+# blocks even when a partial write left unparseable JSON on stdout.
 HOOK_BLOCK_EXIT_CODE = 2
 
-# Strict ordering. If a future edit inverts it — say by raising
-# DCG_TIMEOUT_S past the harness timeout — the guard denies every command
-# instead of silently degrading to fail-open. Loud beats inert.
+# If an edit inverts the ordering, the guard denies every command instead of
+# failing open.
 _TIMEOUTS_SANE = (
     0 < DCG_TIMEOUT_S < GUARD_DEADLINE_S < HARNESS_HOOK_TIMEOUT_S
     and 0 < NIXOS_GIT_TIMEOUT_S < GUARD_DEADLINE_S
 )
 
-# Margin kept between the last subprocess cap and the watchdog, so a stalled
-# child is killed and its deny WRITTEN rather than the watchdog interrupting
-# mid-decision.
+# Margin between the last subprocess cap and the watchdog, so a stalled child
+# is killed and its deny written before the watchdog fires.
 _BUDGET_SLACK_S = 0.5
 
 LEGACY_DCG_PATH = "/home/jonathan/.local/bin/dcg"
@@ -163,16 +67,11 @@ _RECOVERY = (
 
 
 def _escalate_to_exit_code(reason: str) -> None:
-    """Deny via exit status, because stdout could not carry the decision.
+    """Deny via exit status 2 when stdout cannot carry the decision. Never returns.
 
-    Never returns. This is the fail-closed path for the failure of the
-    fail-closed path itself: with stdout unwritable there is no way to render
-    a decision object, and a PreToolUse hook that renders no decision is
-    ALLOWED. Exit 2 needs no stdout at all, and the CLI uses this hook's
-    STDERR as the deny reason, so the operator still gets the explanation.
-
-    stderr is attempted first and its own failure is irrelevant — the exit
-    status alone blocks; the text is only there to say why.
+    A PreToolUse hook that renders no decision is allowed; exit 2 needs no
+    stdout, and the CLI shows stderr as the reason. A failed stderr write does
+    not matter.
     """
     try:
         sys.stderr.write(reason + "\n")
@@ -187,13 +86,8 @@ def _escalate_to_exit_code(reason: str) -> None:
 def _emit_deny(reason: str) -> None:
     """Write the deny decision and flush. Never raises, never falls open.
 
-    A swallowed write error here used to be a silent ALLOW: every deny in
-    this file funnels through this function, and callers follow it with
-    ``os._exit(0)`` / ``return 0``. Measured with stdout on /dev/full — the
-    guard exited 0 with empty stdout AND empty stderr, so the harness rendered
-    no decision and the command ran. That is the exact fail-open class this
-    file exists to eliminate, arriving through the one function whose job is
-    to close it.
+    Callers exit 0 after it, so a swallowed write error (stdout on /dev/full)
+    would be an allow; a failed write escalates to exit 2 instead.
     """
     try:
         sys.stdout.write(
@@ -267,16 +161,8 @@ def _arm_watchdog() -> None:
         signal.signal(signal.SIGALRM, _on_deadline)
         signal.setitimer(signal.ITIMER_REAL, GUARD_DEADLINE_S)
     except (ValueError, OSError, AttributeError) as exc:
-        # No SIGALRM (non-POSIX, or not the main thread). This used to carry
-        # on regardless, reasoning that the dcg subprocess timeout still
-        # bounds the dominant blocking call. It does not bound the rest: with
-        # the watchdog unarmed `_remaining_budget()` degrades to a flat
-        # NIXOS_GIT_TIMEOUT_S per call, so dcg's 5s plus a few 4s git calls
-        # can outrun the 10s harness timeout — and a harness timeout DISCARDS
-        # this hook's output and renders no decision, which is fail-open.
-        # An unarmed deadline is therefore a guard that cannot promise to
-        # reach a verdict in time, and this file's answer to that is to deny.
-        # Same precedent as _TIMEOUTS_SANE: loud beats inert.
+        # No SIGALRM (non-POSIX, or not the main thread): nothing enforces the whole-hook
+        # deadline, and a run past the harness timeout is fail-open. So deny.
         _fail_closed(
             "the guard could not arm its own deadline "
             f"({type(exc).__name__}: {exc}), so it cannot guarantee a verdict "
@@ -286,32 +172,20 @@ def _arm_watchdog() -> None:
 
 
 def _disarm_watchdog() -> None:
-    """Stop the timer before emitting a decision.
-
-    Without this, the watchdog could fire mid-write and interleave a second
-    JSON object into stdout, corrupting the decision we already reached.
-    """
-    # arftl-allow: swallowed-exception — cancelling the timer can only fail on
-    # a platform where _arm_watchdog's setitimer() also failed, and that path
-    # now denies rather than returning, so reaching here means a timer really
-    # was armed and really can be cancelled. Nothing to recover, and no
-    # permissive outcome either way: the verdict is already decided, and a
-    # watchdog that fired anyway calls _fail_closed, which denies.
+    """Stop the timer, so it cannot fire mid-write and interleave a second JSON
+    object into stdout."""
+    # arftl-allow: swallowed-exception — the verdict is already decided, and a
+    # watchdog that fires anyway calls _fail_closed, which denies.
     try:
         signal.setitimer(signal.ITIMER_REAL, 0)
     # arftl-allow: swallowed-exception — reasoning directly above.
     except (ValueError, OSError, AttributeError): pass
 
 
-# ----------------------------------------------------------------------
 # Layer 1: dcg
-# ----------------------------------------------------------------------
 def _resolve_dcg() -> str:
-    """Path dcg should live at. Existence is checked by the caller.
-
-    Order: explicit DCG_PATH, then PATH, then the historical install
-    location. Returning a path that does not exist is a valid outcome —
-    that is a fail-closed deny, not something to paper over.
+    """Path dcg should live at: DCG_PATH, then PATH, then the historical install
+    location. A path that does not exist is returned as is; the caller denies.
     """
     explicit = os.environ.get("DCG_PATH")
     if explicit:
@@ -322,61 +196,34 @@ def _resolve_dcg() -> str:
     return LEGACY_DCG_PATH
 
 
-# Outcome lines from `dcg config`. Measured shape (dcg 0.12.5):
-#
-#   Config file outcomes (lowest → highest priority):
-#     - system: /etc/dcg/config.toml [missing; full]
+# Outcome lines from `dcg config`:
 #     - user: /home/jonathan/.config/dcg/config.toml [loaded; full]
 #     - automatic project: /repo/.dcg.toml [missing; enforcement-only]
-#
-# and, when the file will not parse:
-#
-#     - user: /home/…/config.toml [invalid; full] — Invalid TOML: TOML parse
-#       error at line 71, column 3
+#     - user: /home/…/config.toml [invalid; full] — Invalid TOML: TOML parse …
 _DCG_CONFIG_OUTCOME = re.compile(
     r"^\s*-\s*(system|user|automatic project)\s*:\s*(.*?)\s*"
     r"\[\s*([^\];]+?)\s*;[^\]]*\]\s*(.*)$"
 )
 
-# Verified at most once per hook process. There is no cross-invocation
-# cache: a stale "config was fine last time" is the same class of stale
-# belief this whole file exists to stop.
+# Verified at most once per hook process, never cached across invocations: a
+# stale "fine last time" is what this check exists to stop.
 _DCG_CONFIG_VERIFIED = False
 
 
 def _check_dcg_config(path: str) -> None:
-    """Verify dcg's user config actually LOADED. Never returns on a fault.
+    """Verify that dcg's user config loaded. Never returns on a fault.
 
-    dcg being present and answering does NOT mean dcg is guarding.
-    Measured against dcg 0.12.5, three states:
-
-      * config valid      — `curl -X DELETE …` DENIED, user outcome
-                            `[loaded; full]`.
-      * config ABSENT     — `curl -X DELETE …` PERMITTED. Empty stdout,
-                            exit 0, and zero stderr. `rm -rf /` is still
-                            denied by the built-in `core.filesystem` pack,
-                            so the guard looks completely alive.
-      * config MALFORMED  — same fallback. dcg does warn, but on STDERR,
-                            which Claude Code discards, so it reaches
-                            nobody.
-
-    `curl -X DELETE` is matched by NO built-in pack — only by the
-    `[overrides] block` list in the operator's config. So in two of those
-    three states the entire user override layer is silently gone while
-    every query still gets a confident answer. That is the four-month dcg
-    outage rebuilt one storey up, and it is why "dcg ran and returned no
-    deny" is not sufficient to allow.
-
-    `dcg config` exits 0 in all three states, so — exactly as on the hook
-    path — stdout is the only signal.
+    With the config absent or malformed, dcg falls back to its built-in packs: it
+    still denies `rm -rf /` but permits everything in the operator's
+    `[overrides] block` (such as `curl -X DELETE`), exits 0 and prints nothing; a
+    parse warning goes to stderr, which Claude Code discards. `dcg config` exits 0
+    in every state, so its stdout is the only signal.
     """
     global _DCG_CONFIG_VERIFIED
     if _DCG_CONFIG_VERIFIED:
         return
 
-    # Own clamp rather than a second watchdog: the whole-hook deadline is
-    # the only clock, and this call draws from what is left of it. Measured
-    # at ~14ms against the real binary, so the cap is for faults only.
+    # Clamped to what is left of the whole-hook deadline, the only clock.
     budget = min(float(DCG_TIMEOUT_S), _remaining_budget())
     if budget <= 0:
         _fail_closed(
@@ -419,8 +266,6 @@ def _check_dcg_config(path: str) -> None:
                " (it printed nothing on stdout)")
         )
 
-    # A file that will not parse is a typo the operator must fix, and it is
-    # reported separately from an absent one so they know which.
     for scope, cfg_path, state, detail in outcomes:
         if state == "invalid":
             _fail_closed(
@@ -451,14 +296,10 @@ def _check_dcg_config(path: str) -> None:
     _DCG_CONFIG_VERIFIED = True
 
 
-# Explanation only: these never change a verdict. dcg's own reason for a
-# recursive delete says "ask the user to run the command manually", so
-# sessions doing cleanup CLAUDE.md sanctions either hunted workarounds or
-# handed the deletion back (RSI 2026-09-23). The hint names the form that
-# passes, scoped to sanctioned cleanup. Rule ids are pinned against the
-# packaged dcg by the live lane in tests/test_bash_guard_pre.py.
-# `gio trash` stays OUT of permissions.allow: each use keeps its prompt.
-# Allowlisted, one call could trash this hook, and a missing hook fails open.
+# Explanation only; these never change a verdict. dcg's reason for a recursive
+# delete says "ask the user", so the hint names the form CLAUDE.md's sanctioned
+# cleanup may use. `gio trash` stays out of permissions.allow: one allowlisted
+# call could trash this hook, and a missing hook fails open.
 _CLEANUP_DELETE_RULES = frozenset({
     "core.filesystem:rm-rf-general",
     "core.filesystem:rm-recursive-general",
@@ -550,21 +391,13 @@ def _dcg_deny_hint(rule: str, command: str) -> str:
 def _check_dcg(command: str) -> str | None:
     """Ask dcg whether to block. Returns a deny reason, or None to allow.
 
-    Never returns None for a failure: every failure mode routes through
-    ``_fail_closed`` and exits. This is the exact inversion of safe-bash's
-    ``_check_denied_by_dcg``, which returned None (allow) for all of them.
+    Never returns None for a failure: every failure routes through
+    ``_fail_closed``. ``deny`` blocks with dcg's rule and reason, ``allow`` falls
+    through to the later layers, and ``ask`` (dcg reached no verdict) blocks too.
 
-    Three decision values, three outcomes: ``deny`` blocks with dcg's rule
-    and reason, ``allow`` falls through to the later layers, and ``ask``
-    blocks too — it is dcg's "I did not reach a verdict" answer, not a
-    fault and not a clearance. See the ``ask`` branch below.
-
-    NOTE the invocation form. Bare ``dcg`` is deliberate and must not be
-    changed to ``dcg hook`` in pursuit of a non-zero exit on deny: measured,
-    ``dcg hook`` answers the same stdin with batch JSONL
+    Bare ``dcg``, not ``dcg hook``: ``dcg hook`` answers with batch JSONL
     (``{"index":0,"decision":"deny",…}``) instead of a PreToolUse
-    ``permissionDecision`` document, and prints on allows too. Its own
-    ``--help`` claims the two are identical; they are not.
+    ``permissionDecision`` document, whatever its ``--help`` says.
     """
     path = _resolve_dcg()
     if not os.path.exists(path):
@@ -587,25 +420,10 @@ def _check_dcg(command: str) -> str | None:
     except (OSError, ValueError, UnicodeDecodeError) as exc:
         _fail_closed(f"dcg could not be invoked: {type(exc).__name__}: {exc}")
 
-    # THE VERDICT IS THE STDOUT JSON. NEVER THE EXIT STATUS.
-    #
-    # Measured against the packaged binary (dcg 0.12.5, rev d921fe84, the
-    # rev nixos-config pins):
-    #   * stdout carries exactly ONE line — the JSON decision — and only
-    #     when dcg denies. An allow produces no stdout at all.
-    #   * the decorated BLOCKED banner goes to stderr, not stdout.
-    #   * hook mode exits 0 for a deny AND for an allow. Upstream's
-    #     `EXIT_DENIED = 1` (src/exit_codes.rs) governs the CLI
-    #     subcommands, not the stdin hook path. Anything inferring the
-    #     verdict from the exit code reads every deny as an allow.
-    #
-    # safe-bash's comment claimed the banner preceded the JSON on stdout,
-    # and it scanned in REVERSE so the last `{` line won. This port scanned
-    # FORWARD, so the first won. Both were guesses about a shape neither
-    # had measured, and they fail in opposite directions the moment dcg
-    # emits more than one JSON line. Every `{` line is now inspected and a
-    # deny ANYWHERE wins: direction-independent, and fail-closed whichever
-    # way a future dcg orders its output.
+    # The verdict is the stdout JSON, never the exit status (dcg 0.12.5's hook
+    # contract): one JSON line on a deny and nothing on an allow, the banner on
+    # stderr, and exit 0 either way. Every `{` line is inspected and a deny
+    # anywhere wins, whatever order a future dcg prints them in.
     deny_reason: str | None = None
     ask_reason: str | None = None
     saw_allow = False
@@ -638,27 +456,10 @@ def _check_dcg(command: str) -> str | None:
             saw_allow = True
             continue
         if verdict == "ask":
-            # dcg's THIRD decision, and the one this guard used to call a
-            # fault. It is not: `ask` is what dcg renders when it reached no
-            # verdict — `write_indeterminate_to` (src/hook.rs) for a command
-            # it did not finish evaluating inside `general.hook_timeout_ms`
-            # (1000ms by default) or one larger than
-            # `general.max_command_bytes`, and `write_review_request_to` for
-            # a rule whose `[policy]` mode is `ask`.
-            #
-            # Measured 2026-09-04: eight legitimate commands were refused in
-            # one morning with "a permissionDecision this guard does not
-            # understand", whose recovery text told the operator to install a
-            # dcg that was installed and answering throughout. dcg's own
-            # evaluation deadline had been elapsing under load — the same
-            # commands re-measured at 45-170ms on an idle box.
-            #
-            # Still a BLOCK: an unevaluated command is not a cleared one. But
-            # the guard does not forward the `ask` to Claude Code either. A
-            # PreToolUse decision pre-empts the permission system, so an
-            # `ask` emitted here would put an approval prompt in front of
-            # commands `permissions.deny` refuses outright — the same
-            # bypass an "allow" would be, one click away.
+            # `ask` means dcg reached no verdict (`general.hook_timeout_ms`, which elapses
+            # under load, or `general.max_command_bytes`), or a `[policy]` asks. It blocks
+            # but is not forwarded: a PreToolUse `ask` would prompt for commands
+            # `permissions.deny` refuses outright.
             if ask_reason is None:
                 rule = hook_out.get("ruleId") or hook_out.get("packId")
                 why = (hook_out.get("permissionDecisionReason") or "").strip()
@@ -672,10 +473,8 @@ def _check_dcg(command: str) -> str | None:
                     "because a PreToolUse decision pre-empts settings.json "
                     "permission rules. To run it anyway, run it yourself in "
                     "the prompt with `! <command>`."
-                    # Only the no-rule case is an unevaluated command. A named
-                    # rule means dcg DID evaluate and its policy asks for a
-                    # human; telling the agent to re-run that would send it
-                    # round a loop the retry can never break.
+                    # A named rule means dcg did evaluate and its policy asks for a human; a
+                    # retry cannot pass it, so only the no-rule case suggests one.
                     + (
                         ""
                         if rule
@@ -695,25 +494,13 @@ def _check_dcg(command: str) -> str | None:
 
     if deny_reason is not None:
         return deny_reason
-    # An ask is a blocking answer, so — exactly as for a deny — dcg's exit
-    # status and config state cannot change the outcome and are not checked.
-    # dcg's own precedence puts a proven Deny above an unevaluated Ask, which
-    # is why this comes second.
+    # An ask blocks like a deny, so exit status and config state are not checked.
+    # dcg ranks a proven deny above an unevaluated ask, hence the order.
     if ask_reason is not None:
         return ask_reason
 
-    # dcg SAID something on stdout and none of it was a decision this guard
-    # could read. Measured, dcg 0.12.5 writes exactly one JSON line for a deny
-    # and NOTHING AT ALL for an allow — the decorated banner goes to stderr —
-    # so any other stdout is a shape this guard has never seen.
-    #
-    # The loop above skips every line that does not open with `{`. That made
-    # "dcg printed a deny in a format we do not parse" render as ALLOW, which
-    # the file's own fail-closed list (line 41: "dcg emitted output that could
-    # not be parsed") already promises it does not do. The promise only held
-    # for a line that LOOKED like JSON and then failed to parse; a future dcg
-    # that prefixes or reformats its decision would have walked straight past
-    # it. Silence is the allow. Noise we cannot read is not.
+    # dcg printed something that is not a decision this guard can read. Silence
+    # is the allow; unreadable output is not.
     if (proc.stdout or "").strip() and not saw_allow:
         _fail_closed(
             "dcg wrote output this guard could not read as a decision, so its "
@@ -721,10 +508,8 @@ def _check_dcg(command: str) -> str | None:
             f"{(proc.stdout or '').strip()[:160]!r})"
         )
 
-    # No deny rendered. Exit 0 is dcg's allow — for a silent run and for an
-    # explicit `"allow"` alike. Any other status means dcg fell over, and a
-    # rendered allow does not excuse that: the allow speaks for dcg's rules,
-    # not for dcg having survived the call.
+    # Exit 0 is dcg's allow, silent or explicit. Any other status means dcg fell
+    # over, and a rendered allow does not vouch for that.
     if proc.returncode != 0:
         _fail_closed(
             f"dcg exited {proc.returncode} without rendering a deny"
@@ -733,13 +518,9 @@ def _check_dcg(command: str) -> str | None:
             + (f" (stderr: {(proc.stderr or '').strip()[:160]!r})" if proc.stderr else "")
         )
 
-    # dcg declined to block. That answer is only worth acting on if dcg was
-    # loaded with the rules that make it worth anything — see
-    # `_check_dcg_config`. Deliberately checked HERE and not earlier: a dcg
-    # DENY is trustworthy whatever its config state, because the built-in
-    # packs are a strict subset of the loaded rule set and a deny from a
-    # subset is still a valid deny. It is only the ABSENCE of a deny that
-    # depends on the full set having been loaded.
+    # Only the absence of a deny depends on the full rule set: the built-in packs
+    # are a subset of it, so a deny is valid in any config state. Hence the config
+    # is checked here, not earlier.
     _check_dcg_config(path)
     return None
 
@@ -801,18 +582,12 @@ def _scan_line(line: str, quote: str, before: str) -> tuple[str, bool, str]:
     return line, False, quote
 
 
-# ----------------------------------------------------------------------
 # Layer 2: find ... -delete with no filter predicate
-# (ported verbatim from mcps/safe-bash/server.py, incident text included)
-# ----------------------------------------------------------------------
 def _split_operators(cmd: str) -> list[tuple[str, str]]:
     """`(segment, the operator that terminated it)`, quote-aware.
 
     Operators are `&&`, `||`, `;`, `|`, `&` and newline; the last segment
-    carries `""`. The operator matters to layer 3, which has to tell a pipe
-    from an `&&`: `curl … && bash x.sh` is not the shape being caught, while
-    a pipe feeds a shell untrusted bytes. [arftl-allow: curl-pipe-shell — prose]
-    `curl … | bash` is the one layer 3 denies.
+    carries `""`.
     """
     parts: list[tuple[str, str]] = []
     current: list[str] = []
@@ -855,19 +630,14 @@ def _split_operators(cmd: str) -> list[tuple[str, str]]:
 
 
 def _pipeline_subcommands(cmd: str) -> list[str]:
-    """Split a full command into operator-separated subcommands.
-
-    Split on `&&`, `||`, `;`, `|`, `&` and newlines, respecting quotes, so
-    each `find` invocation in a chain is evaluated independently.
-    """
+    """Operator-separated subcommands, quote-aware, so each `find` in a chain is
+    evaluated on its own."""
     return [seg for seg, _op in _split_operators(cmd) if seg]
 
 
-# The danger isn't `-delete` per se — it's `-delete` without any predicate
-# that constrains WHAT gets deleted. The set below is the file-property
-# predicate vocabulary (names, types, ages, sizes, permissions, ownership).
-# `-maxdepth` / `-mindepth` / `-depth` are NOT in the set: they only bound
-# traversal, not which files match.
+# `-delete` is dangerous without a predicate that constrains what matches.
+# These are the file-property predicates; `-maxdepth`/`-mindepth`/`-depth`
+# only bound traversal.
 _FIND_FILTER_PREDICATES = frozenset({
     "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-lname", "-ilname",
     "-type", "-xtype",
@@ -905,29 +675,20 @@ _FIND_UNPARSEABLE_HINT = (
     "prompt with `! <command>`."
 )
 
-# Cap on how many nested strings one command may expand into. A shell
-# command deep enough to exhaust this is not one the guard can reason
-# about anyway, and the whole-hook watchdog is the backstop.
+# Cap on the nested strings one command may expand into; the whole-hook
+# watchdog is the backstop.
 _MAX_FIND_FRAGMENTS = 64
 
 
 def _is_find_token(token: str) -> bool:
-    """True for `find`, `/usr/bin/find`, `./find` — any path ending in find.
-
-    safe-bash compared against the literal string `find`, so
-    `/usr/bin/find PATH -delete` walked straight through. Its own
-    `_match_untrusted_ingress` already basenamed the head token for exactly
-    this reason; the omission here was an inconsistency, not a decision.
-    """
     return os.path.basename(token) == "find"
 
 
 def _command_substitutions(s: str) -> list[str]:
     """Bodies of `$( ... )` and backtick substitutions.
 
-    `shlex` does not look inside either form, so `echo $(find PATH -delete)`
-    tokenises to `$(find`, `PATH`, `-delete)` — no token equals `find` and
-    none equals `-delete`. Both were measured bypasses.
+    shlex does not look inside either, so `echo $(find PATH -delete)` has no
+    `find` token of its own.
     """
     return [s[a:b] for a, b in _substitution_spans(s) if s[a:b].strip()]
 
@@ -963,11 +724,9 @@ def _substitution_spans(s: str) -> list[tuple[int, int]]:
 def _find_fragments(command: str) -> list[str]:
     """`command`, plus every nested string a shell would also execute.
 
-    Covers `sh -c "..."`, `bash -c '...'`, `eval "..."`, `timeout N bash -c
-    "..."`, `xargs sh -c "..."` and anything else shaped like them, without
-    enumerating wrapper names: after shlex, all of them surface the inner
-    command as ONE token containing whitespace. Matching the shape rather
-    than a name list means a wrapper nobody thought of is covered too.
+    `sh -c "..."`, `eval "..."`, `xargs sh -c "..."` and the like all surface
+    the inner command as one token containing whitespace, so the shape is
+    matched instead of a list of wrapper names.
     """
     frags: list[str] = []
     seen: set[str] = set()
@@ -991,27 +750,18 @@ def _find_fragments(command: str) -> list[str]:
 
 
 def _check_dangerous_find(command: str) -> str | None:
-    """Detect `find ... -delete` invocations with no filter predicate.
+    """Detect `find ... -delete` with no filter predicate.
 
-    Allows: -delete combined with -name/-type/-mtime/-size/etc., including
-    inside a nested shell — the inner command is analysed on its own terms,
-    so a properly filtered delete still runs however it is wrapped.
-    Denies: bare `find PATH -delete`, `find PATH -maxdepth 1 -delete`, the
-    same through any wrapper or substitution, and any `-delete`-bearing
-    subcommand that will not tokenise at all.
-
-    The tokenisation failure is a DENY, not a skip. safe-bash `continue`d
-    past it, so an unbalanced quote disabled the layer silently.
+    Nested shells are analysed on their own terms, so a filtered delete passes
+    however it is wrapped. A `-delete`-bearing subcommand that will not tokenise
+    is denied, not skipped.
     """
     if "-delete" not in command:
         return None
     for frag in _find_fragments(command):
-        # `strict` marks the entries whose failure to tokenise is a verdict.
-        # The whole-string entry is tolerant: when one subcommand is
-        # unbalanced the whole string necessarily is too, and denying on it
-        # would reject `find PATH -name x -delete ; echo "oops` — where the
-        # delete is fully constrained and the unbalanced part carries no
-        # -delete at all. Over-broad denial is its own defect.
+        # `strict` marks entries whose failure to tokenise is a verdict. The
+        # whole-string entry is tolerant, or `find PATH -name x -delete ; echo "oops`
+        # would be denied for a quote in a part with no -delete.
         candidates = [(s, True) for s in _pipeline_subcommands(frag)]
         candidates.append((frag.strip(), False))
         for sub, strict in candidates:
@@ -1047,81 +797,33 @@ def _check_dangerous_find(command: str) -> str | None:
     return None
 
 
-# ----------------------------------------------------------------------
 # Layer 3: a network fetch piped into a shell interpreter
 #
-# This layer is the intent of six ported deny rules — `Bash(curl *|bash*)`,  (arftl-allow: curl-pipe-shell) - prose only; layer 3 matches tokenised pipeline stages, not this literal
-# `Bash(curl *| bash*)`, `Bash(curl *|sh*)`, `Bash(curl *| sh*)`,  (arftl-allow: curl-pipe-shell) - prose only; layer 3 matches tokenised pipeline stages, not this literal
-# `Bash(wget *|bash*)`, `Bash(wget *| bash*)` — none of which could ever fire.  (arftl-allow: curl-pipe-shell) - prose only; layer 3 matches tokenised pipeline stages, not this literal
-# MEASURED against the shipped bundle, not reasoned: Claude Code consults the
-# deny list twice, and the pass that is offered the WHOLE command string
-# returns false for every wildcard rule (`case"wildcard":if(r==="exact")
-# return!1` inside `Fjs`). Wildcard rules therefore only ever see individual
-# subcommands, and no subcommand of `curl … | bash` contains the pipe. The six  (arftl-allow: curl-pipe-shell) - prose only; layer 3 matches tokenised pipeline stages, not this literal
-# rules read as protection and stopped nothing.
-# `tests/test_deny_globs.py` lifts that matcher out of the bundle and pins it.
+# The settings.json deny globs for this shape never fire: Claude Code matches
+# wildcard rules only against single subcommands, and none of them holds the
+# pipe (pinned by `tests/test_deny_globs.py`). The sink rules (`Bash(bash)`,
+# `Bash(sh -s*)`, ...) miss `| bash -` and `| zsh`; this hook sees the whole
+# command.
 #
-# D3 re-expressed the family at the SINK (`Bash(bash)`, `Bash(sh)`,
-# `Bash(bash -s*)`, `Bash(sh -s*)`), which the matcher CAN enforce, and those
-# rules stay: they stop the three canonical spellings without this hook. What
-# they cannot reach — measured against the same lifted matcher, all ALLOWED by
-# the complete deny list — is `| bash -`, `| sh -`, `| bash -e`,
-# `| bash /dev/stdin`, `| zsh`, `| dash`, `| ksh`, `| tee x.sh | bash -`.
-# Chasing those with more rules is whack-a-mole, and the one rule that would
-# cover them (`Bash(bash -*)`) refuses `bash -n <script>`, which this repo's
-# own smoke suite runs. A `Bash(...)` rule matches a STRING; the shape here is
-# a relation between two stages of a pipeline, and only something holding the
-# whole command string can see it. The hook holds it.
+# Not caught: the shape inside a quoted word (commit messages quote it),
+# non-shell sinks such as `python3 -`, and a fetch to a file that is then run,
+# since `bash <script>` must keep working.
 #
-# Deliberately NOT done, and why:
-#   * No descent into arbitrary multi-word tokens. The `-delete` layer does
-#     that, because a token containing `-delete` is executable-shaped wherever
-#     it sits. Here it would deny `git commit -m "never run curl url | bash"`,  (arftl-allow: curl-pipe-shell) - prose only; layer 3 matches tokenised pipeline stages, not this literal
-#     which is the over-broad-literal defect (`*aut*review*`, retired in D3)
-#     wearing a new costume. `$( )` and backtick bodies ARE descended into:
-#     those are executed by definition.
-#   * Shell sinks only. `curl … | python3 -` is the same threat class, but the
-#     rules being replaced named shells, and widening the policy is the
-#     operator's call, not this port's.
-#   * `curl … > x.sh && bash x.sh` is NOT caught, by anyone. Catching it means
-#     refusing `bash <script>`, and `bash tests/smoke.sh` has to keep working.
-# ----------------------------------------------------------------------
-#
-# The fetch vocabulary is the same set `hooks/tool-output-redact.py` treats as
-# untrusted external content (`untrusted_ingress_single` in
-# hooks/bash-guard-config.json), so "output the model must not trust" and
-# "output that must not reach a shell" cannot drift apart. It is duplicated
-# here rather than read from that file on purpose: making the PreToolUse guard
-# depend on a config file would add a whole new way for it to fail to reach a
-# verdict, and every one of those has to become a deny. The test suite asserts
-# the two sets are equal instead.
+# The fetch vocabulary equals `untrusted_ingress_single` in
+# hooks/bash-guard-config.json (the tests assert it). It is copied, not read,
+# because a config read is one more way to fail to reach a verdict.
 _PIPE_SOURCE_COMMANDS = frozenset({"curl", "wget", "npx"})
 
-# The six rules named `bash` and `sh`. The rest are the same sink under a
-# different spelling — the omission was an inconsistency, not a decision, the
-# same one that let `/usr/bin/find … -delete` past the layer above.
-#
-# `eval` is listed for completeness, not because it is an exploit: `| eval`
-# with no argument does not read stdin, so nothing runs.
+# `eval` is listed for completeness: `| eval` with no argument does not read
+# stdin.
 _PIPE_SHELL_SINKS = frozenset(
     {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "eval"}
 )
 
-# Words that stand in front of the program actually being run. Their own flags
-# are skipped with them, so `sudo -E bash` resolves to `bash`.
-#
-# `busybox` is a MULTIPLEXER, so it belongs here and not in the sink set: it
-# runs whatever applet argv[1] names, and only some of those are shells.
-# Treating it as a wrapper resolves `busybox sh` and `busybox ash` to the real
-# sink while leaving `busybox cat` alone; treating it as a sink would deny
-# every applet.
-#
-# MEASURED, and worse than the set-parity gap that pointed at it:
-# `curl … | busybox ash` walked past EVERY layer, dcg included — empty stdout,
-# exit 0, nothing objected. `ash` with no script operand executes what it reads
-# on stdin, so that is a live fetch-to-execution path. dcg's own rule happens
-# to catch `busybox sh` and not `busybox ash`, which made this layer's omission
-# load-bearing and unbacked for the spelling that mattered.
+# Words in front of the program actually run; their own flags are skipped
+# too, so `sudo -E bash` resolves to `bash`. `busybox` is a multiplexer, not a
+# sink: as a wrapper, `busybox ash` resolves to a shell (which runs stdin)
+# while `busybox cat` stays allowed.
 _PIPE_WRAPPERS = frozenset(
     {"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "ionice",
      "setsid", "stdbuf", "busybox"}
@@ -1237,13 +939,8 @@ def _pipe_stages(command: str) -> list[list[str]]:
 
 
 def _stage_head(stage: str) -> str:
-    """Basename of the program a pipeline stage runs.
-
-    `""` for an empty stage, `_UNREADABLE_HEAD` when the stage will not
-    tokenise. Subshell parens are stripped (`(curl x` -> `curl x`), leading
-    `VAR=value` assignments and launchers are skipped, and the result is
-    basenamed so `/bin/bash` reads as `bash`.
-    """
+    """Basename of the program a pipeline stage runs: `""` for an empty stage,
+    `_UNREADABLE_HEAD` when the stage will not tokenise."""
     s = stage.strip()
     while s.startswith("("):
         s = s[1:].lstrip()
@@ -1337,14 +1034,10 @@ def _pipe_fragments(command: str) -> list[str]:
     """`command`, plus every `$( )` / backtick body nested inside it.
 
     A substitution body is executed by definition, so the shape below is the
-    same command wearing a hat. [arftl-allow: curl-pipe-shell — prose]
-    `echo $(curl … | bash)`. Unlike the `-delete` layer this does
-    NOT descend into multi-word tokens — see the header: that would refuse
-    ordinary commit subjects quoting the shape.
-
-    Shares the fragment cap with that layer for the same reason: a command
-    nested deeper than this is not one the guard can reason about, and the
-    whole-hook watchdog is the backstop.
+    same command. [arftl-allow: curl-pipe-shell — prose]
+    `echo $(curl … | bash)`. Multi-word tokens are not descended into: that
+    would refuse ordinary commit subjects quoting the shape. Shares the `-delete`
+    layer's fragment cap.
     """
     frags: list[str] = []
     seen: set[str] = set()
@@ -1389,16 +1082,12 @@ def _check_pipe_to_shell(command: str) -> str | None:
     return None
 
 
-# ----------------------------------------------------------------------
 # Layer 3b: a background command that captures its exit status and then
-# throws it away on a trailing echo
-# ----------------------------------------------------------------------
-# A `run_in_background` call is reported back as "completed (exit code N)",
-# and N is the status of the LAST statement. Capture `$?`, end on `echo`, and
-# N is always 0. Measured 2026-09-28 (klaffat): `(scripts/check affected >
-# gate3.log 2>&1; echo EXIT=$? >> gate3.log)` ran with one failing e2e test,
-# notified exit code 0, and a push went out on it. A foreground call is not
-# caught: its output, `$?` line included, is read directly.
+# throws it away on a trailing echo.
+# A `run_in_background` call is reported as "completed (exit code N)", N being
+# the status of the last statement: capture `$?`, end on `echo`, and N is
+# always 0. A foreground call is not caught: its output, `$?` line included,
+# is read directly.
 _STATUS_CAPTURE = re.compile(r"\$\?|\$\{\?\}|PIPESTATUS")
 _STATUS_DISCARDING_TAIL = re.compile(r"^[\s({]*(?:builtin\s+)?(?:echo|printf)\b")
 
@@ -1434,15 +1123,11 @@ def _check_bg_status_masked(command: str, background: bool) -> str | None:
     return _BG_STATUS_MASKED_HINT
 
 
-# ----------------------------------------------------------------------
-# Layer 3c: a build/test gate piped into tee
-# ----------------------------------------------------------------------
-# A pipeline exits with its LAST stage's status, and neither bash nor zsh sets
-# pipefail by default, so `<gate> | tee LOG` reports tee's 0 for a failing
-# build, foreground or background, and an `&&` after it runs anyway. Only
-# gates are refused: replayed against every Bash command in the transcripts,
-# piping anything else into tee is routine (`echo … | sudo tee`, `git diff |
-# tee x.patch`) and must stay allowed.
+# Layer 3c: a build/test gate piped into tee.
+# A pipeline exits with its last stage's status and pipefail is off by
+# default, so `<gate> | tee LOG` reports tee's 0 for a failing build. Only
+# gates are refused: piping anything else into tee is routine
+# (`git diff | tee x.patch`).
 _SET_O_FLAGS = re.compile(r"[-+][A-Za-z]*o[A-Za-z]*")
 _REDIRECT_AMPERSAND = re.compile(r"(?<=[<>])&|&(?=>)")
 _GATE_SUBCOMMANDS = {
@@ -1540,15 +1225,12 @@ def _pipefail_set(stage: str) -> bool | None:
     return found
 
 
-# ----------------------------------------------------------------------
-# Layer 3d: `gh api` calls that merge or arm auto-merge
-# ----------------------------------------------------------------------
+# Layer 3d: `gh api` calls that merge or arm auto-merge.
 # The `gh api` deny globs in settings.json are case-sensitive and see only the
 # command text, so `-X put`, the REST branch-merge endpoint and a GraphQL
-# query read from a file pass them. This does not parse gh's flags: an
-# argument ending in a merge endpoint (owner/repo may be variables) next to any
-# method or field flag, in any spelling, is refused, as is a GraphQL call whose
-# query it cannot read.
+# query read from a file pass them. Without parsing gh's flags, any argument
+# ending in a merge endpoint next to a method or field flag other than `-X GET`
+# is refused, as is a GraphQL call whose query cannot be read.
 _GH_MERGE_MUTATIONS = re.compile(
     r"enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch", re.IGNORECASE)
 _GH_MERGE_ENDPOINT = re.compile(r"\S*/(?:pulls/[^/\s]+/merge|merges)/?")
@@ -1604,75 +1286,14 @@ def _gh_graphql_merge(words: list[str]) -> str | None:
     return None
 
 
-# ----------------------------------------------------------------------
-# Layer 4: the nixos-config push gate
-# (ported from `_check_nixos_push` in mcps/safe-bash/server.py, which chunk
-# C deletes; the incident texts below are the behaviour, not decoration)
-# ----------------------------------------------------------------------
-#
-# Two PRs deployed broken changes to dellan despite the SessionStart hook's
-# HARD RULE and the nixos-config-dev / nixos-agent-testing skills:
-#
-#   PR #61 (research-agent → microvm): the agent ran `nix run .#feature-vm`
-#     and SSH-smoked it, but stubbed `modules/nixos/feature-vm.nix` to make
-#     boot succeed (missing virtiofsd share-source dirs). The smoke ran
-#     against a mutated artefact, not the prod path. Inner microvm
-#     `networking.useDHCP` defaulted false → no resolver → sshd never
-#     started → research-agent unreachable post-deploy.
-#
-#   PR #57 (kitty ctrl+shift+c strip newline): the agent ran only the
-#     automated gate (`nix build .#checks.x86_64-linux.dellan-vm`) whose
-#     assertion was grep-the-rendered-config — never launched kitty, never
-#     pressed the key. `pass_selection_to_program sh -c '… kitten clipboard'`
-#     fails silently at runtime because the child has no controlling tty for
-#     OSC52.
-#
-# The shared failure mode is the agent equating "build green" with "feature
-# works", and the SessionStart prose (which both sessions had in context)
-# did not gate behaviour. This layer is the enforcement the prose isn't.
-#
-# Relationship to hooks/git-push-merge-check.sh — they are NOT redundant and
-# neither subsumes the other. Same event, different jobs:
-#   * this layer   — hard DENY, nixos-config remotes only, enforces that the
-#                    HEAD commit carries a filled `Pre-push checklist:` and
-#                    that its claims survive a mechanical cross-check
-#                    against the real diff.
-#   * merge-check  — advisory only (always exit 0), EVERY repo, and its
-#                    question is "is this branch behind the default branch,
-#                    so the PR would land needing an Update-branch click".
-# The one place they touch is `Rebased on origin/main`, and even there the
-# gate only checks it when the checklist CLAIMS `yes`, whereas merge-check
-# nudges unconditionally and in repos this layer never looks at. Deleting
-# either one loses coverage the other never had.
-#
-# What is deliberately preserved from safe-bash, not tightened:
-#   * `Override: [skip-vm-gate] <reason>` still bypasses. It is not an
-#     agent-reachable env var — it goes in the commit message and stays
-#     readable in `git log` after the merge, which is the point.
-#
-# What is deliberately TIGHTENED (K01, 2026-10-03): safe-bash let any push
-# from a checkout on `main` through as "branch-protected upstream". The
-# upstream protection does not bind admins, so every push whose destination
-# is main is now refused outright — see `_nixos_push_to_main_reason`.
-#
-# What is deliberately INVERTED from safe-bash: every way the gate could
-# fail to reach a verdict used to return "allow" — a failed `git diff` left
-# `diff_touches_fv` False and quietly disabled the PR #61 cross-check while
-# the gate still LOOKED present. That is the same silent-disappearance
-# failure as the missing dcg binary. All of those now deny.
+# Layer 4: the nixos-config push gate.
+# Requires a filled `Pre-push checklist:` in the HEAD commit and cross-checks
+# its claims against the diff, because a green build is not a working feature.
+# Every push whose destination is main is refused. `Override: [skip-vm-gate]
+# <reason>` bypasses the checklist and stays readable in `git log`.
 
-# There is deliberately NO worktree-root path constant in this file, and
-# `tests/test_bash_guard_pre.py` asserts that one never comes back.
-# safe-bash kept one naming the canonical `~/Repos/nixos-config-worktrees`
-# location long after detection had moved to remote-URL matching, and
-# nothing read it. A live-looking constant naming a path the gate never
-# consults is exactly what a future reader trusts.
-#
-# The gate detects a "nixos-config repo" by remote URL, not by filesystem
-# path — so the same gate fires whether the worktree lives at the canonical
-# `~/Repos/nixos-config-worktrees/<slug>/` location or anywhere else
-# (scratch clone in `/tmp`, secondary worktree under `~/projects`, etc.).
-# Patterns match the tail `[:/]owner/repo(.git)?` of a remote URL.
+# Detected by remote URL, not path, so the gate fires wherever the worktree
+# lives. Patterns match the tail `[:/]owner/repo(.git)?`.
 _NIXOS_REPO_REMOTE_PATTERNS: list["re.Pattern[str]"] = [
     re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$"),
 ]
@@ -1696,37 +1317,24 @@ _NIXOS_RISKY_MARKERS = re.compile(
 )
 
 _NIXOS_CHECKLIST_HEADER = re.compile(r"^Pre-push checklist:\s*$", re.MULTILINE)
-# The same header with leading whitespace, which the anchored one CANNOT
-# match. Recognised only to name the cause: an indented block parses as no
-# checklist, and answering that with the generic "there is no checklist here"
-# help sends the writer looking for a block they can see in front of them.
+# The header with leading whitespace, which the anchored one cannot match.
+# Recognised only to name that cause instead of reporting no checklist.
 _NIXOS_INDENTED_HEADER = re.compile(r"^[ \t]+Pre-push checklist:\s*$", re.MULTILINE)
-# Field lines are top-level only (anchored `^-\s`, NOT `^\s*-\s`). Indented
-# sub-bullets inside a multi-line `Behavioural evidence` value must not
-# overwrite the parent field map — they are joined onto the value above
-# instead (see `_nixos_parse_checklist`), which is also what stops them
-# truncating the block.
+# Field lines are top-level only (`^-\s`, not `^\s*-\s`): indented sub-bullets
+# of a multi-line value are joined onto it by `_nixos_parse_checklist` instead
+# of overwriting the field map.
 _NIXOS_CHECKLIST_FIELD = re.compile(r"^-\s*([^:\n]+?)\s*:\s*(.*)$")
 _NIXOS_OVERRIDE = re.compile(r"^Override:\s*\[skip-vm-gate\]\s*(\S.+)$", re.MULTILINE)
-# `<placeholder>` template hints (`<list, or 'none'>`, `<cmd + output>`) left
-# unfilled by the agent are treated as empty. The angle-brackets are the
-# template's hint marker; a real value never OPENS with one.
-#
-# Anchored at the start only, not `^<.*>$`. The end-anchored form was defeated
-# the moment values could wrap: `- Risky markers in diff: <list, or 'none'>`
-# with any continuation line joined onto it no longer ends in `>`, so an
-# untouched template hint read as a filled field. Prefix-matching keeps the
-# check honest for both shapes, and costs nothing real — a value that opens
-# with a bracketed phrase is the template hint whatever follows it.
+# An unfilled `<placeholder>` template hint counts as empty. Anchored at the
+# start only: a wrapped value with a continuation joined on no longer ends in
+# `>`.
 _NIXOS_TEMPLATE_PLACEHOLDER = re.compile(r"^<[^>]*>")
 _NIXOS_FEATURE_VM_FILE_IN_DIFF = re.compile(
     r"^diff --git .*modules/nixos/feature-vm\.nix\b", re.MULTILINE
 )
 
-# The `Type: risky` fields the gate insists on, in template order. Module
-# level because the wrap diagnosis needs them BEFORE `Type:` is dispatched on
-# — a wrap early enough to hide `Type:` itself must be reported as a wrap,
-# not as a missing/invalid Type.
+# The `Type: risky` fields, in template order. Module level because a wrap
+# that hides `Type:` itself must be reported as a wrap, before `Type:` is read.
 _NIXOS_REQUIRED_FIELDS = (
     "rebased on origin/main",
     "local gate",
@@ -1747,12 +1355,8 @@ _NIXOS_GATE_HELP = (
     "nixos-config push gate refused this push (remote points at "
     "jonathanmoregard/nixos-config).\n\n"
     "HEAD commit message must contain a 'Pre-push checklist:' block.\n"
-    # The template is printed FLUSH LEFT, and that is load-bearing rather than
-    # cosmetic. The header regex and the field regex are both anchored at
-    # column 0, so an indented copy of this block parses as no checklist at
-    # all — and the gate answers a verbatim copy of its own template with the
-    # identical refusal, which is a loop with no exit. It used to print two
-    # spaces of indentation under the words "copy verbatim".
+    # Printed flush left: both regexes are anchored at column 0, so an indented
+    # copy parses as no checklist and the gate would refuse its own template.
     "Template — copy it FLUSH LEFT (leading spaces void the block), then "
     "fill the values:\n\n"
     "Pre-push checklist:\n"
@@ -1782,7 +1386,6 @@ _NIXOS_CHAINED_COMMIT_HELP = (
     "`{step}` makes or moves to. Run `{step}` as its own Bash call, then the "
     "push as a separate one."
 )
-# git subcommands that make a commit or move HEAD.
 _GIT_HEAD_MOVERS = frozenset({
     "commit", "cherry-pick", "revert", "merge", "rebase", "am", "pull", "reset",
     "checkout", "switch", "update-ref", "symbolic-ref", "bisect", "filter-branch",
@@ -1793,20 +1396,11 @@ _NIXOS_TYPE_WITH_TAIL = re.compile(r"^(?:pure-data|risky)\b\s*\S")
 
 
 def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
-    """Run one git command for the gate. Faults are FAIL-CLOSED.
+    """Run one git command for the gate. Faults fail closed.
 
-    A non-zero exit from git itself is a legitimate ANSWER ("not a git
-    repository", "unknown revision") and is handed back to the caller. A
-    FAULT — git absent, git hung, the OS refusing to start it — means the
-    gate obtained no answer at all, and it denies rather than guessing.
-    safe-bash returned a `-1` sentinel here that every caller then treated
-    as "no", which is how a broken git would have silently switched the
-    whole gate off.
-
-    Capture bytes and decode permissively: `text=True` raises
-    UnicodeDecodeError on `git diff` output for commits that add or modify
-    binary blobs (e.g. `.age` files), which would otherwise crash the gate
-    before it can run.
+    A non-zero exit from git is an answer ("unknown revision") and is returned.
+    A fault (git absent, hung, or refused by the OS) denies. Output is decoded
+    permissively, since `git diff` of binary blobs is not valid UTF-8.
     """
     budget = min(float(NIXOS_GIT_TIMEOUT_S), _remaining_budget())
     if budget <= 0:
@@ -1839,11 +1433,8 @@ def _nixos_git(worktree: str, args: list[str]) -> tuple[int, str, str]:
 
 
 def _nixos_pipeline_subcommands(command: str) -> list[str]:
-    """Pipeline split that also strips a leading '(' from subshell forms.
-
-    `_pipeline_subcommands` correctly splits on `&&`/`;`/etc. but doesn't
-    strip `(` from `(cd X && git push)`. We need the inside.
-    """
+    """Pipeline split that also strips a leading '(' from subshell forms such
+    as `(cd X && git push)`."""
     out: list[str] = []
     for sub in _pipeline_subcommands(command):
         s = sub.strip()
@@ -1881,12 +1472,6 @@ def _nixos_extract_cd_target(command: str) -> str | None:
 
 
 def _remote_is_nixos_config(url: str) -> bool:
-    """True if a git remote URL points at the nixos-config repo.
-
-    Tail-match against `_NIXOS_REPO_REMOTE_PATTERNS` so the same predicate
-    works for `git@github.com:owner/repo.git`, `https://github.com/owner/repo`,
-    `ssh://git@github.com/owner/repo`, etc.
-    """
     url = (url or "").strip()
     if not url:
         return False
@@ -1894,21 +1479,13 @@ def _remote_is_nixos_config(url: str) -> bool:
 
 
 def _repo_has_nixos_remote(repo_root: str) -> bool:
-    """True if the repo has any remote whose URL matches nixos-config.
-
-    Checks ALL configured remotes (fetch + push entries), not just origin,
-    so forks / mirrors with a different push target still gate correctly.
-    """
+    """Any remote, not just origin, so a fork or mirror with another push target
+    is still gated."""
     rc, out, err = _nixos_git(repo_root, ["remote", "-v"])
     if rc != 0:
-        # The caller only reaches here for a path `git rev-parse
-        # --show-toplevel` already answered for, so this IS a working tree and
-        # `git remote -v` failing means git could not tell us its remotes —
-        # not that it has none. Returning False rendered those two
-        # identically, and False switches the whole gate off.
-        # Reproduced: a `.git/config` git cannot parse (`fatal: bad config
-        # line 1`, exit 128) made a real nixos-config clone answer "not a
-        # nixos repo", and `git push` sailed past the checklist gate.
+        # rev-parse already answered for this path, so it is a repository: a
+        # failure here means git could not list its remotes, not that there are none,
+        # and False would switch the gate off.
         _fail_closed(
             f"the nixos push gate could not list the remotes of {repo_root!r}, "
             "so it cannot tell whether this is a nixos-config push "
@@ -1922,37 +1499,15 @@ def _repo_has_nixos_remote(repo_root: str) -> bool:
 
 
 def _candidate_repo_paths(command: str, cwd: str | None) -> tuple[list[str], list[str]]:
-    """Candidate working-dir paths to probe for a git repo.
-
-    Returns ``(paths, unresolved)``. ``unresolved`` names each candidate that
-    could not be turned into a path at all.
-
-    Order (the first that IS a repository wins — `_nixos_resolve_target_repo`):
-      1. `git -C <path>` flag
-      2. Last `cd <path>` target in the command's pipeline chain
-      3. The session cwd carried on the hook payload
-      4. The hook process's own cwd
-
-    safe-bash had only (1), (2) and the MCP server's `os.getcwd()`. A hook is
-    a fresh process per call, so the session's directory arrives on the
-    payload instead — dropping it would leave the gate unable to see a plain
-    `git push` issued from inside the worktree.
-
-    A candidate that will not resolve is REPORTED rather than dropped. Both
-    resolutions below call `os.getcwd()` under the hood for a relative path,
-    so a deleted working directory takes out candidates (2) and (4) together
-    — and a shorter candidate list makes `_nixos_resolve_target_repo` more
-    likely to answer "not a nixos repo", which `_check_nixos_push` reads as
-    ALLOW. Silently dropping them let `git -C <relative> push` past the gate
-    entirely. The caller decides what to do with that; this function no
-    longer decides it by omission.
+    """Paths that may hold the push's repository, most specific first:
+    ``(paths, unresolved)``. A candidate that will not resolve (a deleted working
+    directory) goes in ``unresolved`` instead of being dropped: a shorter list
+    reads as "not a nixos push", which allows.
     """
     candidates: list[str] = []
     unresolved: list[str] = []
-    # `git -C <path>` names the push's repository on the git command itself,
-    # so it outranks a `cd` earlier in the chain: `cd A && git -C B push`
-    # pushes B. Both outrank the session cwd, which only matters for a push
-    # that names no path at all.
+    # `cd A && git -C B push` pushes B. The session cwd only matters for a push
+    # that names no path.
     m = re.search(r"\bgit\s+(?:[^\n;|&]*?\s+)?-C\s+(\S+)", command)
     if m:
         raw = m.group(1).strip("\"'")
@@ -1969,7 +1524,6 @@ def _candidate_repo_paths(command: str, cwd: str | None) -> tuple[list[str], lis
         candidates.append(os.getcwd())
     except OSError as exc:
         unresolved.append(f"the hook's own working directory ({type(exc).__name__})")
-    # Dedupe while preserving order.
     seen: set[str] = set()
     deduped: list[str] = []
     for p in candidates:
@@ -1979,27 +1533,10 @@ def _candidate_repo_paths(command: str, cwd: str | None) -> tuple[list[str], lis
     return deduped, unresolved
 
 
-# git's stderr for the failures that are ANSWERS rather than faults — see
-# `_nixos_resolve_target_repo`, the only reader. Matched case-insensitively
-# as substrings, because git's wording carries a path and a mount point
-# around them.
-#
-# The membership test is NOT "does this mean the path is not a repo". It is:
-# does it mean GIT ITSELF WILL NOT OPERATE ON THIS PATH FOR THIS USER? The
-# guard runs as the user whose push it is gating, so any path git refuses
-# here is a path the push cannot succeed from either — and a gate cannot be
-# evaded through a door that does not open.
-#
-#   not a git repository       — no repo here.
-#   cannot change to           — the directory does not exist.
-#   detected dubious ownership — git refuses the repo outright (root-owned
-#                                /etc/nixos, from a user session) until a
-#                                `safe.directory` exception is added.
-#
-# That last one was added after the fail-closed branch below denied EVERY
-# `git push` from a session sitting in /etc/nixos — measured, not predicted.
-# Failing closed there bought nothing: git will not push from that path
-# either, so the deny only refused work that could not have happened.
+# git's stderr (case-insensitive substrings) for failures that are answers,
+# not faults: git will not use this path for this user, so the push cannot
+# succeed from it either. Dubious ownership is root-owned /etc/nixos without
+# a `safe.directory` exception.
 _NIXOS_GIT_UNUSABLE_PATH = (
     "not a git repository",
     "cannot change to",
@@ -2008,55 +1545,26 @@ _NIXOS_GIT_UNUSABLE_PATH = (
 
 
 def _nixos_resolve_target_repo(command: str, cwd: str | None) -> str | None:
-    """Working-tree top-level, if any candidate path is a nixos-config clone.
+    """Working-tree top-level, if the push's repository is a nixos-config clone.
 
-    Detection is by remote URL, NOT by filesystem path — so a worktree at
-    `~/scratch/foo/`, `/tmp/clones/nixos-config/`, or anywhere outside the
-    canonical `~/Repos/nixos-config-worktrees/` tree still gates as long as
-    one of its configured remotes points at jonathanmoregard/nixos-config.
-
-    Returning None means "no nixos-config repo here", and `_check_nixos_push`
-    reads that as allow. So None is only permitted to mean it when every
-    candidate was actually LOOKED at. If a candidate could not even be
-    resolved to a path, "not a nixos push" and "could not tell" would render
-    identically, and the gate would be switched off by a deleted directory.
-    That is the same failure `_nixos_git` already refuses to make for a git
-    command it could not run.
-
-    THE CANDIDATES ARE FALLBACKS, NOT A SEARCH. The first one that IS a
-    working tree is the repository the push goes to — `cd <repo> && git
-    push` pushes <repo>, whatever directory the session sits in. The loop
-    used to keep walking after a candidate resolved to a repo that was not
-    nixos-config, and fire on the session cwd instead; measured 2026-10-02,
-    `cd ~/worktrees/survival-corpus-first-aid && git push` was refused for
-    the trailer missing from a nixos-config worktree's merge commit. Later
-    candidates are consulted only when an earlier one was not a repository
-    at all.
+    Detection is by remote URL, not path. None means "no nixos-config repo
+    here", which allows, so an unresolvable candidate denies instead. The
+    candidates are fallbacks, not a search: the first that is a working tree is
+    the push's repository (`cd <repo> && git push` pushes <repo>); later ones
+    count only when an earlier one was not a repository at all.
     """
     paths, unresolved = _candidate_repo_paths(command, cwd)
     for path in paths:
         rc, toplevel, err = _nixos_git(path, ["rev-parse", "--show-toplevel"])
         if rc != 0:
-            # Some of git's non-zero exits are ANSWERS about the candidate —
-            # paths git will not operate on for this user at all, so no push
-            # can succeed from them either. `_NIXOS_GIT_UNUSABLE_PATH` lists
-            # them and states the membership rule.
-            #
-            # Every other non-zero exit is git failing to answer: a
-            # `.git/config` it cannot parse (`fatal: bad config line 1`, exit
-            # 128), a dubious-ownership refusal, an unreadable object store.
-            # Those used to take the same `continue`, which switched the gate
-            # off for a real nixos-config clone. Reproduced: corrupting
-            # `.git/config` in a clone whose remote IS nixos-config let
-            # `git push` past the checklist entirely.
+            # Some non-zero exits are answers (`_NIXOS_GIT_UNUSABLE_PATH`). Any other is
+            # git failing to answer (an unparseable `.git/config`, an unreadable object
+            # store) and denies.
             if any(m in err.lower() for m in _NIXOS_GIT_UNUSABLE_PATH):
                 continue
             if "must be run in a work tree" in err.lower():
-                # A bare repo, or a `.git` directory as the cwd. There is no
-                # working tree to name, but there IS a repository, and a push
-                # from a bare clone is a real push — so this must neither
-                # deny (it would refuse every routine push from such a cwd)
-                # nor allow blind. Ask git for the repository instead.
+                # A bare repo, or a `.git` directory as the cwd: a real repository with no
+                # working tree. Ask git for its git dir instead of denying or allowing blind.
                 rc_gd, gitdir, err_gd = _nixos_git(
                     path, ["rev-parse", "--absolute-git-dir"]
                 )
@@ -2094,21 +1602,13 @@ def _nixos_resolve_target_repo(command: str, cwd: str | None) -> str | None:
 def _nixos_command_pushes(command: str) -> bool:
     """True if a `git push` is present (excluding --dry-run).
 
-    The flag run before `push` accepts `k=v` tokens. `[\\w-]+` alone cannot
-    span an `=`, so `git -c foo=bar push` and `git -c protocol.version=2 push`
-    matched nothing, the gate never fired, and the whole checklist check was
-    one documented git flag away from being skipped. Reproduced against this
-    predicate directly.
+    The flags before `push` may be `k=v` (`git -c protocol.version=2 push`).
     """
     for sub in _nixos_pipeline_subcommands(command):
         if not re.search(r"\bgit\s+(?:-C\s+\S+\s+)?(?:[\w.-]+(?:=\S+)?\s+)*push\b", sub):
             continue
-        # `--dry-run` switches the gate off, so it must be a real flag on the
-        # real command and not merely present in the line. A trailing shell
-        # COMMENT is not part of the command: `git push origin feat #
-        # --dry-run` pushes for real, and reading the comment let the whole of
-        # layer 4 be skipped by a string the gated agent writes itself.
-        # Reproduced against this predicate.
+        # `--dry-run` must be a real flag, not text in a trailing shell comment:
+        # `git push origin feat # --dry-run` pushes.
         effective = re.split(r"(?:^|\s)#", sub, maxsplit=1)[0]
         if re.search(r"(?:^|\s)--dry-run(?:\s|$)", effective):
             continue
@@ -2144,10 +1644,8 @@ def _git_head_movers(text: str) -> list[str]:
 class _ChecklistParse(dict):
     """The field map, plus what ended the block and what was written below it.
 
-    A plain `dict` subclass so every existing caller — `fields.get(...)`,
-    `fields is None`, `isinstance(..., dict)` — keeps working unchanged. The
-    two extra attributes exist only so the gate can tell a WRAPPED value
-    from a genuinely absent field; see `_nixos_parse_checklist`.
+    A `dict` subclass, so callers use it as the plain field map; the extra
+    attributes let the gate tell a wrapped value from an absent field.
     """
 
     #: The line that ended the block, stripped, or None if nothing did.
@@ -2159,33 +1657,13 @@ class _ChecklistParse(dict):
 def _nixos_parse_checklist(commit_msg: str) -> _ChecklistParse | None:
     """Extract the `Pre-push checklist:` field map. None if header missing.
 
-    Block ends at the first non-field, non-blank, non-comment, NON-INDENTED
-    line after the header, or at end-of-message. Keys lowercased + stripped.
-
-    WRAPPED VALUES, and why the end-of-block rule is not enough on its own
-    ---------------------------------------------------------------------
-    A long value that continues on the next line used to be "the first
-    unrelated line", which ended the block — so every field written BELOW it
-    disappeared from the map and the gate reported them as
-    `missing, empty, or template-placeholder`. Measured twice on 2026-09-04
-    (PR #207): four fields were named, three of them single-line and
-    verbatim correct, and the real cause — a wrap two fields earlier — was
-    not mentioned. The strictness was never the defect; the misattribution
-    was, and it cost ~20 minutes of looking at the wrong lines.
-
-    Two shapes, two answers:
-
-      * INDENTED continuation (`  more text`) — unambiguous, so it is joined
-        onto the value above and parsing continues. This also subsumes the
-        indented sub-bullets of a multi-line `Behavioural evidence` value:
-        they become part of that value instead of truncating the block, and
-        they still cannot overwrite a top-level field, because
-        `_NIXOS_CHECKLIST_FIELD` is anchored at column 0.
-      * UNINDENTED continuation — indistinguishable from the commit body
-        resuming, so the block still ends there. But the terminating line
-        and any checklist fields written below it are recorded, which is
-        what lets `_check_nixos_push` name the wrap instead of accusing
-        those fields of being absent.
+    The block ends at the first non-field, non-blank, non-comment, non-indented
+    line after the header, or at end-of-message. Keys are lowercased + stripped.
+    An indented continuation is joined onto the value above (it cannot overwrite
+    a field: `_NIXOS_CHECKLIST_FIELD` is anchored at column 0). An unindented one
+    looks like the commit body resuming, so the block ends there, but the
+    terminator and any fields below it are recorded so that `_check_nixos_push`
+    can name the wrap instead of calling those fields missing.
     """
     if not _NIXOS_CHECKLIST_HEADER.search(commit_msg):
         return None
@@ -2204,9 +1682,7 @@ def _nixos_parse_checklist(commit_msg: str) -> _ChecklistParse | None:
             continue
         stripped = line.strip()
         if stripped == "" or stripped.startswith("#"):
-            # A blank line is not a terminator, but it does mean anything
-            # after it is no longer CONTIGUOUS with the last field — which is
-            # what tells a wrapped value apart from the commit body resuming.
+            # A blank line does not end the block; it breaks contiguity.
             if stripped == "":
                 blank_since_field = True
             continue
@@ -2222,24 +1698,15 @@ def _nixos_parse_checklist(commit_msg: str) -> _ChecklistParse | None:
             blank_since_field = False
             continue
         if line[:1].isspace() and last_key is not None:
-            # Indented continuation of the value above.
             tail = re.sub(r"\s+#.*$", "", stripped).strip()
             if tail:
                 fields[last_key] = (fields[last_key] + " " + tail).strip()
             continue
-        # First unrelated line ends the block. Record it, and the fields
-        # written in the RUN that follows it, so a wrap can be diagnosed as a
-        # wrap.
-        #
-        # CONTIGUITY is what tells the two apart, and it is checked on both
-        # sides of the terminating line. A wrapped value and the fields it
-        # swallowed run together: no blank line before the terminator (it is
-        # the continuation of the field above it) and none between it and the
-        # fields below. A commit BODY that happens to bullet a field name
-        # ("Context for the reviewer:" then "- Risky markers in diff: none")
-        # is separated from the block by a blank line, and reporting that as
-        # a wrap is a false deny on a legitimate push — the same
-        # misdiagnosis this parser exists to end, pointed the other way.
+        # First unrelated line ends the block. Record it and the fields in the run
+        # after it, so a wrap can be named. Contiguity tells a wrap apart: a wrapped
+        # value and the fields it swallowed have no blank line before the terminator
+        # or between it and them. A commit body that bullets a field name after a
+        # blank line is not a wrap.
         fields.terminator = stripped
         after: list[str] = []
         if not blank_since_field:
@@ -2254,17 +1721,12 @@ def _nixos_parse_checklist(commit_msg: str) -> _ChecklistParse | None:
     return fields
 
 
-# K01 (security review 2026-10-03): nixos-config `main` is fetched and
-# activated as root by nixos-auto-deploy, and the upstream protection does not
-# bind admins (enforce_admins=false), so "pushing main is branch-protected
-# upstream" was not a control: a direct push skipped every required check.
-# Every push whose DESTINATION is main is refused here, before the checklist
-# and before `Override: [skip-vm-gate]`, which is a vm-gate bypass and never a
-# licence to skip review. Main changes land through a pull request.
+# nixos-config `main` is deployed as root by nixos-auto-deploy and its upstream
+# protection does not bind admins, so every push whose destination is main is
+# refused, before the checklist and before `Override: [skip-vm-gate]`.
 _NIXOS_PROTECTED_BRANCH = "main"
 # `git push` options that consume the NEXT argument as their value.
 _GIT_PUSH_VALUE_OPTS = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
-# Options that push every local branch, main included.
 _GIT_PUSH_EVERY_BRANCH_OPTS = frozenset({"--all", "--mirror", "--branches"})
 _NIXOS_MAIN_PUSH_HELP = (
     "nixos push gate: this push would update nixos-config `main` directly "
@@ -2300,10 +1762,9 @@ _GIT_PUSH_TEXT = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(?:[\w.-]+(?:=\S+)?\s+)*pu
 def _strip_heredoc_bodies(command: str) -> tuple[str, bool]:
     """Drop heredoc bodies, and say whether a push hid inside an executable one.
 
-    A commit-message body that merely MENTIONS `git push` next to `$(...)` must
-    not read as an unresolvable push: on 30 days of real nixos-config commands
-    those were the main false hit. But `bash <<EOF` / `python3 - <<EOF` run
-    their body, so a push inside one of those is reported (fail closed)."""
+    A commit message that mentions `git push` next to `$(...)` must not read as
+    an unresolvable push, but `bash <<EOF` / `python3 - <<EOF` run their body, so
+    a push inside one of those is reported (fail closed)."""
     out: list[str] = []
     ends: list[str] = []
     data_body = False
@@ -2331,8 +1792,7 @@ def _nixos_push_shapes(command: str) -> list[tuple[str, object]]:
     ("unresolved", why)  a push the parser cannot see through: a shell wrapper
                          (`bash -c`, `eval`, `xargs`, `env -S`, ...), command
                          substitution, or a `$variable` in the git argv. These
-                         FAIL CLOSED (K01 close-out: `bash -c 'git push origin
-                         main'` reached main because the parser never saw it).
+                         fail closed.
     A literal push carrying `--dry-run` is dropped: it updates nothing.
     """
     out: list[tuple[str, object]] = []
@@ -2447,16 +1907,11 @@ def _nixos_push_to_main_reason(command: str, worktree: str, branch: str) -> str 
 
 
 def _check_nixos_push(command: str, cwd: str | None) -> str | None:
-    """Gate `git push` of a nixos-config branch.
+    """Gate `git push` of a nixos-config branch. Returns rejection text, or None.
 
-    Detection: any candidate path (from `cd` / `-C` / cwd) that resolves to a
-    git working tree whose remotes include a URL matching nixos-config.
-    Worktree location is NOT part of the check.
-
-    Returns rejection text, or None to allow. Pure-data pushes with a minimal
-    trailer are accepted. Risky pushes require the full trailer AND the
-    mechanical cross-checks to agree with the diff. Anything the gate cannot
-    evaluate routes through `_fail_closed`.
+    Pure-data pushes with a minimal trailer pass; risky pushes need the full
+    trailer and the mechanical cross-checks to agree with the diff. Anything the
+    gate cannot evaluate routes through `_fail_closed`.
     """
     shapes = _nixos_push_shapes(command)
     unresolved = [why for kind, why in shapes if kind == "unresolved"]
@@ -2478,16 +1933,12 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
     if step:
         return _NIXOS_CHAINED_COMMIT_HELP.format(step=step)
     if branch == _NIXOS_PROTECTED_BRANCH:
-        # From a main checkout, a push that does NOT land on main (a tag, or
-        # main's tip to a feature branch for a PR) keeps its old verdict.
+        # From a main checkout, a push that does not land on main (a tag, or main's
+        # tip to a feature branch) passes.
         return None
 
     rc, msg, err = _nixos_git(worktree, ["log", "-1", "--format=%B"])
     if rc != 0:
-        # safe-bash allowed here ("no HEAD — let git itself fail"). It cannot
-        # allow now: an unreadable HEAD message means the checklist was never
-        # inspected, and "the gate ran and found nothing to object to" and
-        # "the gate could not look" must not render identically.
         _fail_closed(
             f"the nixos push gate could not read the HEAD commit message of "
             f"{worktree!r}, so the Pre-push checklist could not be verified "
@@ -2518,13 +1969,10 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
             )
         return _NIXOS_GATE_HELP
 
-    # A checklist field written BELOW the line that ended the block is a
-    # field the gate can see but cannot attribute. Report THAT, before any
-    # check that would otherwise blame the fields themselves.
-    # `not in fields` keeps this to the wrap case only: a commit body that
-    # quotes the template — a commit ABOUT this gate, say — repeats field
-    # names below the block while the block itself parsed fine, and must not
-    # be refused for it.
+    # A checklist field below the line that ended the block is visible but cannot
+    # be attributed: report that before any check blames the fields. `not in
+    # fields` keeps this to wraps: a commit body quoting the template repeats field
+    # names below a block that parsed fine.
     hidden = [
         k
         for k in fields.fields_after
@@ -2548,18 +1996,10 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
             "field each one belongs to, because the block ended above them."
         )
 
-    # Diff against origin/main, falling back to local main. safe-bash fell
-    # back a third time to "" — an empty diff satisfies every cross-check
-    # below, so a `git diff` that could not resolve either ref silently
-    # switched the gate off. Both refs failing is now a deny.
-    #
-    # Fall back ONLY when the origin/main diff FAILED. An empty diff from a
-    # resolvable origin/main is a real answer — the branch adds nothing on
-    # top of origin/main (already merged, or HEAD sits on origin/main's tip)
-    # — and there is then nothing for the claims to contradict. Falling back
-    # on empty compared HEAD against a stale local `main` instead, whose
-    # unrelated history then produced false "feature-vm.nix modified" and
-    # risky-marker mismatches.
+    # Diff against origin/main, falling back to local main only when that diff
+    # fails: an empty diff is a real answer (nothing on top of origin/main), and a
+    # stale local main would produce false mismatches. Both failing denies, since
+    # an empty diff satisfies every cross-check.
     rc1, diff, _ = _nixos_git(worktree, ["diff", "origin/main...HEAD"])
     if rc1 != 0:
         rc2, diff2, err2 = _nixos_git(worktree, ["diff", "main...HEAD"])
@@ -2594,20 +2034,13 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
 
     required = list(_NIXOS_REQUIRED_FIELDS)
 
-    # Field counts as empty when blank OR still holding the template
-    # `<...>` placeholder. The latter slips past truthy checks but signals
-    # the agent left the template untouched.
     def _empty_or_placeholder(v: str) -> bool:
         return (not v) or bool(_NIXOS_TEMPLATE_PLACEHOLDER.match(v.strip()))
 
     missing = [k for k in required if _empty_or_placeholder(fields.get(k, ""))]
     if missing:
-        # Where the block ended on something, say so even when the wrap
-        # diagnosis above did not fire — a blank line before the terminator
-        # suppresses that diagnosis (it is what tells a wrap from the commit
-        # body resuming), and without this line the message reverts to the
-        # bare "missing fields" list that sent the last reader looking at the
-        # wrong lines for twenty minutes.
+        # Name the terminator even when the wrap diagnosis did not fire: a blank line
+        # before the terminator suppresses it.
         tail = ""
         if fields.terminator:
             tail = (
@@ -2642,8 +2075,6 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
         rc_mb, merge_base, err_mb = _nixos_git(worktree, ["merge-base", "HEAD", "origin/main"])
         rc_om, origin_main_sha, err_om = _nixos_git(worktree, ["rev-parse", "origin/main"])
         if rc_mb != 0 or rc_om != 0:
-            # safe-bash skipped the comparison here, so an unresolvable
-            # origin/main turned the claim into a self-certification.
             _fail_closed(
                 "the nixos push gate could not verify the checklist's 'Rebased on "
                 f"origin/main: yes' claim in {worktree!r} (`git merge-base` exited "
@@ -2664,9 +2095,8 @@ def _check_nixos_push(command: str, cwd: str | None) -> str | None:
 
 def _nixos_pure_data_reason(fields: dict, diff: str, diff_has_risky: bool,
                             diff_touches_fv: bool) -> str | None:
-    # Report both incompatibilities if they coexist — the markers-only
-    # message hides the structural feature-vm.nix signal which is the
-    # PR #61 anti-pattern tell.
+    # Report both incompatibilities: the markers-only message would hide the
+    # feature-vm.nix signal.
     reasons: list[str] = []
     if diff_has_risky:
         hits = sorted({m.group(0) for m in _NIXOS_RISKY_MARKERS.finditer(diff)})
@@ -2703,26 +2133,13 @@ def _nixos_risky_files(diff: str) -> list[str]:
     return files
 
 
-# ----------------------------------------------------------------------
 # Layer 5: foreground CI polling
-# ----------------------------------------------------------------------
-# `sleep N; gh pr checks X` in the foreground holds the turn for N seconds and
-# then returns a snapshot that is usually "still pending", so it gets re-issued
-# turn after turn: measured 2026-09-12 at 12-19 polls per wait on NixOS VM
-# suites, and still live 2026-10-02 (`sleep 20/40/150; gh pr checks …`). gh
-# ships the blocking primitive; run in the background, the harness re-invokes
-# the session when it exits, so one call replaces the whole loop. A single
-# status look (no sleep) is fine and stays allowed.
-#
-# The same loop shows up for waits gh has no `--watch` for: GitHub's lazily
-# computed mergeability (`sleep 15; gh pr view … mergeable` while it reads
-# UNKNOWN) and deploys/units (`sleep 30; systemctl status …`). scripts/wait-for
-# is the blocking primitive for those, so a status read of either kind counts.
-# A unit status read is held to a narrower test: replayed against ~30k real
-# foreground commands, "act, then look" (`systemctl restart x && sleep 2 &&
-# systemctl status x`) is a common health check, not a wait. So it counts only
-# inside a loop or after a sleep over _UNIT_SETTLE_S, and never when the same
-# command acts on a unit.
+# `sleep N; gh pr checks X` holds the turn and usually returns "still pending",
+# so it is re-issued turn after turn; a blocking primitive run in the background
+# replaces the loop. A single look without sleep is allowed. Mergeability and
+# unit status reads count too, but a unit read only in a loop or after a sleep
+# over _UNIT_SETTLE_S, and never when the command acts on a unit
+# (`systemctl restart x && sleep 2 && systemctl status x` is a health check).
 _SHELL_KEYWORDS = frozenset({"do", "then", "else", "while", "until", "if", "!", "{", "(", "time"})
 
 _CI_POLL_HINT = (
@@ -2904,27 +2321,10 @@ def _check_ci_poll(command: str, background: bool) -> str | None:
     return _CI_POLL_HINT if has_sleep and has_snapshot else None
 
 
-# ----------------------------------------------------------------------
-# Layer 5b: foreground waits on LOCAL state
-# ----------------------------------------------------------------------
-# The same hand-rolled wait, aimed at a log, a marker file or a process instead
-# of CI: `until grep -q DONE log; do sleep 15; done`, `sleep 60; tail log`.
-# Durable jobs belong to `wait-for job`; an already-launched unit belongs to
-# `wait-for unit`. Both are run in the background so the unit, rather than the
-# agent process, owns the work.
-#
-# Matching is structural, not a list of spellings: denying one spelling just
-# renames the symptom (anthropics/claude-code#77873). So a sleep inside ANY
-# while/until loop counts, as does a sleep inside a for loop that breaks or
-# reads state, and a long sleep next to any local status read. What stays
-# allowed is what is not a wait: a settle of <= _UNIT_SETTLE_S before one look,
-# a for loop provably bounded to <= _LOCAL_RETRY_S (a short retry), a pause
-# between items of an iteration (`for x in …; do act; sleep 1; done`, `while
-# read …`), and the shape quoted as data.
-#
-# The deny reason carries the replacement, because the reason text is what
-# redirects the model; prompt text alone was reported not to hold (#77873,
-# #44957). It promises durable state, not subagent reinvocation.
+# Layer 5b: foreground waits on local state: a log, a marker file or a process.
+# Matching is structural, since denying one spelling just renames the symptom:
+# _is_wait_loop decides which loops wait, and a long sleep next to a local status
+# read counts too.
 _LOCAL_POLL_HINT = (
     "bash-guard: foreground wait denied — this command sleeps in a loop, or "
     "sleeps and then reads a log, file or process, to wait for local work. A "
@@ -2957,9 +2357,8 @@ _SHELL_C_HEADS = frozenset({"bash", "sh", "zsh", "dash"})
 _LAUNCH_HEADS = frozenset({"systemd-run", "nohup", "setsid"})
 # A bounded for-loop retry this short is a settle, not a wait. Right after the
 # same command starts its target, the bound is the Bash foreground timeout
-# (120 s): such a call cannot hold the turn past it and is never re-issued as
-# a poll — `systemctl restart x && for i in $(seq 60); do curl …/health &&
-# break; sleep 1; done`. An unbounded while/until stays a wait either way.
+# (_LAUNCH_SETTLE_S), which such a call cannot outlast. An unbounded
+# while/until stays a wait either way.
 _LOCAL_RETRY_S = 30
 _LAUNCH_SETTLE_S = 120
 _MAX_LOCAL_UNITS = 16
@@ -3076,7 +2475,7 @@ def _is_wait_loop(loop: dict, launched: bool) -> bool:
 
 
 def _local_poll_applies(payload: dict, entrypoint: str | None) -> bool:
-    """Durable systemd ownership makes the local-poll gate universal."""
+    """Every session and entrypoint gets the local-poll gate."""
     return True
 
 
@@ -3166,7 +2565,6 @@ def _check_redaction_marker(command: str) -> str | None:
     return None
 
 
-# ----------------------------------------------------------------------
 def main() -> int:
     if not _TIMEOUTS_SANE:
         _fail_closed(
@@ -3196,8 +2594,7 @@ def main() -> int:
     if not isinstance(payload, dict):
         _fail_closed("hook stdin was JSON but not an object")
 
-    # Registered for shell-bearing Bash and Monitor calls. Anything else is
-    # outside this guard's scope.
+    # Registered for shell-bearing Bash and Monitor calls.
     tool_name = payload.get("tool_name")
     if tool_name not in ("Bash", "Monitor"):
         _disarm_watchdog()

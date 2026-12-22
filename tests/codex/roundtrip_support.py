@@ -1,12 +1,7 @@
 """Run the real Claude-to-Codex sync against a throwaway HOME.
 
-The sync is the unit the systemd wrapper publishes from: import ~/.claude into
-the manifest, render ~/.codex, then check. These helpers build minimal but
-realistic Claude inputs, run `scripts/sync_codex.py` as a subprocess with
-HOME pointed at a temp directory, and let tests mutate the published output.
-
-The repository is copied too: the importer writes its manifest under the
-repository, and the user's checkout must never receive a test manifest.
+The repository is copied too: the importer writes its manifest under it, and the
+real checkout must never receive a test manifest.
 """
 from __future__ import annotations
 
@@ -244,9 +239,8 @@ class RoundTrip:
         return self.run("check.py")
 
     def sync_keeping_stage(self, keep: Path) -> subprocess.CompletedProcess[str]:
-        """sync(), with a copy of the stage its check judged left at keep:
-        what a failed sync never published, for a test that reads the files
-        its check reported, or compares the home with what passed."""
+        """sync(), leaving at keep a copy of the stage its check judged,
+        including what a failed sync never published."""
         return subprocess.run(
             [sys.executable, "-B", "-c", KEEP_STAGE_SYNC, str(self.repo / "scripts"), str(keep)],
             env={**os.environ, "HOME": str(self.home)},

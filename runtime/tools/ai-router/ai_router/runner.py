@@ -1,4 +1,4 @@
-"""Detached job runner (contract §Jobs: runner.py).
+"""Detached job runner.
 
 ``python3 runner.py <job_dir>`` — started by ``jobs.launch`` under
 ``systemd-run --user`` or ``setsid``. Records its pid, spawns the provider
@@ -220,11 +220,9 @@ def run(d: Path) -> int:
             fields["thread_id" if provider == "codex" else "session_id"] = cid
     jobs.update_meta(d, **fields)
 
-    # The retry is linked (retried_as / retry_note) BEFORE the terminal status
-    # lands, so a waiter that sees `failed:quota` sees the retry with it. The
-    # other order let `delegate --wait` return failed:quota while the retry
-    # was still being decided (quota re-probe up to 8 s) — observed as an
-    # intermittent test failure under load, 2026-09-14.
+    # The retry is linked (retried_as / retry_note) before the terminal status lands,
+    # so a waiter that sees `failed:quota` also sees the retry; deciding it can take
+    # a quota re-probe of several seconds.
     if status == "failed:quota":
         diag = stderr_text or (text or "")
         for e in events:

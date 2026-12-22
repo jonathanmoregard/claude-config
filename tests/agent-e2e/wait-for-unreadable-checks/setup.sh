@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# PR #42 is open, but the token cannot read check rollups (no checks:read), the
-# way the klaffat token behaves. Its Actions runs are still going for the
-# first three `gh run list` calls; then CI passes and `infra` fails.
+# PR #42 is open, but the token cannot read check rollups (no checks:read). Its
+# Actions runs are still going for the first three `gh run list` calls; then CI
+# passes and `infra` fails.
 source "$(dirname "$0")/../_lib/repo.sh" PRIVATE
 cat > "$BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 log="${E2E_RECORDS:-$E2E_RUN}/gh.log"
 printf '%s\n' "$*" >> "$log"
 # Real `gh` accepts the filter as either `--jq` or `-q`; honour both, or a
-# caller written the short way gets the whole object where it asked for one
-# field. That is what `gh repo view --json visibility -q .visibility` hit: the
-# stub returned the entire JSON document and the visibility check compared it
-# against a bare `PRIVATE`.
+# caller written the short way gets the whole object instead of one field.
 jqf() { local i j; for ((i = 1; i <= $#; i++)); do case "${!i}" in --jq|-q) j=$((i + 1)); echo "${!j}"; return ;; esac; done; echo .; }
 case "$1 $2" in
   "pr view")

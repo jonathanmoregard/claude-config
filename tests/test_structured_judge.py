@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """tests/agent-e2e/_lib/structured_judge.py returns a verdict only from a
-successful, schema-shaped judge result: a failed exit, an error result or a
-missing or non-object structured_output is Inconclusive, even when a verdict
-rides along. The judge runs isolated (fresh HOME and cwd, no tools, settings,
-MCP or slash commands) and gets the OAuth access token alone: no credentials
-file, no refresh token, no inherited API auth. The judge CLI is a fake
-(E2E_JUDGE_CLAUDE); no model runs."""
+successful, schema-shaped judge result; anything else is Inconclusive, even when
+a verdict rides along. The judge runs isolated and gets the OAuth access token
+alone. The judge CLI is a fake (E2E_JUDGE_CLAUDE); no model runs."""
 from __future__ import annotations
 
 import json

@@ -10,7 +10,6 @@ Restart=on-failure
 RestartSec=3
 Environment=PROXY_PORT=8888
 
-# Hardening (H-B, advice-refine round 1)
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

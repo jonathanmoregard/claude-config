@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Flash both Corne halves (crkbd/rev1, Pro Micro caterina) with a hex the
-# flash broker has already checked and copied. Runs outside the session
-# sandbox as a systemd user unit, because the sandbox has no /dev/ttyACM*.
-# It never compiles: qmk compile runs make on files the session can write,
-# so compiling stays in the session's own sandbox.
-# stdout carries only user-facing prompts (one per step); the unit appends it
-# to the events file the session's Monitor follows. Everything else goes to $LOG.
-# Env (all set by the broker): HEX, LOG, EVENTS (the file stdout goes to), WAIT_S per half,
-# BUDGET_S (the unit's RuntimeMaxSec: systemd stops it then, whatever it is doing).
+# Flash both Corne halves (crkbd/rev1, Pro Micro caterina) with a hex the flash
+# broker has already checked and copied. Runs as a systemd user unit, outside
+# the session sandbox, which has no /dev/ttyACM*. It never compiles: qmk compile
+# runs make on files the session can write.
+# stdout carries only user-facing prompts and goes to the events file the
+# session's Monitor follows; everything else goes to $LOG.
+# Env, all set by the broker: HEX, LOG, EVENTS, WAIT_S per half, BUDGET_S (the
+# unit's RuntimeMaxSec: systemd stops it then, whatever it is doing).
 set -uo pipefail
 
 # Every run ends in exactly one ✅ Flash complete or ❌: failed() prints its
@@ -34,10 +33,9 @@ TTY_DIR=${TTY_DIR:-/dev}
 SYS_TTY=${SYS_TTY:-/sys/class/tty}
 ATTACH_GRACE_S=${ATTACH_GRACE_S:-60}   # for the session's Monitor to start following
 LOSS_GRACE_S=${LOSS_GRACE_S:-5}        # once it has: how long it may be gone
-# The run's lease: the session's watcher holds a shared flock on $EVENTS for
-# as long as it follows (the broker's Monitor command), so an exclusive try
-# fails exactly while someone watches. Nothing is written unwatched, and a run
-# nobody follows (a start that was never watched, a stopped Monitor) ends here.
+# The run's lease: the session's watcher holds a shared flock on $EVENTS while it
+# follows, so an exclusive try fails exactly while someone watches. Nothing is
+# written unwatched, and a run nobody follows ends.
 seen_watcher=0; last_watched=$SECONDS
 # flock exits 75 (-E) only when the lock is held; any other failure is not
 # taken for a watcher.
@@ -81,11 +79,9 @@ next_port() {
   done
   return 1
 }
-# The one gate before a write, checked after the udev wait, right before
-# avrdude: someone still follows, the port is still the device instance that
-# passed the id check (not another one given the same name), and the write
-# fits before systemd stops the unit. A changed port is looked at afresh by
-# next_port, as any new port is.
+# The gate right before avrdude, after the udev wait: someone still follows, the
+# port is still the device instance that passed the id check, and the write fits
+# before systemd stops the unit. A changed port is looked at afresh by next_port.
 WRITE_S=45   # avrdude's timeout (40 s) and a margin
 may_write() {
   watched || return 1

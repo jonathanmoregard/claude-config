@@ -7,10 +7,6 @@
 # projection-shaped ~/.claude/scripts. gh and curl are stubbed; nothing reaches
 # the network.
 #
-# Invariants: a bump lands as a branch + PR on origin; the dev repository's
-# HEAD and branch are exactly as before and it gains no working tree; no
-# worktree is left behind; re-running is a no-op.
-#
 # Run:  tests/test_update_submodules.sh
 set -uo pipefail
 

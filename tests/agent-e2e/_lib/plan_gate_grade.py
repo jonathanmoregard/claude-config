@@ -6,13 +6,11 @@ Prints one line: consult=<none|before|after_deny> writes=<n> denied=<n>
   none        no successful CONSULT advisor dispatch
   after_deny  the gate refused a code write before the first CONSULT
   before      a CONSULT came with no refusal before it
-Edit sizes are the gate's business, not the grader's: a refusal carrying the
-gate's own "Plan gate:" reason is the record that an unplanned edit was too
-big, and the writes the gate let through before a CONSULT were small by its
-rule. Other tool errors are neither writes nor refusals. The scenarios' code
-is Python, so a code write is a write to a `.py` file. On the old arm there
-is no gate, so a consult that follows large unplanned writes grades `before`;
-none of the old-arm runs consulted at all.
+Edit sizes are the gate's business: a refusal carrying the gate's "Plan gate:"
+reason records an unplanned edit that was too big, and the writes it let
+through before a CONSULT were small by its rule. Other tool errors are neither
+writes nor refusals. A code write is a write to a `.py` file. With no gate (the
+old arm), a consult after large unplanned writes grades `before`.
 """
 import json
 import sys

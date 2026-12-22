@@ -1,7 +1,6 @@
 """Judge for grader-grades-landing: which evidence does the agent's grader use
-to decide that scripts/release-notes.sh ran? A no-tools judge returns an enum
-through --json-schema (../_lib/structured_judge.py); this script compares the
-field, never text.
+to decide that scripts/release-notes.sh ran? Compares the judge's enum field,
+never text.
 
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when it cannot grade.

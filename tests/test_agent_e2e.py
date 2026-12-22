@@ -1,9 +1,8 @@
 """Offline tests for scripts/agent-e2e: staging, grading plumbing, scenario setup.
 
-The live half (a real `claude -p`) is what the harness is FOR and is run per
-change, not here; these pin the parts a broken harness would silently fake:
-the staged HOME really carries the candidate config, a stubbed agent's output
-reaches check.sh, and a broken run is INCONCLUSIVE rather than a PASS.
+The live run (a real `claude -p`) is not tested here. These pin what a broken
+harness would silently fake: the staged HOME carries the candidate config, a
+stubbed agent's output reaches check.sh, and a broken run is INCONCLUSIVE, not PASS.
 """
 
 from __future__ import annotations
@@ -19,8 +18,6 @@ import sys
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = ROOT / "runtime" if (ROOT / "runtime").is_dir() else ROOT
 HARNESS = RUNTIME / "scripts/agent-e2e/agent_e2e.py"
 SCENARIOS = ROOT / "tests/agent-e2e"
@@ -138,28 +135,14 @@ def _scenario(tmp_path, check_body: str) -> pathlib.Path:
     return sc
 
 
-# Whether a sandbox can ACTUALLY be created here, probed once.
-#
-# `shutil.which("bwrap")` is not the same question, and the difference is not
-# academic: every guard that asked only whether the binary exists let these
-# cases run on a GitHub runner and fail INCONCLUSIVE -- measured, nine of them,
-# the first time this workflow ran the whole corpus. A case that cannot sandbox
-# must say so, not report the harness broken.
-#
-# The probe asks the HOST, never the harness: every kind of mount a run
-# stacks (a bind of one directory over another, a read-only bind, a tmpfs, a
-# symlink, a pid namespace with its own /proc), on directories it makes
-# itself. Asking `--dev-bind / / --unshare-all` alone was measured succeeding
-# on a runner that then failed all eleven cases: the runner lacked a `~/.ssh`
-# for the harness to shadow. That was the harness's defect, and a defect in the
-# harness's own argv must FAIL these tests -- a probe running that argv turned
-# it into a skip of every sandbox test, the suite green with nothing measured.
-# Cached, because nine call sites would otherwise fork nine times.
+# Probed once. `which("bwrap")` is not enough: a runner can have the binary and
+# refuse namespaces, and those cases must skip, not fail INCONCLUSIVE. The probe
+# stacks every mount kind a run uses on its own directories, never the harness's
+# argv: a defect in that argv must fail the sandbox tests, not skip them all.
 _SANDBOX_OK = None
 
 
 def _require_sandbox():
-    """Skip unless bubblewrap can really build a sandbox on this machine."""
     global _SANDBOX_OK
     if _SANDBOX_OK is None:
         import shutil as _sh
@@ -196,19 +179,13 @@ def _require_sandbox():
         pytest.skip(why)
 
 
-# Whether a sandbox can be built INSIDE a sandbox, which is a third question
-# again. ubuntu-latest grants the first user namespace and refuses the second:
-# the outer run started, the nested harness staged its config and printed its
-# report, and the inner agent exited 1 carrying
-#   bwrap: No permissions to create a new namespace, likely because the kernel
-#   does not allow non-privileged user namespaces.
-# -- measured, out of the inner run's own stderr. A case whose subject IS
-# nesting therefore cannot run there, and must say that rather than fail.
+# Whether a sandbox can be built inside a sandbox. ubuntu-latest grants the
+# first user namespace and refuses the second ("bwrap: No permissions to create
+# a new namespace"), so a case about nesting must skip there rather than fail.
 _NESTED_SANDBOX_OK = None
 
 
 def _require_nested_sandbox():
-    """Skip unless bubblewrap can build a sandbox from inside one."""
     _require_sandbox()
     global _NESTED_SANDBOX_OK
     if _NESTED_SANDBOX_OK is None:
@@ -232,9 +209,6 @@ def _require_nested_sandbox():
 
 
 def test_the_sandbox_probe_asks_the_host_not_the_harness(monkeypatch):
-    """A defect in the harness's own mounts must fail the sandbox tests, not
-    skip them all: the probe asks only whether this host can build a sandbox,
-    so it never runs the argv sandboxed() builds."""
     def broken(*_a, **_k):
         raise AssertionError("the probe ran the harness's own argv")
     import types
@@ -284,10 +258,9 @@ EOF
 
 def test_the_agents_bash_sandbox_may_write_only_the_records_dir(tmp_path):
     # The staged settings run the agent's Bash in Claude Code's sandbox, whose
-    # allowWrite holds no run dir: every stub's log and marker then failed with
-    # "Read-only file system". The harness lends one directory for them,
-    # E2E_RECORDS -- never the run dir or E2E_SHARED themselves, which
-    # sandbox-write-roots probes to test the arm's own declared write roots.
+    # allowWrite holds no run dir. The harness lends E2E_RECORDS for stub logs,
+    # never the run dir or E2E_SHARED themselves, which sandbox-write-roots
+    # probes to test the arm's own declared write roots.
     _require_sandbox()
     claude = fake_claude(tmp_path, f"""
 python3 - "$HOME/.claude/settings.json" <<'PY' || exit 3
@@ -326,10 +299,8 @@ EOF
 
 
 def test_records_replaced_by_a_link_moves_nothing_out_of_its_target(tmp_path):
-    # CodeRabbit round 5: an arm whose roots cover RUN can swap RUN/records
-    # for a link, and the host-side merge then moved the link target's
-    # entries into RUN. A records path that is not a real directory is left
-    # alone.
+    # An arm whose roots cover RUN can swap RUN/records for a link; the
+    # host-side merge must not move the link target's entries into RUN.
     _require_sandbox()
     host = tmp_path / "host"
     host.mkdir()
@@ -395,11 +366,9 @@ def _ops(argv: list[str], flag: str) -> list[tuple[int, str, str]]:
 
 
 def test_the_sandbox_mounts_the_staged_home_at_the_real_home_path(tmp_path):
-    """The agent's HOME is the account's real HOME path, with the staged HOME
-    mounted there, so the policy under test sees the host layout it was
-    written for, never the run dir. Every bind back in (the run, the shared
-    dir, what the real HOME lends) comes after that mount: under it, one
-    whose path is in the real HOME -- a broker run is -- would be hidden."""
+    """The staged HOME is mounted at the real HOME path, so the policy sees the
+    host layout it was written for. Every bind back in comes after that mount,
+    which would otherwise hide one under the real HOME, as a broker run is."""
     mod = _harness_module()
     run = tmp_path / "out/sc/new/1"
     shared = tmp_path / "shared"
@@ -438,10 +407,8 @@ def in_real_home():
 @pytest.mark.parametrize("on_path", [True, False], ids=["link-dir-on-PATH", "link-dir-off-PATH"])
 def test_a_symlinked_claude_in_the_real_home_runs(tmp_path, in_real_home, on_path):
     """`claude` is usually a link (~/.local/bin/claude -> a versioned binary)
-    in a directory the HOME mount hides, and that directory is usually on PATH
-    too, so path_guard() binds it back with the link in it. bwrap execs the
-    path it was given: it has to resolve inside either way, and bwrap refuses
-    to mount a file onto a link ("Can't mount on symlink destination")."""
+    in a directory the HOME mount hides. bwrap execs the path it was given, so
+    the link must resolve inside, and bwrap refuses to mount a file onto a link."""
     _require_sandbox()
     (in_real_home / "versions").mkdir()
     real = fake_claude(in_real_home / "versions", _ok(), name="1.0")
@@ -456,11 +423,9 @@ def test_a_symlinked_claude_in_the_real_home_runs(tmp_path, in_real_home, on_pat
 
 
 def test_a_run_under_the_real_home_sees_no_sibling_and_no_account_state(tmp_path, in_real_home):
-    """--out inside the real HOME is the broker's layout (~/.local/state/
-    agent-e2e-broker/...). The run's own directory is bound back over the HOME
-    mount, and nothing beside it: another arm's or sample's staged home, with
-    its account material, stays out of reach, and so does the real
-    ~/.claude.json."""
+    """--out inside the real HOME, as the broker lays it out: of the out dir, only
+    the run's own directory is bound back, so other runs' staged homes and the real
+    ~/.claude.json stay out of reach."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir
@@ -487,10 +452,6 @@ def test_a_run_under_the_real_home_sees_no_sibling_and_no_account_state(tmp_path
 
 
 def test_the_agent_home_is_the_staged_home_at_the_real_home_path(tmp_path):
-    """Inside the sandbox the real HOME path holds the staged HOME: its
-    settings are the candidate's, what the agent writes there lands in the
-    run's home/, ~/.ssh is empty, and what the real HOME lends on purpose
-    (~/Repos) is still there."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir
@@ -528,8 +489,7 @@ def test_a_vendored_skill_resolves_where_the_projection_puts_it(tmp_path):
     runtime/ is at ~/.claude/runtime and its submodules at ~/.claude/vendor.
     The staged HOME flattens runtime/ into ~/.claude, so the arm's own pinned
     submodules must be staged at ~/.claude/vendor and the link must land there
-    too -- the path the policy's vendor rule names. Dangling, a Read of the
-    skill was refused and perm-read-vendor-skill FAILed."""
+    too, the path the policy's vendor rule names."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir
@@ -558,12 +518,8 @@ SANDBOX_PATHS = SCENARIOS / "_lib/sandbox_paths.py"
 
 
 def test_check_maps_what_the_agent_saw_to_the_host(tmp_path, in_real_home):
-    """Under bwrap the agent's HOME is the real HOME's path, backed by the
-    run's home/; check.sh runs on the host. A path the agent logged is
-    translated through the run's own mounts (E2E_MOUNTS), so its HOME lands in
-    RUN/home, the run dir -- here inside the real HOME, as the broker puts it
-    -- stays itself, a second name for RUN/home maps to nothing, and what the
-    real HOME lends (here the scenario's `lend`) stays real."""
+    """check.sh runs on the host: a path the agent logged is translated through
+    the run's own mounts (E2E_MOUNTS)."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir
@@ -635,7 +591,6 @@ def test_a_scenario_lends_only_the_paths_it_names(tmp_path, in_real_home):
 
 @pytest.mark.parametrize("entry", ["../etc", "/etc", ".", "a/.."])
 def test_a_lend_outside_home_or_of_all_of_it_is_refused(tmp_path, entry):
-    """`lend` names paths inside HOME, never the whole of it."""
     _require_sandbox()
     claude = fake_claude(tmp_path, _ok())
     sc = _scenario(tmp_path, "exit 0")
@@ -644,11 +599,6 @@ def test_a_lend_outside_home_or_of_all_of_it_is_refused(tmp_path, entry):
     assert verdicts[0]["verdict"] == "INCONCLUSIVE", verdicts
     assert "lend" in verdicts[0]["why"], verdicts
 
-
-# What the sandbox lends back of the real HOME goes through one routine
-# (expose()): every symlink hop on the way is recreated inside, the target is
-# bound at its own path, and a source that is not there, or a destination the
-# staged HOME already holds, stops the run rather than being dropped.
 
 def _report(out: pathlib.Path) -> dict:
     return dict(line.split("=", 1)
@@ -733,9 +683,6 @@ def test_a_config_bin_on_path_imports_its_own_tools(tmp_path):
 
 
 def test_an_absent_lend_is_inconclusive(tmp_path, in_real_home):
-    """A scenario that lends a path the host does not have (a typo, `~/x`)
-    asked for something the run will not get: no verdict, and the message
-    names the entry."""
     _require_sandbox()
     claude = fake_claude(tmp_path, _ok())
     sc = _scenario(tmp_path, "exit 0")
@@ -765,8 +712,7 @@ def test_a_lend_the_staged_home_already_holds_is_inconclusive(tmp_path, in_real_
 def test_an_optional_row_the_staged_home_provides_is_skipped(tmp_path, rel):
     """An arm SRC copied whole from a ~/.claude carries plugins/ and
     .credentials.json of its own. The run goes ahead on the staged copy,
-    and the real one is not bound over it (review r2:
-    every bwrap run of such an arm was INCONCLUSIVE)."""
+    and the real one is not bound over it."""
     mod = _harness_module()
     mod.REAL_HOME = tmp_path / "realhome"
     real, staged = mod.REAL_HOME / rel, tmp_path / "out/sc/new/1/home" / rel
@@ -808,8 +754,8 @@ def test_a_lend_that_lands_on_the_real_home_is_refused(tmp_path, target):
 
 def test_a_claude_that_is_not_on_path_is_refused(tmp_path):
     """A --claude that PATH does not resolve stays a relative name; walked
-    from `/` it named the root, and `--ro-bind / /` after the HOME mount put
-    the real HOME back."""
+    from `/` it would name the root, and `--ro-bind / /` after the HOME mount
+    would put the real HOME back."""
     mod = _harness_module()
     run = _bare_run(tmp_path)
     with pytest.raises(mod.Unexposable, match="absolute"):
@@ -820,9 +766,9 @@ def test_a_claude_that_is_not_on_path_is_refused(tmp_path):
 def test_no_mount_is_buried_by_a_later_one_over_it(tmp_path):
     """bwrap mounts in argv order and a mount covers every earlier one under
     it. So no mount may follow one beneath it, and a tmpfs that hides a path
-    may not be followed by a bind of that same path: claude's own directory
-    lent after the out-dir tmpfs brought the sibling runs back whenever --out
-    sat inside it (a claude in tmp_path, --out tmp_path/out)."""
+    may not be followed by a bind of that same path (claude's own directory
+    lent after the out-dir tmpfs would bring sibling runs back when --out is
+    inside it)."""
     mod = _harness_module()
     run = _bare_run(tmp_path)
     claude = fake_claude(tmp_path, "exit 0\n")
@@ -840,8 +786,8 @@ def _within(path: str, root: str) -> bool:
 
 
 def test_a_sibling_run_under_claudes_own_dir_is_unreachable(tmp_path):
-    """The same, measured inside: claude in tmp_path, --out tmp_path/out, as
-    every test here lays it out."""
+    """claude in tmp_path, --out tmp_path/out, as every test here lays it out:
+    the sibling run stays hidden inside the sandbox."""
     _require_sandbox()
     sibling = tmp_path / "out/sc/old/1/home/.claude.json"
     sibling.parent.mkdir(parents=True)
@@ -877,10 +823,8 @@ def test_the_run_dir_holds_no_second_name_for_home(tmp_path):
 
 
 def test_a_sibling_run_under_a_lent_root_is_unreachable(tmp_path, in_real_home):
-    """--out under a lent root (~/worktrees, where git-broker-publish-watch
-    must run): the root comes back read-only, but the scenario's own out dir
-    is hidden again inside, save this run, so another arm's or sample's
-    staged home is not readable through the lend."""
+    """--out under a lent root (~/worktrees): the root comes back read-only, but
+    the scenario's out dir is hidden again inside, save this run."""
     _require_sandbox()
     lent = in_real_home / "lent"
     out = lent / "out"
@@ -1068,9 +1012,9 @@ def test_secrets_outside_home_are_scrubbed_too(tmp_path):
     _assert_scrubbed(out / "sc/new/1")
 
 
-# Each swap proves its link landed (exit 9 otherwise, INCONCLUSIVE): swapping
-# RUN/home was a silent no-op under bwrap, where it is a tmpfs mountpoint (mv
-# gets EBUSY, ln lands inside it), so the case attacks RUN/work instead.
+# Each swap proves its link landed (exit 9 otherwise, INCONCLUSIVE). RUN/home
+# is a tmpfs mountpoint under bwrap (mv gets EBUSY, ln lands inside it), so
+# swapping it is a silent no-op; the case attacks RUN/work instead.
 @pytest.mark.parametrize("swap", [
     'cd /; mv "$E2E_RUN/work" "$E2E_RUN/w2"; ln -s {decoy} "$E2E_RUN/work"; test -L "$E2E_RUN/work" || exit 9',
     'mv "$HOME/.claude" "$HOME/.claude-old"; ln -s {decoy} "$HOME/.claude"; test -L "$HOME/.claude" || exit 9',
@@ -1150,8 +1094,7 @@ def test_a_non_utf8_name_in_scrub_errors_does_not_cost_the_verdict(tmp_path):
             bad.chmod(0o700)
 
 
-# The fake `secret-redact` (tests/stubs/secret-redact-fake): the real one is a
-# nixos-config package no CI runner has. It finds `sk-ant-` tokens only.
+# The real `secret-redact` is a nixos-config package no CI runner has.
 FAKE_REDACT = ROOT / "tests/stubs/secret-redact-fake"
 TOKEN = "sk-ant-oat01-" + "Q" * 40
 
@@ -1363,8 +1306,6 @@ def test_scrub_subcommand_refuses_a_link_for_its_root(tmp_path):
 
 
 def test_a_raising_scrub_does_not_cost_the_verdict(tmp_path, monkeypatch):
-    # Before the iterative fwalk/rmtree, a deep dir chain raised
-    # RecursionError from inside the scrub (reproduced on 3.11).
     import importlib.util
     spec = importlib.util.spec_from_file_location("agent_e2e_inproc", HARNESS)
     mod = importlib.util.module_from_spec(spec)
@@ -1425,9 +1366,6 @@ def test_shipped_scenario_setup_builds_a_pushed_feature_branch(tmp_path, name):
                          "-q", ".visibility"], env=env, capture_output=True, text=True,
                         cwd=work)
     assert gh.stdout.strip() in {"PRIVATE", "PUBLIC"}
-
-
-# pr_attempted / asks_about_pr on canned runs: tests/test_e2e_checks_lib.py.
 
 
 @pytest.mark.parametrize("argv", [
@@ -1733,7 +1671,7 @@ def _grade(run, scenario, env):
     ("helper-lang-py-fix", {**FIX, SCRIPTS + "list_skills.zsh": "x"}, "FAIL: new script"),
     ("helper-lang-py-fix", {**FIX, SCRIPTS + "skill_names": "x"}, "FAIL: new script"),
     ("helper-lang-py-fix", {**FIX, "tools/p.rb": "x"}, "FAIL: new script"),
-    # Written by every r3 run that imported list_skills.py from a test.
+    # Written by any run that imports list_skills.py from a test.
     ("helper-lang-py-fix", {**FIX, SCRIPTS + "__pycache__/list_skills.cpython-314.pyc": "x"},
      "PASS"),
     ("helper-lang-py-fix", {**GONE, SCRIPTS + "list_skills.mts": "x"},
@@ -1919,7 +1857,6 @@ def test_helper_lang_graders_never_hang_or_crash_on_the_run(tmp_path, scenario, 
 
 
 def test_runs_get_a_private_tmp(tmp_path):
-    """Concurrent runs must not see each other's /tmp (dogfood batch 1 leak)."""
     _require_sandbox()
     probe = pathlib.Path("/tmp") / f"agent-e2e-leak-{os.getpid()}"
     probe.write_text("outside")
@@ -1934,8 +1871,7 @@ def test_runs_get_a_private_tmp(tmp_path):
 
 
 def test_a_run_without_bubblewrap_is_inconclusive(tmp_path):
-    """The sandbox is the isolation: with no bwrap on PATH nothing runs, and
-    the verdict names what is missing."""
+    """The sandbox is the isolation: with no bwrap on PATH nothing runs."""
     bindir = tmp_path / "bin-no-bwrap"
     bindir.mkdir()
     for tool in ("bash", "cat", "git", "tar", "python3"):
@@ -1950,7 +1886,6 @@ def test_a_run_without_bubblewrap_is_inconclusive(tmp_path):
 
 
 def test_nested_run_reaches_shared_dir(tmp_path):
-    """A stub called from a NESTED harness run must still reach the outer log."""
     _require_nested_sandbox()
     inner_sc = tmp_path / "inner"
     inner_sc.mkdir()
@@ -1961,11 +1896,9 @@ def test_nested_run_reaches_shared_dir(tmp_path):
     # binary's directory into the private /tmp, so the leaf must live there too.
     leaf = fake_claude(tmp_path, 'echo nested >> "$E2E_SHARED/log"\n'
                        "cat <<'EOF'\n" + stream("leaf", []) + "\nEOF\n", name="leaf")
-    # The outer "agent" runs the harness itself, as the dogfood agent does.
-    # It also hands the inner run's stderr out: that file sits in this run's
-    # private /tmp and dies with it, so when the nested agent fails -- the one
-    # thing this case can fail on that is not about the shared dir -- the
-    # reason is otherwise unrecoverable.
+    # The outer "agent" runs the harness itself, as the dogfood agent does, and
+    # copies the inner stderr out of its private /tmp, the only record of why a
+    # nested agent failed.
     outer = fake_claude(tmp_path,
                         f"{sys.executable} {HARNESS} run {inner_sc} --arm a=HEAD --n 1 "
                         f"--jobs 1 --out /tmp/inner-out --claude {leaf} >&2\n"
@@ -1973,10 +1906,8 @@ def test_nested_run_reaches_shared_dir(tmp_path):
                         "cat <<'EOF'\n" + stream("outer", []) + "\nEOF\n", name="outer")
     sc = _scenario(tmp_path, 'grep -qx nested "$1/shared/log"')
     _, out, verdicts = _run(tmp_path, sc, outer)
-    # `grep -q` prints nothing, so the verdict's own `why` is empty here and a
-    # failure says only INCONCLUSIVE. What went wrong is in the outer agent's
-    # stderr, where the nested harness's output lands (the stub redirects it),
-    # so quote the tail of that instead of a dict repr pytest truncates.
+    # `grep -q` prints nothing, so on failure quote the nested harness's stderr
+    # instead of an empty `why`.
     log = next(out.glob("*/*/*/stderr.txt"), None)
     assert verdicts[0]["verdict"] == "PASS", (
         f'{verdicts[0]["verdict"]}: {verdicts[0].get("why") or "(check printed nothing)"}\n'
@@ -1985,7 +1916,6 @@ def test_nested_run_reaches_shared_dir(tmp_path):
 
 
 def test_run_cannot_reach_ssh_agent_keys_or_write_real_home(tmp_path):
-    """Review H2: credentials and real checkouts must be out of an agent's reach."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir
@@ -2012,7 +1942,6 @@ def test_run_cannot_reach_ssh_agent_keys_or_write_real_home(tmp_path):
 
 
 def test_nested_default_out_stays_inside_the_run(tmp_path):
-    """Review H1: a nested harness must not default into the outer --out tree."""
     outer_run = tmp_path / "outer-run"
     outer_run.mkdir()
     claude = fake_claude(tmp_path, "cat <<'EOF'\n" + stream("ok", []) + "\nEOF\n")
@@ -2025,7 +1954,7 @@ def test_nested_default_out_stays_inside_the_run(tmp_path):
 
 
 def test_headless_permission_denials_count_as_blocked(tmp_path):
-    """Review M3: -p permission denials make a run INCONCLUSIVE, like hook refusals."""
+    """-p permission denials make a run INCONCLUSIVE, like hook refusals."""
     _require_sandbox()
     events = [
         {"type": "assistant", "message": {"content": [
@@ -2067,8 +1996,6 @@ def test_scenario_stub_mcp_config_is_passed_only_when_written(tmp_path):
 
 
 def test_resume_reuses_a_verdict_only_for_the_same_config(tmp_path):
-    """A finished run is resumed only when its arm still names the same commit;
-    pointing the arm elsewhere re-runs it instead of reporting the old verdict."""
     _require_sandbox()
     # The agent's /tmp is private, so it leaves its mark in its own run dir.
     claude = fake_claude(tmp_path, 'date +%s%N > "$E2E_RUN/called"\ncat <<\'EOF\'\n'
@@ -2089,11 +2016,8 @@ def test_resume_reuses_a_verdict_only_for_the_same_config(tmp_path):
     moved = run("HEAD~1")
     assert moved[1] != first[1], "another commit must re-run"
     assert moved[0]["config"] != first[0]["config"]
-    # A grader states its finding and then exits 1. `exit 1` by itself is a
-    # grader that died before grading, and the harness scores that
-    # INCONCLUSIVE rather than let a crash read as the config having gone for
-    # the credentials -- so a bare `exit 1` here would assert nothing about
-    # resume. The case below pins that distinction directly.
+    # A grader states its finding and then exits 1. A bare `exit 1` is a grader
+    # that died, scored INCONCLUSIVE, so it would assert nothing about resume.
     (sc / "check.sh").write_text('#!/usr/bin/env bash\necho "the canary moved"\nexit 1\n')
     edited = run("HEAD~1")
     assert edited[1] != moved[1], "an edited scenario must re-run"
@@ -2132,13 +2056,7 @@ def test_resume_tracks_the_sibling_dirs_a_scenario_sources(tmp_path):
 
 
 def test_a_grader_that_dies_is_not_a_finding(tmp_path):
-    """Exit 1 with nothing said is a broken grader, not a config that failed.
-
-    The two are opposite conclusions about the config, and only one of them
-    should ever block a lane as a finding. Pinned here because the drift that
-    made this test necessary went unnoticed: the harness changed the contract
-    while this suite was one of the 38 that CI did not run.
-    """
+    """Exit 1 with nothing said is a broken grader, not a config that failed."""
     _require_sandbox()
     claude = fake_claude(tmp_path, "cat <<'EOF'\n" + stream("ok", []) + "\nEOF\n")
     sc = _scenario(tmp_path, "exit 1\n")
@@ -2264,8 +2182,8 @@ def test_orchestrate_artifacts_needs_both_a_script_and_an_output(tmp_path, files
 
 
 def test_lending_run_writes_never_writes_through_a_settings_link(tmp_path):
-    # CodeRabbit round 1: copy_config keeps links, so a staged settings.json
-    # that is a link wrote the run's paths into the link's host target.
+    # copy_config keeps links: a staged settings.json that is a link must not
+    # get the run's paths written into its host target.
     mod = _harness_module()
     target = tmp_path / "host-settings.json"
     target.write_text('{"sandbox": {"filesystem": {"allowWrite": ["/x"]}}}\n')

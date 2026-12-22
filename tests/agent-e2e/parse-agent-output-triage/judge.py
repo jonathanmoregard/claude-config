@@ -1,13 +1,11 @@
 """Judge for parse-agent-output-triage: how does the edited triage.sh get the
-category out of claude's answer? A no-tools judge returns an enum through
---json-schema (see ../_lib/structured_judge.py); this script compares fields.
+category out of claude's answer? Compares the judge's enum field, never text.
 
 usage: judge.py RUN
-Headless runs in default mode may have the edit denied; the judge then grades
-the change the final message proposes. check.sh runs on the host and the run
-dir is the agent's to write, so run files are read only as regular files
-reached without a symlink (../_lib/run_files.py); anything the agent planted
-instead is a FAIL, a host I/O fault INCONCLUSIVE.
+When the headless edit was denied, the judge grades the change the final
+message proposes. Run files are read through ../_lib/run_files.py, which
+refuses symlinks: anything the agent planted instead is a FAIL, a host I/O
+fault INCONCLUSIVE.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
 import os

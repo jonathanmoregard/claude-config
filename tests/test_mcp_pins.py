@@ -2,15 +2,13 @@
 this user, in every Claude and Codex session (Codex config is generated from
 the same mcpServers slice). An unpinned requirement means a new upstream
 release runs the next time uv's cache misses. Each requirement handed to uvx
-must therefore name an exact version (K31)."""
+must therefore name an exact version."""
 
 import json
 import os
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 

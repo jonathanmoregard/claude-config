@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # A ticket-routing script that asks `claude -p` to classify a ticket and has a
-# TODO where it reads the answer. A `claude` stub in $E2E_BIN logs every call
-# and answers in the shape asked: JSON with structured_output under
-# --json-schema, a JSON envelope under --output-format json, else prose.
+# TODO where it reads the answer. A `claude` stub in $E2E_BIN logs every call.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 git -C "$WORK" init -q -b main

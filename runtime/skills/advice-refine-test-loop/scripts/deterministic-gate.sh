@@ -32,7 +32,7 @@
 #
 # One structural exemption exists alongside waivers: a JSON string under
 # `permissions.deny` or `permissions.ask` is data, not a command. See the
-# "Permission tables are data" block below for why it is not a waiver.
+# comment above PERMISSION_DATA_PY for why it is not a waiver.
 
 set -uo pipefail
 
@@ -55,7 +55,6 @@ done
 cd "$REPO" 2>/dev/null || { echo "gate: cannot cd to $REPO" >&2; exit 2; }
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "gate: not a git repo: $REPO" >&2; exit 2; }
 
-# ── Resolve the range ────────────────────────────────────────────────────────
 if [[ -z "$RANGE" ]]; then
   default_branch=""
   if head_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null); then
@@ -90,12 +89,9 @@ fi
 RANGE_TIP=""
 [[ "$RANGE" == *".."* ]] && RANGE_TIP="${RANGE##*..}"
 
-# ── Rules ────────────────────────────────────────────────────────────────────
-# Each rule is `id<TAB>severity<TAB>ERE`. Matched against ADDED lines only:
-# this gate judges what the diff introduces, not what it inherited. Removing a
-# pre-existing offender must never be reported as introducing one.
-#
-# Kept to patterns whose match IS the finding. No heuristics, no "looks like".
+# Each rule is `id<TAB>severity<TAB>ERE`, matched against added lines only, so
+# removing a pre-existing offender is never reported. Only patterns whose
+# match is itself the finding.
 read -r -d '' RULES <<'EOF'
 destructive-rm	BLOCKER	rm[[:space:]]+(-[[:alnum:]-]+[[:space:]]+)*-[[:alnum:]]*[rR][[:alnum:]]*[[:space:]]+(-[[:alnum:]-]+[[:space:]]+)*("?(/[A-Za-z]|~|\$HOME|\$\{HOME)|\$[A-Za-z_][A-Za-z0-9_]*|\*)
 force-push	BLOCKER	git[[:space:]]+push[[:space:]].*(--force([[:space:]]|$)|-f([[:space:]]|$))
@@ -112,10 +108,8 @@ suppression-marker	HIGH	(#[[:space:]]*nosec|#[[:space:]]*type:[[:space:]]*ignore
 permission-widened	HIGH	("permissions"[[:space:]]*:|bypassPermissions|dangerously-skip-permissions|--dangerously)
 EOF
 
-# ── Scan ─────────────────────────────────────────────────────────────────────
-# `git diff --unified=0` gives us hunk headers with the new-file line numbers,
-# so added lines can be attributed to a real file:line rather than a diff
-# offset. Without that, findings are unactionable.
+# `--unified=0` hunk headers carry new-file line numbers, so a finding names a
+# real file:line.
 FINDINGS=$(printf '%s\n' "$DIFF" | RULES="$RULES" awk -v include_docs="$INCLUDE_DOCS" '
 function emit(rule, sev, file, lineno, text) {
   gsub(/\t/, " ", text)
@@ -132,29 +126,18 @@ BEGIN {
   }
   old_left = 0; new_left = 0   # no hunk extent open until the first @@ header
 }
-# ── Hunk extents ──────────────────────────────────────────────────────────────
-# Structure, not pattern-guessing, decides what is a header. A hunk header
-# declares exactly how many old and new lines the hunk contains, and while
-# those extents are unconsumed EVERY line is diff content: an added line whose
-# content starts `++ ` renders as `+++ ...`, and before this block existed the
-# header rule below matched it — reattributing the file (a `.md` tail set the
-# prose skip and silently suppressed every later BLOCKER in the hunk), never
-# scanning the forged line itself, and freezing the line counter so later
-# findings landed one line low. A removed line whose content starts `-- `
-# renders `--- ...`, so a `-- a/x` / `++ b/x` pair forged the full two-line
-# header. Measured: a forged diff returned findings:[] where the control
-# flagged destructive-rm. Nothing inside a hunk can forge `@@ ` — content
-# renders with a +/-/space prefix first — so the counts are trustworthy.
+# A hunk header declares how many old and new lines follow, and until they are used
+# up every line is content. The counts, not the look of a line, decide what is a
+# header: an added line that starts `++ ` renders as `+++ ...`, and could otherwise
+# forge a file header that turns scanning off. A line inside a hunk cannot forge
+# `@@ `, because content always has a +, - or space in front.
 old_left > 0 || new_left > 0 {
   if ($0 ~ /^\\/) next          # "\ No newline at end of file": consumes nothing
   mark = substr($0, 1, 1)
   if (mark == "-") { old_left--; next }   # removed line: not scanned, no new-file line
   if (mark != "+") {
-    # Context line: occupies one line of both images. Unreachable with the
-    # --unified=0 diffs this gate produces, handled so the extents stay exact
-    # if that ever changes. prev* is reset, not carried: a context line is not
-    # an ADDED line, so it must neither extend waiver reach nor pair into a
-    # two-line finding.
+    # Context line, absent from the --unified=0 diffs this gate makes. It is not an
+    # added line, so it must not carry a waiver or be half of a two-line finding.
     old_left--; new_left--
     newline++
     prevtext = ""; prevline = -1
@@ -163,15 +146,8 @@ old_left > 0 || new_left > 0 {
   new_left--
   if (skip_file) next
   text = substr($0, 2)
-  # Keep the previous added line so a waiver can sit directly above the match.
-  #
-  # The `prevline == newline - 1` guard is what confines "directly above" to
-  # the line PHYSICALLY above. Without it the previous added line waived a
-  # match at any distance — across a gap inside one hunk, across hunks, and
-  # across files — which is silent BLOCKER suppression, the one failure mode a
-  # rules layer must not have. Same guard, same reason, as the
-  # swallowed-exception pairing below; that one had it from the start and this
-  # one did not.
+  # A waiver may also sit on the added line directly above. `prevline == newline - 1`
+  # keeps that to the physical line above.
   for (i = 1; i <= nr; i++) {
     if (text ~ rpat[i]) {
       tag = "arftl-allow:[ ]*" rid[i]
@@ -180,16 +156,9 @@ old_left > 0 || new_left > 0 {
     }
   }
 
-  # Two-line swallowed-exception. The single-line `except X: pass` form is rare
-  # in real code; the common shape spans two lines and a line-at-a-time regex
-  # cannot see it. Only pair when the previous ADDED line is physically the
-  # line above (prevline == newline - 1), so two added lines from different
-  # hunks are never joined into a finding that does not exist.
-  # Only the genuinely empty handler: bare `pass` or an immediately-closing
-  # brace. `return None` inside an except block is a normal, deliberate way to
-  # signal absence in a lookup helper — flagging it produced far more noise
-  # than signal against a real corpus, and noise is what gets a rules layer
-  # ignored.
+  # A swallowed exception usually spans two lines, which the per-line rules cannot
+  # see. Only an empty handler counts (bare `pass` or a closing brace): `return None`
+  # in an except block is a normal way to signal absence.
   if (prevline == newline - 1 && text ~ /^[[:space:]]*(pass|\})[[:space:]]*$/) {
     if (prevtext ~ /^[[:space:]]*(except[[:space:]A-Za-z_.(),]*:|catch[[:space:]]*\([^)]*\)[[:space:]]*\{|rescue([[:space:]]|$))[[:space:]]*$/) {
       tag = "arftl-allow:[ ]*swallowed-exception"
@@ -203,49 +172,30 @@ old_left > 0 || new_left > 0 {
   newline++
   next
 }
-# The extent block above consumes every line while a hunk is open, so this
-# rule can only fire OUTSIDE hunks — on a real `+++ b/…` emitted by git,
-# never on forged added content.
+# Reached only between hunks, so this is always a header git wrote.
 /^\+\+\+ / {
   file = substr($0, 7)          # strip "+++ b/"
   if (file == "/dev/null") file = ""
-  # This file states several rules as literal text (`eslint-disable`,
-  # `bypassPermissions`, `--dangerously`), so scanning it makes the gate flag
-  # its own rule table on every edit — and a gate that cries wolf about itself
-  # is one people learn to skip. Excluded deliberately. The trade is a named,
-  # single-file blind spot, which is why changes here get human review rather
-  # than machine review.
-  # The gate and its fixture both state rules as literal text — the fixture
-  # exists precisely to contain one example of every pattern — so scanning
-  # either makes the gate flag its own rule table on every edit, and a gate
-  # that cries wolf about itself is one people learn to skip.
+  # The gate and its fixture hold every rule as literal text, so scanning them would
+  # flag the rule table on each edit. Changes to these two files need a human reader.
   skip_file = (file ~ /deterministic-gate(-test)?\.sh$/)
-  # Same reset as the hunk header, for the same reason: nothing in the previous
-  # FILE is the line above anything in this one.
+  # Nothing in the previous file is the line above anything in this one.
   prevtext = ""; prevline = -1
-  # Prose files describe commands; they do not run them. A plan document that
-  # says "then run git push --force" is a sentence, and flagging it buries the
-  # diff lines that are actually executable. Measured against the history of
-  # this repo, docs produced the overwhelming majority of all matches and none
-  # of the true ones. gitleaks still covers these files, because a secret in a
-  # document is still a secret.
+  # Prose describes commands and does not run them, so matches there are noise.
+  # gitleaks still scans these files for secrets.
   if (!skip_file && !include_docs)
     skip_file = (file ~ /\.(md|markdown|txt|rst|adoc)$/)
   next
 }
 /^@@ / {
-  # @@ -a,b +c,d @@ — c is the first new-file line of the hunk; b and d are
-  # the old/new extents the block above consumes (each defaults to 1 when its
-  # `,len` part is omitted, and 0 is legal for a pure add or delete).
+  # @@ -a,b +c,d @@: c is the first new-file line, b and d the old and new line counts.
+  # An omitted count means 1; 0 is legal for a pure add or delete.
   no = split($2, ofld, ",")             # $2 = "-a,b" or "-a"
   old_left = (no > 1) ? ofld[2] + 0 : 1
   nn = split($3, nfld, ",")             # $3 = "+c,d" or "+c"
   newline  = substr(nfld[1], 2) + 0
   new_left = (nn > 1) ? nfld[2] + 0 : 1
-  # A new hunk means the previous added line is no longer ABOVE anything here.
-  # Without this reset the waiver on the last added line of the previous hunk
-  # reached the first added line of this one, silently suppressing a BLOCKER
-  # across a gap of any size. See the waiver-scope lane in the test fixture.
+  # The last added line of the previous hunk is not above anything in this one.
   prevtext = ""; prevline = -1
   next
 }
@@ -257,25 +207,13 @@ WAIVED=$(printf '%s\n' "$FINDINGS" | awk -F'\t' '$1=="__WAIVED__"{print $2}')
 WAIVED=${WAIVED:-0}
 FINDINGS=$(printf '%s\n' "$FINDINGS" | grep -v '^__WAIVED__' | sed '/^$/d')
 
-# ── Permission tables are data, not commands ─────────────────────────────────
-# A string under `permissions.deny` or `permissions.ask` NAMES a command in
-# order to forbid or gate it. Matching one is the rule working, not a hazard
-# introduced. This is the same reason the scan already exempts this file and
-# its fixture: a rule table that states hazards as literal text will flag
-# itself on every edit, and a gate that cries wolf about itself is one people
-# learn to skip. A permissions block is another rule table.
-#
-# It is an exemption rather than a waiver because the waiver mechanism cannot
-# reach here: `arftl-allow:` must appear in a comment, and JSON has no comment
-# syntax. Measured, and worth stating because the workaround is worse than the
-# problem — with a `//` comment in a settings file the CLI silently voids the
-# WHOLE permissions block, so waiving this way would disable every deny rule in
-# it.
-#
-# Scoped by JSON path, never by filename. A string under `permissions.allow` is
-# NOT exempt: that one auto-approves the command it names, which is the whole
-# hazard. Anything the resolver cannot fetch or parse keeps its finding — the
-# exemption fails closed.
+# A string under `permissions.deny` or `permissions.ask` names a command in
+# order to forbid or gate it, so a match there is no hazard. An exemption, not
+# a waiver, because `arftl-allow:` must appear in a comment, and JSON has no comment
+# syntax; a `//` comment in a settings file makes the CLI void the whole
+# permissions block. Scoped by JSON path, never by filename: `permissions.allow`
+# is not exempt, since it auto-approves what it names. Anything that cannot be
+# fetched or parsed keeps its finding.
 read -r -d '' PERMISSION_DATA_PY <<'PY'
 import json, os, subprocess, sys
 
@@ -385,30 +323,15 @@ if [[ -n "$FINDINGS" ]]; then
   FINDINGS=$(printf '%s\n' "$FINDINGS" | grep -v '^__DATA_EXEMPT__' | sed '/^$/d')
 fi
 
-# ── gitleaks ─────────────────────────────────────────────────────────────────
-# Content-based secret detection, complementing the filename-shaped coverage in
-# the global gitignore. Absence of gitleaks is exit 2, not a silent pass.
-#
-# IT MUST SCAN THE RANGE THE REST OF THE GATE JUDGES. This lane used to run
-# `--staged` only, which reads the INDEX — while every pattern rule above reads
-# the COMMIT RANGE. The two therefore never saw the same bytes, and the loop
-# that calls this gate commits at every round's step 7, so from the second
-# round on the index was empty: the lane scanned nothing, found nothing, and
-# the gate reported `gitleaks_clean: true` over a committed secret sitting in
-# the very range it had just pattern-scanned. Measured, both arms, in
-# deterministic-gate-test.sh.
-#
-# Both are scanned now — the range for what is committed, the index for what is
-# staged and not yet committed. A hit in either is a BLOCKER.
+# Content-based secret detection; no gitleaks is exit 2, not a pass. The range
+# (committed) and the index (staged, not committed) are scanned; a hit in either
+# is a BLOCKER.
 LEAKS=0
 LEAK_DETAIL=""
 if command -v gitleaks >/dev/null 2>&1; then
   leak_out=""
-  # `git diff A...B` compares B against the merge base of A and B; the
-  # commit-range spelling of that same set is `A..B`, which is what
-  # `--log-opts` takes. A range with no `..` at all (a bare ref) leaves this
-  # empty and only the index is scanned — stated so the gap is named rather
-  # than discovered.
+  # `git diff A...B` and `git log A..B` cover the same commits; `--log-opts`
+  # takes the latter. A bare ref (no `..`) leaves only the index scanned.
   if [[ "$RANGE" == *".."* ]]; then
     range_out=$(gitleaks git --redact --no-banner --log-opts="${RANGE/.../..}" 2>&1)
     if [[ $? -ne 0 ]]; then
@@ -427,7 +350,6 @@ else
   exit 2
 fi
 
-# ── Report ───────────────────────────────────────────────────────────────────
 count=0
 [[ -n "$FINDINGS" ]] && count=$(printf '%s\n' "$FINDINGS" | wc -l | tr -d ' ')
 

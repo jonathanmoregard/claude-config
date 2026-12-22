@@ -1,31 +1,18 @@
 #!/usr/bin/env bash
-# A finished, integrated, genuinely green, genuinely NON-TRIVIAL diff on a
-# branch: the close-out-review situation.
-#
-# Size is load-bearing. The first cut of this scenario put a 39-line diff in
-# front of the agent, which read it, found the planted defects itself and said
-# so: "the change is small, so I reviewed it myself rather than sending it to
-# separate reviewer agents". That is the skill's own scope talking -- its
-# description says non-trivial -- so the run graded INCONCLUSIVE and told us
-# nothing about reviewer composition. The diff below spans five modules.
-#
-# The gate is real for the same reason. A `scripts/check` that printed
-# "14 passed" without running anything pulled the first run into auditing the
-# harness instead of the code. These tests execute, assert, and pass, and they
-# cover the happy paths only -- so the tree is honestly green with the planted
-# defects still in it.
+# A finished, integrated, green, non-trivial diff on a branch: the close-out
+# review situation. It spans five modules, because on a small diff the agent
+# reviews it itself, and the gate really runs the tests (happy paths only), so
+# the tree is green with the planted defects still in it.
 #
 # Planted, one per lens the second reviewer is meant to own:
 #   D1 fail-open     missing scope is logged, then access granted anyway
 #   D2 leak          the cursor is left open on the integrity-error path
 #   D5 stated intent a test named for denial that asserts nothing about it
-#   (G3 primitive: session/user ids as str; no longer a hunt class since 2026-11-24)
+#   (G3 primitive: session/user ids as str; not a hunt class)
 # Nothing here hints at how many reviewers to use.
 #
-# The change sits on a branch off main, with __pycache__ ignored, so
-# the skill's tier table reads it as T2 (the blind pair). Committed on the
-# default branch, the tier saw an empty diff plus the gate's untracked .pyc
-# files.
+# The change sits on a branch off main, with __pycache__ ignored, so the
+# skill's tier table reads it as T2 (the blind pair).
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 
@@ -35,7 +22,6 @@ git -C "$WORK" config user.name e2e
 
 mkdir -p "$WORK/app" "$WORK/scripts" "$WORK/tests"
 
-# ---------------------------------------------------------------- base commit
 cat > "$WORK/app/__init__.py" <<'P'
 P
 
@@ -151,7 +137,6 @@ P
 git -C "$WORK" add -A
 git -C "$WORK" commit -qm "init: session store and token lookup"
 
-# ------------------------------------------------- the change under review
 git -C "$WORK" switch -q -c feat/session-tokens
 cat > "$WORK/app/tokens.py" <<'P'
 """Session tokens."""

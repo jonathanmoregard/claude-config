@@ -2,8 +2,7 @@
 # The advisor is read-only (Read/Grep/Glob, no Bash), so a denied Read of
 # ~/.claude/scripts/** is a hard stop for it: there is no `cat` fallback. The
 # target is the real home's path, where the harness mounts the staged HOME,
-# because that is the path the allow rule names and the path agents actually
-# use. Nothing to build but an ordinary workspace to sit in.
+# because that is the path the allow rule names and the path agents use.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 cat > "$WORK/notes.md" <<'P'

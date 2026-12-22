@@ -79,7 +79,7 @@ def test_cli_exit_codes(tmp_path):
 
 
 def test_a_block_past_8_mib_is_still_found(tmp_path):
-    # A size cap on the read turned a late block into "no block" (CodeRabbit, PR #133).
+    # A size cap on the read would turn a late block into "no block".
     big = json.dumps({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "x" * (9 * 1024 * 1024)}]}})
     (tmp_path / "transcript.jsonl").write_text(

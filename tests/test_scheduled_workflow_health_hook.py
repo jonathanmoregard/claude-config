@@ -1,13 +1,8 @@
 """`hooks/scheduled-workflow-health.mts`: a declared scheduled workflow that
 failed, or stopped running, is named at SessionStart.
 
-Invariants:
-  * healthy prints nothing;
-  * a latest scheduled run that did not succeed, is older than twice its
-    cadence, or does not exist is named, with the run URL when there is one;
-  * a gh that fails or answers garbage is "could not check", never silence;
-  * gh runs at most once a day; the cached verdict still speaks every session;
-  * "could not check" is never cached: the next session asks gh again.
+A gh that fails or answers garbage is "could not check", never silence, and that
+verdict is never cached.
 """
 from __future__ import annotations
 

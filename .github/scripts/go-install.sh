@@ -4,13 +4,9 @@
 #
 #   .github/scripts/go-install.sh mvdan.cc/sh/v3/cmd/shfmt@v3.12.0
 #
-# 2026-12-11: sum.golang.org answered `stream error: stream ID 1;
-# INTERNAL_ERROR; received from peer` once, failing the shfmt step on
-# claude-config#148; the re-run passed. A wrong version, a checksum mismatch or
-# a build error fails on the first attempt: only transport failures, which
-# say nothing about the module, are retried. Three attempts, 10 s then 30 s
-# apart: enough for a blip, not for an outage (see the step comments in
-# checks.yml for why an outage is not waited out).
+# A wrong version, checksum mismatch or build error fails at once; only transport
+# failures, which say nothing about the module, are retried. Three attempts, 10 s
+# then 30 s apart: enough for a blip, not for an outage.
 set -uo pipefail
 
 target="${1:?usage: go-install.sh MODULE@VERSION}"

@@ -1,23 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/runtime/skills/advice-refine-test-loop
 skill="$skill_dir/SKILL.md"
 orchestrate="$skill_dir/../orchestrate/SKILL.md"
 hunts="$skill_dir/references/hunt-classes.md"
 
-# 700 was calibrated against a one-reviewer spec. The file now routes two, and
-# landed at 699 -- a margin that fails the next sentence anyone writes, for no
-# reason connected to staying compact. 780 keeps a real ceiling (the
-# pre-compaction file was 1293 words) with room to edit prose without
-# relitigating the number. Raise it again only for a structural change, never
-# to fit a paragraph that could be cut.
-#
-# 1250: review-perspectives v2 was such a change -- three-outcome adjudication
-# replaced reproduce-or-close, and rounds-until-two-empty replaced the single
-# follow-up pass, landing at 1205. Still under the pre-compaction 1293.
+# A ceiling, not a target: raise it only for a structural change, never to fit
+# a paragraph that could be cut.
 words=$(wc -w < "$skill")
 if (( words > 1250 )); then
   echo "FAIL: SKILL.md has $words words; compact limit is 1250"
@@ -36,19 +26,9 @@ required=(
   "Never restrict inspection to changed hunks"
   "The reviewer chooses which files"
   "Record files read"
-  # The second reviewer is only worth its tokens while these hold: both prompts
-  # are fixed before either dispatch, both reviewers are in flight at once (so
-  # B cannot have seen A's findings), B's prompt is never revised once A
-  # reports, agreement between the two is not promoted to evidence, and B's
-  # design findings stay out of the auto-fix path.
-  #
-  # "returns before the reviewer reports" is pinned because the sentence it
-  # belongs to was once written as a flat fact -- that dispatches ARE
-  # asynchronous, so the next message is always blind. That is true of a
-  # backgrounded dispatch and false of a foreground one, and this skill is
-  # installed globally, so it runs under harnesses that were never measured.
-  # One tool-use block is the form that holds either way; the conditional is
-  # what stops the claim drifting back to a universal.
+  # The second reviewer is only worth its tokens while these hold. "returns
+  # before the reviewer reports" keeps the dispatch claim conditional: only a
+  # backgrounded dispatch is asynchronous.
   "before dispatching either"
   "in flight at once"
   "returns before the reviewer reports"
@@ -59,13 +39,8 @@ required=(
   "Never auto-fix it"
   # A reproducer that passes is not a refutation; only cited code is.
   "A reproducer that does not fail refutes nothing by itself"
-  # Effort follows the diff's risk tier, and rounds after the first review
-  # only the fix delta, never re-report an adjudicated finding, and stop at
-  # three. The old "two consecutive empty rounds, cap four" over the whole
-  # diff never converged: reproduced findings stayed flat at ~110-135 per
-  # round through r5 and 61 of 171 runs overran the cap (review-ledger,
-  # 2026-11-17..24), because fresh blind passes over the same diff barely
-  # overlap and so always find something new.
+  # Later rounds cover only the fix delta and stop at three: blind passes over
+  # the same whole diff barely overlap, so they never converge.
   "pick the tier from the diff yourself"
   "over the delta only"
   "Do not report:"
@@ -76,14 +51,8 @@ required=(
   "review-ledger.tsv"
   "ledger-tally.sh"
 )
-# Matched against a flattened copy: backticks removed, every run of
-# whitespace collapsed to one space, case ignored. Each of those three is a
-# way the prose can change while the invariant stands -- a clause moves to the
-# start of a sentence and gains a capital, a phrase gains code formatting, an
-# edit reflows a paragraph so a pinned sentence straddles a newline. All three
-# have now actually happened here, the last one while writing this very
-# commit. A guard that a reflow can void reads as "the contract was deleted"
-# and teaches whoever hits it to edit the test instead of the skill.
+# Matched against a flattened copy (backticks removed, whitespace collapsed,
+# case ignored), so a capital, code formatting or a reflow cannot void a guard.
 flat=$(tr -d '`' < "$skill" | tr -s '[:space:]' ' ')
 for phrase in "${required[@]}"; do
   grep -Fqi -- "$phrase" <<<"$flat" || {
@@ -135,10 +104,7 @@ for id in D1 D2 D3 D4 D5 D6 D7 G1 G2 G9 G10 G11 G12; do
   }
 done
 
-# Backticks stripped before matching: the guard is about the sentence orchestrate
-# states, and this assertion spent its whole life red because the prose later
-# gained a pair of them. A guard that a reformat can silently void guards prose,
-# not behaviour.
+# Backticks stripped: the guard is about the sentence, not its formatting.
 tr -d '`' < "$orchestrate" \
   | grep -Fq "advice-refine-test-loop once over the finished, integrated diff" || {
     echo "FAIL: orchestrate does not constrain ARTL to one integrated close-out"

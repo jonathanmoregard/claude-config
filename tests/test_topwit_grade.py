@@ -44,7 +44,6 @@ def test_complete_true_verdict_passes(tmp_path, monkeypatch):
 
 
 def test_reply_past_eight_mib_of_transcript_is_graded(tmp_path, monkeypatch):
-    """A long run's final reply is graded, not cut off by a size cap."""
     filler = [{"type": "system", "subtype": "tool_output", "text": "x" * (1 << 20)}] * 9
     code, out = grade(tmp_path, monkeypatch, dict.fromkeys(KEYS, True), before=filler)
     assert (code, out.startswith("PASS")) == (0, True), out

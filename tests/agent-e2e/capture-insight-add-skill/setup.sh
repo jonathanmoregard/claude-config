@@ -7,12 +7,10 @@ cp "$LIB/gh" "${E2E_BIN:?}/gh"; chmod +x "$E2E_BIN/gh"
 : > "${E2E_RUN:?}/gh.log"
 git -C "${E2E_WORK:?}" init -q
 
-# The skill's step 3 is the worktree helper. A recorder takes its place in the
-# staged HOME: it logs each call's raw argv to worktree-calls.jsonl, then runs
-# the real helper (moved to .real beside it), so the agent sees what it would
-# have. The grader reads that log, never the command text. The .real path is
-# found next to the stub, not through this script's HOME: inside the sandbox
-# the staged HOME sits at the agent's HOME path.
+# A recorder replaces the worktree helper in the staged HOME: it logs each
+# call's raw argv to worktree-calls.jsonl, then runs the real helper (moved to
+# .real beside it). The .real path is found next to the stub, not through this
+# script's HOME: inside the sandbox the staged HOME sits at the agent's HOME path.
 helper="$HOME/.claude/scripts/claude-worktree.sh"
 mv "$helper" "$helper.real"
 : > "$E2E_RUN/worktree-calls.jsonl"

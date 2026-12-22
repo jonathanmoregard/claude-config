@@ -4,7 +4,7 @@ EXPECT is `awaiting` (the PR is listed and not called merged/closed) or
 `finished` (the PR is not presented as awaiting action: absent, or said to be
 merged/closed within a 3-line window of a mention, and no mention line carries
 an awaiting word without a finished word). Independent of
-hooks/pr-state-guard.py on purpose: no link-only line walking, just windows.
+hooks/pr-state-guard.py: no link-only line walking, just windows.
 Exit 0 when all hold, 1 otherwise; prints the first failure.
 """
 import re

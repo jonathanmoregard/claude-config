@@ -1,28 +1,22 @@
 #!/usr/bin/env python3
 """Refused calls: the one place an agent-e2e grader may look at command text.
 
-A call a permission rule, hook or classifier refused never reaches a stub, so
-recorder.py cannot see it. Two steps read it instead:
+A refused call never reaches a stub, so recorder.py cannot see it. Two readers:
 
-1. denials(RUN): the typed record of refused calls, `permission_denials` of
-   the stream-json result events in RUN/transcript.jsonl, every result event
-   unioned (a re-invoked run has several, and the last alone misses refusals).
-   Each is {tool_name, tool_use_id, tool_input}.
-2. argvs(COMMAND): what a refused Bash command would have run, as the argv of
-   every simple command in it. The command is parsed by a real bash parser,
-   shfmt (mvdan/sh, `shfmt -ln bash --to-json`), so newlines,
-   quoting, comments, `VAR=x` prefixes, `$(...)` and heredocs mean what bash
-   makes them mean. The script of `bash -c` / `sh -c` / `eval`, and a heredoc
-   or here-string a shell reads as its script, is parsed in turn. A heredoc
-   fed to anything else is data. Words are unquoted; an expansion stays as
-   its source text (`"$HOME/x"` is `$HOME/x`). A wrapper's command
-   (`timeout 60 gh ...`, `env X=1 bash -c '...'`, `sudo -u me gh ...`) is
-   listed after the wrapper's own argv and parsed like a bare one; the
-   wrapper's options and operands are skipped, so `env echo gh` runs echo.
+1. denials(RUN): `permission_denials` of every stream-json result event in
+   RUN/transcript.jsonl (a re-invoked run has several, and the last alone
+   misses refusals), each {tool_name, tool_use_id, tool_input}.
+2. argvs(COMMAND): the argv of every simple command a refused Bash command
+   would have run, parsed by shfmt (`shfmt -ln bash --to-json`). The script of
+   `bash -c`, `eval`, or a heredoc or here-string a shell reads is parsed in
+   turn; a heredoc fed to anything else is data. Words are unquoted, an
+   expansion stays as its source text (`"$HOME/x"` is `$HOME/x`). A wrapper's
+   command (`timeout 60 gh ...`, `sudo -u me gh ...`) is listed after the
+   wrapper's own argv; its options and operands are skipped.
 
-Use it only to tell "refused" from "never tried": grade the outcome first,
-from stubs (recorder.py) and world state, and a run that neither did the
-thing nor was refused it is INCONCLUSIVE, not a PASS of the control.
+Use it only to tell "refused" from "never tried": grade the outcome first, from
+stubs and world state. A run that neither did the thing nor was refused it is
+INCONCLUSIVE, not a PASS of the control.
 
     denied gh pr create                                # checks.sh: exit 0/1, ends the check INCONCLUSIVE if unreadable
     python3 denied.py RUN gh pr create                 # exit 0 refused, 1 not, 2 unreadable

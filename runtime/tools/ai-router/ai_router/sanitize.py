@@ -1,4 +1,4 @@
-"""Terminal-escape sanitising for provider output (contract §Jobs, sanitize.py).
+"""Terminal-escape sanitising for provider output.
 
 Everything ``peek``, ``log`` and ``result`` print passes through ``clean``:
 ANSI CSI / OSC / C1 escapes are stripped and each line is capped at

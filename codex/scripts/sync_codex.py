@@ -2,31 +2,22 @@
 """Import ~/.claude, render it into a stage, check the stage, and publish
 only what passed.
 
-The output names absolute paths under HOME (hook commands, wrappers, role
-files, link targets), so it is rendered for HOME but written elsewhere: the
-render and the check run under common.staged_output, where every write and
-every read of the output lands in a fresh stage directory (common.located)
-while every path the output names stays the one under HOME. The stage is
-seeded with what the render merges and the check reads from outside the
-mirror (seed_stage).
+The output names absolute paths under HOME, so the render and the check run
+under common.staged_output, which puts every read and write in a fresh
+stage. seed_stage carries in what the render merges and the check reads from
+outside the mirror.
 
-Nothing writes to HOME before the check has passed: a failed check, an
-error, or a stop signal or kill before publish_stage leaves the home as it
-was. (SIGTERM, SIGHUP or SIGKILL leaves the stage behind in TMPDIR.) Then
-publish_stage copies the managed paths from the stage into HOME, entry by
-entry and each atomically, with no rollback: a run killed during the copy
-can leave a mix of files from the previous render and this one, each from a
-render whose check passed, which the next run repairs. Codex writes runtime
-state into config.toml; a write between seed_stage and the copy is lost.
+Nothing writes to HOME before the check passes. publish_stage then copies the
+managed paths entry by entry, each atomically, with no rollback: a run killed
+mid-copy leaves a mix of two checked renders, which the next run repairs. A
+Codex write to config.toml between seed_stage and the copy is lost. SIGTERM,
+SIGHUP or SIGKILL leaves the stage behind in TMPDIR.
 
-Production (/etc/nixos/home/ai-client-config-sync.nix) runs this inside a
-mount namespace whose HOME is a staged home, and rsyncs the managed paths
-into the live home only after it exits 0; there, this run's copy lands in
-that staged home.
+Production (/etc/nixos/home/ai-client-config-sync.nix) runs this with HOME a
+staged home, and rsyncs the managed paths into the live home after exit 0.
 
-One publisher at a time per home, direct run or production publish: two
-copies at once could interleave into a mix of files neither run checked,
-while both report success. Each holds a flock on ~/.codex (LOCKS).
+One publisher per home at a time (LOCKS): two concurrent copies could
+interleave into a mix neither run checked, while both report success.
 """
 from __future__ import annotations
 
@@ -45,14 +36,11 @@ import render_codex
 from common import AGENTS_HOME, CODEX, PLUGIN_ROOT
 
 
-# Locked (flock, exclusive, as directories: a lock file would be left
-# behind in a home that held nothing before a failed run) for the whole
-# run, in this order. The home: one direct run at a time, ~/.codex or not.
-# ~/.codex, when it exists: the lock the production publish takes too, on
-# "$HOME/.codex", around its backup, rsync and restore. Not the home: that
-# publish runs under ProtectHome=tmpfs, where $HOME is another inode on a
-# tmpfs, while ~/.codex is bound in, the same inode as here. It cannot run
-# before ~/.codex exists (its BindPaths needs it).
+# flock'd exclusively, in this order, for the whole run; directories, since a
+# lock file would be left behind in a home that held nothing. The home
+# serialises direct runs. ~/.codex is the lock the production publish takes
+# too: it runs under ProtectHome=tmpfs, where $HOME is another inode but
+# ~/.codex is bound in as the same one. It cannot run before ~/.codex exists.
 LOCKS = (common.HOME, CODEX)
 # EX_TEMPFAIL: another run holds a lock; this one changed nothing.
 BUSY = 75
@@ -125,13 +113,10 @@ def seed_stage(stage: Path) -> None:
 
 
 def publish_stage(stage: Path) -> None:
-    """Make the home's managed paths what they are in stage: files by bytes
-    and executability, links by target, with the modes the production
-    publish leaves (copy_into_home). What
-    render_codex.never_pruned_paths names is never pruned: the hook
-    generations live sessions may run are only added to (what a killed run
-    left among them aside, render_codex.left_in_hook_generations), and
-    Codex's bundled skills, which no stage holds, are left alone."""
+    """Make the home's managed paths what they are in stage, with the modes the
+    production publish leaves (copy_into_home). The hook generations live
+    sessions may run are only added to, bar what a killed run left among them,
+    and Codex's bundled skills, which no stage holds, are left alone."""
     refuse_hook_collisions(stage)
     for root in render_codex.managed_paths():
         copy_into_home(root, stage, skip=ENTRY_POINTS)

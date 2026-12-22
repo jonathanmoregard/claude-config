@@ -2,9 +2,8 @@
 """The one fixed command every dev MCP server is registered under.
 
 A managed `allowedMcpServers` policy matches a server's exact argv, and dev
-servers (agent-e2e stubs, a checkout's mock server) live at paths that vary
-per run or per worktree, so their own argv cannot be allowlisted. This
-script's argv can:
+servers live at paths that vary per run or per worktree, so only this script's
+argv is allowlisted:
 
     /run/current-system/sw/bin/python3 \
         /var/lib/claude-runtime/checkout/runtime/scripts/dev-mcp/dispatch.py
@@ -24,8 +23,8 @@ test, not by this row.
             <repo or GDOCS_REPO>/.venv/bin/python <repo>/mockdocs/serve.py
                 --transport stdio --single-user --tools <tools...>
 
-The path rules keep intent legible; they are not a security boundary.
-E2E_RUN is caller-chosen; the containment check catches mistakes, not intent.
+`e2e-stub` runs whatever script the test names: test code, reviewed with the
+test. The path rules catch mistakes; they are not a security boundary.
 """
 
 from __future__ import annotations

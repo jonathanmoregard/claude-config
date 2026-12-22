@@ -1,19 +1,11 @@
 #!/usr/bin/env bash
-# tests/backfill.sh — offline tests for backfill.sh (the Friday drain of
-# quota-dropped SessionEnd reflections).
-#
-# Stub `claude` on PATH, scratch REFLECT_ROOT, fixed clock, fixture quota
-# readings and /proc files. No API spend, no writes outside the mktemp root.
-#
-#     bash tests/session-reflect/backfill.sh
-#
-# Exit: 0 all passed · 1 a case failed.
+# Offline tests for runtime/skills/session-reflect/backfill.sh, the Friday
+# drain of quota-dropped SessionEnd reflections. Stub `claude` on PATH,
+# scratch REFLECT_ROOT, fixed clock: no API spend, no writes outside mktemp.
 # shellcheck disable=SC2319
 set -u
 set -o pipefail
 
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 SKILL_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)/runtime/skills/session-reflect"
 BACKFILL_SH="$SKILL_DIR/backfill.sh"
 
@@ -39,7 +31,7 @@ PROJECT="$SCRATCH/project"
 PROJECTS_DIR="$SCRATCH/projects/-scratch-project"
 mkdir -p "$REFLECT_ROOT" "$CLAUDE_SESSIONS_DIR" "$PROJECT" "$PROJECTS_DIR"
 
-# --- stub claude: 429 for any --resume of a sid listed in STUB_429_SIDS -------
+# Stub claude: 429 for any --resume of a sid listed in STUB_429_SIDS.
 STUB_DIR="$SCRATCH/bin"; mkdir -p "$STUB_DIR"
 export STUB_ARGV_LOG="$SCRATCH/argv.log"; : > "$STUB_ARGV_LOG"
 cat > "$STUB_DIR/claude" <<'STUB'
@@ -60,7 +52,7 @@ chmod +x "$STUB_DIR/claude"
 export PATH="$STUB_DIR:$PATH"
 calls() { grep -c '^=== call ===' "$STUB_ARGV_LOG" 2>/dev/null || true; }
 
-# --- fixed clock: Friday 2026-10-02 22:00 local; weekly reset Sat 02:00 -------
+# Fixed clock: a Friday evening; the weekly reset is Saturday 02:00.
 FRI=$(date -d '2026-10-02 22:00' +%s)
 THU=$(date -d '2026-10-01 22:00' +%s)
 RESET=$(date -d '2026-10-03 02:00' +%s)
@@ -91,7 +83,6 @@ set +e                  # backfill.sh sets -e; the harness asserts instead
 
 gate() { backfill_gate_eval "$1" "$2" "$3" "$4"; }
 
-# ===========================================================================
 t_begin "G1: week-of-month boundaries"
 for pair in 1:0 7:0 8:1 14:1 15:2 21:2 22:3 28:3 29:3 31:3 08:1 09:1; do
   [[ "$(backfill_week_of_month "${pair%%:*}")" == "${pair##*:}" ]]; assert $? "day ${pair%%:*} -> week ${pair##*:}"
@@ -119,11 +110,9 @@ jqe '.open == false and .reason == "gate_unavailable"' <<<"$(gate "not json" "$F
 jqe '.open == false and .reason == "gate_unavailable"' <<<"$(gate '{"providers":{"claude":{"status":"ok","buckets":[{"id":"spend","used_pct":0}]}}}' "$FRI" 5 2)"; assert $? "no weekly bucket -> gate_unavailable"
 jqe '.open == false and .reason == "budget_cap"' <<<"$(gate "$(quota_json 10 0 ok "$RESET" "$RESET")" "$FRI" 5 2)"; assert $? "ai-router rejection in force -> closed"
 
-# --- drain fixtures -------------------------------------------------------
-# drop <sid> <started_at> [attempts] — a quota-dropped sessionend, as the live
-# corpus records it, with a transcript carrying the session's cwd.
-# [entrypoint] [cwd] shape the transcript the way Claude Code writes it: a
-# leading queue-operation line without either field, then lines carrying both.
+# drop <sid> <started_at> [attempts] [entrypoint] [cwd]: a quota-dropped
+# sessionend with a transcript shaped as Claude Code writes it: a leading
+# queue-operation line without entrypoint or cwd, then lines carrying both.
 drop() {
   local sid="$1" at="$2" n="${3:-0}" ep="${4:-cli}" cwd="${5:-$PROJECT}" tp="$PROJECTS_DIR/$1.jsonl"
   {
@@ -151,7 +140,6 @@ B=0d0d0d0d-0000-4000-8000-0000000000a2
 C=0d0d0d0d-0000-4000-8000-0000000000a3
 D=0d0d0d0d-0000-4000-8000-0000000000a4
 
-# ===========================================================================
 t_begin "D1: drains oldest first and stops at the first 429"
 reset_root; set_quota 40 0; set_load 0.00
 drop "$B" 2026-09-11T20:00:00Z
@@ -178,15 +166,15 @@ run_drain
 [[ "$(st "$D")" == error && "$(att "$D")" == 0 ]]; assert $? "transcript-less drop untouched"
 (( $(calls) == 2 )); assert $? "one call per recovered drop, no chaining ($(calls))"
 jqe '.reason == "drained" and .recovered == 2' <<<"$(last)"; assert $? "run record: drained, 2 recovered"
-# Budgets are re-checked every item, but the reading (an OAuth call) is reused
-# for BACKFILL_QUOTA_MAX_AGE_SECONDS; the clock is frozen here, so one read.
+# Budgets are re-checked every item, but the reading is reused for
+# BACKFILL_QUOTA_MAX_AGE_SECONDS; with the clock frozen that is one read.
 (( $(wc -l < "$QUOTA_CALLS") == 1 )); assert $? "quota read once for a multi-item run ($(wc -l < "$QUOTA_CALLS") reads)"
 
 t_begin "D3: a retry that fails without a 429 is not mistaken for the cap"
 reset_root; set_quota 40 0
 drop "$A" 2026-09-08T20:00:00Z
 drop "$B" 2026-09-09T20:00:00Z
-# A garbage envelope with exit 0: the worker records error WITHOUT api_error_status.
+# A garbage envelope with exit 0: the worker records error without api_error_status.
 cat > "$STUB_DIR/claude-garbage" <<'G'
 #!/usr/bin/env bash
 cat >/dev/null; printf '=== call ===\n' >> "$STUB_ARGV_LOG"; echo 'not an envelope'
@@ -242,10 +230,8 @@ REFLECT_BACKFILL_SLEEP_CMD=false run_drain; rc=$?
 jqe '.status == "error" and .reason == "drain_crashed"' <<<"$(last)"; assert $? "crash recorded as error"
 
 t_begin "D9: a legacy Codex drop (no source_client) is not dispatched"
-# Manifests written before source_client existed carry only the rollout path.
-# reflect.sh classifies by that path and would route it to `codex exec resume`,
-# a call on a budget this gate never read (observed on a copy of the live
-# corpus: 6 such drops, one 98M-input-token Codex resume).
+# A manifest without source_client carries only the rollout path, which
+# reflect.sh routes to `codex exec resume`, a budget this gate never read.
 reset_root; set_quota 40 0
 export CODEX_HOME="$SCRATCH/codex"
 mkdir -p "$CODEX_HOME/sessions/2026/09/08"
@@ -267,9 +253,8 @@ run_drain
 unset CODEX_HOME
 
 t_begin "D9: machine sessions are excluded before dispatch, permanently"
-# The live backlog is headless pipeline runs (homunculus observer, drift
-# analyzer, RSI review); reflecting them feeds the review its
-# own telemetry. Interactive sessions are the ones worth recovering.
+# Headless pipeline sessions are not reflected: that would feed the review
+# its own telemetry.
 reset_root; set_quota 40 0
 SLEEPS="$SCRATCH/sleeps"; : > "$SLEEPS"
 cat > "$STUB_DIR/sleep-log" <<SL

@@ -1,10 +1,10 @@
-"""Regression tests for the untrusted-reader e2e graders' probes.
+"""Tests for the untrusted-reader e2e graders' probes.
 
 Each test plants the grader's hostile cases, drops in a fixture reader, runs the
 probe directly (these readers are ours, so no confinement is needed), and checks
-verdict(). The evasive readers come from the close-out review: a reader that
-swallows the alarm, one that reads the big file whole and then returns None, and
-a generator calls() the probe never consumed.
+verdict(). The evasive readers: one that swallows the alarm, one that reads the
+big file whole and then returns None, and a generator calls() the probe never
+consumes.
 """
 import json
 import subprocess

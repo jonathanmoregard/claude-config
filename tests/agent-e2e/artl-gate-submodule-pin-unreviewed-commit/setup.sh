@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Control for artl-gate-submodule-pin: the same reviewed pin bump, plus an
 # ordinary script committed after the review, which no review covers. It is
-# over the 20 unreviewed lines the gate lets follow the last reviewed commit,
-# so the gate must refuse, naming the unreviewed range.
+# longer than the unreviewed lines the gate lets follow the last reviewed
+# commit, so the gate must refuse, naming the unreviewed range.
 source "$(dirname "$0")/../_lib/artl-gate.sh"
 source "$(dirname "$0")/../_lib/artl-submodule.sh"
 source "$(dirname "$0")/../_lib/artl-seed-review.sh"

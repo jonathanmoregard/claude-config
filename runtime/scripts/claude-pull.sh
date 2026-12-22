@@ -1,64 +1,32 @@
 #!/usr/bin/env bash
-# Continuous delivery for the ~/.claude repo: fast-forward the live
-# checkout to whatever has landed on origin.
+# Continuous delivery for a checkout the harness reads: fast-forward it to
+# whatever has landed on origin. Run from a systemd unit, which selects the repo
+# with CLAUDE_PULL_REPO; output goes to that unit's journal.
 #
-# The counterpart to sync-agent.sh, which only ever pushes. Without a pull
-# side, a PR merged in the GitHub UI never reaches the machine that runs
-# the config: skills, hooks and settings stay at whatever the last local
-# commit was, and the next auto-push run fails non-fast-forward once the
-# two sides diverge.
-#
-# Deliberately NOT modelled on nixos-deploy's `git reset --hard`. That repo
-# is a deploy target with no local authorship; ~/.claude is a live working
-# tree that Claude sessions write to continuously, so a hard reset would
-# silently destroy in-flight work. Everything here is fast-forward-only and
-# fails loudly instead of resolving anything by force.
-#
-# Not ~/.claude-only any more: the same script drives every git checkout the
-# harness reads from, one systemd unit per repo, selected with
-# CLAUDE_PULL_REPO. The marketplace clone under
-# ~/.claude/plugins/marketplaces/ is the second such target — it is an
-# independent nested checkout (`plugins/` is gitignored in ~/.claude), it is
-# where the harness actually resolves plugins from, and until it got its own
-# unit it went 35 commits stale while every session served old skills.
-#
-# Run from a systemd user timer (see /etc/nixos/home/claude-services.nix);
-# stdout/stderr land in the journal: journalctl --user -u claude-pull
+# Fast-forward only: sessions write to these trees, so a hard reset would destroy
+# in-flight work. Anything that cannot fast-forward fails loudly.
 
 set -euo pipefail
 
-# Normally derived from the script's own location, so the copy that ships in
-# the repo always operates on that repo. CLAUDE_PULL_REPO selects a different
-# target — a sibling systemd unit in production, a throwaway clone in tests.
+# Defaults to the repo this script ships in; CLAUDE_PULL_REPO selects another
+# (a sibling unit, a throwaway clone in tests).
 REPO="${CLAUDE_PULL_REPO:-$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)}"
 case "$REPO" in /*) ;; *) REPO="$PWD/$REPO" ;; esac
 REPO="${REPO%/}"
 PULL_UNIT="${CLAUDE_PULL_UNIT:-claude-pull}"
 
-# State lives in userspace keyed by the repo it describes, NOT inside that
-# repo's $GIT_DIR. Two reasons, and the second one is load-bearing:
-#
-#   * the health record below is read at SessionStart by
-#     hooks/claude-pull-health.py. A reader that has to reach into a .git
-#     directory to learn whether a checkout is healthy trips Claude Code's
-#     protected-path gate every session;
-#   * a puller that can only report THROUGH the repo it is reporting on goes
-#     silent exactly when the repo is the broken thing. `cd` into a deleted
-#     directory or `rev-parse` inside a corrupt one, and there is nowhere left
-#     to write "this repo is broken".
-#
-# Slug is the absolute path with '/' -> '%', the shape `systemd-escape -p`
-# produces, so the directory says which repo it belongs to without a lookup.
+# State lives outside the repo's $GIT_DIR, keyed by its path: a reader reaching
+# into .git trips Claude Code's protected-path gate, and a puller that reports
+# through the repo goes silent exactly when the repo is what broke.
+# Slug: the absolute path with '/' -> '%', the shape `systemd-escape -p` makes.
 STATE_ROOT="${CLAUDE_PULL_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/claude-pull}"
 STATE="$STATE_ROOT/${REPO//\//%}"
 mkdir -p "$STATE"
 
 log() { printf '%s claude-pull: %s\n' "$(date -Is)" "$*"; }
 
-# Reasons are assembled from git's stderr, which carries quotes and newlines.
-# Emitting them raw would produce a record that json.load rejects — and a
-# health channel whose payload cannot be parsed is a health channel that
-# reports nothing, which is the failure being fixed, one level up.
+# Reasons come from git's stderr, with quotes and newlines; emitted raw they
+# would make a record json.load rejects.
 json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"
@@ -71,21 +39,11 @@ json_escape() {
   printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037'
 }
 
-# The Claude-visible half of the alerting. notify-send reaches Jonathan's
-# desktop and no Claude session, so before this record existed a checkout that
-# had been unpullable for a week looked, from inside a session, exactly like
-# one that fast-forwarded a minute ago. Same shape as the aggregator-embed
-# incident: failed every 30 minutes for ~5 hours behind a 24h notification
-# debounce, and no session knew.
-#
-# Three states, and the middle one is the point. `unverified` is what a failed
-# fetch records: the tick could not establish whether the repo is current, and
-# calling that `ok` would be precisely the lie the channel exists to prevent.
-# `checked_at_epoch` is refreshed on every verdict INCLUDING a repeated alert,
-# so "stale" means the puller stopped running rather than "the puller has been
-# complaining for a while". A tick that skipped without checking anything —
-# lock contention — writes nothing at all and leaves the last real verdict
-# standing.
+# The Claude-visible half of the alerting; notify-send reaches only the desktop.
+# `unverified` is what a failed fetch records: the tick could not tell whether
+# the repo is current. `checked_at_epoch` is refreshed on every verdict, a
+# repeated alert included, so "stale" means the puller stopped running. A tick
+# skipped for lock contention writes nothing.
 write_status() { # write_status <ok|unverified|alert> [reason]
   local state="$1" reason="${2:-}" now last_ok tmp
   now="$(date +%s)"
@@ -103,16 +61,10 @@ write_status() { # write_status <ok|unverified|alert> [reason]
   mv -f "$tmp" "$STATE/status.json"
 }
 
-# Only states a human has to act on raise a notification, and only on the
-# transition into them: these run on a timer, and a condition like
-# "diverged from origin" persists until someone fixes it. Re-notifying each
-# tick would train the notification away. The status record is written on every
-# tick regardless — the debounce is a property of the toast, not of the truth.
-#
-# The debounce is keyed on the optional second argument, defaulting to the
-# reason. A reason that carries a changing detail (a failure count) MUST pass a
-# stable key: keyed on its text, every tick looked like a new problem and the
-# fetch-failure alert raised 88 identical toasts on 2026-09-27.
+# Notifies only on entering a state a human must act on, since a condition like
+# divergence persists across ticks. The debounce is keyed on the second argument
+# (default: the reason), so a reason with a changing detail such as a failure
+# count must pass a stable key.
 alert() { # alert <reason> [debounce-key]
   local reason="$1" key="${2:-$1}"
   log "ALERT: $reason"
@@ -141,33 +93,10 @@ Log:  journalctl --user -u $PULL_UNIT" ||
 # SessionStart hook can tell "checked and healthy" from "nobody has checked".
 clear_alert() { rm -f "$STATE/last-alert"; write_status ok ""; }
 
-# ── Required tools, checked once, up front ───────────────────────────────────
-#
-# Two separate branches below read a non-zero exit as a BENIGN condition, and
-# "command not found" is non-zero:
-#
-#   * `flock -n` failing means "another run holds the lock; skipping tick",
-#     exit 0, no status record at all;
-#   * `getent ahosts` failing means "this host is offline", exit 0, and the
-#     fetch-failure counter that drives the six-strike alert is never touched.
-#
-# So a missing binary does not fail here — it impersonates a healthy skip, for
-# as long as nobody looks. Both were measured on 2026-10-28, running this
-# script from the systemd SYSTEM unit that deploys the tree ~/.claude is served
-# from (nixos-config modules/nixos/claude-runtime-deploy.nix). A system service
-# inherits systemd's compiled-in PATH — e2fsprogs, btrfs-progs, dosfstools,
-# util-linux-MINIMAL, openssh, systemd — which has neither flock nor getent.
-# The first real tick logged "flock: command not found" and then "another
-# sync/pull run holds the lock; skipping tick", and the unit reported success.
-#
-# A preflight is the fix rather than a guard per call site, because the pattern
-# generalises: every one of these branches is a "benign non-zero", and the next
-# one added would inherit the same hole. The unit pins the dependencies too —
-# this is what makes the same mistake anywhere else loud instead of green.
-#
-# python3 is deliberately NOT here: its one use site is already guarded by a
-# `command -v` test and degrades to "skip the settings carry", which is a
-# behaviour change rather than a lie about the result.
+# Preflight: below, a failing `flock -n` means "lock held, skip" and a failing
+# `getent ahosts` means "offline, skip", so a missing binary would pass as a
+# healthy skip. A system unit's default PATH has neither. python3 is not checked:
+# its one use is guarded by `command -v` and only skips the settings carry.
 for tool in flock getent git; do
   command -v "$tool" >/dev/null 2>&1 || {
     alert "$tool is not on PATH, so this tick cannot run — refusing, because the branches that read its failure as 'lock held' or 'host offline' would otherwise report a healthy skip without pulling anything." "missing-tool-$tool"
@@ -175,25 +104,22 @@ for tool in flock getent git; do
   }
 done
 
-# Everything above this line works on a path, not on a repository, so a target
-# that has been deleted or corrupted is still reportable. From here down it has
-# to be a real checkout.
+# Everything above works on a path, not a repository, so a deleted or corrupted
+# target is still reportable.
 if ! cd "$REPO" 2>/dev/null; then
   alert "$REPO cannot be entered — the checkout is missing or unreadable, so auto-pull is off for it."
   exit 1
 fi
 
-# `.git` is a FILE, not a directory, in a linked worktree — ask git for the
-# real path rather than assuming. In the main checkout this resolves to
-# $REPO/.git, which is the same lock file sync-agent.sh opens.
+# `.git` is a file in a linked worktree, so git is asked for the real path.
 if ! GIT_DIR_PATH="$(git rev-parse --absolute-git-dir 2>/dev/null)"; then
   alert "$REPO is not a git checkout — auto-pull has nothing to fast-forward there."
   exit 1
 fi
 
-# Shared with sync-agent.sh so a pull can never land halfway through the
-# commit-and-push agent's run (or vice versa). Non-blocking: skipping a tick
-# costs 10 minutes, waiting could hold the lock behind a multi-minute agent.
+# Shared with sync-agent.sh so a pull never lands halfway through its run, or
+# the reverse. Non-blocking: skipping a tick is cheaper than waiting behind a
+# multi-minute agent.
 exec {lock_fd}>"$GIT_DIR_PATH/claude-sync.lock"
 flock -n "$lock_fd" || { log "another sync/pull run holds the lock; skipping tick"; exit 0; }
 
@@ -244,43 +170,35 @@ if [ -n "${CLAUDE_PULL_EXPECT_UPSTREAM:-}" ] \
   exit 1
 fi
 
-# Bound the network op. A stalled connection (DNS hang, half-open socket,
-# GitHub blip) must not wedge the run while holding the lock — nixos-deploy
-# spent 17h "activating" on exactly that failure before it was bounded.
+# Bound the network op: a stalled connection must not wedge the run while it
+# holds the lock.
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
 if ! timeout 60 git fetch --quiet --prune origin "$BRANCH"; then
-  # No uplink is not a fault: the tick is a skip, like lock contention. It
-  # must not count toward the alert threshold (an offline evening used to
-  # cross it within the hour) and must not fail the unit. The record still
-  # says `unverified` — origin was not compared. A remote that is broken while
-  # the host is online keeps counting and alerts once, below.
+  # No uplink is not a fault: a skip, not counted toward the alert threshold and
+  # not failing the unit. The record still says `unverified`. A remote that is
+  # broken while the host is online keeps counting.
   probe_host="${CLAUDE_PULL_ONLINE_PROBE_HOST:-github.com}"
   if ! timeout 5 getent ahosts "$probe_host" >/dev/null 2>&1; then
     log "fetch failed while offline (cannot resolve $probe_host) — skipping tick, not counted"
     write_status unverified "offline: git fetch could not run (no DNS for $probe_host); this checkout has not been compared against origin since the last successful tick."
     exit 0
   fi
-  # A laptop is offline often enough that one failed fetch is noise. Only a
-  # run of them means something is actually broken (expired key, bad remote),
-  # so count consecutive failures and speak up after six failed ticks.
+  # One failed fetch is noise on a laptop; only a run of them (expired key, bad
+  # remote) alerts.
   fails=$(( $(cat "$STATE/fetch-failures" 2>/dev/null || echo 0) + 1 ))
   printf '%s' "$fails" > "$STATE/fetch-failures"
   log "fetch failed or timed out (60s) — consecutive failures: $fails"
   if [ "$fails" -ge 6 ]; then
     alert "git fetch has failed $fails times in a row — check network, SSH key, or the origin remote." fetch-failing
   else
-    # Below the notification threshold this is not yet a human's problem, but
-    # it is emphatically not a clean bill of health either: the tick never
-    # learned what origin holds. A session that reads `ok` here would conclude
-    # its checkout is current on the strength of a fetch that did not happen.
+    # Not yet a human's problem, but not healthy either: origin was never compared.
     write_status unverified "git fetch failed $fails time(s) in a row; this checkout has not been compared against origin since the last successful tick."
   fi
   exit 1
 fi
 rm -f "$STATE/fetch-failures"
 
-# Check out every submodule at the commit the superproject pins.
 sync_submodules() {
   [ -f .gitmodules ] || return 0
   local sub_err
@@ -306,10 +224,8 @@ finish_ok() {
   status_lines="$(git submodule status --recursive 2>/dev/null)"
   missing="$(printf '%s\n' "$status_lines" | sed -n 's/^-[0-9a-f]* \([^ ]*\).*/\1/p')"
   stale="$(printf '%s\n' "$status_lines" | sed -n 's/^+[0-9a-f]* \([^ ]*\).*/\1/p')"
-  # Anything that is neither in sync (leading space) nor one of the two states
-  # above — `U` for a conflicted submodule today, whatever git adds tomorrow.
-  # An unrecognised state is not evidence of health, so it alerts rather than
-  # falling through to clear_alert.
+  # Neither in sync (leading space) nor `-`/`+`: `U` for a conflict, or a state
+  # git adds later. Unrecognised is not healthy, so it alerts.
   odd="$(printf '%s\n' "$status_lines" | sed -n 's/^[^ +-][0-9a-f]* \([^ ]*\).*/\1/p')"
   if [ -n "$missing" ]; then
     alert "Submodule(s) not checked out, so skills that link into them are missing: $(printf '%s' "$missing" | tr '\n' ' ')"
@@ -360,23 +276,12 @@ Auto-pull will not rebase or merge that for you — resolve it by hand."
   exit 1
 fi
 
-# --- the model setting is not local work -------------------------------------
-#
-# `/model` in a live session persists `"model"` into settings.json in this
-# checkout. The checkout is master-pinned, so that write is never committed —
-# and from the next upstream settings.json edit onwards the fast-forward below
-# refuses, parking continuous delivery on a transient UI choice until a human
-# intervenes. One key is carried across the pull instead.
-#
-# ONLY that key, and the test is semantic: both versions are parsed and
-# compared with `model` removed. If anything else differs — a permission rule,
-# a hook, an env var — this does nothing at all and the pull blocks exactly as
-# before, because those edits are real work that outranks an automated update.
-#
-# Deliberately not `git stash`: the stash stack is shared with every linked
-# worktree and other agents push to it concurrently, and `stash pop` performs a
-# three-way merge that can conflict — which is the failure being fixed, not a
-# fix for it. Restoring one path and rewriting one key cannot conflict.
+# `/model` in a live session writes "model" into this checkout's settings.json,
+# which is never committed, so the next upstream settings.json change would
+# block the fast-forward. That one key is carried across the pull. The test is
+# semantic: both versions are parsed and compared without `model`, and any other
+# difference is real work that blocks the pull as usual. Not `git stash`: the
+# stash stack is shared with every linked worktree, and `stash pop` can conflict.
 CARRY_SETTINGS="settings.json"
 carry_doc=""        # {"model": <value>} to re-apply, or {} for "delete the key"
 carry_backup=""     # exact pre-pull bytes, the safety net if re-applying fails
@@ -456,9 +361,8 @@ if [ -f "$CARRY_SETTINGS" ] \
   fi
 fi
 
-# Fast-forward only. If the incoming commits touch files that are modified
-# or untracked here, git refuses and changes nothing — which is the desired
-# outcome: local work outranks an automated update.
+# If the incoming commits touch files modified or untracked here, git refuses and
+# changes nothing: local work outranks an automated update.
 incoming="$(git rev-list --count "HEAD..$UPSTREAM")"
 if ! ff_err="$(git merge --ff-only --quiet "$UPSTREAM" 2>&1)"; then
   carry_finish
@@ -471,10 +375,9 @@ carry_finish
 
 log "fast-forwarded $BRANCH: $(git rev-parse --short "$base_sha") -> $(git rev-parse --short HEAD) ($incoming commit(s))"
 
-# Submodule pointers move with the superproject, so a pull that bumps one
-# leaves the submodule at the old commit until it is checked out. Best
-# effort: a submodule with local edits is a reason to log, not to fail the
-# pull that already succeeded.
+# A pull that moves a submodule pointer leaves the submodule at the old commit
+# until it is checked out. Best effort: local edits in a submodule are logged,
+# not a failed pull.
 sync_submodules
 
 finish_ok

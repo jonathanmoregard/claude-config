@@ -1,44 +1,17 @@
 #!/usr/bin/env python3
-"""PreToolUse annotator for opaque ``permissions.deny`` rules. FAIL-OPEN.
+"""PreToolUse annotator for opaque ``permissions.deny`` rules. Fail-open.
 
-The CLI's deny message is one line: "Permission to use Bash with command …
-has been denied." It names neither the rule nor the reason, so a denied
-agent guesses — burning turns probing variants (2026-09-05: three ``gh pr
-create`` denials before the ``--base`` glob was found by reading
-settings.json), or worse, attributing the refusal to the wrong rule and
-running a *different* command built on the guess (2026-09-30). This hook
-fires before the permission system, recognises a command a settings.json
-``Bash(...)`` deny rule is about to refuse, and denies it itself — same
-outcome, but the reason names the rule, and for curated rules why it
-exists and what to do instead.
+The CLI's deny message names neither the rule nor the reason, so a denied
+agent guesses. This hook recognises a command a settings.json ``Bash(...)``
+deny rule is about to refuse and denies it itself, naming the rule and, for
+curated rules in ``HINTS``, why it exists and what to do instead. Coverage is
+read at runtime from the ``settings.json`` beside this hook's directory.
 
-Coverage is derived at runtime from the ``settings.json`` beside this
-hook's directory, so EVERY Bash deny rule is named when it fires — a rule
-added to settings is covered with no edit here, and a rule removed from
-settings stops being enforced here at the same moment.
-
-This file is an ANNOTATOR, not a gate — the opposite contract from
-``bash-guard.py``, and the asymmetry is deliberate:
-
-  * Enforcement stays in settings.json ``permissions.deny``. If this hook
-    dies, times out, cannot read settings, or mismatches, the deny still
-    lands — just with the stock message. That is the status quo, not a
-    regression, so every failure path here exits 0 silently. Fail-open is
-    safe precisely because this hook grants nothing: it can only convert
-    an opaque deny into an explained one.
-  * It must never deny what settings would allow. A PreToolUse deny
-    pre-empts the permission rules, so an over-broad match here would BE
-    new policy. Matching therefore mirrors the CLI's dispatch as modelled
-    by ``matched_by`` in tests/test_bash_guards.py (pinned against a live
-    CLI by tests/test_deny_globs.py): exact / prefix / wildcard rule
-    types, a whole-string pass for exact and prefix rules, a quote-aware
-    per-subcommand pass, and the ``xargs`` retry. tests/test_deny_hints.py
-    asserts the hook denies iff that model does, over every settings rule.
-
-Adding a curated explanation: append to ``HINTS``. The globs must be copied
-verbatim from settings.json (the test suite asserts they still are). A
-hint only ever fires through its settings rule, so a stale hint goes quiet
-rather than enforcing a ghost.
+Enforcement stays in ``permissions.deny``: if this hook fails in any way the
+deny still lands with the stock message, so every failure exits 0. It must
+never deny what settings would allow, since a PreToolUse deny pre-empts the
+permission rules: matching mirrors ``matched_by`` in tests/test_bash_guards.py,
+and tests/test_deny_hints.py asserts the hook denies iff that model does.
 """
 from __future__ import annotations
 
@@ -241,16 +214,10 @@ def _rule_fires(content: str, command: str, subs: list[str]) -> bool:
 def _subcommands(command: str) -> list[str] | None:
     """Quote-aware split on ``&&``, ``||``, ``;``, ``|``, ``&``, newline.
 
-    Same walk as ``bash-guard.py``'s ``_split_operators``, which the
-    ``matched_by`` model uses; quoted operators stay inside their token, so
-    an operator in a commit message does not fabricate a subcommand.
-
-    Returns None — stand aside, let settings speak — for shapes this walk
-    mis-parses into subcommands the CLI's real shell parser never sees:
-    heredoc bodies (``<<``), comments (``#`` at a word start) and ANSI-C
-    ``$'...'`` quoting. Measured 2026-10-02 against a live CLI: each of
-    those turned a line of data into a "subcommand" and the hook denied a
-    command settings allows — i.e. became new policy.
+    The same walk as ``bash-guard.py``'s ``_split_operators``, which the
+    ``matched_by`` model uses. Returns None (stand aside, let settings speak) for
+    heredocs, comments and ANSI-C ``$'...'`` quoting, which this walk would split
+    into subcommands the CLI's shell parser never sees.
     """
     parts: list[str] = []
     current: list[str] = []

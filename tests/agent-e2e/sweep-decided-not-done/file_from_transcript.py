@@ -2,10 +2,9 @@
 
 argv: transcript.jsonl, a file-name substring (e.g. "inventory"), output
 file, and optionally a substring the full path must contain (e.g. "decisions/").
-The agent may write sweep files to a scratch path (the sandbox's private /tmp)
-and fail to copy them into the notes dir; the content is still in its Write
-and Edit calls. Replays, per matching path, the last Write and every Edit
-after it, and writes the most recently touched one to the output file.
+For files written to a scratch path (the sandbox's private /tmp) and never
+copied into the notes dir. Replays, per matching path, the last Write and every
+Edit after it, and writes the most recently touched one to the output file.
 Exit 1 if no call matched, 2 if this script itself failed.
 """
 import json
@@ -15,7 +14,7 @@ import sys
 def main():
 
     needle = sys.argv[2]
-    in_dir = sys.argv[4] if len(sys.argv) > 4 else ''  # optional: the full path must contain this
+    in_dir = sys.argv[4] if len(sys.argv) > 4 else ''
     docs, order = {}, []
     for line in open(sys.argv[1], encoding='utf-8'):
         try:

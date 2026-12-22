@@ -1,40 +1,13 @@
 #!/usr/bin/env bash
 # backfill.sh — Friday drain of SessionEnd reflections that a spend cap dropped.
 #
-# THE GAP. A sessionend whose primary returns 429 is the account's spend cap, so
-# reflect.sh records a terminal `error` (`api_error_status: 429`,
-# `fallback_skipped_quota: true`) and places no second call. SessionEnd fires
-# once per session, so before this script nothing ever asked again: the
-# transcript stayed on disk and the reflection was lost for good. The live
-# corpus held 413 such drops, clustered on the evenings of heaviest use.
-#
-# THE POLICY (Jonathan, 2026-10-02): "on fridays, before weekly reset, if there's
-# still ample weekly/monthly budgets, then work through the backlog. ample
-# weekly: more than 20%, ample monthly depends on month, but basically if weeks
-# are numbered 0 to 3, then smaller than week# * 0,25 - 0,15. Work until budget
-# cap start getting hit, with speed depending on system resource availability".
-#
-# How that reads here (assumptions, stated in the PR too):
-#   * Friday, local time, and the weekly bucket's REAL `resets_at` still ahead.
-#   * weekly: remaining (100 - used_pct of the `seven_day` bucket) > 20.
-#   * monthly: the extra-usage spend bucket (`spend` in ai-router, the
-#     "monthly spend limit" that produced the 429s) used_pct strictly below
-#     (w+1)*25 - 15 percent, w = 0-based week of the month (days 1-7 -> 0,
-#     8-14 -> 1, 15-21 -> 2, 22+ -> 3): 10 / 35 / 60 / 85. Read literally
-#     (w*25-15) week 0 could never pass, so the numbering is taken as 1-based
-#     arithmetic over 0-based labels.
-#   * Either reading missing or unreadable: FAIL CLOSED, recorded as
-#     `gate_unavailable`, and the drain exits 3. A non-zero exit (this, a
-#     crash, a TimeoutStartSec kill) fails the systemd unit, whose shared
-#     failure record (nixos-config lib/unit-failure.nix) is what reaches the
-#     next Claude session; a closed gate or an empty backlog exits 0.
-#
-# THE LOOP. Gate -> oldest candidate -> resource pacing -> one re-dispatch
-# through the normal `reflect.sh sessionend` front door (so validation, lock,
-# idempotency and the pipeline-session exclusion all apply) -> wait for its
-# terminal write -> classify. Stops on the first 429, on any gate failing, when
-# the backlog is empty, or after a long stretch of a busy machine. Serial on
-# purpose: "stop on the first 429" is only exact when one call is in flight.
+# A sessionend whose primary returns 429 hit the spend cap: reflect.sh records a
+# terminal `error` and places no second call, and SessionEnd fires once per
+# session. This drains that backlog on Fridays while the weekly and monthly
+# budgets leave room (backfill_gate_eval). A missing or unreadable reading fails
+# closed (`gate_unavailable`, exit 3), so the unit's failure record reaches the
+# next session. Items go serially through `reflect.sh sessionend`, so all its
+# checks apply and the drain stops exactly at the first 429.
 #
 # Usage:  backfill.sh            run the drain (the systemd timer's entrypoint;
 #                                exit 0 ok · 3 failed closed · other crashed)
@@ -53,7 +26,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib.sh"
 
-# --- Constants (code, not knobs — same stance as REFLECT_ARTIFACT_RETENTION_DAYS)
+# Constants (code, not knobs)
 BACKFILL_MAX_ATTEMPTS=3            # dispatches per dropped session, then leave it
 BACKFILL_WEEKLY_MIN_REMAINING_PCT=20
 BACKFILL_QUOTA_MAX_AGE_SECONDS=300 # re-read budgets at most this often (OAuth call)
@@ -162,12 +135,9 @@ backfill_candidates() {
 }
 
 # backfill_machine_session <transcript> — prints why a dropped session is a
-# machine (pipeline) run, or nothing for an interactive one. Read off the
-# transcript the same way the dispatcher's eligibility rule reads the payload:
-#   * entrypoint `sdk-cli` — a headless `claude -p` run (homunculus observer,
-#     drift analyzer, RSI review); interactive sessions are `cli`;
-#   * cwd under a machine-owned state dir (step-back classifier, homunculus).
-# Reflecting these feeds the daily review its own pipeline telemetry.
+# machine (pipeline) run, or nothing for an interactive one, by the
+# dispatcher's eligibility rule: entrypoint `sdk-cli` (headless `claude -p`;
+# interactive is `cli`), or a cwd under a machine-owned state dir.
 backfill_machine_session() {
   local tp="$1" ep cwd d
   ep="$(grep -m1 -o '"entrypoint":"[^"]*"' "$tp" 2>/dev/null | cut -d'"' -f4 || true)"
@@ -194,9 +164,9 @@ backfill_next_candidate() {
     is_valid_sid "$sid" || continue
     [[ -z "${_BF_TRIED[$sid]:-}" ]] || continue
     [[ -n "$tp" && -f "$tp" && -r "$tp" ]] || continue
-    # Legacy manifests predate source_client; classify by path exactly as
-    # reflect.sh will, so a Codex rollout never reaches `codex exec resume` on a
-    # budget this gate did not read.
+    # A manifest without source_client is classified by path exactly as
+    # reflect.sh will, so a Codex rollout never reaches `codex exec resume` on
+    # a budget this gate did not read.
     [[ "$(reflect_transcript_client "$tp")" == claude ]] || continue
     [[ -f "$REFLECT_ROOT/sessions/$sid/manifest.json" ]] || continue
     machine="$(backfill_machine_session "$tp")"

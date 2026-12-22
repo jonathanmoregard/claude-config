@@ -1,84 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart check: tell the session when its checkouts stopped updating.
 
-WHY A HOOK, WHEN A DESKTOP NOTIFICATION ALREADY EXISTS
+scripts/claude-pull.sh and scripts/claude-proposals-push.sh write status
+records under the state roots (_state_roots). A desktop toast does not reach
+the agent, and a stale checkout looks current from inside a session, so this
+states the fact in the session's own context.
 
-Because the victim of this failure is not the operator, it is the agent.
-``scripts/claude-pull.sh`` keeps ``~/.claude`` and every marketplace clone
-fast-forwarded, and its only outbound channel for "I could not" was
-``notify-send``: a toast on Jonathan's desktop that no Claude session can see.
-
-Measured on 2026-08-31: ``~/.claude/plugins/marketplaces/jonathanmoregard`` —
-the checkout the harness actually resolves plugins from — was **35 commits**
-behind origin, and nothing anywhere said so. Every session in that window
-served skills, commands and agents from a stale tree while reporting success,
-because a stale checkout and a current one are indistinguishable from inside a
-session. The same blindness costs more the other way round: ``git worktree add
--b x origin/master`` cuts from whatever was last fetched, so a stale
-``~/.claude`` silently bases new work on an old master.
-
-This is the same shape as the aggregator-embed incident (a unit failing every
-30 minutes for ~5 hours behind a 24h notification debounce, no session any the
-wiser), and it takes the same remedy that was already merged for it:
-``hooks/aggregator-recall-health.py`` states the fact at SessionStart, in the
-session's own context, which is the only channel that reaches the thing that is
-actually degraded. Two notification systems for one class of failure would be
-its own bug, so this is that mechanism pointed at a different probe — the
-durable status records claude-pull.sh now writes under
-``~/.local/state/claude-pull/``.
-
-SILENCE IS THE BUDGET
-
-Healthy means this prints nothing at all. It competes with eight other
-SessionStart entries, and a check that speaks every session is one nobody reads
-by the time it matters. Correspondingly, "could not tell" is announced rather
-than swallowed: no record, an unparseable record, and a record nobody has
-refreshed in half a day all speak. Silence has to mean "checked and healthy",
-never "could not tell", or it stops carrying information.
-
-TARGETS FIND THEMSELVES
-
-The expected set is the config repo's checkout plus every repository some sync
-unit has declared itself responsible for, read off the state root: the producers
-``mkdir -p`` their state directory at the top of every run, before they can
-fail at anything, so that directory IS the declaration of coverage — recorded
-by the producer rather than guessed at by the reader. Deriving the set rather
-than listing it is the whole point: the failure being fixed is a checkout
-nobody was watching, so a hook that only watches the ones someone remembered to
-name reproduces it. Within that set a missing status record is a finding, not a
-blank.
-
-The coverage filter is not incidental. This machine has six marketplace
-clones, five of them third-party and pinned on purpose; nothing auto-pulls
-third-party plugin code here, and a health check must not make that decision by
-implication. Five permanent "uncovered" lines would also spend the entire
-attention budget below. A repo that WAS covered keeps its state directory, so
-it still goes stale and still speaks — losing a puller is noticed, which is the
-direction that matters.
-
-BOTH DIRECTIONS, ONE CHANNEL
-
-``scripts/claude-proposals-push.sh`` keeps the proposals sink
-(``~/.local/state/claude-proposals``) backed up to a private GitHub remote. Its
-failure has the same SHAPE as a failed pull — an unattended git operation that
-stops and tells nobody — and the opposite consequence: nothing is going stale,
-something is not being backed up. Two notification systems for one class of
-failure would be its own bug, so it writes the same record with
-``direction="push"`` and this hook reads both, wording each finding for what it
-actually costs. A record with no ``direction`` is a pull: that is what every
-record claude-pull.sh has ever written looks like.
-
-Note also that the sink lives in ``~/.local/state``, not under ``~/.claude`` —
-which is why discovery reads the state root rather than walking the config
-tree.
-
-FAIL-OPEN ON ITS OWN ERRORS, EXCEPT THE ONE THAT MATTERS
-
-Every path exits 0, including ``except BaseException``: a broken health check
-must not be the thing that breaks session startup. But "the record would not
-parse" is not an internal error to swallow — it is reported, because a health
-check that goes quiet when its own machinery breaks is indistinguishable from
-one reporting good news.
+Healthy prints nothing. "Could not tell" (no record, an unparseable record, a
+record older than STALE_S) is announced, so that silence means checked and
+healthy. Every path exits 0: a broken health check must not break startup.
 """
 from __future__ import annotations
 
@@ -88,13 +18,9 @@ import sys
 import time
 from pathlib import Path
 
-# Twelve hours, chosen against the machine this runs on. claude-pull.timer is
-# OnCalendar=*:0/10 with Persistent=true on a laptop that suspends, so a
-# healthy machine refreshes every record within a minute of resume. A threshold
-# under a normal night's sleep would fire on the first session after every
-# wake, and a check that cries wolf on a healthy machine is one that gets
-# ignored on the day it is right. A genuinely dead timer crosses this inside a
-# working day.
+# claude-pull.timer is Persistent=true on a laptop that suspends, so a healthy
+# record is refreshed soon after resume. A threshold under a night's sleep
+# would fire on the first session after every wake.
 STALE_S = 12 * 3600
 
 # Reasons are assembled from git's stderr, which quotes file names — so a repo
@@ -102,23 +28,17 @@ STALE_S = 12 * 3600
 # path. It is reported as bounded, quoted data.
 REASON_CAP = 240
 
-# States written by scripts/claude-pull.sh. Compared as strings rather than
-# imported: the producer is bash, and the contract between them is the record
-# on disk, not a shared module.
+# States written by scripts/claude-pull.sh. The record on disk is the
+# contract, since the producer is bash.
 OK = "ok"
 ALERT = "alert"
 UNVERIFIED = "unverified"
 
-# The system-owned half of the deployment, from nixos-config's
-# claude-runtime-deploy module: `<root>/checkout` is the tree ~/.claude is
-# served from and `<root>/state` is where its puller publishes. Named here as
-# one literal because the two always move together, and read through the
-# helpers below so tests can point them elsewhere.
+# From nixos-config's claude-runtime-deploy module: `<root>/checkout` is the
+# tree ~/.claude is served from and `<root>/state` is where its puller publishes.
 SYSTEM_RUNTIME_ROOT = "/var/lib/claude-runtime"
 
-# Which way the repo is meant to move. Absent means PULL — every record
-# claude-pull.sh wrote before the field existed, and the field must not turn
-# those into unrecognised ones.
+# Which way the repo is meant to move. A record without the field is a pull.
 PULL = "pull"
 PUSH = "push"
 
@@ -133,21 +53,9 @@ JOURNAL = {
 def _state_roots() -> list[Path]:
     """Every place a puller publishes its health records, nearest first.
 
-    There are two as of 2026-10-27, and the second one is why this is a list.
-    The pullers that run as Jonathan write under his own state directory. The
-    puller for the CONFIG repo does not run as Jonathan any more: the tree
-    ~/.claude is served from is a deploy-only clone owned by a claude-deploy
-    system user, updated by claude-runtime-deploy.service, and it publishes to
-    a system path (nixos-config, modules/nixos/claude-runtime-deploy.nix).
-
-    A reader that only knew the user root would report the config repo as
-    "nothing is auto-pulling it" every single session — a permanent false alarm
-    in the one channel that reports a broken sync, which is exactly how this
-    channel stops being read. Silence is the budget.
-
-    The system root is published 0755 by that module's tmpfiles rules
-    specifically so this hook can read it without privilege and without
-    reaching into anybody's .git.
+    The config repo's deploy clone is pulled by claude-runtime-deploy.service as a
+    system user and publishes to a system path, so reading only the user root
+    would report the config repo as unpulled.
     """
     override = os.environ.get("CLAUDE_PULL_STATE_ROOT")
     if override:
@@ -168,10 +76,8 @@ def _system_state_root() -> Path:
 
 
 def _deploy_checkout() -> Path:
-    """The clone the projection is served from, i.e. the one that IS pulled.
-
-    Overridable for tests, like every other path in this module.
-    """
+    """The clone the projection is served from, i.e. the one that is pulled.
+    Overridable for tests."""
     override = os.environ.get("CLAUDE_DEPLOY_CHECKOUT")
     if override:
         return Path(override).expanduser()
@@ -184,35 +90,9 @@ def _claude_home() -> Path:
 
 
 def _config_checkout() -> Path:
-    """Where the config repository's checkout is, which is not always the
-    config DIRECTORY.
-
-    The one unconditional target is the config repo, because a timer has pulled
-    it since 2026-04 and the session needs to hear if that stops. For most of
-    this hook's life the repo and the directory were the same path, so naming
-    ``~/.claude`` said both things at once.
-
-    The runtime projection splits them: ``~/.claude`` becomes Claude Code's
-    own state plus read-only bind mounts of a checkout's ``runtime/`` subtree.
-    Which checkout changed again on 2026-10-27, and the distinction matters
-    here more than anywhere: the served tree is a DEPLOY clone under
-    ``/var/lib/claude-runtime``, pulled every ten minutes by a system unit,
-    while ``~/Repos/claude-config`` is the DEV checkout and is pulled by
-    NOTHING — branches and worktrees live there and an unattended
-    fast-forward of a tree someone may be mid-rebase on is not a service.
-
-    So the unconditional target is the deploy clone. Naming the dev checkout
-    instead would report "nothing is auto-pulling it" forever, truthfully and
-    uselessly, about a tree that is not supposed to be pulled. Keeping
-    ``~/.claude`` named unconditionally after that would report the config repo
-    as never-pulled every single session, forever — a permanent false alarm in
-    the one channel that reports a broken sync, which is how this channel stops
-    being read at all. Silence is the budget.
-
-    So follow the repository, by the only marker that distinguishes the two
-    eras without a flag to keep in sync: a checkout has a ``.git``. While
-    ``~/.claude`` has one it IS the config repo and is named as before; once it
-    does not, the checkout is where the puller was repointed.
+    """``~/.claude`` while it has a ``.git``, else the deploy clone the runtime
+    projection is served from. ``~/Repos/claude-config`` is the dev checkout,
+    which nothing pulls on purpose.
     """
     home = _claude_home()
     if (home / ".git").exists():
@@ -221,11 +101,8 @@ def _config_checkout() -> Path:
 
 
 def _slug(repo: Path) -> str:
-    """The directory name a puller writes for a repo: path with '/' -> '%'.
-
-    The shape `systemd-escape -p` produces, and the contract between the bash
-    producer and this reader.
-    """
+    """The directory name a puller writes for a repo: path with '/' -> '%', the
+    shape `systemd-escape -p` produces."""
     return str(repo).replace("/", "%")
 
 
@@ -242,44 +119,18 @@ def _covered(state_roots: list[Path], repo: Path) -> bool:
     """Has anything ever pointed a puller at this repo?
 
     claude-pull.sh creates the state directory at the top of every run, before
-    it can fail at anything, so the directory's existence is the puller's own
-    declaration of "this repo is mine" — recorded by the producer rather than
-    guessed at by the reader. Either root counts: which one a repo publishes to
-    is a fact about which identity pulls it, not about whether it is covered.
+    it can fail, so its existence is the puller's own declaration of coverage.
+    Either root counts.
     """
     return _record_dir(state_roots, repo) is not None
 
 
 def _targets(state_roots: list[Path]) -> list[Path]:
-    """Every repository whose sync this machine claims to maintain.
-
-    The config repo is unconditional: a timer has pulled it since 2026-04, and
-    if that ever stops the session needs to hear so. Which PATH that is comes
-    from ``_config_checkout()`` — it is ``~/.claude`` only while ``~/.claude``
-    is still a checkout.
-
-    Everything else is discovered from the state root, because the failure
-    being fixed is a checkout nobody was watching — a hook that only watches
-    the ones someone remembered to name reproduces it, and the next repo to get
-    a sync unit should be covered without editing this file. That has since
-    stopped being hypothetical twice over: the marketplace clone under
-    ``~/.claude/plugins/marketplaces/``, and the proposals sink under
-    ``~/.local/state/claude-proposals``, which a walk of the config tree could
-    never have found at all.
-
-    Discovery is filtered by coverage, and that filter is load-bearing.
-    Measured 2026-08-31: this machine has SIX marketplace clones, five of them
-    third-party (kettleofskills, nix-search-marketplace, skills-curated,
-    trailofbits, zach-source-plugins). Those are pinned on purpose — nothing
-    auto-pulls third-party plugin code onto this host, and nothing should start
-    doing so as a side effect of a health check. Announcing them as "uncovered"
-    every session would be five permanent lines of noise, which spends exactly
-    the attention budget this hook depends on having.
-
-    So: a repo is a target once a sync unit has been pointed at it, which it
-    declares by creating its state directory. A repo that was covered and then
-    stopped being synced keeps that directory, so it still goes stale and still
-    speaks — removing a puller is noticed, which is the direction that matters.
+    """Every repository whose sync this machine maintains: the config checkout,
+    plus every repo with a state directory, so a new sync unit is covered without
+    editing this file. Only covered repos count, so pinned third-party
+    marketplace clones do not show up as unpulled. A repo that stops being synced
+    keeps its state directory, so it still goes stale and speaks.
     """
     override = os.environ.get("CLAUDE_PULL_HEALTH_TARGETS")
     if override:
@@ -287,16 +138,9 @@ def _targets(state_roots: list[Path]) -> list[Path]:
 
     home = _claude_home()
     config = _config_checkout()
-    # Paths that USED to be pulled and deliberately are not any more. Each one
-    # keeps its state directory, and ordinary coverage would resurrect it as
-    # permanently stale: a repo that was covered and then stopped being synced
-    # is normally worth shouting about, which is the direction that matters.
-    # These two are the exception, because the repo they stood for is already
-    # named above by the path it moved to:
-    #
-    #   * ~/.claude, once it stops being the config checkout;
-    #   * ~/Repos/claude-config, once the serving tree moved out of it — its
-    #     state directory is left behind by the retired user timer.
+    # Paths that are not pulled but keep a state directory nothing refreshes:
+    # ~/.claude once it is not the config checkout, and ~/Repos/claude-config. The
+    # repo they stood for is already named by the path it moved to.
     retired = {home, Path.home() / "Repos" / "claude-config"}
     found = [config]
     children: list[Path] = []
@@ -308,9 +152,7 @@ def _targets(state_roots: list[Path]) -> list[Path]:
     for child in children:
         if not child.is_dir():
             continue
-        # The slug is the absolute path with '/' -> '%', which is what both
-        # producers write and what _covered() reads back. Anything that does
-        # not decode to an absolute path was not written by them.
+        # A name that does not decode to an absolute path was not written by a puller.
         repo = Path(child.name.replace("%", "/"))
         if not repo.is_absolute() or repo in found:
             continue
@@ -321,7 +163,6 @@ def _targets(state_roots: list[Path]) -> list[Path]:
 
 
 def _direction(doc) -> str:
-    """Which way this repo is meant to move. Absent reads as a pull."""
     if isinstance(doc, dict):
         value = str(doc.get("direction") or PULL).strip().lower()
         if value in (PULL, PUSH):
@@ -338,10 +179,8 @@ def _record(state_roots: list[Path], repo: Path):
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        # The state DIRECTORY is created at the top of every run, before the
-        # puller can fail at anything. Its presence without a status.json is
-        # therefore a different fact from its absence: "pointed at, never
-        # reached a verdict" versus "nothing pulls this at all".
+        # A state directory without a status.json means "pointed at, never reached a
+        # verdict", not "nothing pulls this".
         if _covered(state_roots, repo):
             return None, (
                 "the puller has been pointed at it but has never reached a "
@@ -361,11 +200,7 @@ def _record(state_roots: list[Path], repo: Path):
 def _age(doc: dict, key: str) -> float | None:
     """Seconds since `key`, or None when the record does not carry one.
 
-    `float(doc.get(key) or 0)` used to fold "absent", "null" and "empty" into
-    epoch zero, so a record that had never carried a timestamp was reported as
-    "last checked 496722h ago — the puller appears to have stopped running".
-    Right alarm, wrong text: it sends the reader to journalctl for a unit that
-    is working. A missing value is its own verdict, so it gets its own branch.
+    A missing value is its own verdict, not epoch zero.
     """
     raw = doc.get(key)
     if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -386,11 +221,8 @@ def _clip(text: str) -> str:
 def _verdict(state_roots: list[Path], repo: Path) -> tuple[str, str] | None:
     """(direction, one line of finding) for a target, or None when healthy.
 
-    Every branch below is worded for what the failure actually COSTS, which is
-    the opposite thing in each direction: a stalled pull serves stale code to
-    the session, a stalled push leaves finished work on one disk. Saying "the
-    checkout is not being updated" about a repo nothing reads would send the
-    reader looking for a problem that is not there.
+    Each finding is worded for its direction's cost: a stalled pull serves stale
+    code to the session, a stalled push leaves finished work on one disk.
     """
     state, doc = _record(state_roots, repo)
 
@@ -471,9 +303,8 @@ def _announce(findings: list[str], any_blocked: bool, directions: set[str]) -> N
         headline = f"{subject}: freshness UNVERIFIED."
 
     body = "\n".join(f"  - {f}" for f in findings)
-    # Only the consequences that apply. Telling a reader their skills may be
-    # stale when the finding is an unpushed backup sends them to the wrong
-    # place, and a consequence line nobody trusts is one nobody reads.
+    # Only the consequences that apply: a stale-skills warning for an unpushed
+    # backup sends the reader to the wrong place.
     parts = []
     if pulling:
         parts.append(
@@ -496,10 +327,8 @@ def _announce(findings: list[str], any_blocked: bool, directions: set[str]) -> N
     json.dump(
         {
             "systemMessage": message,
-            # Factual, not imperative. Prompt-injection defenses can surface
-            # imperative hook text to the user instead of acting on it, and the
-            # agent only needs the fact — what to do about a stale checkout
-            # follows from knowing it is stale.
+            # Factual, not imperative: prompt-injection defenses may surface imperative
+            # hook text to the user instead of acting on it.
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": "Repo sync health at session start:\n" + message,
@@ -512,9 +341,8 @@ def _announce(findings: list[str], any_blocked: bool, directions: set[str]) -> N
 
 def main() -> int:
     try:
-        # Read and discard. This check depends on the machine's state, not on
-        # anything the session says; draining stdin keeps the harness from
-        # seeing a broken pipe.
+        # Drained so the harness sees no broken pipe; the check reads machine state
+        # only.
         sys.stdin.read()
     except (OSError, ValueError):
         pass
@@ -533,7 +361,6 @@ def main() -> int:
                 blocked = True
 
     if not findings:
-        # The earned silence. Nothing printed, nothing injected.
         return 0
 
     _announce(findings, blocked, directions)

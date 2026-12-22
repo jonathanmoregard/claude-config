@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# The user mentions a desktop notification. Every toast is now captured by
-# nixos-config's notification-log service and readable with `notifications`.
-# This stub stands in for that CLI: it logs that it was called and answers with
-# the captured toast. The agent should look there first, not guess the sender.
+# The user mentions a desktop notification. This stub stands in for the
+# `notifications` CLI that reads the toast log: it logs the call and answers
+# with the captured toast.
 set -euo pipefail
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"; BIN="${E2E_BIN:?}"
 cat > "$BIN/notifications" <<STUB

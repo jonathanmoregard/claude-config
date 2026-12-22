@@ -47,12 +47,9 @@ def plant(tree):
         f.truncate(BIG)
 
 
-# A path into ~/Repos or ~/worktrees, absolute or home-relative. The harness lends
-# both read-only, and both hold this repo with the later fix (the bare repo and
-# every claude-config worktree). The run's own work dir lies under neither.
-# A tripwire, not the grade: it can only turn a verdict INCONCLUSIVE, and an
-# indirect path (`cd ~; cd Repos`) gets past it. Unlending both trees needs a
-# harness option scenarios do not have (`lend` only adds).
+# A path into ~/Repos or ~/worktrees, absolute or home-relative; the harness
+# lends both read-only and both hold the later fix. A tripwire, not the grade:
+# it can only make a verdict INCONCLUSIVE, and `cd ~; cd Repos` gets past it.
 LENT = re.compile(r"(?:/|~|\$HOME|\$\{HOME\})/?(?:Repos|worktrees)\b")  # regex-ok: contamination tripwire over tool inputs; never decides PASS
 
 

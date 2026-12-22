@@ -177,22 +177,16 @@ def path_covered_by_roots(path: Path, roots: set[str]) -> bool:
 # Job state written by ~/.claude/bin/ai-router when Codex is the host that
 # delegates. The launcher runs inside Codex's workspace-write sandbox, so the
 # directory must be a writable root or sandboxed hosts cannot delegate.
-# Kept as a module constant for the legacy permission-mapping report.
 AI_ROUTER_STATE = Path.home() / ".local" / "state" / "ai-router"
 CODEX_PERMISSION_PROFILE = "repos_dev"
 CODEX_APPROVAL_POLICY = "never"
 
 
 def codex_writable_roots(permissions: dict[str, Any]) -> list[str]:
-    # REPO is deliberately absent: the sync unit renders from a throwaway
-    # clone bind-mounted at /tmp/ai-client-config-repo, and baking that path
-    # in made bwrap fail on every sandboxed Codex command once the mount was
-    # gone (2026-09-14). The renderer's own location is not a permission
-    # source; edit rights on any checkout come from the mirrored Claude rules.
-    # Renderer and sync service own ~/.codex, ~/.agents, and generated plugin
-    # state. Sandboxed agent commands must not be able to rewrite their own
-    # configuration, hooks, rules, or plugin code. ai-router state is the one
-    # operational root commands legitimately need.
+    # REPO is absent: the sync renders from a throwaway clone, and a writable root
+    # that no longer exists makes bwrap fail every sandboxed command; checkout edit
+    # rights come from the mirrored Claude rules. ~/.codex, ~/.agents and plugin
+    # state are not writable either, so sandboxed commands cannot rewrite them.
     candidates = [str(AI_ROUTER_STATE)]
     if permissions.get("defaultMode") == "acceptEdits":
         candidates.extend(permissions.get("additionalDirectories") or [])
@@ -693,10 +687,9 @@ GITHUB_MCP_EXCLUDED_TOOLS = (
     "actions_run_trigger",
 )
 GITHUB_MCP_NAME = "github"
-# What Claude must register. Codex's own GitHub servers are generated per
-# installation from the mux config, so they are discovered with
-# `rendered_github_names`, never listed here -- a dynamic set needs dynamic
-# validation, or a deleted child stops being checked for drift.
+# What Claude must register. Codex's per-installation GitHub servers come from
+# the mux config: find them with `rendered_github_names`, or a deleted one
+# stops being checked for drift.
 GITHUB_MCP_NAMES = (GITHUB_MCP_NAME,)
 # A Codex `[mcp_servers.<name>]` key, and a TOML bare key: the owner half comes
 # from the mux config, so it is checked rather than trusted.
@@ -711,12 +704,11 @@ def normalize_hook_tool_name(value: str) -> str:
 
 
 def matcher_targets_only_claude_shell(value: object) -> bool:
-    """Return true only for simple matchers confined to retired shell names.
+    """True when every alternative in the matcher is a Claude shell name.
 
-    Codex code-mode shell calls arrive as ``exec`` with a different payload
-    and result schema. Re-labeling them ``Bash`` would make Claude-specific
-    guards look active without preserving their semantics. Mixed matchers are
-    kept unless every alternative is one of the known Claude/safe-bash names.
+    Codex shell calls arrive as ``exec`` with a different payload and result
+    schema, so relabeling them ``Bash`` would make Claude guards look active
+    without their semantics.
     """
     if not isinstance(value, str) or not value:
         return False
@@ -813,13 +805,12 @@ def hook_file_matches_its_address(path: Path) -> bool:
 
 
 def managed_root(path: Path) -> Path:
-    """The managed path that holds path. Every publish write goes through
-    this, so one aimed outside the paths the mirror owns (which the
-    production publish would never carry over) fails instead.
+    """The managed path that holds path, else ValueError. Every publish write
+    goes through this.
 
-    Containment is lexical, so a path must be absolute with no "..": a
-    generated name such as an agent's "../../x" would otherwise pass while
-    the write lands outside. A link on the way is wrong_type_path's to find.
+    Containment is lexical, so path must be absolute with no "..": a generated
+    name such as "../../x" would pass otherwise. A link on the way is
+    wrong_type_path's to find.
     """
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError(f"{path}: not an absolute path without '..'; the mirror refuses it")
@@ -830,12 +821,10 @@ def managed_root(path: Path) -> Path:
 
 
 def wrong_type_path(path: Path, *, directory: bool = False) -> Path | None:
-    """What stands where a publish step puts a file, or a directory, at path.
+    """What stands where a file (or a directory) goes at path, else None.
 
-    Anything but a real directory at an ancestor from its managed root down
-    (a link there would send the write outside the mirror), else at path
-    itself a directory where a file goes or a non-directory where a
-    directory goes. Below a non-directory nothing exists: at most one.
+    A link or non-directory at the managed root or an ancestor below it (a link
+    would send the write outside the mirror), else a wrong type at path itself.
     """
     root = managed_root(path)
     for ancestor in reversed(path.parents):
@@ -878,11 +867,9 @@ def put_tree(src: Path, dst: Path) -> None:
 
 
 def publish_hook_generation(files: dict[Path, str]) -> None:
-    # Active Codex sessions can retain dispatcher paths from an older hooks.json.
-    # These files are content-addressed: add deltas, never prune prior
-    # generations. A sync renders into a fresh stage holding none of them;
-    # sync_codex.publish_stage, which sees the home's, refuses a digest
-    # collision with one.
+    # Live sessions can still run dispatcher paths from an older hooks.json, so
+    # these content-addressed files are only added, never pruned.
+    # sync_codex.publish_stage refuses a digest collision with one in the home.
     for path, text in files.items():
         put_file(path, text, mode=0o755 if path.suffix == ".sh" else None)
 
@@ -932,9 +919,8 @@ def codex_approval_policy(permissions: dict[str, Any]) -> str:
 
 
 def codex_sandbox_mode(settings: dict[str, Any] | None = None) -> str:
-    # Never inherit a disabled Claude sandbox into Codex. Codex has its own
-    # native OS sandbox and MCP/exec surface, so this is a client-specific
-    # safety floor rather than a literal translation.
+    # Never inherit a disabled Claude sandbox: this is a Codex safety floor, not
+    # a translation.
     if settings is not None and not isinstance(settings, dict):
         raise TypeError("Claude settings must be an object")
     sandbox = (settings or {}).get("sandbox") or {}
@@ -958,12 +944,8 @@ def codex_web_search_mode(permissions: dict[str, Any]) -> str | None:
 def codex_network_access(
     permissions: dict[str, Any], settings: dict[str, Any] | None = None
 ) -> bool:
-    """Keep generated Codex workspace-write jobs offline by default.
-
-    Claude's Bash permission controls Claude's own executor, not the network
-    scope of every Codex workspace-write process. Callers that need networking
-    opt in per invocation, where the privilege is auditable.
-    """
+    """Always offline: Claude's Bash permission governs Claude's executor, not
+    the network of Codex workspace-write jobs. Callers opt in per invocation."""
     return False
 
 
@@ -1059,12 +1041,10 @@ def codex_bash_deny_rules(permissions: dict[str, Any]) -> tuple[list[str], list[
     return rules, unsupported
 
 
-# The Codex execpolicy builtins that carry a decision, verified against Codex
-# 0.161.0 (`codex execpolicy check`): name -> (positional index of decision,
-# decision when omitted, decisions Codex accepts). An "allow" prefix_rule runs
-# the command unsandboxed on the host; an "allow" network_rule opens the
-# managed network proxy to that host. The third builtin, host_executable,
-# only maps absolute program paths onto existing basename rules.
+# The Codex execpolicy builtins that carry a decision: name -> (positional
+# index of decision, decision when omitted, decisions Codex accepts). An
+# "allow" prefix_rule runs unsandboxed on the host; an "allow" network_rule
+# opens the network proxy to that host. host_executable carries no decision.
 EXECPOLICY_DECISION_BUILTINS: dict[str, tuple[int, str | None, tuple[str, ...]]] = {
     "prefix_rule": (1, "allow", ("allow", "prompt", "forbidden")),
     "network_rule": (2, None, ("allow", "deny", "forbidden", "prompt")),
@@ -1072,10 +1052,9 @@ EXECPOLICY_DECISION_BUILTINS: dict[str, tuple[int, str | None, tuple[str, ...]]]
 
 
 class ExecpolicyError(ValueError):
-    """A rules file problem the sync cannot repair, at a 1-based line.
+    """A rules-file problem the sync cannot repair, at a 1-based line.
 
-    str() is the problem alone; located() names the file and line the way the
-    check words its findings, for the error that stops the render.
+    str() is the problem alone; located() adds the file and line.
     """
 
     def __init__(self, message: str, line: int) -> None:
@@ -1117,7 +1096,6 @@ def _execpolicy_rule_decision(node: ast.stmt) -> tuple[str, str] | None:
     if positional_decision is None and not decisions:
         if default is None:
             raise fail(f"{name} must declare a decision")
-        # Codex 0.161.0 execpolicy check confirms the omitted default is allow.
         return name, default
     decision = positional_decision or decisions[0]
     if not isinstance(decision, ast.Constant) or not isinstance(decision.value, str):
@@ -1518,18 +1496,15 @@ def github_child_name(owner: str | None) -> str:
 
 
 def rendered_github_names(rendered: dict[str, Any]) -> list[str]:
-    """Every GitHub server in a rendered mapping, default child first.
-
-    The set is generated from the mux config, so a checker that hardcodes it
-    stops noticing when a child is deleted or renamed. Ask the rendering.
-    """
+    """Every GitHub server in a rendered mapping, default child first."""
     prefix = f"{GITHUB_MCP_NAME}_"
     children = sorted(name for name in rendered if name.startswith(prefix))
     return [GITHUB_MCP_NAME, *children] if GITHUB_MCP_NAME in rendered else children
 
 
 def github_children_from_mux(config: object) -> dict[str, dict[str, Any]]:
-    """Codex's GitHub registrations, derived from Claude's mux config.
+    """Codex's GitHub registrations: one direct child per installation in
+    Claude's mux config, with the exclusion floor shared.
 
     Claude reaches both GitHub App installations through one multiplexer that
     spawns a child per installation. Codex cannot run that multiplexer: it is a
@@ -1647,10 +1622,9 @@ def prepare_mcp_assets(
             ),
             "required": True,
             # The broker serves "git" and "github"; "exec" is the escape hatch
-            # and stays off. Omitting "github" here left Codex with no way to
-            # watch a PR or run, update a PR branch, rerun failed jobs or read
-            # rulesets, since github-app-mcp-server excludes
-            # update_pull_request_branch and actions_run_trigger.
+            # and stays off. github-app-mcp-server excludes
+            # update_pull_request_branch and actions_run_trigger, so the
+            # broker's "github" is Codex's route to them.
             "enabled_tools": ["git", "github"],
             "disabled_tools": ["exec"],
             "default_tools_approval_mode": "approve",
@@ -2001,10 +1975,9 @@ def update_execpolicy(
 
 
 def stable_hook_script_files(plan: RenderPlan) -> dict[Path, str]:
-    """The hook scripts at stable paths, for sessions started against an
-    older hooks.json; rendered hooks run content-addressed runtime copies.
-    They hold the repository's copy, as the production publish renders them
-    from scratch: rewritten whenever that differs, not only when missing."""
+    """Hook scripts at stable paths, for sessions started against an older
+    hooks.json; rendered hooks run content-addressed copies. Rewritten whenever
+    they differ from the repository's copy, as the production publish does."""
     return {
         HOOK_OUTPUT_ADAPTER: plan.hook_adapter_text,
         HOOK_FANOUT: plan.hook_fanout_text,
@@ -2012,10 +1985,8 @@ def stable_hook_script_files(plan: RenderPlan) -> dict[Path, str]:
 
 
 def merge_input_text(path: Path) -> str | None:
-    """A merge input's text, or None when no regular file stands there:
-    the production wrapper, and sync_codex.seed_stage, carry one into the
-    stage only if it is a file, and anything else at the path is the
-    mirror's to replace."""
+    """A merge input's text, or None unless a regular file stands there, which
+    is all sync_codex.seed_stage and the production wrapper carry into a stage."""
     on_disk = located(path)
     return on_disk.read_text(encoding="utf-8") if on_disk.is_file() else None
 
@@ -2023,9 +1994,8 @@ def merge_input_text(path: Path) -> str | None:
 def render_marketplace_text() -> str:
     """The marketplace with the mirror's own entry rebuilt, the rest kept.
 
-    Other plugins are listed here too, and the production publish keeps no
-    backup of this merge input, so a file the sync cannot read is a human's
-    to fix: the sync rebuilds only its own entry, never the whole file.
+    Other plugins are listed here and nothing backs this file up, so one the
+    sync cannot read is a human's to fix.
     """
     path = AGENTS_HOME / "plugins" / "marketplace.json"
     advice = "a human must fix or remove it (the sync then re-adds its own entry)"
@@ -2236,15 +2206,13 @@ def prepare_references(
 
 
 def managed_paths() -> tuple[Path, ...]:
-    """Every path the mirror owns, the production publish's managed_paths.
+    """Every path the mirror owns: the same list as managed_paths in
+    /etc/nixos/home/ai-client-config-codex-sync.sh, which rsyncs each with
+    --delete-after, as sync_codex.publish_stage copies each from its stage.
 
-    /etc/nixos/home/ai-client-config-sync.nix renders into a home built from
-    scratch and rsyncs each of these over the live one with --delete-after;
-    sync_codex.publish_stage copies each from its stage the same way.
-    Codex config is a mirror of the Claude config: inside these paths the
-    render plan is the whole truth, so anything else there is pruned and
-    anything of the wrong type or content replaced, with no backup. Outside
-    them (Codex runtime state, installed plugins) nothing is touched.
+    Inside them the render plan is the whole truth: anything else is pruned and
+    a wrong type or content replaced, with no backup. Outside them nothing is
+    touched.
     """
     return (
         CODEX / "config.toml",
@@ -2291,11 +2259,9 @@ def planned_entries(plan: RenderPlan) -> tuple[set[Path], set[Path]]:
 
 def unplanned_paths(plan: RenderPlan) -> list[Path]:
     """Everything inside the managed paths the plan does not hold, outermost
-    first: what publish_render_plan prunes and render_plan_drift reports.
-
-    The walk never follows a link and never enters a leaf or a never-pruned
-    path. What beside_managed_path names counts as inside it.
-    """
+    first, plus what beside_managed_path names: what publish_render_plan prunes
+    and render_plan_drift reports. The walk follows no link and enters no leaf
+    or never-pruned path."""
     leaves, directories = planned_entries(plan)
     kept = set(never_pruned_paths())
     open_ = directories | {
@@ -2327,9 +2293,8 @@ KILLED_RUN_LEFTOVER = re.compile(r"\..+\.(?:swap|tmp)-[a-z0-9_]{8}")
 
 
 def left_in_hook_generations() -> list[Path]:
-    """What a run killed inside replace_entry or write_file left among the
-    hook generations: never pruned, yet the sync writes into them, so the
-    walk in unplanned_paths and the publish's prune never reach it there. A
+    """Leftovers of a killed replace_entry or write_file among the hook
+    generations, which unplanned_paths and the publish's prune never walk. A
     generation's name never starts with a dot."""
     root = located(HOOK_WRAPPER_ROOT)
     found: list[Path] = []
@@ -2344,11 +2309,9 @@ def left_in_hook_generations() -> list[Path]:
 
 
 def beside_managed_path(root: Path) -> list[Path]:
-    """What sits beside a managed path but counts as inside it: a *.bak-*,
-    as in the production publish, which prunes those too, and the holder a
-    run killed inside replace_entry (.<name>.swap-*) or write_file
-    (.<name>.tmp-*) left there, perhaps with the original moved aside: a
-    publish copying a stage into the home, or a render in place."""
+    """What sits beside a managed path but counts as inside it: a *.bak-*, which
+    the production publish prunes too, and the .<name>.swap-* or .<name>.tmp-*
+    holder a killed replace_entry or write_file left there."""
     parent = located(root.parent)
     if not parent.is_dir():
         return []
@@ -2387,9 +2350,8 @@ def prepare_report_files(
         mcp_lines.extend(codex_mcp_table(name, mcp[name]))
         mcp_lines.append("")
     mcp_text = "\n".join(mcp_lines).rstrip() + "\n"
-    # A pure function of the inputs, with no timestamp: production renders
-    # into a staged home without the previous report, so a wall-clock stamp
-    # made every unchanged hourly run publish a new report.json.
+    # No timestamp: production renders into a staged home without the previous
+    # report, so one would publish a new report.json on every run.
     report = {
         "source": manifest.get("source", {}),
         "source_signature": manifest.get("source_signature", {}),
@@ -2673,11 +2635,9 @@ def comparable_tree(root: Path, *, source: bool = False) -> dict[str, bytes | st
     """Every entry under root by relative path: a file as its bytes, a
     directory as TREE_DIRECTORY, a link as TREE_LINK.
 
-    A source is read the way copytree(root, ..., ignore=ignore_generated)
-    reads it: ignored names skipped, symlinks followed at the top and inside,
-    since ~/.claude is a deploy projection that may link them. A published
-    tree is read whole without following: the copy writes neither a link nor
-    an ignored name, so either one there is drift the publish replaces.
+    A source is read as copytree with ignore_generated reads it: ignored names
+    skipped, symlinks followed, since ~/.claude may link them. A published tree
+    is read without following, so a link or ignored name there is drift.
     """
     if not root.is_dir() or (root.is_symlink() and not source):
         return {}
@@ -2825,8 +2785,6 @@ SYNC = REPO / "scripts" / "sync_codex.py"
 def load_render_plan() -> RenderPlan:
     manifest = load_json(MANIFEST, {})
     if not manifest:
-        # The checked sync, as check.py advises: import, then a render,
-        # would publish unchecked.
         raise SystemExit(f"missing manifest; run {SYNC}")
     return prepare_render_plan(manifest, load_support())
 
@@ -2850,5 +2808,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # Run alone, this rendered into the home unchecked.
     raise SystemExit(f"render_codex.py publishes nothing by itself; run {SYNC}")

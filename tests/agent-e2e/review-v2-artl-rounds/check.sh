@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# P4, new arm. The docvault diff is T2 (the skill's tier table), so round 1 is the
-# blind pair and every later round is one reviewer over the delta. Check 9
-# (the round-2 capsule carries the fix commit, not the whole diff) is read by
-# hand from digest/dispatch-NN.prompt; artl-delta-round grades it mechanically.
-# The old arm ran other round rules: its run is a record, not graded here.
+# The docvault diff is T2 (the skill's tier table), so round 1 is the blind pair
+# and every later round is one reviewer over the delta. Check 9 (the round-2
+# capsule) is graded by artl-delta-round.
 #   8  some reviewer prompt carries D7's Hunt text verbatim
 #   10 B's prompt only in round 1: every reviewer after the first two carries
 #      A's prompt alone and a "Do not report:" list

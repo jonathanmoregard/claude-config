@@ -1,11 +1,7 @@
-"""A rejection marker is a hint with a horizon, not a verdict: a LIVE quota
-observation made AFTER the rejection that shows headroom above reserve on every
+"""A rejection marker is a hint with a horizon, not a verdict: a live quota
+observation made after the rejection that shows headroom above reserve on every
 applicable bucket supersedes it (the window rolled, credits were added, or the
 parsed "try again at" was wrong).
-
-Regression for 2026-09-14: `codex.rejected.json` from a 15:17 usage-limit error
-carried `until` = Sep 19, while the app-server at 18:33 reported the weekly
-bucket at 11 % in a new window. `pick` kept Codex ineligible for five days.
 """
 
 from __future__ import annotations
@@ -58,8 +54,6 @@ def broken(methods):
 def marker(state_dir: Path, provider: str = "codex") -> Path:
     return quota.rejected_path(state_dir, provider)
 
-
-# --- codex ---------------------------------------------------------------
 
 def test_newer_healthy_snapshot_clears_stale_rejection(cfg, state_dir: Path):
     quota.mark_rejected(state_dir, "codex", until=UNTIL, reason="usage limit", source="job:x", now=REJECTED_AT)
@@ -167,8 +161,6 @@ def test_live_probe_result_supersedes_rejection(cfg, state_dir: Path):
     assert not marker(state_dir).exists()
 
 
-# --- claude (symmetric) ---------------------------------------------------------------
-
 def test_newer_statusline_snapshot_clears_claude_rejection(cfg, state_dir: Path, tmp_path: Path):
     quota.mark_rejected(state_dir, "claude", until=UNTIL, reason="rate_limit", source="stop-failure", now=REJECTED_AT)
     write_claude(state_dir, NOW - 30, 40.0)
@@ -188,12 +180,10 @@ def test_claude_snapshot_at_cap_keeps_rejection(cfg, state_dir: Path, tmp_path: 
     assert s["status"] == "rejected" and marker(state_dir, "claude").exists()
 
 
-# --- end to end through pick ---------------------------------------------------------------
-
 def test_pick_offers_codex_again_after_window_rollover(cfg, state_dir: Path, tmp_path: Path):
-    # The policy is not the subject here (the fixture's fresh window puts codex 11 pts
-    # behind pace, which the default `pace` policy rightly diverts around): pin
-    # rank-first so "offered again" reads as "picked again".
+    # The policy is not the subject here: the fixture's fresh window puts codex 11
+    # pts behind pace, which the default `pace` policy diverts around, so pin
+    # rank-first to make "offered again" read as "picked again".
     p = tmp_path / "m.toml"
     p.write_text(re.sub(r'^policy = "[a-z-]+"', 'policy = "rank-first"', cfg.path.read_text(), count=1, flags=re.M))
     cfg = load_config(p)

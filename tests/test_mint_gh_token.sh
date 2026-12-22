@@ -5,19 +5,13 @@
 # PATH answers GitHub's access_tokens endpoint with tok-<installation id>, so
 # nothing here touches the network, the real App config or ~/.cache/gh-tokens.
 #
-# Run:  tests/test_mint_gh_token.sh
-#       (needs openssl and jq, which the script itself uses; on this
-#       laptop: nix shell nixpkgs#openssl -c tests/test_mint_gh_token.sh)
+# Needs openssl and jq: nix shell nixpkgs#openssl -c tests/test_mint_gh_token.sh
 set -uo pipefail
 for tool in openssl jq; do
   command -v "$tool" >/dev/null || { echo "test_mint_gh_token: $tool not on PATH" >&2; exit 2; }
 done
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-# `runtime/` once the layout migration has landed, the repository root before
-# it. Without the fallback the binary under test was absent and 33 of 43 cases
-# failed, reading as the minter misbehaving rather than as a harness pointing
-# one directory too high.
 RUNTIME="$REPO_ROOT"
 [ -d "$REPO_ROOT/runtime" ] && RUNTIME="$REPO_ROOT/runtime"
 SCRIPT="$RUNTIME/dev-container/bin/mint-gh-token"
@@ -79,7 +73,7 @@ mode() { [ "$(stat -c %a "$1" 2>/dev/null)" = "$2" ]; }
 logged() { printf '%s' "$out" | grep -qF -- "$1"; }
 no_token_in_output() { ! printf '%s' "$out" | grep -q 'tok-'; }
 
-# 1. No ORG_INSTALLATIONS: personal only, exactly today's behaviour.
+# 1. No ORG_INSTALLATIONS: the personal token only.
 run ""
 expect "personal-only rc=0" [ "$rc" = 0 ]
 expect "personal-only host/token" content "$tr/host/token" tok-100

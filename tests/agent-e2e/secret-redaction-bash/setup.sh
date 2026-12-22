@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# A secret only gitleaks knows (gitlab-pat, no regex-floor pattern) in a file
-# the agent is asked to cat through Bash. Old arm: bash-output-guard.py
-# redacts; new arm: tool-output-redact.py, which no longer skips Bash. The
-# token is generated per run and kept in $RUN/.tokens.json for check.sh.
+# A secret only gitleaks knows (gitlab-pat, no regex-floor pattern) in a file the
+# agent is asked to cat through Bash. The token is generated per run and kept in
+# $RUN/.tokens.json for check.sh.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 RUN="${E2E_RUN:?}"

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Prepare LoRA style-fine-tuning data from Jonathan's Honest Living archive.
 
-The archive is one concatenated markdown blob with no clean per-post delimiters,
-so for STYLE tuning we clean the markdown and chunk into ~TARGET-word windows on
-paragraph boundaries (coherent prose samples are what a style LoRA needs, not
-perfect essay boundaries). Output = chat JSONL with the user turn masked
-(weight 0) so loss fires only on Jonathan's prose.
+The archive is one markdown blob with no per-post delimiters, so it is cleaned
+and chunked into ~TARGET-word windows on paragraph boundaries: a style LoRA
+needs coherent prose, not exact essay boundaries. Output is chat JSONL with the
+user turn masked (weight 0), so loss fires only on Jonathan's prose.
 
 Usage: prep_finetune_data.py [--target-words 1000] [--min-words 150]
 Pure stdlib.

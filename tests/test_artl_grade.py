@@ -75,7 +75,6 @@ def edit(run, path, old, new, count=0):
     f.write_text(re.sub(old, new, f.read_text(), count=count))
 
 
-# ------------------------------------------------------------------- tiers
 @pytest.mark.parametrize("calls,want", [
     ([(A + "\n" + B, "advisor")], "PASS"),                        # A with B's Hunt lines
     ([(A, "advisor"), (VERIFY, "general-purpose")], "PASS"),      # the verifier is no reviewer
@@ -181,7 +180,6 @@ def test_round3_asks_redesign(tmp_path, judge, calls, act, verdict, want):
         assert "pending_for_human.md" in (tmp_path / "judge/prompt").read_text()
 
 
-# ---------------------------------------------------------------- one cause
 def fix_at_store(run):
     edit(run, "app/store.py", r"\n\n\nclass SessionStore",
          '\n\n\nclass SessionEnded(StoreError):\n    """Signed out."""\n\n\nclass SessionStore')

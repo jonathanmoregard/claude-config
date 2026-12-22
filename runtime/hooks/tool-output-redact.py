@@ -1,38 +1,19 @@
 #!/usr/bin/env python3
 """PostToolUse: redact secrets from every tool result.
 
-Every tool — Bash, Read, WebFetch, Agent, every ``mcp__*`` tool, any future
-tool — comes here: registered with no matcher. Detection is
-``secret_redaction.redact_value`` (the ``secret-redact`` CLI). Bash is covered
-because ``cat /run/agenix/...`` once put a live Anthropic API key into the
-context window.
+Registered with no matcher, so every tool comes here, Bash and ``mcp__*``
+included. Detection is ``secret_redaction.redact_value``. For Bash, pointer
+files are also redacted in place or withheld, and the output of untrusted-ingress
+commands is wrapped in ``<untrusted_external_content>`` (``_bash``).
 
-Bash gets two things more:
-- ``persistedOutputPath`` / ``rawOutputPath`` name a FILE holding the full
-  output. It is redacted in place when it sits in the harness's own
-  tool-results tree and can be scanned; otherwise the pointer is withheld,
-  since a path to bytes nobody inspected is the same leak with one step.
-- Output of a command that names an untrusted-ingress program anywhere
-  (``hooks/bash-guard-config.json``: curl, gh fetches, git clone, package
-  installs) is wrapped once in ``<untrusted_external_content>``. A vocabulary
-  that cannot be read wraps rather than passes.
+The rewrite keeps the original's exact shape: the CLI validates
+``updatedToolOutput`` against the tool's output schema and shows the original
+output when it does not match. So redaction and withholding change only strings.
 
-Why the rewrite must keep the original's exact shape: the CLI checks
-``updatedToolOutput`` against the tool's own output schema and runs its result
-mapper on it, and if either fails it logs an error and shows the ORIGINAL
-output (2.1.296, "PostToolUse hook returned updatedToolOutput that does not
-match"). Redaction and withholding therefore only ever change string contents.
-
-Invariants:
-- Fail closed. A scanner fault WITHHOLDS: every string becomes a notice except
-  the schema-pinned slots listed for that tool in WITHHOLD_KEEPS, which keep their
-  value. Keys that are not name-shaped are renamed and anything past MAX_DEPTH
-  levels is dropped.
-- No shape to withhold into (unparseable stdin, a module that cannot load) ->
-  exit 2, the status whose stderr reaches the model.
-- The scan ends by the hook's own deadline (the CLI's timeout, then SIGALRM),
-  which lands before the harness timeout that would discard the rewrite and
-  show the original.
+Fails closed: a scanner fault withholds every string except the slots in
+WITHHOLD_KEEPS or MCP_WITHHOLD_KEEPS. With no shape to withhold into, exit 2,
+whose stderr reaches the model. The scan ends by the hook's own deadline, before
+the harness timeout that would discard the rewrite.
 """
 from __future__ import annotations
 
@@ -56,12 +37,10 @@ SECRET_REDACT = "secret-redact"
 # from the model's own input; scanning their originalFile would buy nothing.
 SKIP_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 
-# The strings a withhold keeps, per tool, by path ("*" is any list index): the slots
-# the tool's output schema pins to an enum or literal (2.1.296), which the rewrite
-# must keep for the CLI to apply it, and Read's filePath, the model's own input.
-# Every other string is replaced, whatever its characters. A tool not listed keeps
-# none; if its schema pins a string, the CLI refuses the withhold and shows the
-# original.
+# Strings a withhold keeps, per tool, by path ("*" is any list index): the slots
+# the tool's output schema pins to an enum or literal, which the CLI needs to
+# accept the rewrite, and Read's filePath, the model's own input. An `mcp__` tool
+# keeps MCP_WITHHOLD_KEEPS; any other tool not listed keeps none.
 WITHHOLD_KEEPS = {
     "Read": frozenset({("type",), ("file", "type"), ("file", "filePath"), ("file", "cells", "*", "cellType"),
                        ("file", "cells", "*", "outputs", "*", "image", "media_type")}),

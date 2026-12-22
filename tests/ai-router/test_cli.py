@@ -1,4 +1,4 @@
-"""CLI surface (contract §CLI): output shapes, exit codes, sad paths.
+"""CLI surface: output shapes, exit codes, sad paths.
 Runs `cli.main` in-process with stub providers and a private HOME."""
 
 from __future__ import annotations
@@ -16,11 +16,8 @@ from ai_router import cli, jobs
 pytestmark = pytest.mark.usefixtures("stub_providers")
 
 # The clock the CLI decides against. The stub snapshots carry absolute reset
-# times (codex's 98 % weekly bucket resets at 1_789_805_383, 2026-09-19), so
-# deciding against the wall clock made these tests expire: past that instant
-# the bucket has correctly reset and luna becomes eligible. Pinned on the same
-# fixture timeline as test_quota_rejection_supersede.py, per the conftest's
-# "the clock is injected wherever the code under test accepts `now`".
+# times, and past codex's weekly reset luna becomes eligible; pinned on the
+# same fixture timeline as test_quota_rejection_supersede.py.
 NOW = 1_789_400_000
 
 
@@ -239,13 +236,9 @@ def test_exit_codes_per_failure_class(capsys, env, tmp_path):
 def diagnose(label: str, state_dir: Path, outcome: tuple) -> str:
     """Why a job command came back the way it did.
 
-    A bare `assert rc == 0 and ...` on a job result reports `assert (1 == 0)`
-    and nothing else, which cannot tell a wrong answer from no answer at all
-    -- a job the router declared dead, a launch that lost a race, a stub that
-    refused a flag. These runs are detached processes polled for completion,
-    so the difference is the whole diagnosis, and it is unrecoverable once the
-    temporary state directory is gone. Observed: one CI failure here that said
-    only `assert (1 == 0)`, with no way to tell which.
+    A bare `assert rc == 0` cannot tell a wrong answer from no answer (a job the
+    router declared dead, a launch that lost a race, a stub that refused a flag),
+    and the temporary state directory that could tell is gone after the test.
     """
     rc, res, out, err = outcome
     lines = [f"{label}: rc={rc}"]
@@ -290,8 +283,8 @@ def test_send_resumes_finished_job(capsys, env, prompt, tmp_path, state_dir):
     third = run(capsys, ["delegate", "--model", "haiku", "--prompt-file", str(prompt), "--cwd",
                          str(tmp_path), "--wait", "--json"], env)
     rc, res3, *_ = third
-    # Checked on its own: a `send` cannot resume what never finished, so an
-    # unchecked delegate here reported itself as the send's failure.
+    # Checked on its own: a `send` cannot resume what never finished, so a
+    # failed delegate would otherwise surface as the send's failure.
     assert rc == 0, diagnose("claude delegate", state_dir, third)
     fourth = run(capsys, ["send", res3["job_id"], "--prompt-file", str(p2), "--wait", "--json"], env)
     rc, res4, *_ = fourth

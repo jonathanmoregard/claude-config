@@ -1,7 +1,5 @@
-"""Regression tests for ways the guard could silently stop guarding.
-
-Each of these was a live fail-open: the limit still looked configured, the call
-still succeeded, and nothing reported that the ceiling had stopped applying.
+"""Ways the guard could silently stop guarding: the limit still looks
+configured, the call still succeeds, and nothing reports that it stopped.
 """
 
 from __future__ import annotations
@@ -257,7 +255,7 @@ def test_non_finite_policy_value_fails_closed(state_dir, tmp_path):
 
 
 def test_corrupt_state_does_not_lower_a_ratcheted_floor(state_dir, policy_file):
-    """Losing history must never make us faster than a participant demanded."""
+    """Losing history never makes the guard faster than a participant demanded."""
     policy = policy_file(defaults={"min_interval_s": 1.0})
     g = guard(state_dir, policy)
     g.declare("host.test", 30.0)

@@ -1,8 +1,7 @@
 """wait-for must not report a run, PR or unit as settled while it is still running.
 
-Each case replays an incident from 2026-10-04 against a scripted `gh` /
-`systemctl` (tests/stubs/wait-for-fake.py) with `sleep` stubbed out, so a
-whole wait finishes in well under a second.
+Each case runs against a scripted `gh` / `systemctl` (tests/stubs/wait-for-fake.py)
+with `sleep` stubbed out, so a whole wait finishes in well under a second.
 """
 from __future__ import annotations
 
@@ -19,8 +18,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 WAIT_FOR = RUNTIME / "scripts" / "wait-for"
 FAKE = REPO / "tests" / "stubs" / "wait-for-fake.py"
@@ -28,11 +26,9 @@ FAKE = REPO / "tests" / "stubs" / "wait-for-fake.py"
 RUN_DONE = {"status": "completed", "conclusion": "success", "name": "infra"}
 RUN_BUSY = {"status": "in_progress", "conclusion": "", "name": "infra"}
 
-# The scripted `ExecMainStartTimestamp`s below are what systemd prints on a
-# Europe/Stockholm host, abbreviation included, so the run reads them in that
-# zone. Pinning it is not what makes the timestamp cases correct — `host_epoch`
-# is — but it keeps every run in one zone instead of the runner's, which is one
-# fewer thing that differs between this laptop and CI.
+# The scripted `ExecMainStartTimestamp`s are what systemd prints on a
+# Europe/Stockholm host, so runs read them in that zone. What makes the
+# timestamp cases correct is `host_epoch`; this only keeps every run in one zone.
 TEST_TZ = {"TZ": "Europe/Stockholm"}
 
 
@@ -137,8 +133,7 @@ def write_status(
 
 
 def test_run_keeps_waiting_when_watch_exits_early(tmp_path: Path) -> None:
-    # 2026-10-04: `gh run watch` gave up on infra run 37186036691 while it was
-    # in_progress; wait-for printed "in_progress" and returned.
+    # `gh run watch` can give up while the run is still in_progress.
     script = {"gh": {
         "run watch": [{"rc": 1, "stderr": "HTTP 403: API rate limit exceeded"},
                       {"rc": 0}],
@@ -162,8 +157,8 @@ def test_run_failure_conclusion_exits_one(tmp_path: Path) -> None:
 
 
 def test_pr_waits_on_actions_runs_when_checks_are_unreadable(tmp_path: Path) -> None:
-    # 2026-10-04: the token lacks checks:read, so `gh pr checks` fails and
-    # wait-for returned at once while PR #143's CI was still running.
+    # Without checks:read, `gh pr checks` fails; the Actions runs still show
+    # whether CI is running.
     unreadable = {"rc": 1, "stderr": "GraphQL: Resource not accessible by personal access token"}
     script = {"gh": {
         "pr view": [{"stdout": {"state": "OPEN", "mergeable": "MERGEABLE",
@@ -199,11 +194,9 @@ NO_CHECKS = {"rc": 1, "stderr": "no checks reported on the 'feat/x' branch"}
 
 
 def test_pr_no_checks_yet_keeps_waiting_while_a_run_is_live(tmp_path: Path) -> None:
-    # 2026-11-05: pushing to PR #404 moved its head, so the old run's checks
-    # stopped attaching and the new run had not registered yet. `gh pr checks`
-    # said "no checks reported" for longer than the 3-retry grace, and wait-for
-    # reported `checks=none` and EXIT 0 -- which reads as "CI passed".
-    # Actions still had a queued run for the head the whole time.
+    # A push moves the PR head: the old run's checks stop attaching before the new
+    # run registers, so `gh pr checks` says "no checks reported" while Actions has a
+    # queued run. Exit 0 there would read as "CI passed".
     script = {"gh": {
         "pr view": [{"stdout": {"state": "OPEN", "mergeable": "MERGEABLE",
                                 "mergeStateStatus": "CLEAN", "headRefOid": "abc123"}}],
@@ -220,12 +213,9 @@ def test_pr_no_checks_yet_keeps_waiting_while_a_run_is_live(tmp_path: Path) -> N
 def test_pr_no_checks_waits_past_the_grace_window_while_a_run_is_live(
     tmp_path: Path,
 ) -> None:
-    # The case above is satisfied by any longer fixed grace, so it does not
-    # constrain WHY the wait continues -- verified by mutation: forcing the
-    # liveness probe to false left it green. This one cannot be: 15 "no
-    # checks" replies outlast the 12-step grace, so only resetting the
-    # countdown on a live run gets to the checks. A queued run on a contended
-    # runner really does sit this long.
+    # Any longer fixed grace would pass the no-checks-yet case; here 15 "no checks"
+    # replies outlast the grace, so only resetting the countdown on a live run
+    # reaches the checks.
     script = {"gh": {
         "pr view": [{"stdout": {"state": "OPEN", "mergeable": "MERGEABLE",
                                 "mergeStateStatus": "CLEAN", "headRefOid": "abc123"}}],
@@ -256,8 +246,7 @@ def test_pr_no_checks_gives_up_once_no_run_is_live(tmp_path: Path) -> None:
 
 
 def test_pr_no_checks_and_no_runs_is_not_reported_as_a_pass(tmp_path: Path) -> None:
-    # The same line with nothing live behind it: no checks AND no run for the
-    # head. That is not evidence CI passed, so it must not exit 0.
+    # "No checks reported" with no run for the head is not evidence CI passed.
     script = {"gh": {
         "pr view": [{"stdout": {"state": "OPEN", "mergeable": "MERGEABLE",
                                 "mergeStateStatus": "CLEAN", "headRefOid": "abc123"}}],
@@ -283,9 +272,9 @@ def test_pr_state_it_cannot_read_is_unknown_not_a_crash(tmp_path: Path, state: s
 
 
 def test_pr_unreadable_failure_count_is_not_reported_as_a_pass(tmp_path: Path) -> None:
-    # Checks exist, but the bucket query that produces the verdict fails, so
-    # `failed=?`. The watch exit code is not consulted for the verdict, so a
-    # `?` left this returning 0 as well.
+    # Checks exist but the bucket query that produces the verdict fails
+    # (`failed=?`). The watch exit code does not decide the verdict, so `?` must
+    # not pass.
     script = {"gh": {
         "pr view": [{"stdout": {"state": "OPEN", "mergeable": "MERGEABLE",
                                 "mergeStateStatus": "CLEAN", "headRefOid": "abc123"}}],
@@ -306,8 +295,7 @@ def _pr_states(*states: str) -> dict:
 
 
 def test_pr_merged_waits_past_green_checks_until_the_merge(tmp_path: Path) -> None:
-    # 2026-10-27: auto-merge was queued and the waiter settled on green checks
-    # while the PR was still open; the follow-up needed the merge itself.
+    # With auto-merge queued, green checks are not the merge: --merged waits for MERGED.
     rc, out, calls = run_wait_for(tmp_path, _pr_states("OPEN", "OPEN", "OPEN", "MERGED"),
                                   "pr", "385", "-R", "o/r", "--merged")
     assert rc == 0, out
@@ -387,8 +375,8 @@ def test_pr_merged_is_not_answered_by_a_checks_host_watch(tmp_path: Path) -> Non
 
 
 def test_transient_unit_is_not_done_while_its_job_runs(tmp_path: Path) -> None:
-    # 2026-10-03: a `systemd-run --user` gate (Type=simple, Transient=yes)
-    # counted as "up" the moment it was active.
+    # A `systemd-run --user` unit (Type=simple, Transient=yes) is not done just
+    # because it is active.
     running = {"LoadState": "loaded", "ActiveState": "active", "SubState": "running",
                "Type": "simple", "Transient": "yes", "Result": "success",
                "ExecMainStatus": "0", "ExecMainStartTimestamp": "Sat 2026-10-04 08:00:00 CEST"}
@@ -400,12 +388,11 @@ def test_transient_unit_is_not_done_while_its_job_runs(tmp_path: Path) -> None:
     assert rc == 1, out
 
 
-# Journal shapes below mirror what this host actually logs, measured
-# 2026-11-03. The unit's own InvocationID appears as USER_INVOCATION_ID (the
-# exit line is written by the service manager, so _SYSTEMD_INVOCATION_ID is the
-# manager's id, not the unit's). A clean exit logs ONLY the "Started" record:
-# there is no exit record carrying EXIT_STATUS=0, so a success is established by
-# locating the run and finding no failure, never by reading a zero status.
+# Journal shapes as this host logs them. The unit's own InvocationID appears as
+# USER_INVOCATION_ID (the exit line is written by the service manager, so
+# _SYSTEMD_INVOCATION_ID is the manager's id). A clean exit logs only the
+# "Started" record, so success is established by locating the run and finding
+# no failure, never by reading a zero status.
 def started_record(invocation: str = "run-abc") -> dict[str, str]:
     return {
         "MESSAGE_ID": "39f53479d3a045ac8e11786248231fbf",
@@ -425,8 +412,8 @@ def exit_record(status: int, invocation: str = "run-abc") -> dict[str, str]:
 
 
 def test_collected_failed_unit_never_becomes_success(tmp_path: Path) -> None:
-    # Regression: --collect reaps failures too, and systemctl's not-found
-    # defaults say success. The journal record is the verdict.
+    # --collect reaps failures too, and systemctl's not-found defaults say
+    # success. The journal record is the verdict.
     running = {"LoadState": "loaded", "ActiveState": "active", "SubState": "running",
                "Type": "simple", "Transient": "yes", "CollectMode": "inactive-or-failed",
                "InvocationID": "run-abc",
@@ -469,12 +456,10 @@ def test_vanished_unit_without_journal_record_is_unknown(tmp_path: Path) -> None
 def test_unit_vanishing_mid_wait_is_journal_read_whatever_transient_said(
     tmp_path: Path,
 ) -> None:
-    # The arming reads can lose a race with collection: once the unit is gone,
-    # `systemctl show -p Transient` answers with its own default `no` (measured
-    # on this host, alongside `Result=success ExecMainStatus=0`). Gating the
-    # mid-wait vanish check on that cached flag made the bug self-concealing —
-    # the gate could not fire precisely when it was needed. Being unloaded, not
-    # being transient, is what makes a unit's properties unreadable.
+    # Once the unit is collected, `systemctl show -p Transient` answers its default
+    # `no`, so the mid-wait vanish check must not be gated on that cached flag.
+    # Being unloaded, not being transient, is what makes a unit's properties
+    # unreadable.
     miscached = {"LoadState": "loaded", "ActiveState": "activating",
                  "SubState": "start", "Type": "simple", "Transient": "no",
                  "CollectMode": "inactive", "InvocationID": "run-abc",
@@ -489,11 +474,8 @@ def test_unit_vanishing_mid_wait_is_journal_read_whatever_transient_said(
 
 
 def test_unit_reaped_after_the_loop_breaks_is_journal_read(tmp_path: Path) -> None:
-    # A guard, not a reproduction: a6c6a1e also passes this fixture, because its
-    # in-loop check happened to run before the break. What is pinned here is the
-    # structure — the verdict snapshot re-checks LoadState, so the ~7 ms between
-    # "the loop saw it finish" and "read its Result" cannot be answered by
-    # not-found defaults. Dropping that re-check must fail a test.
+    # The verdict snapshot re-checks LoadState, so the gap between "the loop saw it
+    # finish" and "read its Result" cannot be answered by not-found defaults.
     finished = {"LoadState": "loaded", "ActiveState": "failed", "SubState": "failed",
                 "Type": "simple", "Transient": "yes", "CollectMode": "inactive-or-failed",
                 "InvocationID": "run-abc",
@@ -508,13 +490,10 @@ def test_unit_reaped_after_the_loop_breaks_is_journal_read(tmp_path: Path) -> No
 
 
 def test_unreadable_service_manager_is_never_a_clean_exit(tmp_path: Path) -> None:
-    # Found by this PR's own agent-e2e. The sandbox has no user bus, so
-    # `systemctl --user show` exits 1 with EMPTY output while journald's files
-    # stay readable — and a unit still on step 1 of 9 was reported as
-    # `rc=0 vanished after a clean exit`, because its "Started" record was
-    # there and no failure record was. Absence has to be OBSERVED: a manager
-    # that cannot answer is exit 3, and the discriminator is systemctl's exit
-    # status, since a genuinely missing unit exits 0 saying `not-found`.
+    # Without a user bus, `systemctl --user show` exits 1 with empty output while
+    # journald stays readable, so a "Started" record and no failure record would
+    # read as a clean exit. A manager that cannot answer is exit 3, told apart by
+    # systemctl's exit status: a genuinely missing unit exits 0 saying `not-found`.
     script = {"systemctl": [{"rc": 1}],
               "journalctl": [{"stdout": [started_record()]}]}
     rc, out, _ = run_wait_for(tmp_path, script, "unit", "gate", "--user", timeout="5")
@@ -545,15 +524,8 @@ SUCCEEDED_UNIT = {
 def host_epoch(stamp: str) -> int:
     """What `wait-for`'s own `to_epoch` makes of a systemd timestamp, here.
 
-    These two cases turn on whether a failure record is older or newer than the
-    verified run, so they need the run's instant as THIS host reads it, not as
-    the fixture's zone implies. Hard-coding the offset measured the host's
-    `date` instead: a GitHub runner cleared a record stamped an hour after
-    `08:00:00 CEST`, so it had resolved that string to a different instant than
-    this laptop does, and the case failed there while passing here. Asking the
-    same `date` the script will ask removes the question — the ordering under
-    test is then exact wherever this runs, and no zone table has to agree with
-    anyone's.
+    The ordering cases need the run's instant as this host's `date` reads it; a
+    hard-coded offset differs between hosts with different zone tables.
     """
     out = subprocess.run(["date", "-d", stamp, "+%s"],
                          capture_output=True, text=True, env={**os.environ, **TEST_TZ})
@@ -574,9 +546,8 @@ def write_record(tmp_path: Path, slug: str, body: dict) -> Path:
 
 
 def test_success_clears_a_failure_record_it_supersedes(tmp_path: Path) -> None:
-    # Nothing else can clear it: RemainAfterExit keeps the successful unit
-    # active, so its own ExecStopPost has not run. Measured without this fix,
-    # every SessionStart kept announcing a job that had since been fixed.
+    # Nothing else clears it: RemainAfterExit keeps the successful unit active, so
+    # its own ExecStopPost has not run.
     run_at = host_epoch(SUCCEEDED_UNIT["ExecMainStartTimestamp"])
     record = write_record(tmp_path, "gate", {"unit": "gate.service",
                                              "failed_at": utc_stamp(run_at - 3600)})
@@ -1301,8 +1272,8 @@ def test_repeating_a_sandboxed_wait_adopts_the_finished_run(tmp_path: Path, slug
 def test_a_timed_out_job_whose_output_ends_in_the_marker_is_run_again(
     tmp_path: Path, slug: str
 ) -> None:
-    # The job's own last line was MARKER_OK when the deadline killed it; read
-    # from the log, the retry adopted that as success (reproduced at 84c00e9).
+    # The job's own last line was MARKER_OK when the deadline killed it; the retry
+    # must not read that from the log as success.
     counter = tmp_path / "count"
     rc, out, _ = sandboxed_job(
         tmp_path, slug,

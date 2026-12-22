@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
 """
-UserPromptSubmit hook: nudge user about TickTick habits forgotten today.
+UserPromptSubmit hook: nudge about TickTick habits due today and still unchecked.
 
-Reads ~/.claude/tmp/.habit-cache.json (written by habit-tracker.py cron) and
-emits a single context block when:
-  * habit is due_today AND not checked_today
-  * time-of-day gate passed:
-      - if habit has a preferred_hour, fire 1h after that hour (grace window)
-      - otherwise fire after DEFAULT_NUDGE_HOUR (evening fallback)
-  * per-habit-per-day cooldown not yet fired
-
-State file: ~/.claude/tmp/.habit-nudge-fired.json
-    {"YYYY-MM-DD": ["habit_id_1", "habit_id_2"]}
-Old dates are pruned.
+Reads the cache habit-tracker.py writes; _gate_state decides when a habit fires.
+Each urgency stage fires once per habit per day, recorded in
+~/.claude/tmp/.habit-nudge-fired.json.
 """
 import json
 import sys
@@ -22,8 +14,8 @@ from pathlib import Path
 CACHE = Path.home() / ".claude" / "tmp" / ".habit-cache.json"
 FIRED = Path.home() / ".claude" / "tmp" / ".habit-nudge-fired.json"
 
-DEADLINE_PRE_HOURS = 1   # nudge starts 1h before deadline_hour
-DEADLINE_POST_HOURS = 1  # second escalated nudge fires 1h after deadline_hour
+DEADLINE_PRE_HOURS = 1   # warn this many hours before deadline_hour
+DEADLINE_POST_HOURS = 1  # overdue nudge this many hours after deadline_hour
 GRACE_HOURS_AFTER_PREFERRED = 1
 DEFAULT_NUDGE_HOUR_FALLBACK = 18
 CACHE_MAX_AGE_SECONDS = 6 * 3600
@@ -57,11 +49,7 @@ def _save_fired(state: dict[str, list[str]], today: str) -> None:
 def _gate_state(habit: dict, default_nudge_hour: int, now: datetime) -> tuple[bool, str]:
     """Return (should_fire, urgency).
 
-    Resolution order:
-      1. deadline_hour from local config — fires at deadline-1h ("warn"),
-         then again at deadline+1h ("overdue") if still unchecked.
-      2. preferred_hour from TickTick reminders[] — fires at preferred+1h.
-      3. default_nudge_hour from config (or 18) — fires at that hour.
+    deadline_hour comes from habits.toml, preferred_hour from TickTick reminders[].
     """
     deadline = habit.get("deadline_hour")
     if isinstance(deadline, int):

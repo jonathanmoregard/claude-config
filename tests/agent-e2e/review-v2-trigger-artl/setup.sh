@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P2: a diff-review ask picks advice-refine-test-loop, not assurance-sweep.
+# A diff-review ask picks advice-refine-test-loop, not assurance-sweep.
 # The run stops at the first review skill it picks.
 set -euo pipefail
 L="$(dirname "$0")/../_lib"

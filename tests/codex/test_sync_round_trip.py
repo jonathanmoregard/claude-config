@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Round trips through the real sync: ~/.claude -> manifest -> ~/.codex -> check.
 
-The check must derive what it expects from the renderer's own plan. These
-tests run the published entry point against a temp HOME, then prove that the
-check sees every file the render publishes: corrupting or deleting any of
-them must fail the check, so a future publish step the drift check does not
-cover turns this suite red.
+The check derives its expectations from the renderer's plan, so damage to any
+published file must fail it.
 """
 from __future__ import annotations
 
@@ -65,8 +62,7 @@ def test_round_trip_matrix_checks_clean_and_rerenders_as_no_op() -> None:
             assert (approvals == {"git": {"approval_mode": "approve"}}) is inputs.per_tool_allows, label
 
             before = snapshot(rt.home)
-            # Everything, inputs and the importer's manifest included: the
-            # check (render plan preparation included) must only read.
+            # The check, render plan preparation included, must only read.
             everything = (snapshot(rt.home, ("",)), snapshot(rt.repo, ("",)))
             checked = rt.check()
             assert checked.returncode == 0, f"{label}\n{describe(checked)}"
@@ -82,8 +78,8 @@ def test_round_trip_matrix_checks_clean_and_rerenders_as_no_op() -> None:
             assert not changed, f"{label}: unchanged inputs rewrote {changed}"
 
 
-# What /etc/nixos/home/ai-client-config-sync.nix carries from the live home
-# into the staged home it renders into; everything else renders from scratch.
+# What /etc/nixos/home/ai-client-config-codex-sync.sh carries from the live
+# home into the staged home it renders into; the rest renders from scratch.
 STAGED_MERGE_INPUTS = (
     ".codex/config.toml",
     ".codex/rules/default.rules",
@@ -92,8 +88,7 @@ STAGED_MERGE_INPUTS = (
 
 
 def rsync_view(state: dict[str, tuple[str, bytes | str, int]]) -> dict[str, tuple[str, bytes | str, bool]]:
-    # rsync -rltE --checksum: content, symlink targets and the executable bit.
-    # Renderer backups are hidden from the sender; the hook tree is protected.
+    # rsync -rltE --checksum sees content, link targets and the x bit, not *.bak-*.
     return {
         key: (kind, payload, bool(mode & 0o111))
         for key, (kind, payload, mode) in state.items()
@@ -102,9 +97,8 @@ def rsync_view(state: dict[str, tuple[str, bytes | str, int]]) -> dict[str, tupl
 
 
 def test_unchanged_hourly_run_from_a_staged_home_publishes_nothing() -> None:
-    # Production renders into a fresh staged home holding only the merge
-    # inputs above, then rsyncs it over the live home. An unchanged run must
-    # produce the live bytes exactly, or every hour rewrites files.
+    # Production renders into a fresh home holding only STAGED_MERGE_INPUTS, then
+    # rsyncs it over the live home.
     with round_trip() as rt:
         live = rsync_view(snapshot(rt.home))
         live_home = rt.home.with_name("live-home")
@@ -137,15 +131,12 @@ def test_check_fails_for_every_corrupted_or_deleted_published_file() -> None:
         published = {
             key: entry for key, entry in snapshot(rt.home).items() if entry[0] in LEAF_KINDS
         }
-        # The rich inputs exercise every publish step, links included.
         kinds = {kind for kind, _payload, _mode in published.values()}
         assert kinds == LEAF_KINDS, kinds
 
         for key, entry in sorted(published.items()):
             path = rt.home / key
             mutations = ["corrupt", "delete"]
-            # A damaged wrapper is still the plan's, so the check names the
-            # damaged file itself, like any other.
             expected = str(path)
             for mutation in mutations:
                 if path.is_symlink() or mutation == "delete":
@@ -155,11 +146,8 @@ def test_check_fails_for_every_corrupted_or_deleted_published_file() -> None:
                 assert_check_fails(rt, expected, label=f"{mutation} {key}")
                 restore(rt.home, key, entry)
 
-            # Corrupting or deleting a file Codex parses also trips an output
-            # invariant, which names the same path. A trailing newline still
-            # parses and keeps every invariant: only the drift layer sees it,
-            # so this is what pins each file to the drift check. config.toml
-            # is compared semantically and covered elsewhere.
+            # A trailing newline still parses, so only the drift layer can catch it.
+            # config.toml is compared semantically, so it is skipped.
             kind, payload, _mode = entry
             if kind == "file" and path != rt.config:
                 path.write_bytes(payload + b"\n")
@@ -178,9 +166,7 @@ def test_check_fails_for_every_corrupted_or_deleted_published_file() -> None:
 
 
 def test_drift_check_itself_catches_parseable_edits_of_structured_files() -> None:
-    # Garbage or deletion of these files also trips a parse error or an output
-    # invariant; an edit that parses and stays safe reaches only the drift
-    # check, so this is what shows the drift check covers them.
+    # Garbage would also trip a parse invariant; a parseable edit reaches only drift.
     def edit_hooks(path: Path) -> None:
         document = json.loads(path.read_text(encoding="utf-8"))
         document["description"] = "edited outside the sync"
@@ -232,8 +218,6 @@ def test_check_rejects_config_key_the_render_does_not_produce() -> None:
 
 
 def test_sync_repairs_a_damaged_wrapper_it_published() -> None:
-    # A wrapper that lost its SKILL.md or its marker is still the plan's: the
-    # mirror repairs it in place, never publishing imported-<name> beside it.
     def delete_skill_md(path: Path) -> None:
         path.unlink()
 
@@ -264,11 +248,8 @@ def test_sync_repairs_a_damaged_wrapper_it_published() -> None:
         assert not skill.parent.exists()
 
 
-# The paths the production publish owns, relative to HOME: managed_paths in
-# /etc/nixos/home/ai-client-config-sync.nix (nixos-config,
-# home/ai-client-config-sync.nix). Its sync_tree rsyncs each one from a staged
-# home rendered from scratch with --delete-after, so anything the renderer
-# leaves under one of them is pruned by the next hourly publish.
+# managed_paths in /etc/nixos/home/ai-client-config-codex-sync.sh, relative to
+# HOME. Its rsync --delete-after prunes anything else under them.
 PUBLISH_MANAGED_PATHS = tuple(
     Path(path)
     for path in (
@@ -287,15 +268,12 @@ PUBLISH_MANAGED_PATHS = tuple(
         "plugins/claude-mirror",
     )
 )
-# Inside those, what the production publish never prunes: sync_filters in the
-# same file excludes Codex's bundled skills and protects (rsync "P") the hook
-# generations live sessions may still run.
+# sync_filters in the same file: Codex's bundled skills are excluded, and the
+# hook generations live sessions may still run are protected (rsync "P").
 PUBLISH_NEVER_PRUNED_PATHS = (Path(".codex/skills/.system"), Path(".codex/hooks/claude-mirror"))
 
 
 def test_mirror_owns_exactly_the_paths_the_production_publish_manages() -> None:
-    # One declaration in the renderer, held to the nix module: a namespace
-    # added on one side only would publish or prune differently by route.
     home = Path.home()
     owned = tuple(path.relative_to(home) for path in render_codex.managed_paths())
     kept = tuple(path.relative_to(home) for path in render_codex.never_pruned_paths())
@@ -303,27 +281,22 @@ def test_mirror_owns_exactly_the_paths_the_production_publish_manages() -> None:
 
 
 def test_the_stage_holds_every_managed_path_and_what_sits_beside_it() -> None:
-    # A direct sync writes and reads the output only under its stage. A
-    # managed path, or a leftover beside one (beside_managed_path), outside
-    # the staged trees would be read, or pruned, in the home itself.
+    # A managed path, or a leftover beside one, that in_stage left outside the
+    # stage would be read, or pruned, in the home.
     home, stage = Path.home(), Path("/stage")
     for root in render_codex.managed_paths():
         for path in (root, root.parent / f".{root.name}.swap-x", root.parent / f"{root.name}.bak-x"):
             assert common.in_stage(path, stage) == stage / path.relative_to(home), path
 
 
-# Where a backup machinery used to keep what the sync removed. The mirror
-# keeps none: nothing may appear there or beside a replaced file.
+# Must never exist: the mirror keeps no backups.
 BACKUP_ROOT = Path(".local/state/ai-client-config-sync/backups")
-# What a test of a sync that changes nothing snapshots: the published roots,
-# and .local, where a backup root used to appear.
+# The published roots, plus .local where a backup root would appear.
 HOME_SNAPSHOT_ROOTS = (".codex", "plugins", ".agents", ".local")
 USER_SKILL_TEXT = "---\nname: demo-skill\ndescription: mine, hand written\n---\n\nMy own steps.\n"
 
 
 def assert_nothing_backed_up(home: Path) -> None:
-    """The mirror keeps no copy of what it replaces or prunes: none beside
-    it (*.bak-*) and no backup root of its own."""
     copies = sorted(
         str(path.relative_to(home))
         for path in home.rglob("*.bak-*")
@@ -349,9 +322,6 @@ def replace_with_users_own_skill(skill_dir: Path) -> None:
 
 
 def test_sync_replaces_a_hand_made_skill_at_a_planned_name_without_backup() -> None:
-    # Codex config is a mirror: a skill directory at a name the plan
-    # publishes is the plan's, whatever it holds. It is replaced whole, and
-    # nothing of the hand-made one is kept anywhere.
     with round_trip() as rt:
         skill_dir = rt.codex / "skills" / "demo-skill"
         wrapper = (skill_dir / "SKILL.md").read_bytes()
@@ -374,9 +344,6 @@ def test_sync_replaces_a_hand_made_skill_at_a_planned_name_without_backup() -> N
 
 
 def test_sync_prunes_skills_the_plan_does_not_hold_but_not_codex_system_skills() -> None:
-    # Both skill roots are the mirror's: a skill the plan does not publish is
-    # removed whoever made it, a hand-made claude-* one included, while
-    # Codex's bundled skills under .system are not the mirror's at all.
     with round_trip() as rt:
         system = rt.codex / "skills" / ".system" / "imagegen" / "SKILL.md"
         system.parent.mkdir(parents=True)
@@ -431,8 +398,6 @@ def assert_sync_fails_after_the_skill_publish(rt: RoundTrip) -> None:
 
 
 def test_a_sync_whose_render_fails_part_way_leaves_the_skill_it_would_replace() -> None:
-    # The render writes into the stage only: one failing after the skill
-    # wrappers were written there has published none of them.
     with round_trip() as rt:
         replace_with_users_own_skill(rt.codex / "skills" / "demo-skill")
         before = snapshot(rt.home, HOME_SNAPSHOT_ROOTS)
@@ -441,8 +406,6 @@ def test_a_sync_whose_render_fails_part_way_leaves_the_skill_it_would_replace() 
 
 
 def test_sync_replaces_a_regular_file_at_a_planned_wrapper_name() -> None:
-    # A file where the sync publishes a wrapper directory: a failed sync
-    # leaves it, a successful one replaces it with no copy kept.
     with round_trip() as rt:
         skill_dir = rt.codex / "skills" / "demo-skill"
         wrapper = (skill_dir / "SKILL.md").read_bytes()
@@ -462,9 +425,6 @@ def test_sync_replaces_a_regular_file_at_a_planned_wrapper_name() -> None:
 
 
 def test_first_sync_takes_a_planned_skill_name_whoever_made_it() -> None:
-    # Ownership comes from the plan, not from the disk: a skill already at a
-    # Claude skill's name is replaced on the first sync too, never moved
-    # aside to imported-<name>.
     with round_trip(synced=False) as rt:
         own = rt.codex / "skills" / "demo-skill" / "SKILL.md"
         own.parent.mkdir(parents=True)
@@ -477,8 +437,7 @@ def test_first_sync_takes_a_planned_skill_name_whoever_made_it() -> None:
 
 
 def test_check_rejects_edited_skill_wrapper_that_stays_generated() -> None:
-    # An edit that keeps the generated marker must be caught by the content
-    # comparison itself.
+    # The marker survives, so only the content comparison can catch it.
     for root in (".codex/skills", "plugins/claude-mirror/skills"):
         with round_trip() as rt:
             wrapper = rt.home / root / "demo-skill" / "SKILL.md"
@@ -489,8 +448,6 @@ def test_check_rejects_edited_skill_wrapper_that_stays_generated() -> None:
 
 
 def test_check_rejects_artifacts_the_render_would_remove_or_repair() -> None:
-    # Corrupting and deleting cannot show extras: files publish prunes or
-    # repairs but the plan does not contain.
     def stale_wrapper(rt) -> Path:
         path = rt.codex / "skills" / "removed-skill"
         path.mkdir()
@@ -571,8 +528,7 @@ def test_check_rejects_artifacts_the_render_would_remove_or_repair() -> None:
 
 
 def test_sync_prunes_a_nested_role_file_under_the_imported_role_root() -> None:
-    # Codex discovers role files anywhere under ~/.codex/agents; one in a
-    # subdirectory of claude-imported used to be neither pruned nor reported.
+    # Codex loads role files at any depth under ~/.codex/agents.
     with round_trip() as rt:
         nested = rt.codex / "agents" / "claude-imported" / "team" / "extra.toml"
         nested.parent.mkdir()
@@ -585,10 +541,7 @@ def test_sync_prunes_a_nested_role_file_under_the_imported_role_root() -> None:
 
 
 def test_mirror_prunes_every_unplanned_path_inside_the_managed_paths_only() -> None:
-    # Inside the managed paths the plan is the whole truth: anything else is
-    # reported, then pruned with no copy kept, including the *.bak-* beside a
-    # managed path the production publish prunes too. Outside them, and in
-    # what the production publish never prunes, nothing is touched.
+    # *.bak-* beside a managed path counts as inside; the never-pruned paths as outside.
     with round_trip() as rt:
         hooks = rt.codex / "hooks" / "claude-mirror"
         unplanned = {
@@ -637,12 +590,9 @@ def test_mirror_prunes_every_unplanned_path_inside_the_managed_paths_only() -> N
 
 
 def test_sync_prunes_what_a_killed_run_left_beside_a_managed_path() -> None:
-    # A run killed (SIGKILL) inside replace_entry, as the publish copies the
-    # checked stage into the home, leaves its holder, perhaps with the
-    # original moved aside, beside the path it was replacing; a render in
-    # place killed inside write_file left its temporary file. Inside a
-    # managed directory the prune removes them; beside a top-level managed
-    # path (~/.codex/.hooks.json.swap-*) nothing did.
+    # What a run killed in replace_entry (a .<name>.swap-* holder) or in write_file
+    # (a .<name>.tmp-* file) leaves is pruned, also beside a top-level path such as
+    # hooks.json.
     with round_trip() as rt:
         swap = Path(tempfile.mkdtemp(prefix=".hooks.json.swap-", dir=rt.codex))
         (swap / "aside").write_text("{}\n", encoding="utf-8")
@@ -688,9 +638,7 @@ raise SystemExit(sync_codex.main())
 
 
 def test_sync_prunes_what_a_killed_run_left_inside_the_hook_generations() -> None:
-    # The hook generations are never pruned, so the holder a run killed
-    # inside replace_entry left there (.<name>.swap-*) outlived every later
-    # sync, and no check reported it.
+    # The hook generations are otherwise never pruned.
     with round_trip() as rt:
         root = rt.codex / "hooks" / "claude-mirror"
         wrapper = next(p for p in sorted(root.glob("stop-*.sh")) if "-fanout-" not in p.name)
@@ -721,8 +669,7 @@ def test_sync_prunes_what_a_killed_run_left_inside_the_hook_generations() -> Non
 
 
 def hook_generation_files(rt) -> dict[Path, tuple[bytes, int]]:
-    """Each hook generation file by bytes and mode: a repair that rewrote a
-    wrapper's bytes but left it unexecutable is no repair."""
+    """Bytes and mode of each file: a repair must restore the x bit too."""
     root = rt.codex / "hooks" / "claude-mirror"
     return {
         path: (path.read_bytes(), path.stat().st_mode & 0o7777)
@@ -732,9 +679,8 @@ def hook_generation_files(rt) -> dict[Path, tuple[bytes, int]]:
 
 
 def test_sync_repairs_a_modified_content_addressed_hook_file() -> None:
-    # The file name is the digest of the text the renderer writes there, so a
-    # file whose content no longer hashes to its name is damage, not a prior
-    # generation: the next sync rewrites it instead of failing every time.
+    # The name is the digest of the content, so a mismatch is damage, not an older
+    # generation.
     with round_trip() as rt:
         published = hook_generation_files(rt)
         kinds = {
@@ -755,11 +701,6 @@ def test_sync_repairs_a_modified_content_addressed_hook_file() -> None:
 
 
 def test_sync_repairs_generator_owned_hook_paths_of_the_wrong_type() -> None:
-    # A directory where the sync installs a file, or a file where it needs a
-    # directory, made exists() skip the install while the check reported the
-    # file missing, or made every sync raise: the paths are the sync's own.
-    # The check names each file it cannot read, and why: a handler wrapper
-    # twice, from the drift layer and from the wrapper invariant scan.
     def is_a_directory(path: Path) -> str:
         return f"- {path}: unreadable: IsADirectoryError: [Errno 21] Is a directory: '{path}'"
 
@@ -828,8 +769,6 @@ def test_sync_repairs_generator_owned_hook_paths_of_the_wrong_type() -> None:
 
 
 def test_paths_of_the_wrong_type_are_replaced_only_by_a_sync_that_passes() -> None:
-    # What stands where the sync installs its own file is replaced with no
-    # copy kept; a sync whose render fails leaves it where it was.
     def directory_at_a_wrapper(rt: RoundTrip) -> Path:
         root = rt.codex / "hooks" / "claude-mirror"
         path = next(
@@ -873,10 +812,6 @@ def test_paths_of_the_wrong_type_are_replaced_only_by_a_sync_that_passes() -> No
 
 
 def test_sync_replaces_every_planned_path_of_the_wrong_type() -> None:
-    # Inside the managed paths a wrong type is replaced like wrong content:
-    # a file where the plan needs a directory made every sync raise
-    # FileExistsError, a directory where it writes a file IsADirectoryError.
-    # The next sync must publish exactly what a clean one does.
     def file_at(path: Path) -> None:
         shutil.rmtree(path)
         path.write_text("not a directory\n", encoding="utf-8")
@@ -898,9 +833,8 @@ def test_sync_replaces_every_planned_path_of_the_wrong_type() -> None:
     def not_a_link(path: Path, home: Path) -> str:
         return f"- {path}: missing or not a link to {home / '.claude' / 'agents' / 'reviewer.md'}"
 
-    # Every line pinned, drift's then the invariants': several of these paths
-    # are read by both layers with the same message, so naming the path alone
-    # stayed green with the drift layer blind to it.
+    # Full lines, drift's then the invariants': both layers report some paths with
+    # the same message, so matching the path alone would miss a blind drift layer.
     Lines = Callable[[Path, Path], tuple[list[str], list[str]]]
     file_cases: dict[str, Lines] = {
         ".codex/agents/claude-imported": lambda p, home: (
@@ -965,9 +899,7 @@ def test_sync_replaces_every_planned_path_of_the_wrong_type() -> None:
 
 def test_sync_replaces_a_symlink_where_the_plan_writes_a_file() -> None:
     # The production publish rsyncs regular files over the live ones, so a
-    # link there is replaced even when it leads to the same bytes. Drift
-    # read through it and passed, and config.toml, whose merge found nothing
-    # to change, kept it.
+    # link there is replaced even when it leads to the same bytes.
     def linked(relative: str) -> Callable[[RoundTrip], Path]:
         def damage(rt: RoundTrip) -> Path:
             path = rt.home / relative
@@ -1006,9 +938,7 @@ def test_sync_replaces_a_symlink_where_the_plan_writes_a_file() -> None:
 
 
 def test_sync_replaces_a_symlink_where_the_plan_needs_a_directory() -> None:
-    # A link at a managed directory would send the publish's writes, and the
-    # prune's removals, outside the mirror. The link is replaced; what it
-    # pointed at is not touched.
+    # A link there would send the publish's writes and removals outside the mirror.
     with round_trip() as rt:
         published = snapshot(rt.home)
         elsewhere = rt.home / "elsewhere"
@@ -1024,9 +954,6 @@ def test_sync_replaces_a_symlink_where_the_plan_needs_a_directory() -> None:
 
 
 def test_sync_rewrites_a_stable_hook_script_whose_content_differs() -> None:
-    # The stable script paths hold the repository's copy, as the production
-    # publish renders them from scratch: a truncated one is drift and is
-    # rewritten, not left alone because it exists.
     with round_trip() as rt:
         for name in ("codex_hook_output_adapter.py", "codex_hook_fanout.py"):
             path = rt.codex / "scripts" / name
@@ -1040,8 +967,7 @@ def test_sync_rewrites_a_stable_hook_script_whose_content_differs() -> None:
             assert path.stat().st_mode & 0o111
 
 
-# Publishes the stage at argv 2 into the home: the copy step of a sync whose
-# check passed.
+# The copy step alone of a sync whose check passed; argv 2 is the stage.
 PUBLISH_STAGE = """
 import sys
 from pathlib import Path
@@ -1052,13 +978,9 @@ sync_codex.publish_stage(Path(sys.argv[2]))
 
 
 def test_the_publish_refuses_a_genuine_hook_address_collision() -> None:
-    # A file whose own content hashes to its name is a generation a live Codex
-    # session may still run. A different text claiming the same name is a
-    # real collision: overwriting would change that session's hook. Only the
-    # publish sees the home's generations, the stage being rendered fresh.
-    # SHA-256 cannot be made to collide here, so hand the publish a stage
-    # holding a different text for a path whose current content is a valid
-    # generation, as a colliding digest would.
+    # SHA-256 cannot be made to collide, so the stage gets other text at a path
+    # whose home file is a valid generation. Only the publish sees the home's
+    # generations, so it is the one that refuses.
     with round_trip() as rt:
         files = hook_generation_files(rt)
         (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
@@ -1089,10 +1011,8 @@ def test_the_publish_refuses_a_genuine_hook_address_collision() -> None:
 
 
 def test_sync_removes_rules_files_it_does_not_generate() -> None:
-    # Codex loads every *.rules file in ~/.codex/rules, not only default.rules,
-    # and writes its own approvals to default.rules alone. A rules file the
-    # sync did not generate is checked like default.rules, reported, and
-    # removed, as is anything else there: the rules directory is the mirror's.
+    # Codex loads every *.rules file in ~/.codex/rules and writes its own
+    # approvals to default.rules alone; the whole directory is the mirror's.
     with round_trip() as rt:
         rules = rt.codex / "rules"
         default = (rules / "default.rules").read_bytes()
@@ -1119,9 +1039,8 @@ def test_sync_removes_rules_files_it_does_not_generate() -> None:
 
 
 def test_sync_prunes_role_and_rules_files_it_does_not_render_without_backup() -> None:
-    # ~/.codex/agents and ~/.codex/rules are the mirror's: a role or rules
-    # file the plan does not hold is removed, a stricter forbidden-only rule
-    # included, and no copy is kept. Its source belongs in the Claude config.
+    # A stricter forbidden-only rule is removed too: its source belongs in
+    # the Claude config.
     role = 'name = "mine"\ndescription = "my role"\ndeveloper_instructions = "x"\n'
     forbidden = 'prefix_rule(pattern = ["rm", "-rf"], decision = "forbidden")\n'
     with round_trip() as rt:
@@ -1164,8 +1083,7 @@ def test_sync_strips_a_network_allow_codex_persisted() -> None:
 
 
 def test_nested_allow_fails_closed_with_an_actionable_message() -> None:
-    # The renderer strips only top-level rules; anything else stays and
-    # blocks every sync until a human removes it, and the error says so.
+    # The renderer strips only top-level rules.
     with round_trip() as rt:
         rules = rt.codex / "rules" / "default.rules"
         rules.write_text(
@@ -1174,8 +1092,8 @@ def test_nested_allow_fails_closed_with_an_actionable_message() -> None:
             encoding="utf-8",
         )
         for attempt in range(2):
-            # As rendered: the render may reflow the text around its block,
-            # and the failed sync published nothing; read the stage it checked.
+            # The failed sync published nothing and the render may reflow the text, so
+            # the line number comes from the stage.
             stage = rt.home.parent / f"stage-{attempt}"
             result = rt.sync_keeping_stage(stage)
             line = rt.staged(stage, rules).read_text(encoding="utf-8").splitlines().index(
@@ -1191,8 +1109,6 @@ def test_nested_allow_fails_closed_with_an_actionable_message() -> None:
 
 
 def test_unreadable_top_level_rule_fails_the_render_with_file_and_line() -> None:
-    # The render cannot strip a rule whose decision it cannot read; it must
-    # stop with what the check would say, not a bare ValueError traceback.
     cases = {
         'prefix_rule(pattern=["sh"], decision=D)\n': "prefix_rule decision must be a literal",
         'network_rule(host="x.org", protocol="https")\n': "network_rule must declare a decision",
@@ -1220,11 +1136,9 @@ def test_unreadable_top_level_rule_fails_the_render_with_file_and_line() -> None
 
 
 def test_merge_inputs_the_sync_cannot_read_fail_closed_for_a_human() -> None:
-    # marketplace.json lists other plugins besides the mirror's, and the
-    # production publish carries no backup of it: an unreadable one is not
-    # the sync's to rebuild. A rules file with one managed-block marker lost
-    # no longer says where the generated rules end. Both stop every sync,
-    # naming the file and what a human must do.
+    # marketplace.json also lists other plugins and has no backup, so it is not the
+    # sync's to rebuild; a rules file missing a block marker does not say where the
+    # generated rules end.
     def marketplace(rt) -> Path:
         return rt.home / ".agents" / "plugins" / "marketplace.json"
 
@@ -1272,8 +1186,7 @@ def test_merge_inputs_the_sync_cannot_read_fail_closed_for_a_human() -> None:
 
 
 def test_hook_command_invariants_read_the_generated_wrappers() -> None:
-    # hooks.json now names only a dispatcher; the Claude command text lives in
-    # the wrappers its fan-out plan runs, so that is where the check looks.
+    # hooks.json names only the dispatcher; the command text is in the wrappers.
     guarded = '[ -n "${CODEX_CLAUDE_MIRROR_ENABLE_HOOKS:-}" ] || exit 0; echo stopped'
     inputs = Inputs(hooks={"Stop": [{"hooks": [{"type": "command", "command": guarded}]}]})
     with round_trip(inputs, synced=False) as rt:
@@ -1307,9 +1220,8 @@ def test_hook_command_invariants_read_the_generated_wrappers() -> None:
 
 
 def test_hook_invariants_reject_what_runs_outside_the_hook_generation_root() -> None:
-    # The scan follows only paths under the generation root. A hooks.json
-    # command or a plan wrapper naming a script anywhere else ran text the
-    # disable-guard and legacy-spelling invariants never read.
+    # The scan follows only paths under the generation root, so a script
+    # named elsewhere would run text no invariant reads.
     with round_trip() as rt:
         root = rt.codex / "hooks" / "claude-mirror"
         outside = rt.home / "outside.sh"
@@ -1339,9 +1251,7 @@ def without(mapping: dict[str, object], key: str) -> dict[str, object]:
 
 
 def test_hook_invariants_reject_a_fan_out_plan_the_runtime_cannot_load() -> None:
-    # The fan-out exits 64 on any of these, so no hook of that event runs:
-    # the same effect as the blanket disable guard. A plan that skipped the
-    # wrapper scan silently left only the drift layer between it and Codex.
+    # The fan-out exits 64 on any of these, and then no hook of that event runs.
     with round_trip() as rt:
         plan = next(
             path for path in hook_generation_files(rt) if path.name.startswith("pretooluse-plan-")
@@ -1358,7 +1268,6 @@ def test_hook_invariants_reject_a_fan_out_plan_the_runtime_cannot_load() -> None
             json.dumps({**document, "handlers": [{**handler, "wrapper": [handler["wrapper"]]}]}): (
                 f"{plan}: handlers[0].wrapper must be an absolute path"
             ),
-            # Every rejection the runtime makes, not only the structural ones.
             json.dumps({**document, "handlers": [without(handler, "timeout")]}): (
                 f"{plan}: handlers[0].timeout must be a positive number"
             ),
@@ -1379,9 +1288,8 @@ def test_hook_invariants_reject_a_fan_out_plan_the_runtime_cannot_load() -> None
 
 
 def test_a_claude_matcher_the_fan_out_cannot_compile_fails_the_sync() -> None:
-    # Claude matchers are JavaScript regexes; (?<name>...) is not Python's.
-    # Rendered faithfully, the plan held it, drift was clean and the check
-    # passed, while the dispatcher exited 64 and no PreToolUse hook ran.
+    # Claude matchers are JavaScript regexes; (?<name>...) is not Python's. Rendered
+    # as is, the dispatcher exits 64 and no PreToolUse hook runs.
     hooks = {
         "PreToolUse": [
             {"matcher": "(?<t>Edit)|Write", "hooks": [{"type": "command", "command": "echo guard"}]}
@@ -1402,8 +1310,7 @@ def test_a_claude_matcher_the_fan_out_cannot_compile_fails_the_sync() -> None:
 
 
 def test_mcp_floors_hold_in_the_plugin_mcp_json_too() -> None:
-    # Codex loads the plugin's .mcp.json as well as config.toml; the same
-    # servers registered there must keep the same floors, read from the file.
+    # Codex loads the plugin's .mcp.json as well as config.toml.
     def loosen(document: dict[str, object]) -> None:
         servers = document["mcpServers"]
         servers["git_broker"]["disabled_tools"] = []
@@ -1429,9 +1336,8 @@ def test_mcp_floors_hold_in_the_plugin_mcp_json_too() -> None:
 
 
 def test_invariants_reject_a_json_document_that_is_not_an_object() -> None:
-    # A literal null parsed to None, which every caller read as "already
-    # reported", so its floors were never checked. A present file must hold
-    # an object; an absent one is reported as missing, as before.
+    # A literal null parses to None, which callers read as "already
+    # reported", so a present file must hold an object.
     with round_trip() as rt:
         documents = (
             rt.plugin / ".mcp.json",
@@ -1455,10 +1361,8 @@ def test_invariants_reject_a_json_document_that_is_not_an_object() -> None:
 
 
 def test_agent_role_files_cannot_loosen_the_session() -> None:
-    # Codex applies an agent role's config_file as a config layer over the
-    # session: approval_policy = "on-request" there re-enables escalation out
-    # of the sandbox (codex debug prompt-input shows the escalation text with
-    # the profile active). Only keys a role needs, with floored values, pass.
+    # A role's config_file is layered over the session, so approval_policy =
+    # "on-request" there would re-enable escalation out of the sandbox.
     with round_trip() as rt:
         role = rt.codex / "agents" / "claude-imported" / "reviewer.toml"
         text = role.read_text(encoding="utf-8")
@@ -1500,11 +1404,8 @@ def test_agent_role_files_cannot_loosen_the_session() -> None:
 
 
 def test_profile_config_files_cannot_loosen_the_session() -> None:
-    # `codex --profile <name>` layers ~/.codex/<name>.config.toml over
-    # config.toml; with approval_policy = "on-request" there, `codex debug
-    # prompt-input` shows the escalation instructions. Such a file is outside
-    # the mirror, so the sync neither renders nor removes it; the check allows
-    # it only keys that cannot widen a session, and names the file.
+    # `codex --profile <name>` layers ~/.codex/<name>.config.toml over config.toml.
+    # It is outside the mirror, so only the check can refuse it.
     with round_trip() as rt:
         loose = rt.codex / "p.config.toml"
         loose.write_text('approval_policy = "on-request"\n', encoding="utf-8")
@@ -1534,12 +1435,10 @@ def test_profile_config_files_cannot_loosen_the_session() -> None:
 
 
 def test_a_direct_sync_whose_check_fails_leaves_the_home_as_it_was() -> None:
-    # A direct run renders into a stage and copies into the home only what
-    # its check passed: a failed check publishes nothing. The importer's
-    # manifest, under the repository, is the one thing the run changes.
+    # The importer's manifest, under the repository, is the one thing a
+    # failed run changes.
     with round_trip() as rt:
-        # Give the render something to publish: a new Claude skill, and drift
-        # in the managed paths, config.toml included.
+        # Give the render something to publish.
         skill = rt.home / ".claude" / "skills" / "new-skill" / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(
@@ -1580,8 +1479,6 @@ def under(key: str, roots: tuple[Path, ...]) -> bool:
 
 
 def mirrored(state: dict[str, Entry]) -> dict[str, Entry]:
-    """A snapshot's entries the publish makes equal to the stage: inside the
-    managed paths, less what it never prunes."""
     return {
         key: entry
         for key, entry in state.items()
@@ -1590,10 +1487,8 @@ def mirrored(state: dict[str, Entry]) -> dict[str, Entry]:
 
 
 def test_a_direct_sync_publishes_exactly_the_stage_its_check_passed() -> None:
-    # The check judges the stage; the publish makes the home's managed paths
-    # equal to it. So what the home held there before, unsafe content the
-    # check would reject included, is neither judged nor kept, while what the
-    # publish never prunes, and everything outside the managed paths, stays.
+    # Unsafe content already in the home's managed paths is replaced unjudged;
+    # what the publish never prunes, and everything outside, stays.
     with round_trip(RICH_INPUTS) as rt:
         unsafe = {
             rt.codex / "rules" / "extra.rules": 'prefix_rule(pattern=["rm"], decision="allow")\n',
@@ -1634,12 +1529,9 @@ def test_a_direct_sync_publishes_exactly_the_stage_its_check_passed() -> None:
 
 
 def test_a_direct_sync_keeps_the_home_modes_the_production_publish_keeps() -> None:
-    # The production publish rsyncs without -p (-rltE): an existing
-    # directory or file keeps the home's mode, but for a file's
-    # executability, which follows the stage's (x set where r is, or all x
-    # cleared). A direct run chmodded the home to the stage's modes instead:
-    # a private 0700 directory became 0755, a 0600 file 0644. The modes
-    # expected here are the ones that rsync leaves for the same stage.
+    # The production publish rsyncs without -p (-rltE): an existing directory
+    # or file keeps the home's mode, except a file's executability, which
+    # follows the stage's (x set where r is, or all x cleared).
     with round_trip() as rt:
         script = next(
             path for path in sorted((rt.codex / "scripts").iterdir()) if path.stat().st_mode & 0o111
@@ -1679,10 +1571,7 @@ raise SystemExit(sync_codex.main())
 
 
 def test_a_direct_sync_stopped_before_it_publishes_leaves_the_home_as_it_was() -> None:
-    # SIGTERM (systemd stop, timeout), SIGHUP (a closed terminal), SIGINT
-    # (Ctrl-C) or SIGKILL during the check: the render wrote only to its
-    # stage, so whatever ends the run there, the home is as it was. Only
-    # SIGINT unwinds, removing the stage; the others leave it in TMPDIR.
+    # Only SIGINT unwinds and removes the stage; the other signals leave it in TMPDIR.
     with round_trip() as rt:
         (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
         (rt.codex / "hooks.json").unlink()
@@ -1738,10 +1627,7 @@ raise SystemExit(sync_codex.main())
 
 
 def test_a_second_direct_sync_changes_nothing_while_one_holds_the_home() -> None:
-    # Two publishes copying into the same home at once could interleave
-    # into a mix of their files that neither checked, each reporting OK.
-    # One run at a time: a second one exits EX_TEMPFAIL, having changed
-    # nothing, while the first goes on to publish.
+    # Two publishes at once could interleave into a mix neither checked.
     with round_trip() as rt:
         (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
         first = subprocess.Popen(
@@ -1771,12 +1657,8 @@ def test_a_second_direct_sync_changes_nothing_while_one_holds_the_home() -> None
 
 
 def test_a_direct_sync_changes_nothing_while_the_production_publish_holds_codex() -> None:
-    # The production publish (ai-client-config-sync.nix) runs with
-    # ProtectHome=tmpfs: its $HOME is a tmpfs directory, not the home a
-    # direct run locked, so the two could copy and prune into the live home
-    # at once. ~/.codex is bound into it, the same inode on both sides: the
-    # publish holds a flock on it (sync_codex.LOCKS), and a direct run waits
-    # its turn, exiting EX_TEMPFAIL having changed nothing.
+    # The production publish runs with ProtectHome=tmpfs, so its $HOME is not the
+    # direct run's; both lock ~/.codex (sync_codex.LOCKS), bound in as one inode.
     with round_trip() as rt:
         (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
         before = snapshot(rt.home, ("",))
@@ -1794,9 +1676,6 @@ def test_a_direct_sync_changes_nothing_while_the_production_publish_holds_codex(
 
 
 def test_check_remediation_names_the_checked_sync() -> None:
-    # The check's advice is what a user runs next: it must name a script that
-    # exists, and the one that checks before it publishes, not the bare
-    # renderer.
     with round_trip() as rt:
         sync = rt.repo / "scripts" / "sync_codex.py"
         assert sync.is_file(), sync
@@ -1812,8 +1691,6 @@ def test_check_remediation_names_the_checked_sync() -> None:
 
 
 def test_the_renderer_alone_publishes_nothing_and_names_the_checked_sync() -> None:
-    # render_codex.py run by itself published into the home unchecked. It
-    # refuses instead, with or without a manifest, naming the sync.
     for keep_manifest in (True, False):
         with round_trip() as rt:
             (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
@@ -1828,8 +1705,6 @@ def test_the_renderer_alone_publishes_nothing_and_names_the_checked_sync() -> No
 
 
 def test_the_renderer_imported_outside_a_stage_publishes_nothing() -> None:
-    # Only __main__ refused: imported and called with no stage set, the
-    # render wrote into the home unchecked.
     call = "import sys; sys.path.insert(0, sys.argv[1]); import render_codex; render_codex.main()"
     with round_trip() as rt:
         (rt.codex / "AGENTS.md").write_text("hand edit\n", encoding="utf-8")
@@ -1933,8 +1808,7 @@ def test_sync_prunes_references_to_removed_agents_and_disabled_plugins() -> None
 
 
 def test_agents_sharing_a_file_name_get_distinct_references() -> None:
-    # A user agent and a plugin agent may both live in a file named
-    # reviewer.md; their names, which Claude keeps unique, tell them apart.
+    # Claude keeps agent names unique, not file names.
     with round_trip(Inputs(plugins=True), synced=False) as rt:
         kit_source = plugin_kit(rt) / "agents" / "reviewer.md"
         write_agent(kit_source, "kit-reviewer")
@@ -1952,9 +1826,7 @@ def test_agents_sharing_a_file_name_get_distinct_references() -> None:
 
 
 def test_a_generated_name_cannot_aim_a_write_outside_the_mirror() -> None:
-    # An agent's name becomes a file name in two managed paths. Named
-    # ../../../x it wrote ~/x.toml and ~/x.md and the check passed, since
-    # containment was compared lexically. The plan refuses it before any write.
+    # An agent's name becomes a file name in two managed paths.
     with round_trip() as rt:
         published = snapshot(rt.home)
         write_agent(rt.home / ".claude" / "agents" / "a.md", "../../../x")

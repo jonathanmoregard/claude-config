@@ -1,8 +1,7 @@
 """Tests for the cross-process floor-cadence egress limiter.
 
-The headline case is the first two tests: a faithful reimplementation of the
-prototype's per-caller throttle is shown to collapse the aggregate cadence to
-the fastest participant's delay, and the limiter is required not to.
+The first two tests show a per-caller throttle collapsing the aggregate
+cadence to the fastest participant's delay, and require the limiter not to.
 
 No network. Cadence uses a fake clock; cross-process cases use subprocesses
 against a temp state dir.
@@ -58,18 +57,14 @@ def gaps(times: list[float]) -> list[float]:
     return [round(b - a, 6) for a, b in zip(times, times[1:])]
 
 
-# ---------------------------------------------------------------------------
-# 1. The confirmed live bug
-# ---------------------------------------------------------------------------
+# --- 1. Mixed caller delays share one floor ---
 
 
 def _prototype_throttle(shared: dict, delay: float, clock: FakeClock) -> float:
-    """Faithful reimplementation of the prototype's `Client._throttle`.
+    """Reimplementation of a per-caller throttle (`Client._throttle` in `ea_gql.py`).
 
-    Reference only (`ea_gql.py`): under a shared lock it waits the CALLER'S
-    `delay` since any other process's timestamp, then re-stamps. That is the
-    bug — a fast participant re-stamps early and everyone else's floor is
-    silently reset to the fast one's delay.
+    Under a shared lock it waits the caller's own `delay` since the last stamp,
+    then re-stamps, so a fast participant resets everyone's floor to its delay.
     """
     last = shared.get("last", 0.0)
     wait = delay - (clock.time() - last)
@@ -80,11 +75,7 @@ def _prototype_throttle(shared: dict, delay: float, clock: FakeClock) -> float:
 
 
 def test_prototype_caller_delay_algorithm_reproduces_the_incident(clock):
-    """Characterization: the prototype's algorithm DOES collapse to 0.4s gaps.
-
-    Pins the scenario as discriminating. If the limiter ever regresses to
-    caller-delay semantics, the next test starts failing for this reason.
-    """
+    """The per-caller algorithm collapses to 0.4 s gaps, so the next test discriminates."""
     shared: dict = {}
     stamps = []
     for i in range(8):
@@ -102,10 +93,9 @@ def test_prototype_caller_delay_algorithm_reproduces_the_incident(clock):
 def test_mixed_delay_floor_never_collapses_to_caller_delay(
     state_dir, policy_file, clock
 ):
-    """THE fix: 5.0s participant + 0.4s participant => every gap >= 5.0s.
+    """A 5.0 s and a 0.4 s participant: every gap is at least 5.0 s.
 
-    Two independent guard instances share one state dir, standing in for two
-    processes. The 0.4s caller must inherit the strictest declared cadence.
+    Two guard instances share one state dir, standing in for two processes.
     """
     policy = policy_file(defaults={"min_interval_s": 0.1})
     slow = make_guard(state_dir, policy, clock)
@@ -164,9 +154,7 @@ def test_policy_minimum_is_a_hard_lower_bound(state_dir, policy_file, clock):
     assert clock.now - before == pytest.approx(10.0)
 
 
-# ---------------------------------------------------------------------------
-# 2. Arbitrary resources: auto-registration + policy overrides
-# ---------------------------------------------------------------------------
+# --- 2. Arbitrary resources: auto-registration and policy overrides ---
 
 
 def test_unknown_resource_auto_registers_with_conservative_default(
@@ -233,9 +221,7 @@ def test_missing_policy_file_uses_builtin_conservative_defaults(
     assert st["max_requests"] <= 1000
 
 
-# ---------------------------------------------------------------------------
-# 3. Cooldown: refuse, never sleep
-# ---------------------------------------------------------------------------
+# --- 3. Cooldown: refuse, never sleep ---
 
 
 def test_cooldown_refuses_with_time_remaining(state_dir, policy_file, clock):
@@ -301,9 +287,7 @@ def test_record_block_defaults_to_a_next_day_retry(state_dir, policy_file, clock
     assert st["cooldown_remaining_s"] == pytest.approx(86400.0)
 
 
-# ---------------------------------------------------------------------------
-# 4. Cost-weighted rolling-window budget: raise, never sleep, never warn
-# ---------------------------------------------------------------------------
+# --- 4. Cost-weighted rolling-window budget: raise, never sleep, never warn ---
 
 
 def test_request_budget_exhaustion_raises(state_dir, policy_file, clock):
@@ -403,18 +387,14 @@ def test_budget_is_shared_across_guard_instances(state_dir, policy_file, clock):
         a.acquire(RESOURCE)
 
 
-# ---------------------------------------------------------------------------
-# 5. Robustness: corrupt state, stale reservations, no bypass
-# ---------------------------------------------------------------------------
+# --- 5. Robustness: corrupt state, stale reservations, no bypass ---
 
 
 def test_corrupt_state_file_fails_safe(state_dir, policy_file, clock):
-    """Corrupt history must cost a full floor AND keep a ratcheted floor.
+    """Corrupt history costs a full floor and keeps a ratcheted floor.
 
-    The declared interval is deliberately well above the policy minimum: if the
-    ratchet were lost with the rest of the state, this waits 4s instead of 12s
-    and the assertion catches it. A version of this test that declared nothing
-    above the policy floor passed even while the ratchet was being dropped.
+    The declared interval is well above the policy minimum, so a lost ratchet
+    shows as a 4 s wait instead of 12 s.
     """
     policy = policy_file(defaults={"min_interval_s": 4.0})
     guard = make_guard(state_dir, policy, clock)
@@ -491,9 +471,7 @@ def test_errors_share_a_common_base():
     assert issubclass(EgressGuardError, RuntimeError)
 
 
-# ---------------------------------------------------------------------------
-# 6. Cross-process behaviour (real subprocesses, real clock, no network)
-# ---------------------------------------------------------------------------
+# --- 6. Cross-process behaviour (real subprocesses, real clock, no network) ---
 
 _CHILD_ACQUIRE = textwrap.dedent(
     """
@@ -534,14 +512,10 @@ def _run_child(state_dir, policy, n, declared, resource):
 def test_concurrent_processes_share_one_cadence(state_dir, policy_file):
     """Three processes, one slow participant, one aggregate floor.
 
-    The policy minimum is 200x smaller than the declared interval, so the
-    cadence asserted below can only come from the DECLARATION propagating
-    across processes. With every child declaring at or below the policy
-    minimum, this test passed even when declarations were ignored entirely.
-
-    The declaration is made BEFORE any child starts, which is the contract: a
-    declaration cannot retroactively slow a request that was already granted,
-    so declare before first contact or the policy floor is the only protection.
+    The policy minimum is 200x below the declared interval, so the asserted
+    cadence can only come from the declaration propagating across processes. It
+    is made before any child starts: a declaration cannot slow a request already
+    granted.
     """
     floor = 2.0
     policy = policy_file(defaults={"min_interval_s": 0.01, "max_wait_s": 60.0})

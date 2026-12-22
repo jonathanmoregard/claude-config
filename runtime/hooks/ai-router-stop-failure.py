@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
 """StopFailure hook (matcher `rate_limit`): mark Claude as quota-rejected.
 
-Implements build contract §Hooks 2 (ai-router, 2026-09-14). When Claude Code
-stops a turn because the account hit a usage cap, this writes
+When Claude Code stops a turn on a usage cap, this writes
 `$AI_ROUTER_STATE/quota/claude.rejected.json` so `ai-router pick` skips Claude
 until the reset:
 
     {"provider": "claude", "until": <epoch|null>, "reason": "<first 300 chars>",
      "observed_at": <epoch>, "source": "stop-failure"}
 
-Measured 2026-09-14 on Claude Code 2.1.270 (schema extracted from the
-binary): the StopFailure stdin is `{hook_event_name: "StopFailure", error:
-<enum rate_limit|overloaded|billing_error|...>, error_details?: str,
-last_assistant_message?: str, ...session fields}`; the settings matcher tests
-`error`. The alternate names the contract lists (`error_type`, `message`) are
-accepted as well. Production texts seen in the binary: "... limit resets at
-<time>" and "... resets in <duration>", plus the older "You've hit your limit
-· resets 3pm (Europe/Stockholm)" form.
+The stdin carries `error` (rate_limit|overloaded|billing_error|...), which the
+settings matcher tests, and optionally `error_details` and
+`last_assistant_message`; `error_type` and `message` are accepted too. Reset
+texts look like "... limit resets at <time>", "... resets in <duration>" and
+"You've hit your limit · resets 3pm (Europe/Stockholm)".
 
-`until` parsing, first hit wins: epoch seconds (or ms) → ISO-8601 → "resets
-in 2h 15m" → "resets at 3pm (Zone/Name)" / "resets at 15:00". A parsed time
-that is not in the future is discarded (the rejection would be void), and the
-default `now + 3600` applies. Fail-open: exit 0 always, nothing on stdout,
-one line on stderr when something went wrong. Not gated on
-CLAUDE_CODE_ENTRYPOINT — headless sessions hit caps too. `python3 -S -E`
-compatible (stdlib only).
+A reset time not in the future is discarded and `now + DEFAULT_TTL_S`
+applies. Fail-open: exit 0 always, nothing on stdout, one line on stderr on
+error. Runs for headless sessions too. Stdlib only, `python3 -S -E`
+compatible.
 """
 import contextlib
 import datetime as _dt
@@ -35,9 +28,8 @@ import sys
 import time
 
 DEFAULT_TTL_S = 3600
-# No Claude limit window is longer than a week; a parsed reset further out
-# than this is a number that merely looked like a time (a 13-digit request id
-# parked Claude until 2029 on 2026-09-14) and is ignored.
+# No Claude limit window is longer than a week; a reset further out is a
+# number that only looked like a time (a 13-digit request id) and is ignored.
 MAX_AHEAD_S = 8 * 86400
 REASON_MAX = 300
 

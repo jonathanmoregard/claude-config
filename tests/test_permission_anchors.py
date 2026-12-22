@@ -1,14 +1,11 @@
 """Home-path file rules are written once, as `~/`.
 
-`~/` follows the HOME the CLI started with, the way AppArmor's @{HOME},
-systemd's %h and Flatpak's ~/ do. A rule pinned to `//home/jonathan/` matches
-nothing when HOME is elsewhere: in CI (HOME=/home/runner) the e2e agent was
-prompted, so denied headless, reading its own skills. A HOME somewhere else is
-another environment, and keeping the real home out of it is the sandbox's job:
-the e2e harness runs only under bubblewrap, which hides the real home.
+`~/` follows the HOME the CLI started with, so a rule pinned to `//home/jonathan/`
+matches nothing when HOME is elsewhere (CI runs with HOME=/home/runner). Keeping
+the real home out of another HOME is the sandbox's job.
 
-Only Read(...) and Edit(...) carry paths the CLI consults; Write, Grep and Glob
-path rules are accepted and ignored, so they are out of scope here.
+Only Read(...) and Edit(...) paths are consulted by the CLI; Write, Grep and Glob
+path rules are ignored, so they are out of scope here.
 """
 
 import json
