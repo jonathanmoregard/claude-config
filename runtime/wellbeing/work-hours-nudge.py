@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-UserPromptSubmit hook: gentle wellbeing nudges based on daily session activity.
+UserPromptSubmit hook: wellbeing nudges (late night, marathon day, long unbroken
+block) based on today's active time, from real user prompts in Claude Code
+transcripts and interactive Codex sessions.
 
 Three triggers:
   1. late-night: after 20:00 with >= 5h active time today
@@ -32,8 +34,8 @@ STAMP_CONTINUOUS = TMP / ".wellbeing-continuous-stamp"
 CACHE = TMP / ".wellbeing-cache.json"
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
 CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
-# Codex session_meta.source values typed into by a person. "exec" (delegated
-# by another agent) and {"subagent": ...} are automation, like sdk-cli above.
+# Codex session_meta.source values typed by a person. "exec" (delegated by
+# another agent) and {"subagent": ...} are automation.
 CODEX_INTERACTIVE_SOURCES = {"cli", "vscode"}
 
 COOLDOWN_LATE_MARATHON = 3600   # 60 min
@@ -92,8 +94,8 @@ def _claude_prompt_times(today_start):
                         continue
                     if entry.get("isSidechain") or entry.get("isMeta"):
                         continue
-                    # Exclude SDK-driven / background automation sessions: these
-                    # aren't real user presence (hooks, schedule, headless agents).
+                    # SDK-driven sessions (hooks, schedules, headless agents) are not
+                    # user presence.
                     if entry.get("entrypoint") == "sdk-cli":
                         continue
                     if "/homunculus/" in str(entry.get("cwd") or ""):

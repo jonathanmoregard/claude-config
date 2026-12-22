@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """PreToolUse guard: block raw transcript reads, redirect to the aggregator.
 
-A PreToolUse ``deny`` is one of the few deterministic levers in the harness —
-the tool call is cancelled and ``permissionDecisionReason`` is handed back to
-the model, so it learns which tool to use instead of simply failing.
+A deny cancels the call and hands permissionDecisionReason to the model, so it
+learns which tool to use. Blocked: a Read of ~/.claude/projects/**/*.jsonl and any
+Grep under ~/.claude/projects. Other Reads there, memory included, and Bash pass.
 
-Scope is deliberately narrow: only Read/Grep aimed at
-``~/.claude/projects/**/*.jsonl`` (the session transcripts the aggregator
-already indexes, with ranking the raw files don't have). Everything else in
-that tree — the auto-memory directory, todos, per-project state — is left
-alone, and Bash is untouched, so ingest debugging and ordinary file work
-still function.
-
-Escape hatch: set AGGREGATOR_GUARD_OFF=1 to disable, e.g. when working on the
-aggregator's own session parser and you need the raw bytes.
+AGGREGATOR_GUARD_OFF=1 disables it, e.g. to debug the aggregator's session
+parser on the raw bytes.
 """
 from __future__ import annotations
 
@@ -59,7 +52,6 @@ def _is_transcript_sweep(tool_name: str, targets: list[str]) -> bool:
             continue
         if TRANSCRIPT_RE.search(t):
             return True
-        # Grep scoped at the projects tree hits every transcript in it.
         if tool_name == "Grep" and PROJECTS_DIR_RE.search(t):
             return True
     return False

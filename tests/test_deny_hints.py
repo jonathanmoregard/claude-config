@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """hooks/deny-hints.py — the deny annotator's three contracts.
 
-1. NO GHOST RULES. Every glob in HINTS is still declared in settings.json
-   ``permissions.deny`` as ``Bash(<glob>)``. The hook denies before the
-   permission system is consulted, so a hint whose rule was removed from
-   settings would silently *become* the policy instead of explaining one.
-2. MATCHER PARITY. The hook's trimmed-down glob matcher agrees with
-   ``oracle_match`` (tests/test_bash_guards.py, pinned against a live CLI
-   by tests/test_deny_globs.py) on every hinted glob, and no hinted glob
-   uses the escape forms the trim dropped.
-3. FAIL-OPEN. Anything the hook cannot read or does not recognise gets
-   silence and exit 0 — the settings rule is the enforcement layer and
-   must be left to speak.
+1. No ghost rules: every glob in HINTS is still a ``Bash(<glob>)`` rule in
+   settings.json. The hook denies before the permission system is consulted,
+   so a hint whose rule was removed would become the policy.
+2. Matcher parity: the hook's trimmed glob matcher agrees with
+   ``oracle_match`` (tests/test_bash_guards.py) on every hinted glob, and no
+   hinted glob uses the escape forms the trim dropped.
+3. Fail-open: anything the hook cannot read or does not recognise gets
+   silence and exit 0; the settings rule is the enforcement layer.
 """
 from __future__ import annotations
 
@@ -22,8 +19,6 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 HOOK = RUNTIME / "hooks" / "deny-hints.py"
 
@@ -31,10 +26,8 @@ _spec = importlib.util.spec_from_file_location("deny_hints", HOOK)
 deny_hints = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(deny_hints)
 
-# tests/test_bash_guards.py is a self-running script (module-level checks,
-# sys.exit on import), so `import test_bash_guards` executes its whole
-# suite and kills the interpreter. Lift oracle_match and its three
-# module-level dependencies out of the AST and exec only those.
+# tests/test_bash_guards.py runs its suite and calls sys.exit on import, so
+# oracle_match and what it needs are lifted out of its AST and exec'd alone.
 import ast  # noqa: E402
 
 _GUARDS_SRC = (REPO / "tests" / "test_bash_guards.py").read_text()
@@ -63,10 +56,8 @@ exec(  # noqa: S102 — executing our own repo's pinned oracle, not input
     compile(ast.Module(body=_nodes, type_ignores=[]), "<oracle_match>", "exec"), _ns
 )
 oracle_match = _ns["oracle_match"]
-# matched_by(rule, command): would the CLI's deny path fire `rule`? The
-# repo's reference model of the CLI dispatch (exact / prefix / wildcard,
-# whole-string pass, per-subcommand pass, xargs retry), itself pinned
-# against a live CLI by tests/test_deny_globs.py.
+# matched_by(rule, command): would the CLI's deny path fire `rule`? The repo's
+# reference model of the CLI dispatch, pinned by tests/test_deny_globs.py.
 matched_by = _ns["matched_by"]
 
 
@@ -157,8 +148,6 @@ def _hook_reason(command: str) -> str | None:
 
 
 def test_every_bash_deny_rule_is_named_when_it_fires():
-    # Coverage is derived from settings.json at runtime, so it cannot rot:
-    # every Bash(...) deny rule — hinted or not — is named when it fires.
     rules = _bash_deny_rules()
     assert len(rules) > 10, "settings.json Bash deny list unexpectedly small"
     for rule in rules:
@@ -170,9 +159,6 @@ def test_every_bash_deny_rule_is_named_when_it_fires():
 
 
 def test_hook_denies_exactly_when_settings_would():
-    # The hook pre-empts the permission system, so it must deny iff some
-    # settings rule would (never new policy, never a silent miss), and name
-    # every rule that fires.
     rules = _bash_deny_rules()
     for cmd in _corpus():
         firing = [r for r in rules if matched_by(r, cmd)]
@@ -182,12 +168,9 @@ def test_hook_denies_exactly_when_settings_would():
             assert r in reason, (cmd, r)
 
 
-# Shapes the operator-split model mis-parses, so it would deny where the CLI's
-# real shell parser does not. Every entry was measured ALLOWED by a live
-# `claude -p` (2.1.288) carrying the full settings.json Bash deny list and no
-# hooks, and DENIED by this hook before the fix (2026-10-02, PR #100 empirical
-# verification): heredoc bodies, comments, and ANSI-C `$'...'` quoting. The
-# hook must stand aside on them — the stock deny still lands wherever the
+# Shapes the operator-split model mis-parses: a live `claude -p` with the full
+# Bash deny list allows them (heredoc bodies, comments, ANSI-C `$'...'`
+# quoting). The hook must stand aside; the stock deny still lands wherever the
 # CLI really denies.
 _CLI_ALLOWS_MODEL_DENIES = [
     "cat > y.sh <<'EOF'\nsudo systemctl restart foo\nEOF",

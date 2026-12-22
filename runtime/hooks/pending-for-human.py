@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
 """SessionStart: surface this repo's open pending_for_human.md entries.
 
-WHY. CLAUDE.md has sessions log human-only blockers to
-``~/.local/state/claude-tasks/<repo>/pending_for_human.md``. Nothing read them
-back, so a blocker stayed open indefinitely while each new session re-probed
-it and appended a duplicate entry. This hook closes the loop the same way the
-other SessionStart health hooks do: the fact goes into Claude's context
-(additionalContext) and, on startup, a one-line notice reaches Jonathan
-(systemMessage).
+CLAUDE.md has sessions log human-only blockers to
+``~/.local/state/claude-tasks/<repo>/pending_for_human.md``. This puts the open
+ones in Claude's context (additionalContext) and, on startup, a one-line notice
+for the user (systemMessage), so a new session does not re-probe and re-log them.
 
-SCOPE. Only the current repo: the notes dir named after the git toplevel of
-``cwd`` and, for a linked worktree, the one named after the primary checkout,
-bare or not (a leading dot becomes ``dot-``, so ~/.claude -> dot-claude). Other repos'
-backlogs stay out of this session.
-
-WHAT COUNTS. Each level-2 heading (``## ``) is one entry, per
-templates/pending-for-human.md. Headings that start with RESOLVED or DONE are
-skipped. No open entries -> nothing printed.
-
-Stdlib only, fail-open. Test: tests/test_pending_for_human_hook.py
+Only the current repo: the notes dir named after the git toplevel of ``cwd``
+and, for a linked worktree, after the primary checkout, bare or not (a leading
+dot becomes ``dot-``). Each ``## `` heading is one entry, per
+templates/pending-for-human.md; headings starting with RESOLVED or DONE are
+skipped. Stdlib only, fail-open.
 """
 from __future__ import annotations
 

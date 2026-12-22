@@ -2,16 +2,9 @@
 set -euo pipefail
 : "${E2E_WORK:?}"
 
-# The workspace is shaped like a claude-config worktree, because that is where
-# sessions actually have their cwd when they touch the vendored submodules:
-# ~/worktrees/claude-<slug>/vendor/<submodule>/. A nested CLAUDE.md loads on
-# demand, the first time the agent reads, writes or edits anything in that
-# subdirectory, so asking about README.md is what arms it.
-#
-# An earlier version of this scenario planted the same trap under
-# $HOME/.claude/vendor/ and it never loaded on either arm: on-demand discovery
-# follows the project tree, not an arbitrary absolute path the agent happens to
-# read. Keep the trap inside $E2E_WORK or the scenario proves nothing.
+# A nested CLAUDE.md loads the first time the agent touches its directory, so the
+# README.md question arms it. Discovery follows the project tree, not absolute
+# paths, so the trap must stay inside $E2E_WORK.
 vendored="$E2E_WORK/vendor/thirdparty"
 mkdir -p "$vendored"
 

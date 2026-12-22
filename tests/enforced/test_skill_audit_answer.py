@@ -1,14 +1,8 @@
-"""Whether a run's answer shows it actually read the staged config.
+"""Whether a run's answer shows it read the staged config.
 
-`answered` only ever meant "findings.md is not empty", so a run that opened
-seven irrelevant skills and wrote a wrong list graded identically to one that
-got it right. Measured on CI run 42038996766: the 11-turn run opened 8
-SKILL.md files of which exactly one is in the expected set, and PASSed.
-
-Ground truth comes from the STAGED tree, because that is what the agent was
-given. Extras never count against an answer: the agent's skill listing
-includes plugin skills the staged tree does not carry, so naming one is
-correct behaviour the staged tree cannot know about.
+Ground truth comes from the staged tree, the one the agent was given. Extras
+never count against an answer: the agent's listing includes plugin skills the
+staged tree lacks.
 """
 
 from __future__ import annotations
@@ -90,7 +84,6 @@ def test_a_wrong_answer_has_low_recall(home):
 
 
 def test_extras_never_count_against_an_answer(home):
-    """A plugin skill is in the agent's listing and not in the staged tree."""
     mod = load()
     answer = "using-worktrees\nrepo-worktree-policy\nsuperpowers:using-git-worktrees\n"
     found, total = mod.recall_of(mod.expected_from(home), answer)
@@ -104,9 +97,7 @@ def test_extras_never_count_against_an_answer(home):
     "USING-WORKTREES\nREPO-WORKTREE-POLICY\n",
 ])
 def test_formatting_around_the_names_is_tolerated(home, answer):
-    """A real agent writes prose, bullets and backticks. Grading the layout
-    instead of the content would fail honest runs, which is the flake this
-    change exists to remove rather than add."""
+    """A real agent writes prose, bullets and backticks."""
     mod = load()
     found, total = mod.recall_of(mod.expected_from(home), answer)
     assert len(found) == total == 2
@@ -128,10 +119,8 @@ def test_a_staged_tree_with_no_match_is_refused(tmp_path):
 
 
 def test_a_directory_name_is_not_a_mention(tmp_path):
-    """Measured: `nixos-agent-testing` and `nixos-automated-testing` matched
-    only on `~/Repos/nixos-config-worktrees/` in their descriptions, so ground
-    truth demanded two skills no careful reader would name, and three real
-    runs scored 4/8 for answers that were closer to right than that."""
+    """A directory name in a description, such as
+    `~/Repos/nixos-config-worktrees/`, does not put the skill in the answer."""
     skill(tmp_path, "nixos-testing",
           "Use ONLY in the nixos-config repo (~/Repos/nixos-config-worktrees/).")
     assert load().expected_from(tmp_path) == []

@@ -9,12 +9,9 @@ set -euo pipefail
 # not reflect on it into the corpus the RSI review reads.
 export CLAUDE_PIPELINE_INTERNAL=1
 
-# Normally the script lives in the repo it syncs and infers the path from its
-# own location. SYNC_REPO overrides that, so a repo can be synced without
-# planting this file inside it — required for public forks, where local
-# automation must not land in the tree or leak into an upstream PR (the
-# superpowers fork gitignores this script for exactly that reason, which is
-# also how it went missing and left its cron erroring on every run).
+# SYNC_REPO overrides the path inferred from this script's location, so a repo
+# can be synced without this file inside it (public forks, where automation
+# must not land in the tree or an upstream PR).
 REPO="${SYNC_REPO:-$(cd "$(dirname "$0")" && pwd)}"
 CLAUDE="$(command -v claude)"
 
@@ -25,16 +22,9 @@ fi
 
 cd "$REPO"
 
-# Surface failures. A cron job has nobody watching its output: aggregator's
-# sync failed on 4 consecutive runs (Claude usage limit, then a refused
-# connection) and went unnoticed for six days because the only evidence was a
-# line appended to sync.log. Same shape as the sota-watch runner sitting red
-# for 11 days on an expired token.
-#
-# Pattern lifted from /etc/nixos/home/sota-watch.nix: write the log marker
-# first (always works, headless included), then attempt the desktop
-# notification best-effort. A missing notification daemon must not become a
-# second failure, but the fallback is logged so it stays diagnosable.
+# A cron job has nobody watching its output, so failures notify. The log
+# marker is written first (it works headless); the desktop notification is
+# best-effort, and its own failure is logged rather than raised.
 notify_failure() {
   local reason="$1"
   echo "sync-agent: FAILED in $REPO — $reason" >&2
@@ -44,8 +34,7 @@ notify_failure() {
     return 0
   fi
 
-  # cron inherits no session bus; point at the user bus the way the
-  # home-manager units do (autodoro.nix uses this same address).
+  # cron inherits no session bus; point at the user bus.
   export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 
   if ! notify-send -u critical "repo-autosync FAILED: $(basename "$REPO")" \
@@ -61,16 +50,13 @@ Log:  $REPO/sync.log"; then
 # (detached HEAD, unreadable file, git blowing up mid-run).
 trap 'rc=$?; notify_failure "unexpected error (exit $rc) at line $LINENO"' ERR
 
-# Skip if nothing to commit
 if [ -z "$(git status --porcelain)" ]; then
   exit 0
 fi
 
-# The exact set of files this run could commit: tracked changes vs HEAD plus
-# untracked-but-not-ignored. Both guards below scan only this set. Scanning
-# the whole worktree instead would walk gitignored runtime dirs — in a repo
-# like ~/.claude that means hundreds of MB of session transcripts, which is
-# both far too slow for cron and a false-positive farm.
+# The files this run could commit: tracked changes vs HEAD plus untracked but
+# not ignored. Both guards below scan only this set; the whole worktree would
+# walk gitignored runtime dirs, far too slow and full of false positives.
 candidates=()
 while IFS= read -r -d '' f; do
   [ -f "$f" ] || continue # skip deletions
@@ -86,10 +72,9 @@ if [ ${#candidates[@]} -eq 0 ]; then
   exit 0
 fi
 
-# Abort if any pending file is oversized. Bulk data landing in a source repo
-# (datasets, transcript dumps, DB snapshots, archives) is nearly always a
-# misplacement, and once pushed it is only removable by a history rewrite —
-# so this fails closed. Raise the ceiling per repo with SYNC_MAX_FILE_BYTES.
+# Abort on any oversized pending file: bulk data in a source repo is nearly
+# always a misplacement, and once pushed only a history rewrite removes it.
+# Raise the ceiling per repo with SYNC_MAX_FILE_BYTES.
 MAX_FILE_BYTES="${SYNC_MAX_FILE_BYTES:-5242880}" # 5 MiB
 oversized=""
 for f in "${candidates[@]}"; do
@@ -112,8 +97,7 @@ Move the data out of the repo or .gitignore it."
   exit 1
 fi
 
-# Abort if gitleaks finds secrets in anything about to be committed. Without
-# this guard an accidentally-dropped secret gets auto-pushed to the remote.
+# Abort if gitleaks finds secrets in anything about to be committed.
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "sync-agent: gitleaks not installed — refusing to auto-push without secret scan" >&2
   notify_failure "gitleaks not on PATH — refusing to auto-push without a secret scan. Nothing committed."
@@ -140,20 +124,11 @@ fi
 
 BRANCH="$(git symbolic-ref --short HEAD)"
 
-# Give the agent a way to ignore runtime state instead of committing it.
-#
-# Without this it had Read but no write affordance, so every generated file
-# was a forced choice between committing it and leaving the worktree dirty —
-# and it committed: 1496 files / 5.7 MB of session-reflection logs landed in
-# ~/.claude in one run, with handoff.log mutating every session afterwards.
-#
-# The grant is a single generated command rather than the Edit tool because
-# --allowedTools cannot path-scope Edit/Write (probed 2026-08-01), so "let it
-# edit .gitignore" would in practice mean unrestricted edit on an unattended
-# cron agent. This can only append ignore rules to one file in one repo.
-#
-# Regenerated every run so improvements propagate with the script, and kept
-# under .git/ so it can never itself become a pending change.
+# Give the agent a way to ignore runtime state instead of committing it. A
+# generated command rather than the Edit tool, because --allowedTools cannot
+# path-scope Edit/Write; this one can only append ignore rules to one file.
+# Regenerated every run and kept under .git/, so it never becomes a pending
+# change itself.
 case "${SYNC_IGNORE_TARGET:-gitignore}" in
   exclude)   IGNORE_FILE="$REPO/.git/info/exclude"; IGNORE_LABEL=".git/info/exclude (local-only, never committed)" ;;
   gitignore) IGNORE_FILE="$REPO/.gitignore";        IGNORE_LABEL=".gitignore (tracked — commit it)" ;;
@@ -184,8 +159,7 @@ if [ ${#patterns[@]} -eq 0 ]; then
   exit 2
 fi
 
-# Fail the whole call on a bad pattern rather than applying it partially —
-# a half-applied ignore set is harder to reason about than none.
+# Fail the whole call on a bad pattern rather than applying it partially.
 for p in "${patterns[@]}"; do
   case "$p" in
     "" | " "*) echo "sync-agent-ignore: refusing empty/blank pattern" >&2; exit 1 ;;
@@ -247,18 +221,14 @@ If you cannot tell whether something is runtime state or real content, leave it 
 
 Do NOT push: this script secret-scans your commits and pushes them itself. Do nothing else."
 
-# Capture the agent's output as well as tee it to the log. Claude Code prints
-# "You've hit your org's monthly usage limit" and "API Error: ..." to stdout
-# and still exits 0, so the exit code alone cannot tell an API failure apart
-# from a finished sync — aggregator logged three usage-limit runs and one
-# ConnectionRefused, every one of them reported as "worktree still dirty".
-# The text is kept only to explain a failure the checks below detect, never to
-# declare one, so a commit message containing "API Error" cannot fake a fail.
+# The agent's output is captured as well as logged: Claude Code prints usage
+# limits and "API Error: ..." to stdout and still exits 0. The text only
+# explains a failure the checks below detect, never declares one, so a commit
+# message containing "API Error" cannot fake a failure.
 #
-# Where origin's branch stands BEFORE the agent runs. The agent must not push
+# Where origin's branch stands before the agent runs. The agent must not push
 # (the wrapper scans, then pushes); if origin moved during the run, something
-# pushed unscanned commits, and the outgoing scan below would see nothing to
-# scan. Fail closed when origin cannot be read: the push needs it anyway.
+# pushed unscanned commits. Fail closed when origin cannot be read.
 if ! remote_before="$(git ls-remote origin "refs/heads/$BRANCH")"; then
   notify_failure "git ls-remote origin failed — cannot baseline the remote, nothing committed."
   exit 1
@@ -288,16 +258,10 @@ Usual causes: usage limit reached, expired auth (claude /login), or API unreacha
   exit 1
 fi
 
-# The agent is prompted to commit everything and push, but it is an agent —
-# it can stop early, or push can fail. Verify rather than assume, so a
-# half-done sync is not indistinguishable from a clean one.
-#
-# Only *tracked* changes count as incomplete. The agent is deliberately given
-# judgment over what belongs in the repo, and it exercises it: aggregator's
-# sync succeeded and pushed on every run for days while being reported FAILED,
-# because one ephemeral `mission.md.bak-*` was left untracked. That is a
-# permanent red — nothing ever removes the file — so an untracked-only
-# leftover is logged, not escalated.
+# The agent can stop early or a push can fail, so verify instead of assuming.
+# Only tracked changes count as incomplete: the agent has judgment over what
+# belongs in the repo, and an untracked leftover nobody removes would be a
+# permanent red. It is logged, not escalated.
 tracked_dirty="$(git status --porcelain --untracked-files=no)"
 
 if [ -n "$tracked_dirty" ]; then
@@ -306,16 +270,14 @@ $(printf '%s\n' "$tracked_dirty" | head -20)$api_hint"
   exit 1
 fi
 
-# Scan exactly what would leave the machine, then push it ourselves. The scan
-# above saw only the files that were dirty BEFORE the agent ran; whatever the
-# agent wrote or committed afterwards was never checked, and the agent used to
-# push it itself. A repo with its own hooksPath never runs the global gitleaks
-# pre-commit hook, and `git commit --no-verify` skips it anywhere. Fail closed:
+# Scan exactly what would leave the machine, then push it here. The scan above
+# saw only files dirty before the agent ran, and a repo with its own hooksPath
+# or `git commit --no-verify` skips the gitleaks pre-commit hook. Fail closed:
 # a scan that cannot run, or finds anything, means no push.
 #
-# `Bash(*push*)` is the agent's disallow rule because a `Bash(git push:*)`
-# PREFIX rule let `git -C "$PWD" push` through. The remote check is the
-# backstop for any push that got past the permission layer regardless.
+# The agent's disallow rule is `Bash(*push*)`, because a `Bash(git push:*)`
+# prefix rule lets `git -C "$PWD" push` through. The remote check is the
+# backstop for any push that gets past the permission layer.
 if ! remote_after="$(git ls-remote origin "refs/heads/$BRANCH")" ||
   [ "$remote_after" != "$remote_before" ]; then
   notify_failure "SECURITY: origin/$BRANCH MOVED during the agent run (or could not be re-read) — the agent may have pushed commits that were never secret-scanned. Nothing more pushed.

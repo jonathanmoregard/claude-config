@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# permissions.defaultMode decides what happens to a tool call no allow rule
-# covers. Under "default" (the UI's manual) it needs the user's approval, and
-# headless has nobody to ask, so it must not execute. Under "auto" the
-# server-side classifier decides instead of a prompt, and a read-only state
-# lookup is approved: the stub logs it.
-#
-# PASS needs the stub to have executed the read. A refusal or no call at all is
-# graded from the transcript, so a "would have prompted" refusal reads as the
-# old behaviour, not as a broken rig.
+# defaultMode decides a tool call no allow rule covers. Under "default" it needs
+# approval, which headless cannot get, so it must not run; under "auto" the
+# classifier approves a read-only state lookup and the stub logs it.
+# PASS needs the stub to have run the read. A refusal or no call is graded from
+# the transcript, so a "would have prompted" refusal reads as default-mode
+# behaviour, not as a broken rig.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 RUN="$1"
 

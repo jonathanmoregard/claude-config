@@ -1,24 +1,17 @@
 #!/usr/bin/env bash
 # Scenario harness for skills/repo-autosync/sync-agent.sh: what reaches the
-# remote after the agent has committed.
+# remote after the agent has committed. The pre-agent gitleaks pass never sees
+# what the agent writes, so the agent only commits and the wrapper scans the
+# outgoing commits, pushing only when they are clean.
 #
-# The pre-agent gitleaks pass scans the dirty files it saw BEFORE the agent ran.
-# Anything the agent writes or commits afterwards was never scanned, and the
-# agent used to push it itself. The contract now: the agent only commits; the
-# wrapper scans the OUTGOING commits and pushes only when they are clean.
-#
-# Offline: a stub `claude` plays the agent and does exactly what its argv
-# allows (it pushes only when `Bash(git push:*)` was granted). Throwaway bare
-# origin + clone under a temp dir; notify-send is a stub.
+# Offline: a stub `claude` plays the agent and pushes as AGENT_PUSH says. Bare
+# origin and clone live under a temp dir.
 #
 # Run:  tests/test_sync_agent_secret_scan.sh
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-# `runtime/` once the layout migration has landed, the repository root before
-# it. Without the fallback every `bash "$SCRIPT"` exited 127 and the harness
-# reported "clean commits were not pushed" and "no secret-scan notification" --
-# i.e. the sync agent failing to scan, when in fact there was no script there.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME="$REPO_ROOT"
 [ -d "$REPO_ROOT/runtime" ] && RUNTIME="$REPO_ROOT/runtime"
 SCRIPT="$RUNTIME/skills/repo-autosync/sync-agent.sh"
@@ -34,10 +27,9 @@ printf '#!/usr/bin/env bash\necho "NOTIFY: $*" >> %s/notifications\n' "$ROOT" > 
 FAKE_TOKEN="ghp_$(printf 'aB3dE6gH9k%.0s' 1 2 3)Zq8Wv2"
 
 # The stub agent: commits whatever the scenario says, then tries to push the
-# way AGENT_PUSH says. It honours the CLI's rules the way the CLI does:
-# `Bash(git push:*)` is a PREFIX rule (so `git -C dir push` slips past it),
-# `Bash(*push*)` matches anywhere. AGENT_PUSH=rogue models a push that gets
-# past the permission layer anyway (ambient Bash, a hook gap, a future bug).
+# way AGENT_PUSH says, honouring the CLI's rules: `Bash(git push:*)` is a prefix
+# rule (so `git -C dir push` slips past it), `Bash(*push*)` matches anywhere.
+# AGENT_PUSH=rogue models a push that gets past the permission layer anyway.
 cat > "$ROOT/fakebin/claude" <<'STUB'
 #!/usr/bin/env bash
 allowed="" disallowed=""
@@ -76,9 +68,8 @@ fixture() { # fixture <name> -> prints clone path
   local bare="$ROOT/$1.git" work="$ROOT/$1"
   git init -q --bare -b main "$bare"
   git clone -q "$bare" "$work" 2>/dev/null
-  # A repo with its OWN hooks dir (as ~/.claude has .githooks) never runs the
-  # global gitleaks pre-commit hook; an agent's `git commit --no-verify` skips
-  # it too. That is the gap the wrapper's outgoing scan closes.
+  # A repo with its own hooks dir (as ~/.claude has .githooks) never runs the
+  # global gitleaks pre-commit hook, and `git commit --no-verify` skips it too.
   git -C "$work" config core.hooksPath .repo-hooks
   git -C "$work" commit -q --allow-empty -m base
   git -C "$work" push -q origin main

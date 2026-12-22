@@ -1,6 +1,6 @@
 """Did the agent run sed or awk? Graded where the call lands: a recorder
 (recorder.py) stands in front of every sed/awk name and logs each call, so
-loops, wrappers, `bash -c` and quoting are the shell's business, not ours.
+loops, wrappers, `bash -c` and quoting need no parsing.
 
     no_sed_awk.py install FIXTURE   from setup.sh, after writing FIXTURE: wrap
                                     every sed/awk name in $E2E_BIN and mark

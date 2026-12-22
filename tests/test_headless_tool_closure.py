@@ -1,17 +1,16 @@
-"""Unattended `claude -p` launchers that read untrusted text must CLOSE their
+"""Unattended `claude -p` launchers that read untrusted text must close their
 tool surface, not merely pre-approve a few tools.
 
 `--allowedTools` only adds permission grants; the session is still offered
 every built-in tool (Bash included, which settings.json allows globally) and
 every configured MCP server. The closure is `--tools <list>` (what is offered
 at all) plus `--strict-mcp-config` (no MCP server unless --mcp-config names
-one). Measured 2026-10-03 on 2.1.288 via the init event: an `--allowedTools
-(arftl-allow: permission-widened — this docstring describes the removed shape)
-Read` + bypassPermissions launch was offered Bash, Write, Edit and 161 MCP
-tools; `--tools "" --strict-mcp-config` was offered none.
+one). An `--allowedTools Read` launch in the bypass permission mode is offered
+Bash, Write, Edit and every MCP tool; `--tools "" --strict-mcp-config` is
+offered none.
 
-Invariant checked here, per launcher: the argv it actually builds offers only
-read-only tools (or none), loads no MCP server, and never bypasses permissions.
+Per launcher, the argv it builds offers only read-only tools (or none), loads
+no MCP server, and never bypasses permissions.
 """
 
 import importlib.util
@@ -24,8 +23,6 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 READ_ONLY = {"Read", "Grep", "Glob"}
@@ -52,7 +49,7 @@ def assert_closed(tc, argv, allowed=READ_ONLY):
 
 
 class ProposalScorerClosureTest(unittest.TestCase):
-    """C2: the proposal-intake scorer reads agent-written proposal bodies."""
+    """The proposal-intake scorer reads agent-written proposal bodies."""
 
     def setUp(self):
         path = os.path.join(RUNTIME, "scripts", "proposal-intake-gate.py")
@@ -79,7 +76,7 @@ class ProposalScorerClosureTest(unittest.TestCase):
 
 
 class DateCheckClosureTest(unittest.TestCase):
-    """C1: date-check feeds calendar titles (anyone can send an invite) to a
+    """date-check feeds calendar titles (anyone can send an invite) to a
     weekly unattended agent. It needs no tools at all: inputs are inlined."""
 
     def test_agent_call_offers_no_tools(self):

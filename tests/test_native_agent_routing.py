@@ -11,8 +11,6 @@ import sys
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = REPO_ROOT / "runtime" if (REPO_ROOT / "runtime").is_dir() else REPO_ROOT
 SETTINGS = RUNTIME / "settings.json"
 OBSERVER = RUNTIME / "hooks" / "native-agent-route-observer.py"

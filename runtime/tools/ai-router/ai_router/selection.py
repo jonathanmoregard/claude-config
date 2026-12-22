@@ -1,4 +1,4 @@
-"""Model selection (contract §Selection).
+"""Model selection.
 
 ``pick`` is a pure, deterministic function of the config, the normalised
 quota snapshots and an injected ``now``. It never probes, never reads the
@@ -17,7 +17,7 @@ MODEL_LIST_MAX_AGE_S = 3600  # codex model/list is trusted for availability for 
 
 
 def detect_host(env: dict[str, str]) -> str | None:
-    """Which CLI is running us: claude, codex or None (contract §Selection)."""
+    """Which CLI is running us: claude, codex or None."""
     if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"):
         return "claude"
     if any(k.startswith("CODEX_") for k in env):
@@ -143,7 +143,7 @@ def _candidates(cfg: Config, tier: str, allow_downgrade: bool) -> list[Model]:
 def pick(cfg: Config, snapshots: dict[str, dict[str, Any]], tier: str, need: tuple[str, ...] | list[str] = (),
          provider: str | None = None, host: str | None = None, allow_downgrade: bool = False,
          now: float | None = None) -> dict[str, Any]:
-    """Choose a model for ``tier`` (contract §Selection). Pure; inject ``now``."""
+    """Choose a model for ``tier``. Pure; inject ``now``."""
     if tier not in TIERS:
         raise ValueError(f"tier must be one of {TIERS}, got {tier!r}")
     if now is None:

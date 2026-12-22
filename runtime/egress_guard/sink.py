@@ -1,14 +1,9 @@
 """Registry of debounced sinks: local URLs that front a rate-sensitive upstream.
 
-The point is to move the guarantee from a PARAMETER to an ADDRESS. A delay
-argument is a knob — a caller can pass a weaker value and still succeed. A URL
-is binary: point at the sink and you get its cadence, whether you meant to or
-not, whether you are a crawler or a one-off probe.
-
-Sinks are keyed by normalized upstream HOST, never by slug or full URL, so
-`example.com`, `www.example.com` and `example.com/v2/thing` all share one floor.
-Registering the same host twice RATCHETS to the stricter interval; it never
-loosens, because "register it again, faster" would recreate the knob.
+A caller can weaken a delay argument but not a URL, so the cadence belongs to
+the address. Sinks are keyed by normalized upstream host, so `example.com`,
+`www.example.com` and `example.com/v2/thing` share one floor. Registering a
+host again only ratchets to the stricter interval.
 """
 
 from __future__ import annotations
@@ -26,8 +21,8 @@ DEFAULT_CONFIG = os.environ.get(
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 9464
 
-# Conservative when the host publishes nothing: slower than any documented
-# crawl-delay we have seen, because an unmeasured host is an unknown one.
+# Used when the host publishes nothing: an unmeasured host gets the cautious
+# treatment.
 FALLBACK_INTERVAL_S = 5.0
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -83,8 +78,6 @@ class SinkRegistry:
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
 
-    # -- queries --------------------------------------------------------------
-
     def hosts(self) -> list[str]:
         return sorted(self.load()["sinks"].keys())
 
@@ -99,15 +92,11 @@ class SinkRegistry:
         entry = doc["sinks"][host]
         return f"http://{doc['bind']}:{doc['port']}/s/{entry['slug']}"
 
-    # -- mutation -------------------------------------------------------------
-
     def add(self, upstream: str, interval_s: Optional[float] = None,
             note: str = "") -> tuple[str, float, bool]:
         """Register (or ratchet) a sink. Returns (proxy_url, effective_interval, is_new).
 
-        An interval may only ever get STRICTER. Re-registering a host with a
-        faster interval is silently ignored rather than honoured, because the
-        whole design exists to remove the faster-please knob.
+        An interval only gets stricter; re-registering with a faster one is ignored.
         """
         host = normalize_host(upstream)
         scheme = urlsplit(upstream if "//" in upstream else "https://" + upstream).scheme

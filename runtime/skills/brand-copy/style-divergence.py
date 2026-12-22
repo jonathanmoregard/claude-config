@@ -82,7 +82,6 @@ def main() -> None:
     draft = clean(Path(args.draft).read_text(encoding="utf-8"))
     cw = words_of(corpus)
 
-    # chunks
     step = args.chunk_words
     chunk_word_lists = [cw[i:i + step] for i in range(0, len(cw) - step + 1, step)]
     # sentence-level chunking for surface features: split corpus text evenly
@@ -91,7 +90,6 @@ def main() -> None:
     text_chunks = [corpus[int(ctext_len * i / n_chunks):int(ctext_len * (i + 1) / n_chunks)]
                    for i in range(n_chunks)]
 
-    # --- Burrows' Delta ---
     vocab = [w for w, _ in Counter(cw).most_common(args.top_words)]
     chunk_freqs = [rel_freqs(c, vocab) for c in chunk_word_lists]
     mean = {w: st.mean(f[w] for f in chunk_freqs) for w in vocab}
@@ -110,7 +108,6 @@ def main() -> None:
     print(f"DRAFT delta:   {draft_delta:.3f}  -> percentile {pct:.0f}% "
           f"({'INSIDE corpus band' if draft_delta <= chunk_deltas[-1] else 'OUTSIDE corpus band'})")
 
-    # top diverging function words
     dfr = rel_freqs(words_of(draft), vocab)
     zs = sorted(vocab, key=lambda w: -abs((dfr[w] - mean[w]) / sd[w]))
     print("largest function-word divergences (word: draft z):")
@@ -118,7 +115,6 @@ def main() -> None:
         z = (dfr[w] - mean[w]) / sd[w]
         print(f"  {w:>12}: {z:+.1f}")
 
-    # --- surface features ---
     chunk_feats = [surface_features(t) for t in text_chunks]
     draft_feats = surface_features(draft)
     print(f"\n== surface features (draft z vs corpus-chunk distribution) ==")

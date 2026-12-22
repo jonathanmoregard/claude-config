@@ -6,16 +6,12 @@ command. On screen, a . , ; or : directly after an inline code span (optionally
 after closing ** * or _) becomes a space; the stored message and what the model
 sees are unchanged (MessageDisplay is display-only).
 
-Invariants:
-- Text inside a fenced block is never touched. A fence opens on a run of 3+
-  backticks or tildes (after any blockquote markers and indentation) and closes
-  only on a run of the same character at least as long with nothing after it,
-  so a ```` block may contain ``` lines. The open fence of each message is kept
-  in a small per-message file across flushes until the final flush.
-- Inline code spans are delimited by equal-length backtick runs, so text inside
-  a ``span with `ticks`. inside`` is never touched.
-- When in doubt nothing is rewritten. Any parse or I/O problem prints nothing,
-  so the original text is displayed.
+Text inside a fenced block is never touched. A fence closes only on a run of
+the same character at least as long with nothing after it, so a ```` block
+may contain ``` lines. The open fence of each message is kept in a small
+per-message file across flushes until the final flush. Text inside an inline
+code span is never touched either. Any parse or I/O problem prints nothing,
+so the original text is displayed.
 """
 import json
 import os

@@ -1,16 +1,8 @@
 """The loop-bounds gate in advice-refine-test-loop must behave as written.
 
-The gate is the only thing in that skill that decides whether a review loop
-runs another round, halts, or advances a phase — and it is written as a bash
-cascade inside SKILL.md. Prose that reads well is the weakest possible evidence
-that a cascade routes correctly, so this test EXTRACTS the cascade from the
-skill and executes it. Editing the skill therefore re-tests the skill; there is
-no second copy of the logic here to drift out of sync.
-
-The churn branch (B1.5) exists because of a real run: on `feat/rag-hybrid-v2`
-round 3 found that 3 of its 4 HIGH findings were created by round 2's own
-fixes, and the suite was green throughout — so `regressed_r` was 0 and the
-cascade said "continue" while the loop ate itself.
+The gate decides whether a review loop runs another round, halts, or advances
+a phase. This test extracts its bash cascade from SKILL.md and executes it, so
+there is no second copy to drift.
 """
 
 from __future__ import annotations
@@ -26,8 +18,6 @@ import tempfile
 # resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 SKILL = os.path.join(RUNTIME, "skills", "advice-refine-test-loop", "SKILL.md")
@@ -56,11 +46,6 @@ VALID_STOPS = {
 
 
 def extract_cascade() -> str:
-    """Pull the gate's bash block out of SKILL.md.
-
-    Anchored on the sentence that introduces it, so a different bash block
-    elsewhere in the skill can never be picked up by accident.
-    """
     with open(SKILL, "r", encoding="utf-8") as fh:
         text = fh.read()
     anchor = text.index("Gate, evaluated at step 8")
@@ -79,8 +64,8 @@ def make_script() -> str:
     return path
 
 
-# Built on first use, not at import: a missing cascade must fail the tests that
-# need it, not abort collection of the whole tree.
+# make_script() builds on first use, not at import: a missing cascade must fail
+# the tests that need it, not abort collection of the whole tree.
 
 
 def gate(new_r, repro_r, regressed_r, selfinflicted_r="null", selfinflicted_prev="null", n=3):
@@ -94,13 +79,13 @@ def gate(new_r, repro_r, regressed_r, selfinflicted_r="null", selfinflicted_prev
 
 def test_the_run_that_motivated_the_churn_branch_now_halts():
     # Round 3: 4 HIGHs reproduced, 3 of them created by round 2's fixes,
-    # suite green. The old cascade continued here.
+    # suite green.
     assert gate(4, 4, 0, selfinflicted_r=3, selfinflicted_prev=0) == "self-inflicted-churn"
 
 
 def test_without_attribution_the_same_round_still_continues():
-    # `null` means the attribution check could not run. It must degrade to the
-    # old behaviour, never to a silent "0 self-inflicted".
+    # `null` means the attribution check could not run. It must degrade to
+    # "continue", never to a silent "0 self-inflicted".
     assert gate(4, 4, 0, selfinflicted_r="null", selfinflicted_prev="null") == "continue"
     assert gate(4, 4, 0, selfinflicted_r="null", selfinflicted_prev=2) == "continue"
 
@@ -139,11 +124,7 @@ def test_the_pre_existing_stops_still_route():
 
 
 def test_cascade_is_exhaustive():
-    """Every tuple classifies as exactly one known stop — nothing falls through.
-
-    The sweep runs inside ONE bash process. Spawning a subprocess per tuple
-    would be ~8600 forks and turn a correctness check into a slow test nobody
-    runs.
+    """Every tuple classifies as exactly one known stop; nothing falls through.
     """
     sweep = f"""
 for new_r in 0 1 2 3 4 5; do

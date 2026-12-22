@@ -1,36 +1,12 @@
-"""Relocation of the proposals spine out of ~/.claude and into the sink.
+"""The proposals spine lives in the sink, ~/.local/state/claude-proposals.
 
-Proposals used to live inside the live config repo (`~/.claude/proposals/` plus
-`~/.claude/recursive-self-improvement/proposals/`, wired to each other by a
-`proposals/rsi` symlink that resolved BACK into the repo). Every nightly RSI
-run therefore dirtied the checkout the running harness reads. They now live in
-one git-backed sink at `~/.local/state/claude-proposals/`, with the two old
-names kept alive as absolute compatibility symlinks FOR READERS ONLY — every
-writer resolves the sink directly, because a writer that depends on a symlink
-existing is a writer that fails silently when it does not.
+The legacy names `~/.claude/proposals` and
+`~/.claude/recursive-self-improvement/proposals` are absolute symlinks into the
+sink for readers only; every writer resolves the sink directly. `run_callback`
+refuses a callback whose realpath is outside `~/.claude`, so no callback can live
+under a legacy name once it is a symlink.
 
-This suite covers the things the relocation can break silently:
-
-  * symlink resolution — both legacy names resolve to the sink, absolute;
-  * gate spine resolution — the intake gate finds, walks and logs the sink;
-  * the on-decision callback containment trap — `run_callback` refuses any
-    callback realpath-resolving outside `~/.claude`, so a callback living at
-    `~/.claude/proposals/permissions/on-decision` DIES the moment `proposals/`
-    becomes a symlink into the sink;
-  * dedup — `rejected` counts as settled, and the reviewer still reads the
-    rejected corpus so it does not regenerate what was already turned down.
-
-Everything runs against throwaway fixture trees. Nothing here touches the real
-`~/.claude`, the real sink, or the real permission ledger.
-
-Run:  python3 tests/test_proposals_sink.py      (stdlib unittest, always works)
-      python3 -m pytest -q tests/test_proposals_sink.py
-
-pytest is not installed in this box's system python3 (no pip, no venv, no CI),
-so the pytest invocation needs one that has it:
-
-      nix-shell -p python3Packages.pytest \\
-        --run 'python3 -m pytest -q tests/test_proposals_sink.py'
+Run: python3 tests/test_proposals_sink.py
 """
 from __future__ import annotations
 
@@ -47,8 +23,7 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 
@@ -98,13 +73,8 @@ GIT_IDENTITY = {
 
 
 class FixtureHome:
-    """A throwaway $HOME holding a `.claude` checkout and a sink git repo.
-
-    Mirrors the production shapes closely enough that the real scripts run
-    unmodified against it: `$HOME/.claude` is a git repo, the sink lives at
-    `$HOME/.local/state/claude-proposals` and is a git repo of its own, and the
-    RSI config carries `proposals.folder`.
-    """
+    """A throwaway $HOME holding a `.claude` checkout and a sink git repo, close
+    enough to production that the real scripts run unmodified against it."""
 
     def __init__(self, root):
         self.root = root
@@ -114,13 +84,11 @@ class FixtureHome:
                                  "claude-proposals")
         self.backup = os.path.join(self.home, ".local", "state",
                                    "claude-proposals-backup")
-        # The sink's throwaway origin, and an empty directory that stands in
-        # for this machine's global git hooks. Both live OUTSIDE $HOME so no
-        # tree-cleanliness assertion has to know about them.
+        # The sink's throwaway origin, and a stand-in for the machine's global git
+        # hooks. Both live outside $HOME so no tree-cleanliness assertion sees them.
         self.sink_origin = os.path.join(root, "sink-origin.git")
         self.nohooks = os.path.join(root, "nohooks")
 
-    # -- construction ----------------------------------------------------
     def build(self, legacy_dirs=True, rsi_config=True):
         os.makedirs(self.nohooks, exist_ok=True)
         for d in (self.claude,
@@ -150,19 +118,15 @@ class FixtureHome:
 
         shutil.copy2(GATE_PATH, os.path.join(self.claude, "scripts",
                                              "proposal-intake-gate.py"))
-        # push-proposals.sh delegates its push here, so the fixture has to
-        # carry it or every push test measures a missing file rather than the
-        # behaviour it names.
+        # push-proposals.sh delegates its push to this script.
         pusher = os.path.join(self.claude, "scripts", "claude-proposals-push.sh")
         shutil.copy2(PUSHER_PATH, pusher)
         os.chmod(pusher, 0o755)
-        # The pusher refuses to push without its gitleaks allowlist config
-        # (it expects it beside itself in $CLAUDE_HOME/scripts), so carry the
-        # real one: the push tests must scan with the config that ships.
+        # The pusher refuses to push without its gitleaks config beside it; the real
+        # one, so the push tests scan with the config that ships.
         shutil.copy2(os.path.join(RUNTIME, "scripts", "proposals-gitleaks.toml"),
                      os.path.join(self.claude, "scripts", "proposals-gitleaks.toml"))
-        # The repo's REAL ignore rules, so "the live checkout stays clean
-        # after the cutover" is tested against what actually ships.
+        # The repo's real ignore rules, so tree cleanliness is tested against what ships.
         shutil.copy2(os.path.join(REPO_ROOT, ".gitignore"),
                      os.path.join(self.claude, ".gitignore"))
         self.write_callback_stub()
@@ -183,32 +147,22 @@ class FixtureHome:
     def init_git(self, path):
         env = dict(os.environ, **GIT_IDENTITY)
         git("init", "-q", "-b", "main", cwd=path, env=env)
-        # Neutralise this machine's GLOBAL hooks (core.hooksPath in
-        # nixos-config home/jonathan.nix runs gitleaks on every commit). The
-        # fixture must measure the scripts, not the host's ambient config, and
-        # a per-commit scan makes the suite crawl.
+        # Neutralise the host's global hooks (core.hooksPath runs gitleaks on every
+        # commit): the fixture measures the scripts, and a per-commit scan is slow.
         git("config", "core.hooksPath", self.nohooks, cwd=path, env=env)
         git("add", "-A", cwd=path, env=env)
         git("commit", "-q", "-m", "fixture", "--allow-empty", cwd=path,
             env=env)
 
     def give_sink_a_remote(self):
-        """A throwaway bare origin for the sink.
-
-        The sink acquired a private GitHub remote on 2026-09-03, and
-        push-proposals.sh now delegates its push to
-        scripts/claude-proposals-push.sh. A remote-less fixture would therefore
-        exercise only the refusal path and never the push itself — and would
-        keep asserting a "no remote is fine" contract that stopped being true
-        the day the sink got one.
-        """
+        """A throwaway bare origin for the sink, so push tests reach the push itself
+        and not only the refusal path."""
         env = dict(os.environ, **GIT_IDENTITY)
         git("init", "-q", "--bare", "-b", "main", self.sink_origin,
             cwd=self.root, env=env)
         git("remote", "add", "origin", self.sink_origin, cwd=self.sink, env=env)
         git("push", "-q", "-u", "origin", "main", cwd=self.sink, env=env)
 
-    # -- content helpers -------------------------------------------------
     def write_gate_config(self, on_decision=None):
         cfg = {
             "spine_root": SINK_LITERAL,
@@ -317,9 +271,6 @@ class FixtureCase(unittest.TestCase):
         return proc
 
 
-# --------------------------------------------------------------------------
-# 1. The cross-chunk contract: one source of truth for the sink path.
-# --------------------------------------------------------------------------
 class TestSinkPathContract(unittest.TestCase):
     def test_rsi_config_declares_the_sink_folder(self):
         cfg = json.loads(read(RSI_CONFIG_PATH))
@@ -348,9 +299,6 @@ class TestSinkPathContract(unittest.TestCase):
                                     "cutover symlink dirties the tree" % path)
 
 
-# --------------------------------------------------------------------------
-# 2. Gate spine resolution.
-# --------------------------------------------------------------------------
 class TestGateSpineResolution(FixtureCase):
     def test_gate_default_spine_root_is_the_sink(self):
         self.assertEqual(gate.DEFAULTS["spine_root"], SINK_LITERAL)
@@ -360,16 +308,9 @@ class TestGateSpineResolution(FixtureCase):
                          SINK_LITERAL + "/gate-config.json")
 
     def test_gate_lock_stays_outside_the_spine(self):
-        # Two independent properties, asserted as properties rather than as one
-        # literal path. Pinning the literal is what made this test break when
-        # the lock moved out of ~/.claude/logs into the state dir: the path was
-        # incidental, the guarantees are not.
-        #
-        #   1. Not in the spine — push-proposals.sh commits the sink wholesale,
-        #      so a lock inside it would land in the pushed history every run.
-        #   2. Not in ~/.claude either — that is the live config repo, and
-        #      runtime state there dirties the checkout. It survived under
-        #      logs/ only because a `*.lock` catch-all happened to cover it.
+        # Asserted as properties, not as one literal path. Not in the spine:
+        # push-proposals.sh commits the sink wholesale, so the lock would be pushed every
+        # run. Not in ~/.claude: runtime state there dirties the live config checkout.
         lock = os.path.expanduser(gate.GATE_LOCK_PATH)
         self.assertFalse(
             gate.contained(lock, os.path.expanduser(SINK_LITERAL)),
@@ -381,8 +322,6 @@ class TestGateSpineResolution(FixtureCase):
         )
 
     def test_sink_path_survives_require_under_home(self):
-        # ~/.local/state/... is under $HOME, so the config guard must accept
-        # it. Asserted rather than assumed.
         gate.require_under_home(os.path.expanduser(SINK_LITERAL), "spine_root")
         self.assertTrue(gate.contained(os.path.expanduser(SINK_LITERAL),
                                        os.path.expanduser("~")))
@@ -403,17 +342,9 @@ class TestGateSpineResolution(FixtureCase):
         self.assertNotIn("archived", names)  # excluded_subdirs
 
     def test_gate_refuses_a_config_that_points_away_from_its_own_spine(self):
-        """gate-config.json ships INSIDE the sink, and push-proposals.sh
-        commits that sink. A spine_root pointing anywhere else means the gate
-        scores one tree while the commit ships another — the sink goes out
-        ungated and nothing says so.
-
-        Reproduced against the real box on 2026-08-31: the sink's own
-        gate-config still carried the pre-move `~/.claude/proposals`, so
-        `proposal-intake-gate.py --list` printed 15 `would gate:` lines under
-        /home/jonathan/.claude/proposals while push-proposals.sh committed
-        ~/.local/state/claude-proposals.
-        """
+        """gate-config.json ships inside the sink, which push-proposals.sh commits. A
+        spine_root pointing elsewhere means the gate scores one tree while another
+        ships ungated."""
         self.fx.build()
         cfg_path = os.path.join(self.fx.sink, "gate-config.json")
         cfg = json.loads(read(cfg_path))
@@ -433,8 +364,8 @@ class TestGateSpineResolution(FixtureCase):
                       "the refusal must name the step that fixes it:\n%s" % out)
 
     def test_gate_refuses_a_gate_log_outside_the_spine(self):
-        """Same class: a gate_log still under ~/.claude writes the gate's own
-        audit trail into the live config checkout every run."""
+        """A gate_log under ~/.claude writes the gate's audit trail into the live
+        config checkout every run."""
         self.fx.build()
         cfg_path = os.path.join(self.fx.sink, "gate-config.json")
         cfg = json.loads(read(cfg_path))
@@ -468,7 +399,6 @@ class TestGateSpineResolution(FixtureCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_gate_annotates_and_logs_inside_the_sink(self):
-        """--list must see a sink proposal and the gate log must be sink-side."""
         self.fx.build()
         self.fx.write_proposal("rsi", "2026-08-30-open.md",
                                "---\nstatus: pending\n---\n\nbody\n")
@@ -489,12 +419,8 @@ class TestGateSpineResolution(FixtureCase):
         self.assertNotIn("would block push", buf.getvalue())
 
 
-# --------------------------------------------------------------------------
-# 3. Symlink resolution (both legacy names, absolute targets).
-# --------------------------------------------------------------------------
 class TestSymlinkResolution(FixtureCase):
     def test_gate_discovery_still_works_through_the_shim_symlink(self):
-        """The legacy names stay usable BY READERS after the cutover."""
         self.fx.build()
         self.fx.cut_over()
         cfg_path = os.path.join(self.fx.sink, "gate-config.json")
@@ -510,13 +436,8 @@ class TestSymlinkResolution(FixtureCase):
         self.assertIn("permissions", names)
 
 
-# --------------------------------------------------------------------------
-# 4. The on-decision containment trap.
-# --------------------------------------------------------------------------
 class TestCallbackContainment(FixtureCase):
     def test_a_trusted_callback_runs_after_the_cutover(self):
-        """Not that the path exists: that the callback actually runs with the
-        right arguments while proposals/ is a symlink into the sink."""
         self.fx.build()
         self.fx.cut_over()
         proposal = self.fx.write_proposal(
@@ -547,8 +468,7 @@ class TestCallbackContainment(FixtureCase):
 
     def test_a_callback_the_invoking_user_owns_is_refused(self):
         """Anything the user owns, an agent running as the user could have
-        written. The CLI trusts only root and the projection's deploy user,
-        as sshd trusts only root for AuthorizedKeysCommand."""
+        written, so the CLI trusts only root and the projection's deploy user."""
         if os.getuid() in gate.trusted_callback_owners():
             self.skipTest("the invoking uid is itself a trusted owner")
         self.fx.build()
@@ -632,9 +552,6 @@ class TestCallbackContainment(FixtureCase):
         self.assertTrue(os.path.exists(self.fx.drain_marker()), "the checked callback never ran")
 
     def test_callback_outside_claude_is_refused_and_says_why(self):
-        """The containment rule is a real safety property — a proposal file
-        must not be able to nominate an arbitrary executable. Refusing is
-        correct; refusing with a bare 1 is not."""
         self.fx.build()
         stray = os.path.join(self.fx.home, "stray-on-decision")
         with open(stray, "w", encoding="utf-8") as fh:
@@ -661,9 +578,6 @@ class TestCallbackContainment(FixtureCase):
                       "a callback")
 
 
-# --------------------------------------------------------------------------
-# 5. Dedup: `rejected` is settled, and the reviewer still reads it.
-# --------------------------------------------------------------------------
 class TestDedupCoversRejected(unittest.TestCase):
     def test_rejected_is_a_settled_status(self):
         self.assertIn("rejected", gate.SETTLED_STATUSES)
@@ -677,10 +591,9 @@ class TestDedupCoversRejected(unittest.TestCase):
                          "pending")
 
     def test_reviewer_reads_the_rejected_corpus_from_the_sink(self):
-        """prompt.md is the reviewer's ONLY semantic dedup signal. The nix
-        wrapper overrides the write path but not this read path, so if it
-        still points at the emptied legacy dir every rejected proposal
-        regenerates the next night."""
+        """prompt.md is the reviewer's only semantic dedup signal. The nix wrapper
+        overrides the write path but not this read path, so a stale read path makes
+        every rejected proposal regenerate the next night."""
         prompt = read(RSI_PROMPT_PATH)
         self.assertIn(SINK_LITERAL, prompt,
                       "prompt.md must read existing proposals from the sink")
@@ -715,9 +628,6 @@ class TestDedupCoversRejected(unittest.TestCase):
                       "the scheduled daily review")
 
 
-# --------------------------------------------------------------------------
-# 6. Atomic proposal write in the permission-ledger sink.
-# --------------------------------------------------------------------------
 class TestPushProposals(FixtureCase):
     def test_commits_in_the_sink_and_never_stages_through_a_symlink(self):
         self.fx.build()
@@ -737,19 +647,12 @@ class TestPushProposals(FixtureCase):
         tracked = git("ls-files", "rsi/2026-08-30-new.md", cwd=self.fx.sink,
                       env=self.fx.env()).strip()
         self.assertEqual(tracked, "rsi/2026-08-30-new.md")
-        # ~/.claude must be left alone entirely.
         self.assertEqual(git("status", "--porcelain", cwd=self.fx.claude,
                              env=self.fx.env()).strip(), "")
 
     def test_the_commit_reaches_the_remote(self):
-        """Committing locally is half the job; the sink exists off-machine too.
-
-        push-proposals.sh no longer pushes itself — it delegates to
-        scripts/claude-proposals-push.sh so there is exactly one pusher and
-        therefore exactly one mandatory gitleaks gate. This asserts the
-        delegation actually happens end to end, at the only place it is
-        falsifiable: the origin's tip.
-        """
+        """push-proposals.sh delegates to scripts/claude-proposals-push.sh, the one
+        pusher and so the one gitleaks gate; checked at the origin's tip."""
         self.fx.build()
         self.fx.cut_over()
         self.fx.write_proposal("rsi", "2026-08-30-new.md",
@@ -766,13 +669,6 @@ class TestPushProposals(FixtureCase):
                          % (proc.stdout, proc.stderr))
 
     def test_unpushed_commits_are_pushed_even_with_nothing_new_to_commit(self):
-        """The blind spot the delegation closes.
-
-        This script used to RETURN on "no proposal changes to commit" and never
-        reach a push, so a commit made by hand — or by a run whose push failed
-        — sat unpushed indefinitely. "Is the sink backed up?" is not the same
-        question as "did this run produce a proposal?".
-        """
         self.fx.build()
         self.fx.cut_over()
         self.fx.write_proposal("rsi", "2026-08-30-byhand.md",
@@ -791,17 +687,8 @@ class TestPushProposals(FixtureCase):
                          "pushed\n%s\n%s" % (proc.stdout, proc.stderr))
 
     def test_missing_remote_is_a_hard_failure(self):
-        """Inverted on 2026-09-03, deliberately.
-
-        This used to assert "a sink with no remote is a plain notice, not a
-        failure", on the reasoning that having no remote was the expected
-        steady state and creating one was a decision nobody had made. That
-        decision has now been made: the sink has a private GitHub origin and a
-        timer that keeps it pushed. A sink with no remote is therefore not a
-        steady state any more, it is a sink whose contents exist on one disk —
-        which is precisely the failure the push path exists to end, and it has
-        to be loud.
-        """
+        """The sink has a private origin and a timer that keeps it pushed, so a sink
+        with no remote exists on one disk only and must fail loudly."""
         self.fx.build()
         self.fx.cut_over()
         git("remote", "remove", "origin", cwd=self.fx.sink, env=self.fx.env())
@@ -814,7 +701,7 @@ class TestPushProposals(FixtureCase):
                             "a sink with nowhere to push must fail loudly:\n%s%s"
                             % (proc.stdout, proc.stderr))
         self.assertIn("remote", (proc.stdout + proc.stderr).lower())
-        # The gating work still committed — the refusal is about the push.
+        # The gating work is still committed; only the push is refused.
         self.assertEqual(
             git("ls-files", "rsi/2026-08-30-noremote.md", cwd=self.fx.sink,
                 env=self.fx.env()).strip(),
@@ -849,14 +736,9 @@ class TestPushProposals(FixtureCase):
         self.assertIn(self.fx.sink, proc.stdout + proc.stderr)
 
     def test_refuses_to_ship_before_the_cutover_has_run(self):
-        """The ordering dependency, enforced rather than documented.
-
-        Before the cutover, `~/.claude/proposals` is a real directory holding
-        a DIFFERENT tree from the sink, and the sink's own gate-config still
-        describes that live tree. The old guard printed a note and said it was
-        "Gating and committing $SINK regardless" — it was not: the gate scored
-        ~/.claude/proposals and the sink shipped ungated.
-        """
+        """Before the cutover `~/.claude/proposals` is a real directory holding a
+        different tree from the sink, and the sink's gate-config still describes it, so
+        the gate would score one tree while the sink ships ungated."""
         self.fx.build()
         env = self.fx.env()
         before = git("rev-parse", "HEAD", cwd=self.fx.sink, env=env).strip()

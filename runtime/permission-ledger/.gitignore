@@ -1,6 +1,5 @@
 # Ledger data: sampled tool inputs (redacted, but local-only regardless).
 *.jsonl
 hook-errors.log
-# Importing hook.py from the suite leaves bytecode here, in the directory the
-# subject lives in.
+# Importing hook.py from the test suite writes bytecode here.
 __pycache__/

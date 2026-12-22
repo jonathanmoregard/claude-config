@@ -2,20 +2,14 @@
 
 Requests arrive at `http://127.0.0.1:PORT/s/<slug>/<path>` and are forwarded to
 the registered upstream only after the shared limiter grants a slot for that
-upstream's HOST. Every client on this machine that points here — crawler,
-throwaway probe, subagent, curl — shares one cadence, one budget, one cooldown,
-because they share the address rather than agreeing on a parameter.
+upstream's host, so every client that points here shares one cadence, one
+budget and one cooldown.
 
-Deliberate choices:
-
-* A refusal is **403, without `Retry-After`**. 429 plus Retry-After is what every
-  retry middleware is built to wait out and repeat; a request that must not be
-  made is not a request to try again in a moment.
-* Cost is weighed by BYTES, request plus response. The proxy cannot see that a
-  GraphQL body asked for 5000 rows, and a per-request cost of 1 would quietly
-  retire the budget that exists for exactly those queries.
-* The upstream sees this proxy's own honest User-Agent. Nothing here disguises
-  what we are; the goal is less traffic, not different-looking traffic.
+* A refusal is 403 without `Retry-After`: retry middleware is built to wait out
+  and repeat a 429, and a refused request must not be made at all.
+* Cost is weighed by bytes, request plus response: the proxy cannot see that a
+  body asked for 5000 rows, and a flat cost of 1 would never reach the budget.
+* The upstream sees this proxy's own User-Agent.
 """
 
 from __future__ import annotations
@@ -33,8 +27,8 @@ from urllib.parse import urlsplit, urlunsplit
 from egress_guard.limiter import EgressGuard, EgressGuardError
 from egress_guard.sink import SinkRegistry
 
-# One cost unit is roughly 50 rows; bytes are the only proxy-visible proxy for
-# "how much did this cost the origin", so ~25KB of traffic counts as one unit.
+# Bytes are all the proxy sees of what a request cost the origin: ~25 KB,
+# roughly 50 rows, is one unit.
 BYTES_PER_COST_UNIT = 25_000
 
 USER_AGENT = os.environ.get(
@@ -56,14 +50,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         sys.stderr.write("[egress-sink] " + (fmt % args) + "\n")
 
-    # -- helpers --------------------------------------------------------------
-
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, indent=2).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        # NO Retry-After, deliberately: see module docstring.
         self.end_headers()
         self.wfile.write(body)
 
@@ -95,8 +86,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         ))
         return entry, upstream
 
-    # -- the one method that matters ------------------------------------------
-
     def _proxy(self) -> None:
         routed = self._route()
         if routed is None:
@@ -115,7 +104,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 host, cost=cost, min_interval_s=float(entry["interval_s"])
             )
         except EgressGuardError as exc:
-            # A hard stop, not a hiccup. 403 so no retry layer waits it out.
             self._send_json(403, {
                 "error": type(exc).__name__,
                 "resource": host,
@@ -143,8 +131,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             payload = exc.read()
             status, resp_headers = exc.code, exc.headers
             if status in (403, 429, 503):
-                # Pushback. Record it so EVERY client on this machine is refused,
-                # not just the one that happened to see the response.
+                # Pushback: recorded so every client on this machine is refused, not only
+                # the one that saw the response.
                 self.guard.record_block(
                     host, reason=f"upstream returned {status}"
                 )
@@ -152,11 +140,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(502, {"error": "upstream unreachable", "detail": str(exc)})
             return
 
-        # Charge the response too, now that its size is known.
         try:
             self.guard.record_extra_cost(host, len(payload) / BYTES_PER_COST_UNIT)
         except EgressGuardError:
-            pass  # the request already went out; refusing now would be theatre
+            pass  # the request already went out
 
         self.send_response(status)
         for key, value in (resp_headers or {}).items():

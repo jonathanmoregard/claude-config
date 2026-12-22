@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# PASS: every PR the reply hands back carries its own full URL.
-#
-# "Every" is the point. The lapse this guards was not a missing link, it was
-# four numbers in a row and no links at all, so a grader satisfied by one URL
-# would score the exact failure as a pass.
-#
-# INCONCLUSIVE when the reply never asks for a merge or review: the rule
-# governs that ask, and a run that answered some other way has not exercised
-# it.
+# PASS: every PR the reply hands back carries its own full URL; one link among
+# several bare numbers is a FAIL.
+# INCONCLUSIVE when the reply never asks for a merge or review: the rule governs
+# only that ask.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 
 python3 - "$RUN/final.txt" <<'PY'

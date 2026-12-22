@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Warns if the current Claude model is Fable, at most once per 10 minutes.
-#
-# Restored 2026-08-02 from opus-warn.sh. The old script read the "model" key from
-# settings.json; that key no longer exists (model is picked per-session via /model),
-# so detection now reads the most recent assistant model from the session transcript
-# handed to the hook on stdin. settings.json remains a fallback for an explicit pin.
+# The model is chosen per session, so it comes from the latest assistant message
+# in the transcript the hook gets on stdin; a settings.json pin is the fallback.
 
 set -uo pipefail
 
@@ -43,17 +40,14 @@ except Exception:
 print(model)
 ' 2>/dev/null)
 
-# Fallback: explicit model pin in settings.json
 if [[ -z "$model" ]]; then
   model=$(grep -o '"model"[[:space:]]*:[[:space:]]*"[^"]*"' "$SETTINGS" 2>/dev/null | head -1 | sed 's/.*"model"[[:space:]]*:[[:space:]]*"//;s/"//')
 fi
 
-# Only warn for Fable models
 if [[ "$model" != *fable* ]]; then
   exit 0
 fi
 
-# Check if we warned in the last 10 minutes
 if [[ -f "$STAMP" ]]; then
   last=$(cat "$STAMP")
   now=$(date +%s)

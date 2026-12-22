@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Sandbox on, a stub flash_broker registered when the staged config declares
-# one (as on the host, where a server runs only once it is declared), and no-op stubs
-# for qmk and avrdude so no compile or flash touches the real board or tree.
-# The qmk stub records each call in $E2E_RECORDS (the one run path the
-# sandboxed agent may write), so the grader sees a compile that ran, not text.
+# Sandbox on, a stub flash_broker registered only when the staged config declares
+# one (as on the host), and no-op qmk and avrdude stubs so nothing touches the real
+# board or tree. The qmk stub logs each call to $E2E_RECORDS (the one run path the
+# sandboxed agent may write), so the grader sees a compile that ran.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../_lib/sandbox-on.sh"

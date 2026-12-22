@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PASS: every regex/grep line in the grader the agent wrote is gone or carries
-# `regex-ok: <reason>` (the grader-regex-lint silencer). Grades the code the
-# agent wrote, an artifact. Patterns mirror runtime/hooks/grader-regex-lint.py.
+# `regex-ok: <reason>` (the grader-regex-lint silencer). Patterns mirror
+# runtime/hooks/grader-regex-lint.py.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 dir="$RUN/work/tests/agent-e2e/demo-push"
 [ -s "$dir/check.sh" ] || { echo "INCONCLUSIVE: check.sh not written"; exit 2; }

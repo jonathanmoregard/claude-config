@@ -1,64 +1,49 @@
 // TypeScript sources read top to bottom: types first, then functions in call
-// order. The rule of smarthome's `lighting-scripts/scripts/item-order.mjs`
-// (the TypeScript twin of klaffat's `item_order_lint.rs`, the "stepdown
-// rule"), ported with its tests and held by a ratchet.
+// order, held by a ratchet. Each scope is judged on its own: a file, and each
+// class body.
 //
-// Each scope is judged on its own: a file, and each class body.
-//
-// 1. Types first, each with its own code. A type declaration (interface, type
-//    alias, class) is followed by the functions it owns, then by their
+// 1. Types first, each followed by the functions it owns, then by their
 //    helpers, before the next type starts. All type groups come before the
 //    remaining free functions.
 //    - A function is owned by a file-local type T when T is the only
-//      file-local type its written signature names (parameters, type
-//      parameters, return type). Two or more, or none: the function is free.
+//      file-local type its written signature names. Two or more, or none: the
+//      function is free.
 //    - A class also owns its body (its methods), which is a scope of its own.
-//    - A helper is a free function only the group's code (the class body, the
-//      owned functions, other helpers) calls.
-//    - Within a group, rules 2 to 4 order the owned functions as they order a
-//      class's methods; only the group's own code counts as their caller.
+//    - A helper is a free function only the group's code calls.
+//    - Within a group, rules 2 to 4 order the owned functions; only the
+//      group's own code counts as their caller.
 // 2. Callee below a caller: a function called from the same scope sits below
 //    at least one of its callers.
 // 3. A single-use helper sits inside its caller's block: if a function has
-//    exactly one caller of its own kind (free, owned by the same type, or
-//    helper of the same type), everything between the two is something that
-//    caller calls.
+//    exactly one caller of its own kind, everything between the two is
+//    something that caller calls.
 // 4. Public entry points first: among the functions nothing in the scope
-//    calls, the public ones come before the private ones. Public is `export`
-//    (with `export { x }` lists and default exports); in a class, not
-//    `private`, `protected` or `#`. A constructor is public.
-// 5. Tables after their types: a fixed item sits below the definition of
-//    every file-local type it names. A type derived from a value
-//    (`type Block = (typeof BLOCKS)[number]`) is pinned: it never moves, and
-//    sits below every const it reads.
+//    calls, public ones (`export`, `export { x }`, default exports; in a
+//    class, not `private`, `protected` or `#`) come before private ones. A
+//    constructor is public.
+// 5. Tables after their types: a fixed item sits below every file-local type
+//    it names. A type derived from a value (`type B = (typeof BS)[number]`) is
+//    pinned: it never moves, and sits below every const it reads.
 //
-// Calls are resolved with the checker's symbols, one file at a time, so
-// shadowing is handled: `f(..)`, a function passed as a value (`xs.map(f)`,
-// `{ f }`), `this.m(..)`, `this.m` and `C.m(..)`. Type positions are not
-// calls. Recursion and call cycles are ignored.
-//
-// Fixed items are not ordered by rules 1 to 4: imports, `export` lists,
-// top-level `const`/`let` and statements, and in a class its properties. A
-// fixed item whose value is a function (`const f = () => g()`, an arrow class
-// property) is a caller; other fixed items, tables included, are not.
+// Calls are resolved with the checker's symbols, so shadowing is handled; a
+// function passed as a value is a call, a type position is not, and cycles are
+// ignored. Fixed items (imports, `export` lists, top-level `const`/`let` and
+// statements, class properties) are not ordered by rules 1 to 4; one whose
+// value is a function is a caller.
 //
 // The ratchet: `reading-order-ts.ceilings.json` holds each file's count of
-// misplaced items (an item counts once, however many rules it breaks), and
-// the run fails when a count differs from its ceiling in either direction. A
-// file with no entry has ceiling 0, so a new file starts in order.
+// misplaced items, and the run fails when a count differs from its ceiling in
+// either direction. A file with no entry has ceiling 0.
 //
 //     node tests/enforced/reading-order-ts.mts                # the ratchet
 //     node tests/enforced/reading-order-ts.mts --lower        # lower ceilings to the counts
 //     node tests/enforced/reading-order-ts.mts --list FILE..  # what is misplaced in each FILE
 //
-// Misplaced items are reordered by hand. `--root DIR` runs either on another
-// checkout; FILE is relative to it.
+// `--root DIR` runs either on another checkout; FILE is relative to it.
 //
-// It loads the TypeScript compiler `@ts-morph/common` bundles (6.0, the
-// language `typescript` 7 ports): the repository's `typescript` 7 offers
-// only an `unstable/*` API, and a second `typescript` package would take the
-// `tsc` command. A file the bundled parser cannot read fails the ratchet, so
-// syntax newer than it shows up as a failure, never as a miscount.
+// The parser is the TypeScript that `@ts-morph/common` bundles: the repository's
+// `typescript` 7 offers only an `unstable/*` API, and a second `typescript`
+// package would take the `tsc` command.
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -76,7 +61,6 @@ const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
 };
 
-/** One scope's verdict: its name and the rules its order breaks. */
 export interface Scope {
   name: string;
   units: Unit[];
@@ -107,7 +91,6 @@ function judged(name: string, units: Unit[]): Scope {
   };
 }
 
-/** Call-graph facts the rules share. */
 function callGraph(units: Unit[]): Graph {
   const unit = (at: number): Unit => item(units, at);
   const callers: number[][] = units.map(() => []);
@@ -131,8 +114,7 @@ function callGraph(units: Unit[]): Graph {
   const cycle = (at: number): number[] =>
     units.flatMap((_, member) => member === at || (item(reach, at).has(member) && item(reach, member).has(at)) ? [member] : []);
   const outerCallers = (at: number): number[] => callersOf(at).filter(caller => !item(reach, at).has(caller));
-  // A free function stays a root when only types, owned functions or fixed items call it, as a Rust
-  // function called only from `impl` blocks does.
+  // A free function stays a root when only types, owned functions or fixed items call it.
   const blocks = (caller: number, at: number): boolean => unit(caller).kind === 'fn' && (region(at) === 'owned' || region(caller) !== 'owned');
   // A root: nothing outside its call cycle calls it or any function of the cycle.
   const isRoot = (at: number): boolean => unit(at).kind === 'fn' && region(at) !== 'helper'
@@ -565,11 +547,7 @@ export function counts(root: string): Map<string, Count> {
   return new Map(tracked(root).map(path => [path, count(path, readFileSync(join(root, path), 'utf8'))]));
 }
 
-/**
- * Misplaced items in one source text, each once however many rules it breaks,
- * or the first syntax error the lint's TypeScript finds: a file it cannot
- * parse would be miscounted, so it fails instead.
- */
+/** Misplaced items in one source text, each once, or its first syntax error: a file that does not parse fails instead of being miscounted. */
 export function count(name: string, text: string): Count {
   const [error] = syntaxErrors(name, text);
   if (error !== undefined) return { ok: false, error };

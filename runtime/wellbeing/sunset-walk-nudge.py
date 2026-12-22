@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """
-UserPromptSubmit hook: nudge user to take a sunset walk when weather is good
-and the sunset window is approaching or active.
+UserPromptSubmit hook: nudge about a sunset walk when the weather is good and
+the walk window is near or open.
 
-Reads ~/.claude/tmp/.sunset-walk-cache.json (written by sunset-walk-tracker
-cron) and emits a single context block when:
-  * good == true
-  * now is within [window_start - PRE_NUDGE_MIN, window_end]
-  * cooldown for this sunset_date not yet fired
-
-State file: ~/.claude/tmp/.sunset-walk-fired.json
-    {"date": "YYYY-MM-DD"}
-Refreshed once per qualifying day so the hook fires at most once per sunset.
+Reads the cache sunset-walk-tracker.py writes and fires at most once per sunset
+date, recorded in ~/.claude/tmp/.sunset-walk-fired.json.
 """
 import json
 import sys
@@ -21,7 +14,7 @@ from pathlib import Path
 CACHE = Path.home() / ".claude" / "tmp" / ".sunset-walk-cache.json"
 FIRED = Path.home() / ".claude" / "tmp" / ".sunset-walk-fired.json"
 
-PRE_NUDGE_MIN = 30  # nudge starts 30min before walk window opens
+PRE_NUDGE_MIN = 30  # minutes before the walk window opens
 CACHE_MAX_AGE_SECONDS = 6 * 3600
 
 
@@ -93,8 +86,7 @@ def main() -> int:
     if cloud is not None:
         weather_str = f"cloud cover {cloud}%, clear visibility"
     else:
-        # Cache came from local sunset computation (tracker offline);
-        # weather was not verified, so don't claim it.
+        # Offline cache: weather was not checked, so don't claim it.
         weather_str = "weather not verified (tracker offline)"
 
     place = cache.get("place")

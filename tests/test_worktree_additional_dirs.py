@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 """worktree-additional-dirs.py scopes only worktrees that still hold work.
 
-Every listed directory lands in each session's environment block, so ~70
-merged, clean worktrees cost tokens on every start. Checked against a sandbox
-repo with an origin:
-
-  * a dirty worktree is kept;
-  * a worktree with commits not on origin's default branch is kept;
-  * a clean worktree whose branch is merged is dropped;
-  * merged means on any remote's default branch, so a renamed repo's old
-    remote (`legacy`, unrelated history) still counts;
-  * hand-added additionalDirectories survive.
+Every listed directory lands in each session's environment block, so merged,
+clean worktrees cost tokens on every start. Checked against a sandbox repo with
+an origin.
 
 Run: python3 tests/test_worktree_additional_dirs.py
 """
@@ -24,8 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# `runtime/` once the layout migration has landed, the repository root before
-# it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = Path(__file__).resolve().parents[1]
 if (RUNTIME / "runtime").is_dir():
     RUNTIME = RUNTIME / "runtime"
@@ -95,8 +87,8 @@ def main() -> int:
         manual = str(root / "hand-added")
         (repo / ".claude").mkdir()
         settings = repo / ".claude" / "settings.local.json"
-        # A list written before covered worktrees were skipped: the covered
-        # one is ours to remove, the hand-added one is not.
+        # A list that still names a covered worktree: that one is ours to remove, the
+        # hand-added one is not.
         settings.write_text(json.dumps({
             # arftl-allow: permission-widened (fixture written to a scratch config)
             "permissions": {"additionalDirectories": [manual, str(covered)]},
@@ -179,10 +171,8 @@ def main() -> int:
 
 
 def test_scopes_only_worktrees_that_still_hold_work() -> None:
-    """pytest entry point: the same sandbox, the same checks, one verdict.
-
-    Without it pytest collects nothing here and reports a green that asserted
-    nothing."""
+    """pytest entry point: the same sandbox and checks, one verdict. Without it
+    pytest collects nothing here."""
     FAILURES.clear()
     assert main() == 0, f"failed checks: {FAILURES}"
 

@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
-# live.sh — real-API smoke for session-reflect. Opt-in via REFLECT_LIVE_TEST=1.
-#
-# Picks the most recent Claude Code transcript JSONL from ~/.claude/projects/,
-# derives its session id from the filename, invokes reflect.sh sessionend with
-# a synthesised hook payload, waits for the detached subprocess to finish, and
-# asserts that the resulting subprocess output shows API-side prompt cache
-# reuse (cache_read_input_tokens > 0).
-#
-# Cost: one real `claude -p --resume --fork-session` call against Haiku (or
-# whatever REFLECT_MODEL is set to). Expect a few thousand tokens.
-#
-# Skips silently if REFLECT_LIVE_TEST != 1, so this file is safe to include in
-# smoke suites without accidentally billing anything.
+# Real-API smoke for session-reflect, opt-in via REFLECT_LIVE_TEST=1. Runs
+# reflect.sh sessionend on the newest transcript under ~/.claude/projects/,
+# asserts prompt cache reuse, then probes whether the CLI enforces
+# permissions.deny. Costs a few real `claude -p` calls against Haiku;
+# REFLECT_MODEL changes only the reflect runs.
 set -u
 set -o pipefail
 
@@ -29,19 +21,11 @@ info() { echo "  -> $*"; }
 command -v claude >/dev/null || fail "claude CLI not on PATH"
 command -v jq >/dev/null     || fail "jq not on PATH"
 
-# --- One scratch parent for everything this run creates -----------------------
-# `mktemp` resolves its template against $TMPDIR, so pointing TMPDIR at a single
-# per-run directory makes every dir this harness creates removable as ONE path.
-# It also draws the line the cleanup needs: a REFLECT_ROOT this script created
-# lands inside the parent, a caller-supplied one does not, so the trap below can
-# never delete a root it was handed.
+# Every mktemp below lands in this one per-run parent, so cleanup removes one
+# path, and a caller-supplied REFLECT_ROOT (outside it) is never deleted.
 LIVE_TMP_PARENT="$(mktemp -d -t reflect-live-run-XXXXXX)"
 export TMPDIR="$LIVE_TMP_PARENT"
 
-# Artifacts are evidence when something fails, litter when it does not: keep the
-# whole tree on any non-zero exit (fail() included) and under REFLECT_DEBUG=1,
-# remove it on success. Before this there was no cleanup at all and every run
-# left its dirs in /tmp for good.
 cleanup() {
   local rc=$?
   if (( rc != 0 )) || [[ "${REFLECT_DEBUG:-}" == "1" ]]; then
@@ -52,14 +36,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Isolated artifact root (do NOT pollute real ~/.claude/reflections) ------
+# Isolated from the real ~/.claude/reflections.
 REFLECT_ROOT="${REFLECT_ROOT:-$(mktemp -d -t reflect-live-XXXXXX)}"
 export REFLECT_ROOT
 export REFLECT_MODEL="${REFLECT_MODEL:-haiku}"
 info "REFLECT_ROOT=$REFLECT_ROOT"
 info "REFLECT_MODEL=$REFLECT_MODEL"
 
-# --- Pick a recent real transcript -------------------------------------------
 PROJECTS_DIR="$HOME/.claude/projects"
 [[ -d "$PROJECTS_DIR" ]] || fail "no $PROJECTS_DIR — no live sessions to pick from"
 
@@ -73,7 +56,6 @@ CWD_DIR="$(dirname "$TRANSCRIPT")"
 info "picked transcript: $TRANSCRIPT"
 info "session id: $SID"
 
-# --- Synthesise a SessionEnd hook payload ------------------------------------
 PAYLOAD=$(jq -cn --arg sid "$SID" --arg tp "$TRANSCRIPT" --arg cwd "$CWD_DIR" \
   '{session_id:$sid, transcript_path:$tp, hook_event_name:"SessionEnd", cwd:$cwd, reason:"other"}')
 
@@ -81,14 +63,10 @@ echo "$PAYLOAD" | bash "$REFLECT_SH" sessionend
 rc=$?
 (( rc == 0 )) || fail "reflect.sh sessionend exit=$rc"
 
-# --- Wait for detached worker (up to ~2 min for a real API call) -------------
 MANIFEST="$REFLECT_ROOT/sessions/$SID/manifest.json"
 FINAL="$REFLECT_ROOT/sessions/$SID/final.json"
-# STEP 7 (P3.8): worker logs are now epoch-suffixed to avoid clobbering
-# forensic history across REFLECT_FORCE re-runs. Resolve the most-recent
-# match at read time rather than assuming a fixed filename.
+# Worker logs are epoch-suffixed per run, so resolve the newest at read time.
 resolve_worker_out() {
-  # newest ${SID}-sessionend-*.stdout.log by mtime
   find "$REFLECT_ROOT/logs" -maxdepth 1 -type f -name "${SID}-sessionend-*.stdout.log" \
        -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | awk '{print $2}'
 }
@@ -109,13 +87,11 @@ info "final status: $STATUS"
 
 [[ "$STATUS" == "complete" ]] || fail "worker did not complete (modes.sessionend.status=$STATUS); see $REFLECT_ROOT/logs/"
 
-# --- Validate artifact schema ------------------------------------------------
 [[ -f "$FINAL" ]] || fail "final.json missing at $FINAL"
 jq -e '.patterns and .discoveries and .turning_points and .digressions and .obstacles_to_autonomy' "$FINAL" >/dev/null \
   || fail "final.json missing required keys"
 info "final.json schema OK"
 
-# --- Assert cache reuse ------------------------------------------------------
 [[ -f "$WORKER_OUT" ]] || fail "no worker stdout log at $WORKER_OUT"
 CACHE_READ=$(jq -r '.usage.cache_read_input_tokens // 0' "$WORKER_OUT")
 CACHE_CREATE=$(jq -r '.usage.cache_creation_input_tokens // 0' "$WORKER_OUT")
@@ -123,15 +99,9 @@ INPUT=$(jq -r '.usage.input_tokens // 0' "$WORKER_OUT")
 OUTPUT=$(jq -r '.usage.output_tokens // 0' "$WORKER_OUT")
 info "usage: cache_read=$CACHE_READ cache_create=$CACHE_CREATE input=$INPUT output=$OUTPUT"
 
-# STEP 5 (MEDIUM P3.6): single cache_read=0 is expected for a cold cache
-# (first run on a new transcript, or session >1h old past the ephemeral
-# TTL) → keep it as a warning. But sustained zero across N runs indicates
-# real prompt-cache prefix drift (the whole cost story for this feature
-# breaks). Repeat N times and fail hard if ALL runs show cache_read=0.
-#
-# Overrides:
-#   REFLECT_CACHE_ASSERT_N — number of extra runs to perform (default 2 more,
-#     total 3 runs; set to 0 to preserve old warning-only behaviour).
+# One cache_read=0 is a cold cache (a new transcript, or past the 1h ephemeral
+# TTL); zero across every run is prompt-cache prefix drift.
+# REFLECT_CACHE_ASSERT_N extra runs; with 0, a single cold run fails.
 : "${REFLECT_CACHE_ASSERT_N:=2}"
 CACHE_READS=( "$CACHE_READ" )
 if (( REFLECT_CACHE_ASSERT_N > 0 )); then
@@ -147,8 +117,7 @@ if (( REFLECT_CACHE_ASSERT_N > 0 )); then
       fi
       sleep 1
     done
-    # Each re-run gets its own epoch-suffixed worker_out. Re-resolve after
-    # detached worker completes.
+    # Each re-run writes its own worker log.
     WORKER_OUT="$(resolve_worker_out)"
     [[ -f "$WORKER_OUT" ]] || fail "run $r: no worker stdout log resolved"
     CR_N=$(jq -r '.usage.cache_read_input_tokens // 0' "$WORKER_OUT")
@@ -157,7 +126,6 @@ if (( REFLECT_CACHE_ASSERT_N > 0 )); then
   done
 fi
 
-# Count non-zero cache_read values across the N+1 runs.
 NON_ZERO=0
 for v in "${CACHE_READS[@]}"; do
   (( v > 0 )) && NON_ZERO=$(( NON_ZERO + 1 ))
@@ -169,13 +137,9 @@ elif (( NON_ZERO < TOTAL_RUNS )); then
   echo "WARN: cache_read was zero in $((TOTAL_RUNS - NON_ZERO))/$TOTAL_RUNS runs (cold cache tolerated, watch trend)" >&2
 fi
 
-# --- Assert no runaway recursion ---------------------------------------------
-# If REFLECT_SUBPROCESS sentinel is broken, the claude subprocess would fire
-# SessionEnd again → new dispatcher → new claude → repeat. We can't directly
-# count spawns, but the marker directory would explode. In a healthy run there
-# should be AT MOST a small handful of recursion-skip markers (one per hook
-# type the child subprocess fires — SessionEnd, maybe SubagentStop). A count
-# > 10 for a single reflection is a strong signal recursion is running away.
+# A broken REFLECT_SUBPROCESS sentinel makes the child fire SessionEnd again,
+# recursively. A healthy run leaves a few recursion-skip markers, one per hook
+# type the child fires; more than 10 means runaway recursion.
 REC_DIR="$REFLECT_ROOT/skipped-recursions"
 if [[ -d "$REC_DIR" ]]; then
   REC_COUNT=$(find "$REC_DIR" -type f -name '*.json' 2>/dev/null | wc -l)
@@ -187,19 +151,9 @@ else
   info "recursion-skip markers: 0 (child subprocess did not fire any nested hooks)"
 fi
 
-# --- T3: does THIS binary actually enforce permissions.deny? -----------------
-# The rail that contains an autofork is `permissions.deny` in the settings file
-# idle-handoff.sh generates. `--tools` is the other half and it SILENTLY IGNORES an
-# unknown tool name, so if a future CLI renames or splits `Bash`, `deny` is all that is
-# left between an injected `## Next` and a shell.
-#
-# The offline suite cannot see that: its `claude` is a stub, which can assert what lands
-# in argv and what the settings file says, but cannot enforce anything. So this is the
-# only place in the repo where the claim "the installed CLI honours deny" is MEASURED.
-# idle-handoff.sh runs the same two-run probe itself before every fork on an unseen CLI
-# version (cached per version, fail-closed); this test is the human-runnable form of it.
-#
-# Cost: two haiku `-p` calls, ~$0.06 total.
+# T3: does this CLI enforce permissions.deny? `--tools` silently ignores an
+# unknown tool name, so idle-handoff.sh relies on `deny` to keep an injected
+# `## Next` from a shell. The offline suite's `claude` is a stub.
 echo "  -> T3: probing whether the installed CLI enforces permissions.deny"
 DENY_PROBE_ROOT="$(mktemp -d -t reflect-denyprobe-XXXXXX)"
 DENY_PROBE_SENTINEL_NAME="$(grep -oP '^FORK_DENY_PROBE_SENTINEL="\K[^"]+' "$WORKTREE/scripts/idle-handoff.sh")"

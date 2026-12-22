@@ -1,8 +1,8 @@
-"""Shared fixtures for the ai-router test suite (contract §Verifier).
+"""Shared fixtures for the ai-router test suite.
 
-No test here performs a network call or a real provider call. Provider
-binaries are replaced by the stub scripts under ``fixtures/`` and the clock
-is injected wherever the code under test accepts ``now``.
+No test here makes a network or real provider call: provider binaries are the
+stub scripts under ``fixtures/`` and the clock is injected wherever the code
+under test accepts ``now``.
 """
 
 from __future__ import annotations

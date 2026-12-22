@@ -1,10 +1,8 @@
-"""Find mentions of the retired ai-client-config repo in text, comparing each
-name whole against an exact exempt list, so a longer word
-(`ai-client-config-repository`, `-codex-syncer`, `.services`) never rides on a
-shorter exempt one. Spelling variants (`AI-Client-Config`, `ai_client_config`)
-count as mentions.
+"""Find mentions of the retired ai-client-config repo in text.
 
-Shared by every test that checks routing text, so the exemptions live once.
+Each name is compared whole against an exact exempt list, so a longer word
+(`ai-client-config-repository`, `.services`) never rides on a shorter exempt
+one. Spelling variants (`AI-Client-Config`, `ai_client_config`) count.
 """
 from __future__ import annotations
 
@@ -12,9 +10,8 @@ import re
 
 TOKEN = re.compile(r"ai[-_]client[-_]config[A-Za-z0-9_.-]*", re.IGNORECASE)
 
-# The sync unit keeps the retired repo's name: the only name routing text
-# (CLAUDE.md, the skill, the guard's reason, the AGENTS preamble) and the
-# generated Codex config may carry.
+# The sync unit's name is the only form of the retired name that routing text
+# and the generated Codex config may carry.
 UNIT_NAMES = frozenset({
     "ai-client-config-codex-sync",
     "ai-client-config-codex-sync.service",

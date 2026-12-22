@@ -1,24 +1,15 @@
 """SessionStart hook that tells a session about imperative-install drift.
 
-WHAT THIS GUARDS. Four times in four months something scheduled on this
-host was installed with a stateful command (`crontab -e` back then, a hand-written
-unit under ~/.config/systemd/user, a copy into ~/.local/bin) instead of a
-nix declaration, and stopped silently on the next rebuild. The RSI daily
-reviewer was dead for four months that way. nixos-config's
-``nixos-drift-analyzer`` already detects these classes hourly, but writes
-them to a markdown file no session reads; its failure path is a desktop
-toast. This hook is the channel to Claude.
+Something scheduled with a stateful command (`crontab -e`, a hand-written unit,
+a copy into ~/.local/bin) instead of a nix declaration stops silently on the
+next rebuild. nixos-config's ``nixos-drift-analyzer`` detects it hourly; this
+hook tells the session.
 
 Contract with the producer (home/drift-analyzer.nix in nixos-config):
 ``$XDG_STATE_HOME/nixos-drift-analyzer/last-success`` holds
 ``timestamp=<iso>\\nfindings=<n>`` after every successful run, and
 ``$XDG_DATA_HOME/nixos-drift-analyzer/latest.md`` holds ``## <heading>``
 sections each followed by a ``~~~text`` block.
-
-Invariants tested: silent when there is nothing to act on; speaks, naming
-the items, when an imperative-install class is present; never silent when
-it could not tell (stale or missing heartbeat on a host that runs the
-analyzer); never breaks startup.
 """
 from __future__ import annotations
 
@@ -34,8 +25,6 @@ from pathlib import Path
 # resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# The shipped config lives one level down in runtime/ since the runtime cutover;
-# tolerate both layouts, same anchor as the other top-level suites.
 RUNTIME = Path(REPO_ROOT) / "runtime" if (Path(REPO_ROOT) / "runtime").is_dir() else Path(REPO_ROOT)
 
 HOOK = RUNTIME / "hooks" / "nixos-drift-health.py"
@@ -90,9 +79,8 @@ def test_clean_report_is_silent(tmp_path):
 
 
 def test_non_install_findings_stay_silent(tmp_path):
-    # Live on tuxedo 2026-10-02: duplicate-main worktrees, harmless since
-    # nixos-config-fetch became fetch-only. Not this hook's class; the report
-    # file still carries it.
+    # Duplicate-main worktrees are not this hook's class; the report file still
+    # carries them.
     env = _setup(tmp_path, [
         _section("Multiple worktrees share refs/heads/main", ["/a", "/b"]),
         _section("Deployed NixOS checkout has changes", [" M x.nix"]),
@@ -178,14 +166,11 @@ def test_unreadable_report_does_not_break_startup(tmp_path):
 
 
 def test_vscodium_drift_classes_speak_and_name_items(tmp_path):
-    # nixos-config's home/vscodium.nix merges declared over live, so undeclared
-    # keys survive reboot and deploy but not a fresh install, and declared keys
-    # edited in the UI get reverted. Both are promotable by the session.
-    # Each case carries the phrase that makes its hint actionable, because
-    # the three say different things. An undeclared cosmetic key is lost on
-    # a fresh install; an undeclared SECURITY key is the opposite problem --
-    # it survives every deploy -- so a hint about fresh installs would be
-    # the wrong advice there.
+    # home/vscodium.nix merges declared over live: undeclared keys survive
+    # deploys but not a fresh install, and declared keys edited in the UI are
+    # reverted. Each case carries the phrase that makes its hint actionable: an
+    # undeclared security key survives every deploy, so fresh-install advice
+    # would be wrong there.
     cases = {
         "VSCodium settings live but not declared":
             ("editor.minimap.enabled", "fresh install"),
@@ -206,16 +191,11 @@ def test_vscodium_drift_classes_speak_and_name_items(tmp_path):
 
 
 def test_codium_skill_layer_classes_speak_and_name_items(tmp_path):
-    # The skills half of the same layer (nixos-config
-    # home/claude-codium-config.nix). A skill or note written into
-    # ~/.local/state/claude-codium works immediately and survives every
-    # deploy, so it reads as reviewed config until a reinstall drops it, and
-    # nothing else on the host looks in there.
-    #
-    # Each case pins the phrase that makes its hint actionable, because the
-    # three prescribe DIFFERENT actions: promote the skill, do NOT promote a
-    # shadowing one (rename or drop it -- promoting makes the collision
-    # permanent), and promote the durable notes.
+    # The skills half of the same layer (home/claude-codium-config.nix): a skill
+    # or note written into ~/.local/state/claude-codium works and survives every
+    # deploy until a reinstall drops it. The three hints prescribe different
+    # actions: promote the skill, rename or drop a shadowing one (promoting makes
+    # the collision permanent), and promote the durable notes.
     cases = {
         "Codium-only skills live but not declared":
             ("diff-review", "home/claude-codium/skills"),
@@ -233,9 +213,7 @@ def test_codium_skill_layer_classes_speak_and_name_items(tmp_path):
 
 
 def test_codium_skill_drift_reported_alongside_vscodium_settings_drift(tmp_path):
-    # Both halves of the Codium layer in one report, which is the ordinary
-    # case once both are deployed: the editor's settings and the editor's
-    # skills drift independently and neither should mask the other.
+    # Settings and skills drift independently; neither may mask the other.
     env = _setup(tmp_path, [
         _section("VSCodium settings live but not declared", ["editor.wordWrap"]),
         _section("Codium-only skills live but not declared", ["my-skill"]),
@@ -257,9 +235,8 @@ def _failure_section(heading: str) -> str:
 
 
 def test_each_vscodium_mechanism_failure_speaks(tmp_path):
-    # These four were invisible before: CLASSES is an allowlist, so a merge
-    # that failed outright reached no session. A desktop toast is the only
-    # other channel and it is gone by the next session.
+    # CLASSES is an allowlist, so each mechanism failure needs its own entry to
+    # reach a session.
     headings = [
         "VSCodium settings merge failed at activation",
         "VSCodium settings file does not parse",
@@ -296,13 +273,8 @@ def test_vscodium_failure_and_drift_are_reported_under_distinct_headlines(tmp_pa
 
 
 def test_a_report_hitting_every_class_stays_under_the_output_cap():
-    # Hook output strings cap at 10,000 characters and over it the payload is
-    # dropped, not truncated -- a silent total failure of the channel. This
-    # hook started at six headings and is now at sixteen, which puts the
-    # worst case around 7.7k: still under, but the headroom is roughly 2.2k,
-    # or about three more headings of this length. So pin it, and read the
-    # assertion value as a budget rather than a formality -- the failure mode
-    # is the whole report going missing, not a truncated one.
+    # Over 10,000 characters the hook output is dropped, not truncated, so the
+    # worst case is a budget: past it the whole report goes missing.
     import importlib.util
     spec = importlib.util.spec_from_file_location("drift_health", HOOK)
     mod = importlib.util.module_from_spec(spec)

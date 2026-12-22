@@ -1,27 +1,11 @@
 #!/usr/bin/env python3
 """CI guard: the candidate runtime/ in this checkout syncs to Codex cleanly.
 
-runtime/ is what ~/.claude serves, and the Codex config is a pure mirror of
-it, rendered by codex/scripts/sync_codex.py (import, render, check). These
-tests run that sync on the candidate tree itself -- whatever this commit or
-pull request carries -- so a Claude config change the renderer cannot map, or
-one its check rejects, fails here instead of in the next production publish.
-
-The candidate is staged into a throwaway HOME:
-
-- `.claude` holds runtime/'s tracked entries, which is what a CI checkout has.
-  Symlinks are copied as what they resolve to; one that does not resolve is
-  skipped. The vendor submodule skills are such links in CI, which never
-  fetches submodules.
-- In settings.json and mcp-servers.json the author's home prefix becomes the
-  temp HOME, in the copy only, so every path the renderer resolves from them
-  lands inside the throwaway home. The prefix is read from
-  runtime/scripts/runtime-layout.py, which declares it for the projection.
-- `.claude.json` is an empty stub: Claude's global state is not config.
-
-The renderer runs from a copy of codex/ (roundtrip_support.copy_repo): its
-importer writes a manifest beside the scripts, and the checkout must never
-receive a test manifest.
+Runs codex/scripts/sync_codex.py on the candidate tree in a throwaway HOME, so a
+change the renderer cannot map, or its check rejects, fails here instead of in
+the next production publish. Dangling symlinks (the vendor submodule skills in
+CI) are skipped, and `.claude.json` is an empty stub: Claude's global state is
+not config.
 """
 from __future__ import annotations
 
@@ -133,14 +117,9 @@ def test_candidate_runtime_syncs_clean_and_resyncs_as_a_no_op() -> None:
 
 
 def guard_first_edit_guard_hook(settings: dict[str, object]) -> None:
-    """Make the candidate's first file-edit PreToolUse hook inert under Codex.
-
-    A hook that exits early unless the blanket disable guard is set still
-    reads as configured, but the edit gate it carries never runs in Codex.
-    The renderer passes the command through verbatim; only the check sees it.
-    A file-edit hook is picked because the renderer mirrors those, where it
-    leaves Claude-shell-only (`Bash`) hooks out of Codex by design.
-    """
+    """Make the candidate's first file-edit PreToolUse hook inert under Codex,
+    which only the check can see. File-edit, because the renderer leaves Bash-only
+    hooks out of Codex."""
     hooks = settings["hooks"]
     assert isinstance(hooks, dict)
     entry = next(
@@ -176,16 +155,11 @@ def test_a_candidate_hook_disabled_under_codex_fails_the_sync() -> None:
         hooks_root = rt.codex / "hooks"
         for wrapper in wrappers:
             assert wrapper.is_relative_to(hooks_root), f"{wrapper} outside {hooks_root}"
-            # The check judged the run's stage and failed it, so the guarded
-            # wrapper it rendered there must never reach the home.
             assert not wrapper.exists(), f"{wrapper} published despite the failed check"
         assert not any(
             check.HOOK_DISABLE_GUARD in path.read_text(encoding="utf-8")
             for path in hooks_root.rglob("*.sh")
         ), f"a guarded wrapper reached the home\n{describe(result)}"
-        # Not only the wrappers: the HOME had no Codex output before the run,
-        # and a failed check publishes none of it (config.toml, hooks.json,
-        # skills, the plugin), nor any directory for it.
         left = sorted(snapshot(rt.home))
         assert left == [], f"the failed sync published {len(left)} paths: {left[:10]}"
         roots = [name for name in MANAGED_ROOTS if (rt.home / name).exists()]

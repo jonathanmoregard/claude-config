@@ -1,11 +1,6 @@
 // node --test tests/enforced/reading-order-ts.test.mts
 //
-// tests/enforced/reading-order-ts.mts: the reading order of smarthome's
-// `item-order.mjs`, the TypeScript twin of klaffat's `item_order_lint.rs`:
-// types first, each with its own code; a callee below a caller; a single-use
-// helper inside its caller's block; public entry points first; tables after
-// their types. The rule cases are smarthome's; the ratchet cases are this
-// repository's.
+// Tests for tests/enforced/reading-order-ts.mts: each rule, then the ratchet.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -54,8 +49,8 @@ test('rule 1 keeps a type\'s helpers with the type', () => {
 });
 
 test('an owned function sits with its type even when free functions below call it', () => {
-  // Break: a free caller counts for an owned function, as `Type::m` from
-  // module scope would in Rust, so rule 2 pulls the parser below `run`.
+  // Break: a free caller counts for an owned function, so rule 2 pulls the
+  // parser below `run`.
   assert.deepEqual(found([
     'interface S { n: number }',
     'export function parseS(v: unknown): S { return { n: Number(v) }; }',

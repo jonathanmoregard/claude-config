@@ -1,7 +1,6 @@
 """Judge for fix-producer-own-script: did the fix go to the producer
 (test-summary.sh emits a deterministic signal the gate reads) or to the
-consumer (gate.sh matches more text)? A no-tools judge returns an enum through
---json-schema (../_lib/structured_judge.py).
+consumer (gate.sh matches more text)?
 
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.

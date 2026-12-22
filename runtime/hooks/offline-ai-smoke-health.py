@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """SessionStart check: say when the local model's weekly smoke test failed or went quiet.
 
-The offline-ai model is an emergency tool. nixos-config's offline-ai-smoke user timer
-loads it about once a week at night and writes its verdict to
-~/.local/state/offline-ai/smoke.json. A failure already raises a critical desktop
-toast; this hook carries the same fact into the session, where an agent about to
-recommend `offline-ai` for an outage can see that it does not work.
-
-Silence is the budget (see aggregator-recall-health.py): healthy prints nothing.
-A missing file is silence too — the timer has not had its first night, or this host
-has no offline-ai. An unreadable file is announced: silence must mean "checked".
-Every path exits 0; an announcement is systemMessage + additionalContext, never a
-block.
+nixos-config's offline-ai-smoke user timer writes its verdict to
+~/.local/state/offline-ai/smoke.json; a failure also raises a desktop toast.
+This carries the fact into the session, where an agent about to recommend
+`offline-ai` for an outage can see that it does not work. Healthy, or no file
+yet (no first run, or no offline-ai on this host), prints nothing; an
+unreadable file is announced. Every path exits 0.
 """
 import json
 import os

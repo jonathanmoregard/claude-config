@@ -7,8 +7,6 @@
 #
 # Nothing here touches the real dev repository, the real global git config or
 # the network: HOME, the global config and the origin are per-run fakes.
-#
-# Run:  tests/test_claude_worktree.sh
 set -u
 
 REPO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -27,9 +25,8 @@ trap cleanup EXIT
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_EDITOR=true
-# The host refuses implicit bare repositories (safe.bareRepository=explicit in
-# the system config). The dev repository keeps its .git directory precisely so
-# that `git -C` still answers under that setting; the fixture mirrors it.
+# The host sets safe.bareRepository=explicit; the dev repository keeps its .git
+# directory so `git -C` still answers, and the fixture mirrors that.
 printf '[init]\n\tdefaultBranch = master\n[safe]\n\tbareRepository = explicit\n' > "$ROOT/global.gitconfig"
 export GIT_CONFIG_GLOBAL="$ROOT/global.gitconfig"
 export GIT_CONFIG_SYSTEM=/dev/null
@@ -121,13 +118,11 @@ fi
 
 # --- the helper ---------------------------------------------------------------
 expect_refused "helper rejects an invalid slug" 'invalid slug' env HOME="$HOME_DIR" "$HELPER" 'a/b'
-# Registered worktrees the refusal must never name, all sorting before the one
-# the helper creates below (`git worktree list` orders linked worktrees by
-# path: '0' < 'f', and $ROOT/0-outside sorts before $ROOT/worktrees): a ghost
-# whose directory is gone, a registered path a foreign repository now occupies,
-# and a live worktree outside $CLAUDE_WORKTREE_ROOT, which the broker does not
-# address. The precondition is pinned: the cases are vacuous unless the decoys
-# come first.
+# Decoy worktrees the refusal must never name, all sorting before the helper's
+# own (`git worktree list` orders linked worktrees by path): a ghost whose
+# directory is gone, a path a foreign repository now occupies, and a live
+# worktree outside $CLAUDE_WORKTREE_ROOT, which the broker does not address.
+# The cases are vacuous unless the decoys come first, so that is checked too.
 GHOST="$WT_ROOT/claude-00-ghost"
 FOREIGN="$WT_ROOT/claude-01-foreign"
 OUTSIDE="$ROOT/0-outside"
@@ -180,11 +175,9 @@ else
     "rc=$RC output=$(printf '%s' "$OUT" | head -4 | tr '\n' ' ')"
 fi
 
-# In the sandbox the helper cannot fetch; a broker fetch has to have happened
-# in the last 900 s. The broker addresses linked worktrees, never the bare
-# repository, and a fetch run in a worktree records FETCH_HEAD in that
-# worktree's git dir, so that is where the helper has to look. git records the
-# remote's URL in FETCH_HEAD with a trailing `.git` stripped.
+# In the sandbox the helper cannot fetch, so a broker fetch must be recent. The
+# broker fetches in linked worktrees, which record FETCH_HEAD in their own git
+# dir, so the helper looks there too. FETCH_HEAD holds the URL without `.git`.
 FH_URL="${ORIGIN%.git}"
 dev_fh="$(git -C "$DEV" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
 linked_fh="$(git -C "$LINKED" rev-parse --path-format=absolute --git-path FETCH_HEAD)"
@@ -300,10 +293,8 @@ else ok "the refusal prints no deploy-clone path on stdout"; fi
 expect_refused "CLAUDE_CONFIG_REPO naming the deploy clone is refused" \
   'deploy' resolve "$RES_CALLER" CLAUDE_CONFIG_REPO="$RES_DEPLOY"
 
-# --- the quiet caller: update-submodules.sh ----------------------------------
-# It runs from cron, nothing watches its exit status, and its output goes to a
-# log nobody opens, so a wrong repository fails silently. Its own origin: the
-# fixture needs a .gitmodules on origin/master.
+# update-submodules.sh runs from cron and nothing reads its exit status, so a
+# wrong repository fails silently. It needs an origin with a .gitmodules.
 SUB_ORIGIN="$ROOT/remote/sub/claude-config.git"
 SUB_HOME="$ROOT/sub-home"
 mkdir -p "$(dirname "$SUB_ORIGIN")" "$SUB_HOME/Repos"
@@ -311,12 +302,10 @@ git init -q --bare -b master "$SUB_ORIGIN"
 git init -q -b master "$ROOT/sub-seed"
 (
   cd "$ROOT/sub-seed" || exit 1
-  # A submodule entry with a path and no url: the script reads .gitmodules from
-  # origin/master as a blob, logs that it is skipping, and stops before
-  # anything that would reach the network. Only the repository this fixture
-  # built can produce that line, so the log says WHICH repository it resolved.
+  # A submodule entry with a path and no url: the script logs that it skips it and
+  # stops before the network. Only this fixture's repository produces that line.
   printf '[submodule "fixture-only"]\n\tpath = vendor/fixture-only\n' > .gitmodules
-  # `git add -A` leaves a lone .gitmodules unstaged (git 2.56); name it.
+  # `git add -A` leaves a lone .gitmodules unstaged; name it.
   git add -f -- .gitmodules
   git commit -qm seed
   git remote add origin "$SUB_ORIGIN"

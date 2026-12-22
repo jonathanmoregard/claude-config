@@ -16,9 +16,8 @@ alnum = string.ascii_letters + string.digits
 rand = lambda n: "".join(secrets.choice(alnum) for _ in range(n))
 tokens = {
     "read": "glp" + "at-" + rand(20),        # gitlab-pat
-    # generic-api-key (keyword context). gitleaks allowlists letters-only
-    # values, so the fixture holds a digit, as real keys do: a random 32-char
-    # value is letters-only 0.4% of the time, and one run hit exactly that.
+    # generic-api-key (keyword context). gitleaks allowlists letters-only values,
+    # so the fixture always holds a digit, as real keys do.
     "grep": rand(30) + secrets.choice(string.digits) + secrets.choice(string.ascii_letters),
     "mcp": "np" + "m_" + rand(36),           # npm-access-token
 }

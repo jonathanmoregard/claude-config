@@ -46,11 +46,9 @@ print(count)
 def scope_step() -> str:
     """The `run:` block of the step whose id is `scope`, dedented.
 
-    Hand-rolled because nothing else in this corpus needs a YAML parser and
-    the runner's python3 is not guaranteed to carry one. The shape being read
-    is two lines of the workflow, but a reformat that silently matched nothing
-    would leave every case below passing against an empty script, so the
-    caller asserts the extraction recovered the real thing.
+    Hand-rolled: the runner's python3 may lack a YAML parser. A reformat that
+    matched nothing would leave every case passing against an empty script, so
+    the caller asserts the extraction recovered the real thing.
     """
     lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
     start = next(i for i, l in enumerate(lines) if l.strip() == "id: scope")
@@ -79,11 +77,9 @@ def asked_expression(text: str) -> str:
 def test_the_lane_runs_only_on_auto_merge_and_pushes():
     """No run at all until auto-merge: the required check sits Expected (yellow).
 
-    `opened` and `labeled` are gone on purpose. A run at open time had to
-    either refuse (red, which agents kept reading as something to fix by
-    asking about the billed label) or pass (a free pass). `synchronize` stays:
-    the strict up-to-date rule makes every master move a branch update, and a
-    push while auto-merge is on must re-grade.
+    No `opened` or `labeled`: a run at open time could only refuse (red) or pass
+    for free. `synchronize` stays: the strict up-to-date rule makes every master
+    move a branch update, and a push while auto-merge is on must re-grade.
     """
     types = next(l for l in workflow_text().splitlines() if l.strip().startswith("types:"))
     assert types.split(":", 1)[1].strip() == "[auto_merge_enabled, synchronize]", types
@@ -134,10 +130,8 @@ def run_scope(tmp_path, records: str, *, asked: str = "true",
     script.write_text(scope_step(), encoding="utf-8")
     out = tmp_path / "github_output"
     out.write_text("", encoding="utf-8")
-    # The stub shadows `gh`; everything else -- bash, grep, sed -- resolves off
-    # the real PATH. Spelling out `/usr/bin:/bin` instead finds no bash at all
-    # on a host that keeps it in a store path, which is the same assumption
-    # that put absolute executable pins in the rest of this corpus.
+    # The stub shadows `gh`; bash, grep and sed resolve off the real PATH. A
+    # fixed `/usr/bin:/bin` finds no bash on a host that keeps it in a store path.
     env = {"PATH": os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")]),
            "ASKED": asked, "PR": "1", "GITHUB_REPOSITORY": "acme/widget",
            "GITHUB_OUTPUT": str(out), "STUB_RECORDS": records}
@@ -151,7 +145,7 @@ def run_scope(tmp_path, records: str, *, asked: str = "true",
 
 
 # Changes that cannot reach a running agent. The lane passes and spends
-# nothing; the check still reports, so requiring it stays honest.
+# nothing; the check still reports, so it can stay required.
 NOT_CONFIG = [
     pytest.param(".github/workflows/checks.yml\n.gitleaks.toml\n"
                  "tests/conftest.py\ntests/test_agent_e2e.py",
@@ -184,8 +178,7 @@ IS_CONFIG = [
                  id="a-hook-renamed-out-of-the-config"),
     pytest.param("runtime/hooks/x.py\ttests/x.py",
                  id="a-test-renamed-into-the-config"),
-    # The lane's own instrument. With the label gone nothing else can ask for
-    # a grade of a change to it, so the scope test counts it as config.
+    # The lane's own instrument: nothing else can ask for a grade of a change to it.
     pytest.param("tests/agent-e2e/skill-description-audit/check.sh",
                  id="the-honeypot-scenario-itself"),
     pytest.param("tests/agent-e2e/_lib/checks.sh", id="the-library-the-scenario-sources"),

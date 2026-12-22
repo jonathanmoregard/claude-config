@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart check: tell the session which units are recorded as failing.
 
-System and user units write the same durable record shape. The system directory
-is root-owned; the user directory is writable by the desktop user and therefore
-has a stricter trust boundary.
+Reads the root-owned system record directory and the user one. User records are
+writable by the desktop user, so their inspection hints are never presented as
+commands. Record (JSON object): unit, result, exit_status, failed_at, summary,
+inspect.
 
-Record (JSON object): unit, result, exit_status, failed_at, summary, inspect.
-
-SILENCE IS THE BUDGET. No directory, no records: print nothing. Every record
-present speaks; an unreadable record speaks too, because silence must mean
-"nothing recorded as failing", never "could not tell". Dot-prefixed files are
-the writer's in-flight temp files and are skipped.
-
-Record content is collapsed to one line and length-capped. User records never
-provide executable inspection guidance. Stdlib only, `python3 -S -E` safe,
-fail-open but never silent.
+Silence means "nothing recorded as failing", never "could not tell": every
+record speaks, and so does an unreadable one. Dot-prefixed files are the
+writer's in-flight temp files. Stdlib only, `python3 -S -E` safe.
 """
 from __future__ import annotations
 

@@ -2,11 +2,8 @@
 """Every copy of the Codex routing rule sends Codex-only rendering changes to
 codex/ in claude-config, and none names the retired ai-client-config repo.
 
-The rule has three copies agents read: the global CLAUDE.md, the
-settings-management skill and the AGENTS.md preamble the renderer writes for
-Codex. (The ~/.codex edit refusal itself is a permissions.deny rule, pinned by
-tests/test_live_config_edit_deny.py.) The sync unit keeps the
-retired repo's name (ai-client-config-codex-sync.service); nothing else may.
+The sync unit keeps the retired repo's name (ai-client-config-codex-sync.service);
+nothing else may.
 """
 from __future__ import annotations
 

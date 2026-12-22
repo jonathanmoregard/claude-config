@@ -6,7 +6,7 @@
 #   repo-path defaults to the current directory.
 #
 # One-time setup:
-#   - Create GitHub App, install it on account (Phase 1 — GitHub UI).
+#   - Create a GitHub App and install it on the account.
 #   - Drop private key to ~/.config/github-app/app.pem (chmod 600).
 #   - Populate APP_ID and INSTALLATION_ID in ~/.config/github-app/config.
 #   - Enable gh-token.timer: systemctl --user enable --now gh-token.timer.
@@ -55,8 +55,8 @@ esac
 OWNER="${SLUG%%/*}"
 NAME="${SLUG##*/}"
 
-# Project identifier used by devcontainer and by our token dir.
-# Must match ${localWorkspaceFolderBasename} — which is basename of REPO_PATH.
+# Project identifier for devcontainer and the token dir. Must match
+# ${localWorkspaceFolderBasename}, the basename of REPO_PATH.
 PROJECT=$(basename "$REPO_PATH")
 # TOKEN_ROOT/host holds the whole-installation host token (mint-gh-token host
 # mode). A sandbox dir of that name would mount it into the container.
@@ -76,11 +76,10 @@ signing_input="${header}.${payload}"
 sig=$(printf '%s' "$signing_input" | openssl dgst -sha256 -sign "$KEY_PATH" | b64url)
 JWT="${signing_input}.${sig}"
 
-# Two-step: /repos/... can't be called with App JWT (Bearer auth rejects it).
-# 1) Mint a broad installation token (no repository_ids) on host.
-# 2) Use it to list installation repos, pick matching full_name, get id.
-# 3) Discard broad token — never handed to sandbox.
-# Auth header kept off argv/env: written to a 0600 tempfile, curl reads via @file.
+# /repos/... rejects the App JWT, so mint a broad installation token on the
+# host, use it to find the repo's id, then discard it; the sandbox never sees
+# it. The auth header stays off argv and env: curl reads it from a 0600
+# tempfile.
 AUTH_FILE=$(mktemp) && chmod 600 "$AUTH_FILE" || { echo "claude-sandbox: tempfile" >&2; exit 1; }
 trap 'rm -f "$AUTH_FILE"' EXIT INT TERM
 
@@ -98,10 +97,8 @@ BROAD_TOKEN=$(curl -sS --fail-with-body -X POST \
 printf 'Authorization: token %s' "$BROAD_TOKEN" > "$AUTH_FILE"
 unset BROAD_TOKEN
 
-# Paginate /installation/repositories until we find $OWNER/$NAME.
-# Upper bound: GitHub installations max ~100k repos → 1000 pages at per_page=100.
-# A hard cap of 200 pages (20k repos) is well beyond solo-dev reality and stops
-# a buggy/hostile upstream from looping the launcher forever.
+# Paginate /installation/repositories until $OWNER/$NAME turns up. The page cap
+# stops a buggy or hostile upstream from looping the launcher forever.
 REPO_ID=""
 page=1
 MAX_PAGE=200
@@ -137,7 +134,6 @@ printf '%s' "$REPO_ID" > "$SANDBOX_DIR/repo_id"
 # Seed initial token so container sees it on first launch.
 mint-gh-token || { echo "claude-sandbox: initial token mint failed" >&2; exit 1; }
 
-# Install ToB template if repo has no .devcontainer yet.
 if [ ! -d "$REPO_PATH/.devcontainer" ]; then
     echo "claude-sandbox: installing devcontainer template into $REPO_PATH/.devcontainer/" >&2
     devc template "$REPO_PATH"
@@ -146,15 +142,10 @@ fi
 DC_JSON="$REPO_PATH/.devcontainer/devcontainer.json"
 [ -f "$DC_JSON" ] || { echo "claude-sandbox: $DC_JSON missing after template install" >&2; exit 1; }
 
-# Patch devcontainer.json idempotently:
-#   - Add bind mount for per-project token dir (portable via localEnv+basename).
-#   - Append our git credential helper setup to postCreateCommand.
-#   - Append firewall init to postCreateCommand.
-# Existing mounts/commands are preserved.
-
-# Build mount list. GitHub token dir is always required (created above). Other sources
-# only contributed if present on host, so Docker doesn't silently create empty
-# dirs or fail the run with "bind source does not exist".
+# Patch devcontainer.json idempotently, keeping existing mounts and commands:
+# bind the per-project token dir, and append the credential helper and firewall
+# setup to postCreateCommand. Optional mounts are added only when present on the
+# host, so Docker neither creates empty dirs nor fails on a missing source.
 MOUNTS_JSON=$(jq -n '[]')
 add_mount() {
     local src="$1" target="$2" host_path="$3"
@@ -165,7 +156,6 @@ add_mount() {
     fi
 }
 
-# GitHub token dir (always present — just created).
 MOUNTS_JSON=$(printf '%s' "$MOUNTS_JSON" | jq \
     --arg m 'source=${localEnv:HOME}/.cache/gh-tokens/${localWorkspaceFolderBasename},target=/run/gh-token,type=bind,readonly' \
     '. + [$m]')
@@ -217,7 +207,7 @@ jq --argjson our_mounts "$MOUNTS_JSON" --arg tail "$POST_TAIL" '
     )
 ' "$DC_JSON" > "$TMP" && mv "$TMP" "$DC_JSON"
 
-# Drop in the post-create helper (idempotent — always overwrite).
+# Post-create helper, always overwritten.
 POST_SCRIPT="$REPO_PATH/.devcontainer/claude-sandbox-post.sh"
 cat > "$POST_SCRIPT" <<'EOS'
 #!/usr/bin/env bash
@@ -292,16 +282,14 @@ fi
 EOS
 chmod +x "$FIREWALL_SCRIPT"
 
-# Continuous-learning-v2 was removed; drop its leftover container config.
+# cl-v2-container-config.json is obsolete; remove it where it remains.
 rm -f "$REPO_PATH/.devcontainer/cl-v2-container-config.json"
 
-# P1: rebuild on drift. Hash the things that actually affect container state:
-# post + firewall scripts PLUS devcontainer.json mounts/env (changes to these
-# only take effect on a fresh container). If any changed, force rebuild.
+# Force a rebuild when anything that only takes effect in a fresh container
+# changes.
 SIG_FILE="$SANDBOX_DIR/.script-sig"
-# Hash every devcontainer.json key whose change requires a rebuild to take
-# effect, so a repo committing e.g. runArgs=["--network=host"] triggers a
-# rebuild (and is visible via diff) instead of silently degrading egress.
+# Every devcontainer.json key that needs a rebuild is hashed, so a repo
+# committing e.g. runArgs=["--network=host"] cannot quietly weaken egress.
 CUR_SIG=$(
     {
         cat "$POST_SCRIPT" "$FIREWALL_SCRIPT"

@@ -1,8 +1,4 @@
-"""The skill must describe the tools that actually exist.
-
-A skill that documents a flag the CLI does not have, or promises a check nobody
-wired up, is worse than no skill: it is wrong in a form a future agent trusts.
-"""
+"""The skill must describe the tools that actually exist."""
 
 from __future__ import annotations
 
@@ -11,13 +7,11 @@ import re
 import subprocess
 import sys
 
-# Anchored here, not imported from `conftest`: tests/ and tests/ai-router/ both
-# hold a module named `conftest`, and in a whole-tree run `from conftest import`
-# resolves to whichever was imported last.
+# Not imported from `conftest`: tests/ and tests/ai-router/ both have one, and in a
+# whole-tree run `from conftest import` resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(
     os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 SKILL = os.path.join(RUNTIME, "skills", "adopting-an-external-api", "SKILL.md")
@@ -36,7 +30,7 @@ def test_skill_frontmatter_is_triggers_only():
     front = text.split("---")[1]
     assert "name:" in front and "description:" in front
     assert front.strip().startswith("name:")
-    # Description states WHEN, not the workflow: no step verbs.
+    # The description says when to use the skill, not the workflow: no step verbs.
     desc = re.search(r"description:\s*(.+)", front).group(1).lower()
     for leaked in ("first investigate", "then register", "step 1", "hardcode"):
         assert leaked not in desc, f"description summarises workflow: {leaked!r}"
@@ -60,7 +54,6 @@ def test_lint_command_named_in_the_skill_runs():
 
 
 def test_skill_carries_no_incident_provenance():
-    """Instructions only: a reader must not be able to tell which incident caused it."""
     text = read_skill().lower()
     for banned in ("2026", "cloudflare", "forum", "effectivealtruism", "jonathan"):
         assert banned not in text, f"provenance leaked into the skill: {banned!r}"

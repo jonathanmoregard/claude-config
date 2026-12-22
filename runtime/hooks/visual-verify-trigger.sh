@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
 # PostToolUse: nudge visual-verify when a rendered-view file is written.
 #
-# Fires inside subagents as well as the main session (verified on CLI 2.1.226,
-# 2026-08-08: a PostToolUse hook matched a subagent's tool call and its payload
-# carried agent_id + agent_type). That is what makes this viable as the primary
-# trigger -- it no longer depends on an orchestrator remembering to paste a
-# discipline paragraph into every implementer briefing.
-#
-# Non-blocking by design: emits additionalContext, never exit 2. Blocking every
-# rendered-view write would stall multi-file edit sequences. This is a trigger,
-# not a gate -- hook config is caller-overridable via --settings, so nothing
-# safety-critical may depend on it.
+# Fires inside subagents too. Never blocks: blocking would stall multi-file
+# edits, and --settings can override hook config, so nothing safety-critical
+# may rely on it.
 set -uo pipefail
 
 payload=$(cat)
@@ -41,16 +34,11 @@ esac
 
 [ "$hit" = 1 ] || exit 0
 
-# An Edit/MultiEdit that leaves the FILE identical once comments, unchanged
-# import bindings and whitespace layout are removed cannot change what renders
-# -- e.g. doc-comment or `use` churn in an HTML-returning Rust handler. The
-# judgement is made on the whole file, not the old_string fragment: a fragment
-# cut from inside a multi-line string or template literal carries no quote to
-# show it, so `//` or a space in it would pass for a comment or layout. At
-# PostToolUse the file holds the new text; undoing the edit rebuilds the old.
-# Stay silent ONLY when neutrality is proven; a Write (no prior text), a
-# deletion or replace_all (no unique place to undo), an unreadable file, a
-# parse failure or a missing python3 all fall through to firing.
+# Silent only when the edit provably cannot change what renders: the whole file
+# with the edit undone equals the new text once comments, unchanged import
+# bindings and layout whitespace are removed. The whole file, not old_string: a
+# fragment cut from inside a string carries no quote to show it. A Write, a
+# deletion, replace_all, an unreadable file or any parse failure fires.
 read -r -d '' NEUTRAL_PY <<'PY'
 import json, os, re, sys
 p = json.load(sys.stdin)

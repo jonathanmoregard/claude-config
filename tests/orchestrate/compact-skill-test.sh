@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 skill_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/runtime/skills/orchestrate
 skill="$skill_dir/SKILL.md"
 global="$skill_dir/../../CLAUDE.md"
@@ -44,8 +42,8 @@ obsolete=(
   "multi-lens parallel reviewers"
   "Waiting PRs"
   "report cap ~15 lines"
-  # The Ralph stop-hook loop is removed: it re-prompted the session every few
-  # seconds while a background subagent ran, burning iterations on nothing.
+  # No Ralph stop-hook loop: it re-prompts the session every few seconds while
+  # a background subagent runs.
   "Ralph"
   "ralph-loop"
   "completion promise"

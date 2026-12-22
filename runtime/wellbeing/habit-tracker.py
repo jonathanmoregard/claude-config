@@ -2,27 +2,8 @@
 """
 Cron-friendly TickTick habit tracker.
 
-Fetches all habits + today's checkins, decides which are due today and which
-are still unchecked, and writes ~/.claude/tmp/.habit-cache.json for the
-habit-nudge UserPromptSubmit hook to read.
-
-Cache shape:
-    {
-        "ts": <unix>,
-        "date": "YYYY-MM-DD",
-        "habits": [
-            {
-                "id": "...",
-                "name": "Meditate",
-                "due_today": true,
-                "checked_today": false,
-                "last_checkin_date": "2026-04-17",
-                "preferred_time_hhmm": "12:20",
-                "preferred_hour": 12
-            },
-            ...
-        ]
-    }
+Fetches all habits and today's checkins, decides which are due and still
+unchecked, and writes ~/.claude/tmp/.habit-cache.json for habit-nudge.py.
 """
 from __future__ import annotations
 
@@ -161,7 +142,7 @@ def main() -> int:
         return 1
 
     ids = [h["id"] for h in habits if h.get("status") == 0]
-    # Pull a 2-day window so we can show "last_checkin_date" if it was yesterday.
+    # Two days, so last_checkin_date can show yesterday.
     yesterday = today - timedelta(days=1)
     try:
         checkins = backend.get_checkins(

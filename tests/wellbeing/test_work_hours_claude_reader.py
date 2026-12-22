@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""
-Plain-assert tests for the Claude-transcript reader in work-hours-nudge.py
-(no pytest on this machine).
+"""Plain-assert tests for the Claude-transcript reader in work-hours-nudge.py;
+they run without pytest.
 
 Run:  python3 tests/wellbeing/test_work_hours_claude_reader.py
 
-Invariant: a malformed transcript never takes the hook down. A file that ends
-mid-UTF-8 character (a session still being appended to) or holds a JSON value
-that is not a transcript entry is skipped line-by-line, and every well-formed
-prompt around it still counts. A crash here writes no cache, so it would
-re-crash on every prompt.
+A malformed transcript line (cut mid-UTF-8 by a session still appending, or a
+JSON value that is not an entry) is skipped, and every well-formed prompt around
+it still counts. A crash writes no cache, so it would recur on every prompt.
 """
 from __future__ import annotations
 

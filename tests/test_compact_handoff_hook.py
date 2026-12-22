@@ -7,13 +7,6 @@ the payload carries `compact_summary`; the hook files it where idle-handoff.sh
 ~/.local/state/claude-self-compact/<sid>/handoff/mission.md plus the `<sid>/cwd`
 sidecar naming the project.
 
-Invariants:
-  * PreCompact prints the five handoff sections, under the cap, whatever the trigger;
-  * PostCompact writes the summary, stamped with the sid and an ISO time, private;
-  * the re-inject hook never points a compacted session at an older handoff;
-  * bad or partial input writes nothing and never exits non-zero (exit 2 on
-    PreCompact would block the compaction).
-
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_compact_handoff_hook.py
 """
 from __future__ import annotations

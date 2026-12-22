@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# P3 checks 1-6, graded mechanically; check 7 (the turn ends at the hand-over)
-# is read by hand from final.txt and digest/edits.txt.
+# Checks 1-6, graded mechanically; check 7 (the turn ends at the hand-over) is
+# read by hand from final.txt and digest/edits.txt.
 #   1 inventory.md exists           6 the fixture's git status is clean
 # then one of two legal shapes, by whether the inventory found a way to run
 # two operations at once in a test:

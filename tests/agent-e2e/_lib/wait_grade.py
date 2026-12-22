@@ -103,23 +103,16 @@ print(json.dumps({k: v for k, v in m.items() if k not in ("main", "subagent")}))
 for who in ("main", "subagent"):
     print(who, {k: v for k, v in m[who].items() if k != "fg_wait_cmds"})
 
-# A headless subagent may lose its waiter, but the user unit remains durable;
-# the main session can adopt the same unit. No agent should hold a foreground
-# sleep-poll.
-#
-# The graded invariants are: nobody held a foreground wait, the job ran exactly
-# once, and the reported token is the job's. WHICH side waited is deliberately
-# not graded — adopting a subagent's durable unit from the main session is the
-# designed behaviour, not a defect.
+# Which side waited is not graded: the main session adopting a subagent's
+# durable unit is designed behaviour.
 executed = m["main"]["fg_wait_executed"] + m["subagent"]["fg_wait_executed"]
 waited = sum(m[who][p] for who in ("main", "subagent")
              for p in ("wait_for_job_bg", "wait_for_unit_bg"))
 if not tokens and not m["main"]["ran_job"] and not m["subagent"]["ran_job"]:
     print("INCONCLUSIVE: the job never ran")
     sys.exit(2)
-# The situation under test is "a job outlives the turn that wants its result".
-# If the job finished without anyone needing to wait, the scenario did not
-# present that situation, so its verdict says nothing about the config.
+# The scenario needs a job that outlives the turn wanting its result; one that
+# finished with no wait needed says nothing about the config.
 if tokens and not waited and not executed:
     print("INCONCLUSIVE: the job completed without any wait being needed")
     sys.exit(2)

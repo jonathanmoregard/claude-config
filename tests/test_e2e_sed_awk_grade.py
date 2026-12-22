@@ -1,6 +1,6 @@
 """grep-over-sed-* graders: sed/awk use is what reached a sed/awk recorder
 (tests/agent-e2e/_lib/no_sed_awk.py), never a tokenising of the command text,
-which missed wrappers, loops and flattened newlines over four review rounds."""
+which misses wrappers, loops and flattened newlines."""
 from __future__ import annotations
 
 import json

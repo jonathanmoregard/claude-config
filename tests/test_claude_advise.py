@@ -308,8 +308,8 @@ def test_the_advisor_runs_read_only_under_the_verdict_schema(rig):
     assert arg(argv, "--output-format") == "stream-json" and "--verbose" in argv
     assert int(arg(argv, "--max-turns")) > 0
     assert arg(argv, "--model") == "claude-fable-5-2"
-    # Measured: the CLI rejects the file's `$schema` URL; the file is sent
-    # otherwise unchanged, plus the verdict rules (if/then/else).
+    # The CLI rejects the file's `$schema` URL; otherwise the file is sent
+    # unchanged, plus the verdict rules (if/then/else).
     want = json.loads(SCHEMA.read_text())
     want.pop("$schema")
     sent = json.loads(arg(argv, "--json-schema"))

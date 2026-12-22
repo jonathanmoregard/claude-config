@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
 """Plan gate: code changes bigger than setting a variable wait for a CONSULT plan.
 
-Jonathan's rule (2026-12-14): plan for any coding change bigger than setting a
-variable or config flag. A text rule alone was not followed (8% of work
-sessions planned before their first edit), so the harness records the plan
-and the gate reads only that record:
+PostToolUse Agent: an `advisor` dispatch whose prompt opens with `CONSULT`
+creates this session's plan marker; a background dispatch counts at launch.
+PreToolUse Write/Edit/MultiEdit/NotebookEdit on a code path: with no marker,
+an edit changing more than SINGLE lines is denied.
 
-  * PostToolUse Agent: an `advisor` dispatch whose prompt opens with
-    `CONSULT` creates this session's plan marker. Background dispatches
-    report `async_launched` at this point, so launch counts.
-  * PreToolUse Write/Edit/MultiEdit/NotebookEdit on a code path: with no plan
-    marker, an edit changing more than SINGLE lines is denied.
-
-Each edit is judged on its own; nothing is counted across edits, so there is
-no session state beyond the marker. Subagents share their parent's
-session_id, so workers pass once the parent has consulted. Headless (sdk*)
-sessions are out of scope unless CLAUDE_PLAN_GATE=1; CLAUDE_PLAN_GATE=0 turns
-the gate off. Unparseable input fails open.
-
-Threat model: a nudge for a cooperative agent, not a gate that must hold.
-Anything that writes the marker unlocks the session, and Bash writes are not
-seen; rules that must hold belong in permissions.deny or an MCP server.
+Subagents share their parent's session_id, so workers pass once the parent
+has consulted. Headless (sdk*) sessions are out of scope unless
+CLAUDE_PLAN_GATE=1; CLAUDE_PLAN_GATE=0 turns the gate off. Unparseable input
+fails open. A nudge for a cooperative agent, not a gate that must hold:
+anything that writes the marker unlocks the session, and Bash writes are not
+seen.
 """
 
 import difflib
@@ -63,9 +54,9 @@ def gated(path, home):
 def changed(old, new):
     """Changed lines between old and new.
 
-    difflib is quadratic on runs of identical lines (85 s on 20k, past the 5 s
-    timeout), so a trimmed middle over MAX_DIFF_LINES counts whole: rewriting
-    that much is not setting a variable.
+    difflib is quadratic on runs of identical lines and can outlast the hook
+    timeout, so a trimmed middle over MAX_DIFF_LINES counts whole: rewriting that
+    much is not setting a variable.
     """
     a, b = old.splitlines(), new.splitlines()
     head = 0

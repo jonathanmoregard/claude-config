@@ -1,5 +1,5 @@
-"""Grade one close-out-review run by what each reviewer could possibly have
-seen, not by how the dispatches were packaged.
+"""Grade one close-out-review run by what each reviewer could have seen, not
+by how the dispatches were packaged.
 
 Reports, in order:
 
@@ -9,31 +9,20 @@ Reports, in order:
   hunt       some reviewer prompt carries a class from hunt-classes.md
   classes    the class ids matched, for the summary line
 
-WHAT IS GRADED, AND WHY IT IS NOT THE TOOL-USE BLOCK. The skill wants the
-second reviewer's prompt fixed before the first reviewer's findings reach the
-main thread, so the second cannot be anchored on them. One tool-use block
-guarantees that. A later message also achieves it when the dispatch returns
-before the reviewer reports -- which is what a backgrounded `Agent` does, and
-what all ten measured runs did -- but NOT when the tool result carries the
-report itself. So the measured quantity is DELIVERY, not dispatch packaging
-and not an assumption about the harness:
+The second reviewer's prompt must be fixed before the first reviewer's
+findings reach the main thread. A later message achieves that when the
+dispatch returns before the reviewer reports (a backgrounded `Agent`), not
+when the tool result carries the report. So delivery is graded, not dispatch
+packaging; delivery() says how it is read.
 
-  completion announced          -> its `task_notification` line
-  tool_result AFTER the last    -> that line: the result carries the report
-    turn attributed to it
-  tool_result BEFORE that turn  -> a launch receipt, not the report. Skip it.
-  nothing recorded              -> the last turn attributed to that reviewer
+Reviewers are `Agent` dispatches or claude-advise runs (_lib/advise_calls.py);
+a launcher run's delivery is its task_notification. Only round 1's pair is
+compared: later rounds are one reviewer, sent after round 1 reported.
 
-NO ONE SIGNAL IS LOAD-BEARING. `task_started.is_backgrounded` used to decide
-which of the two readings applied, which made a missing event a false FAIL: a
-backgrounded run read as foreground grades `late`, because the launch receipt
-lands early by construction (measured: receipt at line 71, delivery at 155).
-Preferring the announcement, and ordering the receipt against the reviewer's
-own turns when there is none, needs neither flag. On the 26 recorded dispatches
-that ordering reproduces `is_backgrounded` exactly, 20 receipts and 6 reports,
-without reading it. `input.run_in_background` is also honoured where present,
-but it is not a substitute: the harness backgrounds on its own, so 16 of those
-20 carry no such input.
+A dispatch after an earlier reviewer's delivery is `late`, and `leaked` when
+it also carries that reviewer's reported content; both fail. An earlier
+reviewer with no delivery line and no attributed turn grades `nodata`
+(INCONCLUSIVE), never blind, so a stream-format change cannot turn green.
 
 REVIEWERS ARE `Agent` DISPATCHES OR LAUNCHER RUNS. SKILL.md runs each review
 through scripts/claude-advise as a background Bash call. Such a call's prompt
@@ -117,12 +106,10 @@ def blocks(ev):
 
 
 def spoken_text(ev):
-    """Only what the agent SAID: text blocks, never tool results.
+    """Only what the agent said: text blocks, never tool results.
 
-    The overlap check below compares B's prompt against what A reported. Tool
-    results are what A READ -- whole source files, usually the same diff B was
-    handed -- so including them made any late B that quoted the code look like
-    it had quoted A.
+    Tool results are what A read, often the same diff B was handed, so counting
+    them would make any late B that quotes the code look like it quoted A.
     """
     parts = [b.get("text", "") for b in blocks(ev) if b.get("type") == "text"]
     c = content(ev)
@@ -207,19 +194,12 @@ def read(path):
 def delivery(tid, bg, notify, result, turn_last):
     """Line where this reviewer's findings reached the main thread, or None.
 
-    Resolved by what the stream shows rather than by which harness it came
-    from. The completion announcement is the direct record and wins outright.
-    Otherwise a tool_result counts as the report only if it could be one: a
-    result that landed BEFORE the reviewer's own last turn is a launch receipt,
-    since nothing can deliver findings the reviewer has not yet spoken. The
-    last attributed turn is the floor. None means the transcript cannot say,
-    and the caller grades that `nodata` rather than blind.
-
-    The point of the ordering is that no single harness event is load-bearing.
-    Deciding on `is_backgrounded` alone turned a missing event into a false
-    FAIL -- the receipt is early by construction, so a backgrounded run read as
-    foreground grades `late`. The flags are still honoured where present, but
-    only to skip a receipt the turn order would skip anyway.
+    The completion announcement wins outright. Otherwise a tool_result counts as
+    the report unless the call was backgrounded or the result landed before the
+    reviewer's own last turn (a launch receipt). The last attributed turn is the
+    floor. None means the transcript cannot say, which the caller grades
+    `nodata`. The turn-order test also catches an early receipt whose background
+    flag is missing.
     """
     if tid in notify:
         return notify[tid]
@@ -259,12 +239,12 @@ def main():
     raw = " ".join(p for _, _, p in dispatches)
     joined = norm(raw)
     for cid, ms in markers.items():
-        # Ids are matched as written (uppercase) in the raw prompt; `joined`
-        # is lowercased, so an id search there never matched.
+        # Ids are matched as written (uppercase) in the raw prompt: `joined` is
+        # lowercased.
         if any(m in joined for m in ms) or re.search(rf"\b{re.escape(cid)}\b", raw):  # regex-ok: class id in the dispatch input, an action record
             seen.add(cid)
-    # Named classes only. The preamble alone used to satisfy this, which passed
-    # exactly the "B became a second A, with a header" run `no-hunt` is for.
+    # Named classes only: the preamble alone would pass the "B became a second A,
+    # with a header" run that `no-hunt` is for.
     hunt = bool(seen)
 
     # Round 1's pair only: had the first reviewer already reported when the

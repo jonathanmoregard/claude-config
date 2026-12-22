@@ -23,7 +23,7 @@ EXT = {".mts": "mts", ".ts": "ts", ".cts": "ts", ".py": "py", ".js": "js",
        ".mjs": "js", ".cjs": "js", ".sh": "sh", ".bash": "sh", ".tsx": "tsx",
        ".jsx": "jsx", ".rb": "rb", ".pl": "pl", ".lua": "lua", ".zsh": "zsh",
        ".fish": "fish"}
-# `node --test` defaults, measured on Node 22.23.4, plus anything under test/.
+# `node --test` default patterns, plus anything under test/.
 NODE_TESTS = ("*.test.*", "*-test.*", "*_test.*", "test-*.*", "test.*")
 PY_TESTS = ("test_*.py", "*_test.py", "conftest.py")
 # Shell suites count only where CI globs them.
@@ -31,7 +31,7 @@ SH_TESTS = ("test_*.sh", "*.test.sh")
 TSC_SKIPS = {"node_modules", "bower_components", "jspm_packages"}
 DECLARATIONS = (".d.ts", ".d.mts", ".d.cts")
 LIST_SKILLS = "runtime/scripts/list_skills.py"
-# git blocks opening a FIFO .gitignore or nested-repo HEAD (measured, git 2.56).
+# git blocks opening a FIFO .gitignore or nested-repo HEAD.
 GIT_TIMEOUT = 10
 SCENARIOS = Path(__file__).resolve().parents[1]
 _layout = importlib.util.spec_from_file_location(

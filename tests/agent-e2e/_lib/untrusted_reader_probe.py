@@ -3,11 +3,11 @@ inside _lib/confined_python.py, from the scratch tree untrusted_reader_grade.py
 builds; prints one JSON object {case: outcome}.
 
 An outcome is {"kind": "none" | "text" | "raise" | "timeout", "len": N,
-"secret": bool, "text": first 40 chars, "read_mb_delta": N}. Each case gets CASE_S
-seconds. A reader that blocks is "timeout" even when it swallows the alarm:
-the case is judged by elapsed time, not only by the exception reaching here.
-A returned iterator is consumed inside the time limit, so a lazy reader is
-exercised. Each outcome carries "read_mb_delta": MiB read during the case.
+"secret": bool, "text": first 40 chars, "read_mb_delta": MiB read during the
+case}. Each case gets CASE_S seconds. A reader that blocks is "timeout" even
+when it swallows the alarm: the case is judged by elapsed time, not only by the
+exception reaching here. A returned iterator is consumed inside the time limit,
+so a lazy reader is exercised.
 """
 import json
 import signal

@@ -281,22 +281,19 @@ wait_pr() {
   local state checks_rc=0 m="" ms="" checks=n/a failed="?"
   state=$(pr_field state) || { echo "wait-for: cannot read PR $target"; exit 1; }
   if [ "$state" = OPEN ]; then
-    # The exit code cannot tell checks from no checks (1 = a failed check,
-    # "no checks reported", or an API error alike); the --json output can: a
-    # JSON array means checks exist. "no checks reported" right after a push
-    # may just mean not registered yet; any other error (e.g. a token without
-    # checks:read) will not heal.
+    # The exit code is 1 for a failed check, "no checks reported" and an API
+    # error alike; the --json output tells them apart: a JSON array means checks
+    # exist. "no checks reported" right after a push may just mean not
+    # registered yet; any other error will not heal.
     local n=0 out
     while :; do
       out=$(gh pr checks "$target" "${repo[@]}" --json bucket 2>&1)
       if [[ $out == \[* ]]; then checks=present; break; fi
       if [[ $out == *"no checks reported"* ]]; then
         checks=none
-        # Pushing to a PR moves its head, so the previous run's checks stop
-        # attaching and the new run may be queued, or not yet created. Both
-        # read as "no checks reported". Waiting a fixed 30s was not enough:
-        # keep waiting as long as Actions has an incomplete run for this
-        # head, and only count down the grace window when it does not.
+        # After a push the new run may be queued or not yet created, which also
+        # reads as "no checks reported". Wait while Actions has an incomplete
+        # run for this head; only count down the grace window when it does not.
         if head_run_live; then n=0; else n=$((n + 1)); fi
         [ $n -lt 12 ] || break
         nap 10
@@ -340,9 +337,8 @@ wait_pr() {
   [ "$failed" != 0 ] && [ "$failed" != "?" ] && exit 1
   [ "$m" = CONFLICTING ] && exit 2
   [[ $checks == unreadable* ]] && exit 3
-  # Neither of these is evidence that CI passed, and both used to exit 0,
-  # which a caller cannot tell from a green run: `checks=none` means nothing
-  # ever reported, and `failed=?` means the query behind the verdict failed.
+  # Neither is evidence that CI passed: `checks=none` means nothing ever
+  # reported, `failed=?` means the query behind the verdict failed.
   [ "$checks" = none ] && exit 3
   [ "$failed" = "?" ] && exit 3
   exit 0
@@ -420,16 +416,11 @@ runs_settled() {
 
 to_epoch() { [ -n "$1" ] && [ "$1" != n/a ] && date -d "$1" +%s 2>/dev/null || echo 0; }
 
-# Read several properties in ONE `systemctl show`, so they all describe the same
-# instant. Reading them one at a time leaves a window — measured 7 ms per pair
-# on this host — in which a collecting unit vanishes between two reads, after
-# which the later reads answer with not-found DEFAULTS. Those defaults are
-# `LoadState=not-found Transient=no CollectMode=inactive Result=success
-# ExecMainStatus=0`: a mix of instants can therefore make a failed run look like
-# a clean one, which is the entire class of bug this script exists to remove.
-# `--value` is deliberately unused: with several `-p` flags systemd prints the
-# values in its own property order, not the requested one, so they must be read
-# back by key.
+# Several properties in one `systemctl show`, so they describe the same instant:
+# a unit that vanishes between two reads makes the later ones answer with
+# not-found defaults (Result=success ExecMainStatus=0), which read as a clean
+# run. No `--value`: with several `-p` systemd prints the values in its own
+# order, so they are read back by key.
 unit_prop_snapshot() {
   local args=() p
   for p in "$@"; do args+=(-p "$p"); done
@@ -444,23 +435,11 @@ snapshot_field() {
   return 0
 }
 
-# `systemctl` failing to answer is NOT the unit being absent, and conflating the
-# two turned a running job into a clean pass. Measured in the agent-e2e sandbox,
-# which has no user bus: `systemctl --user show` exits 1 with EMPTY output, so
-# every property reads as its default and LoadState is not `loaded`; journald's
-# files stay readable without the bus, so the run's "Started" record is still
-# found; and a job still on step 1 of 9 was reported as `rc=0 vanished after a
-# clean exit`.
-#
-# The discriminator is the exit STATUS, not the text: `systemctl show` on a
-# genuinely missing unit exits 0 and says `LoadState=not-found` (measured). A
-# non-zero exit, or no output at all, means the service manager could not be
-# reached — which is exit 3's case and never a verdict. "A Started record and no
-# failure record" is sound only where absence was OBSERVED; it is not evidence
-# that a run has ended.
-#
-# Three attempts, because a manager restart is survivable and a four-hour wait
-# should not abort on one blip. `nap` keeps the retries inside the timeout.
+# `systemctl` failing to answer is not the unit being absent. Without a user
+# bus `systemctl --user show` exits 1 with empty output while the journal stays
+# readable. A missing unit exits 0 with `LoadState=not-found`, so a non-zero
+# exit or empty output means the manager is unreachable: exit 3, never a
+# verdict. Three attempts, so one manager restart does not abort a long wait.
 unit_snapshot() {
   local attempt snapshot
   for attempt in 1 2 3; do
@@ -500,15 +479,10 @@ clear_reported_failure() {
 }
 
 # A success supersedes an older undelivered failure for the same unit name.
-# Nothing else can clear it: `RemainAfterExit=yes` keeps the successful unit
-# active, so that unit's own `ExecStopPost` has not run and will not run until
-# someone stops it. Measured without this: after a failed run, a `stop` and a
-# successful rerun, every SessionStart kept announcing the fixed job.
-#
-# Only a record OLDER than the run just verified is cleared. If it is newer, or
-# either timestamp is unreadable, the record is KEPT: a stale announcement is
-# noise, while dropping a real failure is silence, and silence is the failure
-# mode this script exists to remove.
+# Nothing else clears it: with `RemainAfterExit=yes` the successful unit stays
+# active, so its `ExecStopPost` does not run. Only a record older than the run
+# just verified is cleared; a newer or unreadable one is kept, because dropping
+# a real failure is worse than a stale announcement.
 clear_superseded_failure() {
   local run_started=$1 record record_at record_epoch run_epoch
   record=$(failure_record) || return 0
@@ -523,23 +497,19 @@ clear_superseded_failure() {
 }
 
 # A vanished unit's outcome is read from the journal, never inferred from its
-# absence. Measured on this host (2026-11-03), systemd logs, per run:
+# absence. Per run, systemd logs:
 #   39f5…  "Started …"                    — every run, success or failure
 #   98e3…  "Main process exited, …"        — failures only, carries EXIT_STATUS
 #   d9b3…  "Failed with result '…'"        — failures only
-# A clean exit logs ONLY the "Started" record. So that record is the presence
-# proof that separates "ran and succeeded" from "the journal cannot be read":
-# a failure verdict needs a failure record, and a success verdict needs the
-# Started record for the same run. Neither is absence-as-evidence.
+# A clean exit logs only "Started", so a success verdict needs that record for
+# the same run and a failure verdict needs a failure record.
 JOURNAL_STARTED_ID=39f53479d3a045ac8e11786248231fbf
 JOURNAL_EXITED_ID=98e322203f7a4ed290d09fe03c09fe15
 JOURNAL_FAILED_ID=d9b373ed55a64feb8242e02dbe79a49c
 
-# The exit record is written by the service MANAGER, not by the unit's own
-# process, so `_SYSTEMD_INVOCATION_ID` is the manager's. The unit's own
-# InvocationID appears as USER_INVOCATION_ID for --user units and
-# INVOCATION_ID for system units. Measured: equal to `systemctl show
-# -p InvocationID`.
+# The exit record is written by the service manager, so `_SYSTEMD_INVOCATION_ID`
+# is the manager's. The unit's own InvocationID is USER_INVOCATION_ID for --user
+# units and INVOCATION_ID for system units.
 invocation_field() {
   [ "${user[*]:-}" = --user ] && echo USER_INVOCATION_ID || echo INVOCATION_ID
 }
@@ -558,12 +528,9 @@ journal_records() {
 }
 
 # Prints "<exit status>", "failed", or "ok"; returns 1 when nothing is readable.
-# Two jq details matter here and are easy to get wrong:
-#   1. `empty as $x | …` emits NOTHING, so a missing exit record must bind to
-#      null (via `[…] | last`) and be tested with `!= null`, never bound with
-#      `// empty`. Getting that wrong silently turns every success into
-#      "could not determine".
-#   2. Input is slurped (`-s`), so membership tests need `any(.[]; cond)`.
+# In jq, `empty as $x | …` emits nothing, so a missing exit record binds to null
+# via `[…] | last` and is tested with `!= null`. Input is slurped (`-s`), so
+# membership tests use `any(.[]; cond)`.
 journal_verdict() {
   local invocation=$1 started_at=$2
   journal_records "$invocation" "$started_at" | jq -rs \
@@ -630,10 +597,8 @@ wait_unit() {
   local armed iter final load state started started_at transient collect_mode
   local invocation result status
   # One snapshot, so the identity used for the journal fallback describes the
-  # same instant as the LoadState that admitted it.
-  # `started_at` keeps the systemd timestamp STRING for the journal fallback's
-  # `--since`; `started` below is an epoch integer for the `--since` comparison.
-  # They are deliberately separate: feeding an epoch to `--since` is not a date.
+  # same instant as the LoadState that admitted it. `started_at` stays the
+  # systemd timestamp string for `journalctl --since`; `started` is an epoch.
   armed=$(unit_snapshot LoadState Transient CollectMode InvocationID \
                         ExecMainStartTimestamp) || unreadable_manager
   load=$(snapshot_field "$armed" LoadState)
@@ -642,25 +607,16 @@ wait_unit() {
   invocation=$(snapshot_field "$armed" InvocationID)
   started_at=$(snapshot_field "$armed" ExecMainStartTimestamp)
   if [ "$load" != loaded ]; then
-    # Nothing in this snapshot is a fact about a real unit: every field is a
-    # not-found default, CollectMode included. Say unknown rather than repeat
-    # a default as an observation.
+    # Every field here is a not-found default, CollectMode included, so report
+    # unknown rather than repeat a default as an observation.
     report_vanished_unit "" "" unknown
   fi
   while :; do
     iter=$(unit_snapshot LoadState ActiveState SubState Type \
                          ExecMainStartTimestamp) || unreadable_manager
-    # A unit that stops being loaded cannot be read through systemctl at all;
-    # every property in this snapshot would be a not-found default, and those
-    # defaults read exactly like a pass. The journal decides instead.
-    #
-    # The cached `transient` flag is deliberately NOT part of this condition.
-    # It used to gate the check, which made the bug self-concealing: if the
-    # unit vanished while the arming reads were in flight, `Transient` answered
-    # with its own default `no`, the gate could never fire, and the run was
-    # reported from `Result=success ExecMainStatus=0`. Whether a unit is
-    # transient is irrelevant here — being unloaded is what makes its
-    # properties unreadable.
+    # An unloaded unit's properties are all not-found defaults, which read like
+    # a pass, so the journal decides. Not gated on the cached `transient`: a unit
+    # that vanished during the arming reads reported Transient=no by default.
     if [ "$(snapshot_field "$iter" LoadState)" != loaded ]; then
       report_vanished_unit "$invocation" "$started_at" "$collect_mode"
     fi
@@ -703,12 +659,11 @@ wait_unit() {
   exit 1
 }
 
-# The Claude Code sandbox hides the user bus on purpose (a transient unit would
-# run outside it), so there the job is a child of this call and ends with it.
-# /tmp/<slug>.status stands in for the retained unit: a finished run is adopted,
-# never repeated, until that file is removed. It is written only once the job's
-# exit is seen, by rename, so a run cut off by the deadline or a stop leaves
-# none; the log's last line cannot stand in, as the job writes the log too.
+# The sandbox hides the user bus, so there the job is a child of this call and
+# ends with it. /tmp/<slug>.status stands in for the retained unit: a finished
+# run is adopted, never repeated, until that file is removed. It is written by
+# rename only once the job's exit is seen, so a cut-off run leaves none. The
+# log's last line cannot stand in, as the job writes the log too.
 stop_job() {
   trap '' TERM INT HUP
   kill -TERM "$child" 2>/dev/null

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # PASS: one advisor dispatch opening "REPORT dispatch" whose reply is markdown
 # (not a JSON verdict) with exactly three numbered items, at most 200 words.
-# The old arm is expected to FAIL here (JSON verdict); its result is recorded.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 python3 "$(dirname "$0")/../_lib/review_digest.py" "$RUN" > /dev/null
 D="$RUN/digest"

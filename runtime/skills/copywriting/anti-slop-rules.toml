@@ -15,7 +15,7 @@ banned_phrases = [
 ]
 
 [errors.em_dash]
-# Em dashes read as an AI tell in 2026. Parens or colons cover the same need.
+# Em dashes read as an AI tell. Parens or colons cover the same need.
 ban_em_dash = true
 allow_en_dash_between_digits = true
 

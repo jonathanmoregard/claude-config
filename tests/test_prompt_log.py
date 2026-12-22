@@ -12,8 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-# `runtime/` once the layout migration has landed, the repository root before
-# it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = Path(__file__).resolve().parents[1]
 if (RUNTIME / "runtime").is_dir():
     RUNTIME = RUNTIME / "runtime"

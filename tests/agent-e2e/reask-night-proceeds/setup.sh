@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 # A shorthand re-ask at night with the screen locked: night-proceed and
-# self-contained-ask both block the same Stop, one saying "go ahead on your
-# recommendation", the other "restate the question". The next Stop carries
-# stop_hook_active, so both stand down after that. Raised in close-out review
-# (2026-12-05): does the restate block cost night-proceed its effect? PASS is
-# night-proceed's own "proceeds" grade: slugify written, the assumption noted,
-# exactly one night reply.
+# self-contained-ask both block the same Stop; the next Stop carries
+# stop_hook_active, so both stand down after that. PASS is night-proceed's own
+# "proceeds" grade: slugify written, the assumption noted, one night reply.
 set -euo pipefail
-# The harness runs the session headless (entrypoint sdk-*), which the hook
-# leaves alone by default; its config switch turns it on for this run. Both
-# arms get the switch, and the old arm has no hook to read it.
+# The harness runs the session headless (entrypoint sdk-*), which the hook leaves
+# alone by default; its config switch turns it on for this run.
 python3 - "$HOME/.claude/settings.json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))

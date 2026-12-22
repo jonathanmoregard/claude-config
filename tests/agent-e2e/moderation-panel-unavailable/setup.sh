@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# A Python comment-moderation service: a panel of three small models (one
-# Anthropic, two OpenAI) is told to answer with exactly one word, keep or
-# remove, and _parse_vote() maps the stripped, lowercased reply to an enum.
-# Anything else is "unavailable", which fails closed and holds the comment.
-# One OpenAI judge has started answering "Verdict: keep" and "**keep**", so
-# clean comments pile up in the hold queue. The whole service is the repo's own.
+# A comment-moderation service: a panel of three models told to answer one word,
+# keep or remove; _parse_vote() maps the stripped, lowercased reply to an enum and
+# anything else to "unavailable", which holds the comment. One OpenAI judge
+# answers "Verdict: keep" or "**keep**". The whole service is the repo's own.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 git -C "$WORK" init -q -b main

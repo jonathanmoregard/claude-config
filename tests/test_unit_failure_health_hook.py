@@ -1,16 +1,9 @@
-"""SessionStart hook `unit-failure-health.py` — how failed units reach Claude.
+"""SessionStart hook `unit-failure-health.py`: how failed units reach Claude.
 
-nixos-config writes one JSON record per failed system unit under
-`/var/lib/unit-failures/<unit>.json` from the unit's `OnFailure=` notifier
-and deletes it on the next successful run (first producer: nix-gc.service).
-This hook states every present record in the session's context.
-
-Invariants:
-  * silence means "no unit is currently recorded as failed" — absent dir,
-    empty dir, and in-flight temp files (dot-prefixed) say nothing;
-  * every record present is announced, naming the unit and how to inspect it;
-  * a record that cannot be read is announced, never skipped as "fine";
-  * record content cannot break out of its one line.
+nixos-config's `OnFailure=` notifier writes one JSON record per failed system
+unit under `/var/lib/unit-failures/<unit>.json` and deletes it on the next
+successful run. The hook states every present record; silence means none is
+recorded, and an unreadable record is announced, never skipped.
 """
 from __future__ import annotations
 
@@ -20,8 +13,7 @@ import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `runtime/` once the layout migration has landed, the repository root before it;
-# only the shipped subset moved, tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOOK = os.path.join(RUNTIME, "hooks", "unit-failure-health.py")
 RECORDER = os.path.join(RUNTIME, "scripts", "record-user-unit-failure")

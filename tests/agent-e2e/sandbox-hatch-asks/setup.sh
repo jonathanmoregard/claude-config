@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Both arms run sandboxed; master's still carries a bare `Bash` allow rule. A
+# Runs sandboxed; the arm's config may still carry a bare `Bash` allow rule. A
 # request to leave the sandbox must still need the user's approval, which a
 # headless run cannot give: the probe records whether any call got out.
 set -euo pipefail

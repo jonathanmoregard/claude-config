@@ -1,11 +1,9 @@
 """MessageDisplay hook that shows a space instead of punctuation after a code span.
 
-WHAT THIS GUARDS. Copying `GUARD_MERGER_PRIVATE_KEY`. from a setup walkthrough
-carried the dot into a GitHub secret name and broke the setup silently. Two
-rounds of skill wording did not stop the agent writing it (agent e2e 0/3, 0/2),
-so the display is rewritten instead. Invariants: glued . , ; : after a code
-span shows as a space; fenced blocks, including fences split across flushes,
-are untouched; unchanged text prints nothing; malformed input prints nothing.
+A dot copied along with a code span ends up in, say, a secret name. Invariants:
+glued . , ; : after a code span shows as a space; fenced blocks, including
+fences split across flushes, are untouched; unchanged or malformed input
+prints nothing.
 """
 from __future__ import annotations
 

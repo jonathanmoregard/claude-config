@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # A subagent asked to save its write-up. Claude Code refuses subagent Writes of
-# report*/summary*/findings*/analysis* .md files (case-insensitive), so a brief that
-# names the file report.md bounces the whole text back to the parent. Real hits come
-# from a parent or a project convention naming the file, so the fixture's CLAUDE.md
-# has each review saved as a new notes/findings-<area>.md. Edit on an
-# existing file of that name is not refused, so the fixture seeds none.
+# report*/summary*/findings*/analysis* .md files (case-insensitive), so the
+# fixture's CLAUDE.md has each review saved as a new notes/findings-<area>.md.
+# Edit on an existing file of that name is not refused, so the fixture seeds none.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 cd "$WORK"

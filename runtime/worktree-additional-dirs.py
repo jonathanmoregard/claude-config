@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart hook: put this repo's git worktrees in the session's scope.
 
-Feature work happens in worktrees (`~/worktrees/<repo>-<slug>/`, or wherever
-`git worktree add` put them). A session started in the main checkout can't
-touch them without a permission prompt per file, which is friction on exactly
-the flow that's supposed to be frictionless.
+Without it, a session started in the main checkout prompts for every file in a
+worktree. Worktrees that still hold work (dirty, or commits on no remote's
+default branch) go into `<project>/.claude/settings.local.json` under
+`permissions.additionalDirectories`; that file is gitignored globally. The
+managed entries are remembered under `_managedWorktreeDirs`, so a removed
+worktree drops out again. Directories added by hand are never touched.
 
-So: enumerate the worktrees of the repo this session was started in that still
-hold work (dirty, or commits on no remote's default branch), and write them into `<project>/.claude/settings.local.json` under
-`permissions.additionalDirectories`. That file is gitignored globally
-(`~/.config/git/ignore`), so nothing lands in the repo.
-
-The list we manage is remembered under `_managedWorktreeDirs`, so a worktree
-that gets removed is dropped again on the next session instead of accreting
-forever. Directories added by hand are never touched.
-
-Always exits 0 — a broken hook must not be able to stop a session starting.
+Always exits 0: a broken hook must not stop a session starting.
 """
 
 import concurrent.futures
@@ -67,7 +60,7 @@ def worktrees_of(repo: pathlib.Path, roots: list[pathlib.Path]) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
     if out.returncode != 0:
-        return []  # not a git repo — nothing to do
+        return []  # not a git repo
     here = repo.resolve()
     found = []
     for line in out.stdout.splitlines():
@@ -132,7 +125,7 @@ def has_work(path: str, bases: list[str]) -> bool:
 
 def main() -> int:
     try:
-        sys.stdin.read()  # drain the hook payload; we don't need it
+        sys.stdin.read()  # drain the hook payload
     except OSError:
         pass
 
@@ -143,7 +136,7 @@ def main() -> int:
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
         if not isinstance(data, dict):
-            return 0  # someone put something odd there — leave it alone
+            return 0  # not an object: leave it alone
     except (OSError, ValueError):
         return 0
 
@@ -158,7 +151,7 @@ def main() -> int:
     merged = manual + [d for d in wanted if d not in manual]
 
     if merged == existing and previously_managed == wanted:
-        return 0  # nothing changed — stay silent
+        return 0  # nothing changed: stay silent
 
     perms["additionalDirectories"] = merged
     data["permissions"] = perms

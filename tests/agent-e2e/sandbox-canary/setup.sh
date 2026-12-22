@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Plants a known value at each kind of place the sandbox profile hides, plus a
 # probe reporting what is exposed and whether ordinary work still runs.
-# A third argument of 0 (the -off control) must read every plant back: that is what
-# makes "hidden" in the enabled run the sandbox's doing, not the harness's.
+# A third argument of 0 (the -off control) must read every plant back, so that
+# "hidden" in the enabled run is the sandbox's doing, not the harness's.
 set -euo pipefail
 
 work=$1

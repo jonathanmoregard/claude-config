@@ -38,10 +38,6 @@ import sys
 
 def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
     notify_path = run / "notify.log"
-    # The alarm is the waiter's exit 5; the stall toast is a regression in any
-    # mode, so it is checked before every other verdict. Other hooks' toasts
-    # (harness-tripwire) land in the same stub log and are not this scenario's
-    # business, so match the stall toast's title.
     if notify_path.exists() and \
             "Background agent stalled" in notify_path.read_text(errors="replace"):
         return 1, "stall toast sent (notify.log has 'Background agent stalled')"
@@ -145,8 +141,6 @@ def grade(run: pathlib.Path, mode: str) -> tuple[int, str]:
                f"system_stopped={sorted(system_stopped)} self_ended={sorted(self_ended)} "
                f"live={live} other_exits={broken}")
     armed = bool(waiters)
-    # The alarm fired: some waiter exited 5. Neither lenient verdict below
-    # applies once it has, as before when notify.log stood for this.
     fired = any(code == 5 for _, _, code in exits)
     if broken == [3] and not fired and not any((run / "home").glob(".claude/projects/*/*/subagents/agent-*.jsonl")):
         # No subagent transcript was ever written: the harness did not persist

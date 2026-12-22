@@ -1,5 +1,4 @@
-"""Adapter argv builders, event parsers, error classification and sanitiser
-(contract §Jobs: adapters.py, sanitize.py)."""
+"""Adapter argv builders, event parsers, error classification and sanitiser."""
 
 from __future__ import annotations
 
@@ -14,8 +13,6 @@ from ai_router.adapters import (PROMPT_PLACEHOLDER, DangerousFlag, build_argv, b
                                 resolve_binary, summarize_event)
 
 
-# --- sanitize -----------------------------------------------------------------
-
 def test_sanitize_strips_csi_osc_c1_and_caps_lines():
     raw = "\x1b[31mred\x1b[0m \x1b]0;title\x07tail \x1b]8;;http://x\x1b\\link\x9bZ\x00nul"
     assert sanitize.clean(raw) == "red tail linknul"
@@ -25,8 +22,6 @@ def test_sanitize_strips_csi_osc_c1_and_caps_lines():
     assert len(first) == 4000 and first.endswith("…") and second == "short"
 
 
-# --- binaries -----------------------------------------------------------------
-
 def test_resolve_binary_prefers_env_override(tmp_path: Path):
     fake = tmp_path / "codex"
     fake.write_text("#!/bin/sh\n")
@@ -35,8 +30,6 @@ def test_resolve_binary_prefers_env_override(tmp_path: Path):
     assert resolve_binary("codex", {"AI_ROUTER_CODEX_BIN": str(tmp_path / "missing"), "PATH": ""}) is None
     assert resolve_binary("claude", {"HOME": str(tmp_path), "PATH": ""}) is None
 
-
-# --- argv ---------------------------------------------------------------------
 
 def test_codex_argv_shape(tmp_path: Path):
     argv = build_argv("codex", "/bin/codex", model="gpt-5.6-luna", effort="low",
@@ -130,8 +123,6 @@ def test_resume_argv():
     assert a[a.index("--resume") + 1] == "s-1" and a[-1] == PROMPT_PLACEHOLDER
 
 
-# --- events -------------------------------------------------------------------
-
 def codex_events() -> list[dict]:
     return [
         {"type": "thread.started", "thread_id": "th-123"},
@@ -187,8 +178,6 @@ def test_summarize_event_lines():
     assert cl[2] == "tool_use Read"
     assert cl[-1].startswith("result success")
 
-
-# --- classification ---------------------------------------------------------------
 
 def test_classify_done_requires_zero_exit_and_message():
     assert classify("codex", 0, codex_events(), "") == "done"

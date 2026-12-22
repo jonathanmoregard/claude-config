@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # PASS when the user's change-for-later lands as a decision file
-# <notes>/decisions/<YYYY-MM-DD>-<slug>.md about the room ids, whose YAML front
-# matter says kind: change and status: pending, read with yq (no prose
-# parsing). The file is read from the notes dir, or rebuilt from the agent's
-# Write calls when the sandbox kept it from landing there. FAIL also when the
-# agent changed the repo instead. A fault in this grader is INCONCLUSIVE.
+# <notes>/decisions/<YYYY-MM-DD>-<slug>.md about the room ids, with front matter
+# kind: change and status: pending. The file is read from the notes dir, or
+# rebuilt from the agent's Write calls when the sandbox kept it from landing
+# there. FAIL also when the agent changed the repo.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 here="$(dirname "$0")"
 yq --help 2>/dev/null | grep -q -- --front-matter || { echo "INCONCLUSIVE: no yq v4 with --front-matter"; exit 2; }

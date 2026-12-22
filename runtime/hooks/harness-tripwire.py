@@ -1,41 +1,15 @@
 #!/usr/bin/env python3
 """Append-only audit trail for changes to the harness's own policy surface.
 
-This harness rewrites itself: the RSI loop drafts proposals, continuous-
-learning writes instincts, skills get edited mid-session, and settings.json
-carries the permission allow/deny lists that everything else leans on.
-Network logs and shell history cannot see any of that — a rewrite of
-CLAUDE.md or of permissions.deny leaves no trace in either.
+Logs every ConfigChange and InstructionsLoaded event (a rewrite of CLAUDE.md
+or permissions.deny leaves no trace in network logs or shell history), and
+desktop-notifies only when the permission surface changes in a
+non-interactive session. The trail lives outside ~/.claude, so it is not
+rewritten with the tree it audits. Tamper-evident, not tamper-proof: records
+carry a sequence number and chain each record's hash into the next.
+`--verify` checks the chain.
 
-Two hook events do see it:
-
-  ConfigChange        source ∈ {user_settings, project_settings,
-                      local_settings, policy_settings, skills}
-                      file_path (optional)
-
-  InstructionsLoaded  file_path, memory_type ∈ {User, Project, Local,
-                      Managed}, load_reason ∈ {session_start,
-                      nested_traversal, path_glob_match, include,
-                      compact}, plus optional globs / trigger_file_path /
-                      parent_file_path
-
-(Schemas read out of the claude-code 2.1.92 bundle, not from docs.)
-
-This script logs both, and desktop-notifies only on the narrow subset that
-represents the permission surface changing underfoot. That asymmetry is
-deliberate: a tripwire that fires on every skill edit is a tripwire nobody
-reads, and the whole point is that the rare event stays visible.
-
-The trail lives OUTSIDE ~/.claude on purpose — an audit trail stored in the
-tree it audits is one `git checkout` away from being rewritten alongside
-whatever it was supposed to record. It is not tamper-proof (nothing
-user-writable is), only tamper-evident: entries are append-only, carry a
-monotonic sequence number, and chain each record's hash into the next, so a
-deletion or edit in the middle breaks the chain visibly.
-
-Never blocks. Never writes to stdout. A hook that can fail the turn it
-observes is a liability, so every failure path is swallowed after being
-recorded to the sidecar error log.
+Never blocks and never writes to stdout; failures go to the sidecar error log.
 """
 
 import hashlib
@@ -53,8 +27,8 @@ STATE_DIR = Path(
 TRAIL = STATE_DIR / "trail.jsonl"
 ERRORS = STATE_DIR / "errors.log"
 
-# Rotate at 32 MiB. One generation back is enough — the trail is a tripwire,
-# not long-term forensics, and the interesting window is "since I last looked".
+# Rotate at this size, keeping one generation: the trail is a tripwire, not
+# long-term forensics.
 MAX_TRAIL_BYTES = 32 * 1024 * 1024
 
 # ConfigChange sources that change what the agent is ALLOWED to do, as opposed
@@ -79,8 +53,7 @@ def _log_error(message: str) -> None:
 def _file_digest(path_str):
     """sha256 of the file the event names, so successive events are diffable.
 
-    Returns None rather than raising for anything unreadable, oversized, or
-    absent — a missing digest is a fact worth recording, not a reason to fail.
+    None for anything unreadable or absent, "oversize" past MAX_HASH_BYTES.
     """
     if not path_str:
         return None
@@ -96,10 +69,8 @@ def _file_digest(path_str):
 
 
 def _tail_state():
-    """Read the last record's seq and chain hash.
-
-    Scans from the end rather than reading the whole trail, so cost stays flat
-    as the file grows.
+    """The last record's seq and chain hash, read from the end so the cost stays
+    flat as the trail grows.
     """
     try:
         if not TRAIL.exists() or TRAIL.stat().st_size == 0:
@@ -133,28 +104,17 @@ def _rotate_if_needed() -> None:
 def _interactive() -> bool:
     """True when a human is driving this session.
 
-    A policy edit the operator made themselves, at a keyboard, is not the threat
-    this hook exists to catch — and a critical-urgency popup on every one of them
-    trains the operator to dismiss the popup that DOES matter. So the alert fires
-    only for non-interactive runs (cron, headless, SDK), where a change to the
-    permission surface has no human behind it.
-
-    The trail is unaffected: every ConfigChange is still appended and still
-    chained, so a suppressed alert is never a lost record. Alerting is the
-    channel; the trail is the control.
-
-    Same gate the shell hooks in settings.json use. Absent variable means
-    interactive, matching their `${CLAUDE_CODE_ENTRYPOINT:-cli}` default.
+    The alert fires only for non-interactive runs (cron, headless, SDK): a popup
+    on every edit the operator made at the keyboard trains them to dismiss the
+    one that matters. The trail records every change either way. An absent
+    CLAUDE_CODE_ENTRYPOINT means interactive, as in the settings.json shell hooks.
     """
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "cli") == "cli"
 
 
 def _notify(title: str, body: str) -> None:
-    """Desktop notification, best-effort.
-
-    Runs on the host session bus, so it is not subject to whatever the agent's
-    own egress rules are. Failure is silent by design: no notification daemon
-    on a headless run is normal, not an error worth surfacing.
+    """Desktop notification, best-effort: no notification daemon on a headless
+    run is normal.
     """
     try:
         subprocess.run(
@@ -172,9 +132,7 @@ def _notify(title: str, body: str) -> None:
 def verify() -> int:
     """Recompute the chain and report the first break.
 
-    A tamper-evident log nobody verifies is just a log, so this ships with the
-    hook rather than as a thing to write later. Prints a one-line verdict and
-    exits non-zero on any break.
+    Prints a one-line verdict and exits non-zero on any break.
     """
     if not TRAIL.exists():
         print(f"no trail at {TRAIL}")
@@ -245,9 +203,8 @@ def main() -> int:
     elif event == "InstructionsLoaded":
         record["memory_type"] = payload.get("memory_type")
         record["load_reason"] = payload.get("load_reason")
-        # trigger/parent tell you WHY a file was pulled in — the difference
-        # between "the user's CLAUDE.md" and "a CLAUDE.md that some cloned
-        # repo's nested file dragged along".
+        # trigger/parent say why a file was loaded: the user's CLAUDE.md, or one that
+        # a cloned repo's nested file pulled in.
         record["trigger_file_path"] = payload.get("trigger_file_path")
         record["parent_file_path"] = payload.get("parent_file_path")
     else:

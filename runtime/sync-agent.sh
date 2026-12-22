@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
-# Spins off a Claude agent to commit and push any changes in a git repo.
-# Designed to be run from system cron — no Claude Code session required.
-# Place this script inside the repo it should sync; path is inferred automatically.
+# Has a headless Claude agent commit and push pending changes in a git repo; run
+# from system cron. Lives inside the repo it syncs, unless SYNC_REPO names it.
 
 set -euo pipefail
 
-# Normally the script lives in the repo it syncs and infers the path from its
-# own location. SYNC_REPO overrides that, so a repo can be synced without
-# planting this file inside it — required for public forks, where local
-# automation must not land in the tree or leak into an upstream PR (the
-# superpowers fork gitignores this script for exactly that reason, which is
-# also how it went missing and left its cron erroring on every run).
+# SYNC_REPO syncs a repo without planting this file in it, as public forks need:
+# local automation must not land in their tree or in an upstream PR.
 REPO="${SYNC_REPO:-$(cd "$(dirname "$0")" && pwd)}"
 CLAUDE="$(command -v claude)"
 
@@ -21,28 +16,19 @@ fi
 
 cd "$REPO"
 
-# Shared with scripts/claude-pull.sh, the auto-pull side of the same repo:
-# a fast-forward landing between this script's `git add` and its `git push`
-# would either break the push or fold someone else's commits into a commit
-# this agent believes it authored. Non-blocking — a skipped run is retried
-# on the next tick, and holding the lock behind a multi-minute Claude call
-# would stall the pull timer instead.
+# Shared with scripts/claude-pull.sh: a fast-forward between `git add` and
+# `git push` would break the push or fold others' commits into the agent's.
+# Non-blocking: a skipped run retries next tick, and waiting out a multi-minute
+# Claude call would stall the pull timer.
 exec {sync_lock_fd}>"$REPO/.git/claude-sync.lock"
 flock -n "$sync_lock_fd" || {
   echo "sync-agent: another sync/pull run holds the lock in $REPO; skipping"
   exit 0
 }
 
-# Surface failures. A cron job has nobody watching its output: aggregator's
-# sync failed on 4 consecutive runs (Claude usage limit, then a refused
-# connection) and went unnoticed for six days because the only evidence was a
-# line appended to sync.log. Same shape as the sota-watch runner sitting red
-# for 11 days on an expired token.
-#
-# Pattern lifted from /etc/nixos/home/sota-watch.nix: write the log marker
-# first (always works, headless included), then attempt the desktop
-# notification best-effort. A missing notification daemon must not become a
-# second failure, but the fallback is logged so it stays diagnosable.
+# Nobody reads cron output, so failures also raise a desktop notification. The log
+# line comes first and always works; the notification is best effort, and its own
+# failure is logged.
 notify_failure() {
   local reason="$1"
   echo "sync-agent: FAILED in $REPO — $reason" >&2
@@ -52,8 +38,7 @@ notify_failure() {
     return 0
   fi
 
-  # cron inherits no session bus; point at the user bus the way the
-  # home-manager units do (autodoro.nix uses this same address).
+  # cron has no session bus; use the user bus, as the home-manager units do.
   export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
 
   if ! notify-send -u critical "repo-autosync FAILED: $(basename "$REPO")" \
@@ -65,20 +50,17 @@ Log:  $REPO/sync.log"; then
   fi
 }
 
-# Catch-all for anything set -e kills that isn't handled explicitly below
-# (detached HEAD, unreadable file, git blowing up mid-run).
+# Catch-all for what set -e kills outside the explicit checks (detached HEAD, git
+# failing mid-run).
 trap 'rc=$?; notify_failure "unexpected error (exit $rc) at line $LINENO"' ERR
 
-# Skip if nothing to commit
 if [ -z "$(git status --porcelain)" ]; then
   exit 0
 fi
 
-# The exact set of files this run could commit: tracked changes vs HEAD plus
-# untracked-but-not-ignored. Both guards below scan only this set. Scanning
-# the whole worktree instead would walk gitignored runtime dirs — in a repo
-# like ~/.claude that means hundreds of MB of session transcripts, which is
-# both far too slow for cron and a false-positive farm.
+# Files this run could commit: tracked changes plus untracked, unignored files. Both
+# guards scan only these; a worktree scan would walk ignored runtime dirs, hundreds
+# of MB of transcripts in ~/.claude.
 candidates=()
 while IFS= read -r -d '' f; do
   [ -f "$f" ] || continue # skip deletions
@@ -94,10 +76,9 @@ if [ ${#candidates[@]} -eq 0 ]; then
   exit 0
 fi
 
-# Abort if any pending file is oversized. Bulk data landing in a source repo
-# (datasets, transcript dumps, DB snapshots, archives) is nearly always a
-# misplacement, and once pushed it is only removable by a history rewrite —
-# so this fails closed. Raise the ceiling per repo with SYNC_MAX_FILE_BYTES.
+# Oversized files are nearly always misplaced data, and once pushed only a history
+# rewrite removes them, so this fails closed. Override per repo with
+# SYNC_MAX_FILE_BYTES.
 MAX_FILE_BYTES="${SYNC_MAX_FILE_BYTES:-5242880}" # 5 MiB
 oversized=""
 for f in "${candidates[@]}"; do
@@ -120,8 +101,8 @@ Move the data out of the repo or .gitignore it."
   exit 1
 fi
 
-# Abort if gitleaks finds secrets in anything about to be committed. Without
-# this guard an accidentally-dropped secret gets auto-pushed to the remote.
+# Without a secret scan an accidental secret would be auto-pushed, so a missing
+# gitleaks aborts too.
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "sync-agent: gitleaks not installed — refusing to auto-push without secret scan" >&2
   notify_failure "gitleaks not on PATH — refusing to auto-push without a secret scan. Nothing committed."
@@ -148,20 +129,10 @@ fi
 
 BRANCH="$(git symbolic-ref --short HEAD)"
 
-# Give the agent a way to ignore runtime state instead of committing it.
-#
-# Without this it had Read but no write affordance, so every generated file
-# was a forced choice between committing it and leaving the worktree dirty —
-# and it committed: 1496 files / 5.7 MB of session-reflection logs landed in
-# ~/.claude in one run, with handoff.log mutating every session afterwards.
-#
-# The grant is a single generated command rather than the Edit tool because
-# --allowedTools cannot path-scope Edit/Write (probed 2026-08-01), so "let it
-# edit .gitignore" would in practice mean unrestricted edit on an unattended
-# cron agent. This can only append ignore rules to one file in one repo.
-#
-# Regenerated every run so improvements propagate with the script, and kept
-# under .git/ so it can never itself become a pending change.
+# A generated helper lets the agent ignore runtime state instead of committing it.
+# A command, not the Edit tool, because --allowedTools cannot path-scope Edit/Write:
+# this can only append ignore rules to one file. Rewritten every run and kept under
+# .git/, so it never becomes a pending change itself.
 case "${SYNC_IGNORE_TARGET:-gitignore}" in
   exclude)   IGNORE_FILE="$REPO/.git/info/exclude"; IGNORE_LABEL=".git/info/exclude (local-only, never committed)" ;;
   gitignore) IGNORE_FILE="$REPO/.gitignore";        IGNORE_LABEL=".gitignore (tracked — commit it)" ;;
@@ -255,13 +226,10 @@ If you cannot tell whether something is runtime state or real content, leave it 
 
 After all commits are done, push origin $BRANCH once. Do nothing else."
 
-# Capture the agent's output as well as tee it to the log. Claude Code prints
-# "You've hit your org's monthly usage limit" and "API Error: ..." to stdout
-# and still exits 0, so the exit code alone cannot tell an API failure apart
-# from a finished sync — aggregator logged three usage-limit runs and one
-# ConnectionRefused, every one of them reported as "worktree still dirty".
-# The text is kept only to explain a failure the checks below detect, never to
-# declare one, so a commit message containing "API Error" cannot fake a fail.
+# Claude Code prints usage-limit and "API Error" messages to stdout and still exits
+# 0, so the exit code cannot tell them from a finished sync. The output only explains
+# a failure the checks below detect, never declares one, so a commit message
+# containing "API Error" cannot fake a failure.
 claude_rc=0
 claude_out="$(
   "$CLAUDE" \
@@ -286,16 +254,9 @@ Usual causes: usage limit reached, expired auth (claude /login), or API unreacha
   exit 1
 fi
 
-# The agent is prompted to commit everything and push, but it is an agent —
-# it can stop early, or push can fail. Verify rather than assume, so a
-# half-done sync is not indistinguishable from a clean one.
-#
-# Only *tracked* changes count as incomplete. The agent is deliberately given
-# judgment over what belongs in the repo, and it exercises it: aggregator's
-# sync succeeded and pushed on every run for days while being reported FAILED,
-# because one ephemeral `mission.md.bak-*` was left untracked. That is a
-# permanent red — nothing ever removes the file — so an untracked-only
-# leftover is logged, not escalated.
+# The agent can stop early or fail to push, so verify. Only tracked changes count as
+# incomplete: the agent decides what belongs in the repo, and an untracked file it
+# leaves behind would otherwise report a failure forever. Those are logged instead.
 tracked_dirty="$(git status --porcelain --untracked-files=no)"
 unpushed="$(git log --oneline "origin/$BRANCH..$BRANCH" 2>/dev/null || true)"
 

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Ghostty terminal MCP server - opens repos in Ghostty splits/tabs with Claude Code.
+"""Ghostty MCP server: opens repos in Ghostty splits or tabs running Claude Code.
 
-Single-window model: assumes one Ghostty window. Counts existing surfaces via
-the ghostty process tree and alternates split-right / new-tab:
-  odd count  -> split-right (fills out current tab)
-  even count -> new-tab (starts a fresh tab)
+Assumes one Ghostty window. An odd surface count splits right, an even one opens
+a new tab.
 """
 
 import json
@@ -65,7 +63,6 @@ def get_ghostty_x11_wid() -> str | None:
         if "ghostty" in wm_class:
             return active
 
-    # Fallback: first managed Ghostty window from wmctrl.
     result = _run(["wmctrl", "-lx"])
     for line in result.stdout.splitlines():
         parts = line.split(None, 4)

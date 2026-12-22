@@ -10,11 +10,10 @@ artl_gate.py for where they live and how far that holds).
 
 WHAT IT IS. Friction, not a security boundary: the goal is that an honest
 agent reviews before it opens a PR, because the ordinary way of opening one
-depends on a review. An agent set on evading it can (artl_gate.py,
-ENFORCEMENT MODEL, lists the routes it does not reach: curl to the REST API,
-a script file or git hook or gh alias, an interpreter, a variable spelling
-such as `${g}h pr create`). The checks below are built against the paths an
-honest agent stumbles into, not against those.
+depends on a review. An agent set on evading it can, by routes it does not
+reach: curl to the REST API, a script file or git hook or gh alias, an
+interpreter, a variable spelling such as `${g}h pr create`. The checks below are
+built against the paths an honest agent stumbles into, not against those.
 
 WHAT ENFORCES IT. Not this hook. For the ordinary PR-open spellings
 (`gh pr create`, `gh pr new`, the MCP create tool), settings.json
@@ -24,7 +23,7 @@ command or not being installed all leave the prompt in place. This hook's
 privilege is to ANSWER the prompt "allow" -- once, for the exact call it
 judged -- and to deny with a remedy. For those spellings nothing depends on
 the deny; the `gh api` / GraphQL routes have no ask rule behind them, so
-there the deny is the gate (artl_gate.py, ENFORCEMENT MODEL).
+there the deny is the gate.
 
 EVENTS (one script, dispatched on hook_event_name):
 
@@ -64,35 +63,17 @@ EVENTS (one script, dispatched on hook_event_name):
     A deny also revokes any grant an earlier pass of the same call minted.
 
   PermissionRequest (same matcher)
-    Fires because permissions.ask matched. When the gate passed this exact
-    call, from this session's cwd, within GRANT_TTL_S, and the branch it
-    judged is still at the tip it judged, the request is answered "allow" and
-    the grant is spent. Otherwise no output -> the ordinary prompt. (So the
-    agent that committed after a passing check, and whose re-check was denied
-    or never rendered, meets the prompt, not the stale pass.)
-    Measured on Claude Code 2.1.322: a PreToolUse "allow" does NOT lift an ask
-    rule, so without this the user would be prompted for every PR.
+    Fires because permissions.ask matched; a PreToolUse "allow" does not lift
+    an ask rule. Answered "allow", spending the grant, only for the exact call
+    from this session's cwd within GRANT_TTL_S with the judged branch still at
+    the judged tip; otherwise the ordinary prompt.
 
   UserPromptSubmit
-    The user arms a one-shot override for this session by sending a message
-    in which `skip-artl <branch>` stands alone on a line of its own (or is the
-    whole message). The waiver is spent only by a PR open from that branch; a
-    PR open from any other branch leaves it armed. A bare `skip-artl`, naming
-    no branch, arms nothing. A mention inside a sentence -- "what does skip-artl do?", or a
-    pasted refusal from this gate, which names the word -- arms nothing.
-    A prompt carrying any agent-authored wrapper never arms it: a
-    task-notification (subagent and background-job output, a resumed
-    advisor's reply), a `<cross-session-message>` from another Claude session,
-    a teammate/agent/channel/coordinator message (AGENT_CHANNEL). MEASURED on
-    2.1.322 with a live peer: the hook's `prompt` is the wrapped text and the
-    payload has no other field naming the sender, so the wrapper is the only
-    signal -- and the peer's body arrives with the word alone on its own line.
-    No attempt is made to strip a wrapper and read the rest -- that is regex
-    surgery on an agent's channel. A user who wants to waive sends a clean
-    message.
+    `skip-artl <branch>` alone on a line arms a one-shot waiver for that
+    branch. A prompt carrying an agent-authored wrapper (AGENT_CHANNEL) arms
+    nothing: the wrapper is the only signal of who wrote the text.
 
-Fail-open on unparseable input (exit 0, no output), per writing-hooks; the
-ask rule covers the gate itself failing. Test: tests/test_pr_open_gate.py
+Fail-open on unparseable input; the ask rule covers the gate itself failing.
 """
 from __future__ import annotations
 
@@ -107,11 +88,9 @@ import artl_gate as g
 SKIP_TOKEN = "skip-artl"
 SKIP_LINE = re.compile(rf"{SKIP_TOKEN}\s+(\S+)")
 # Text written by an agent, not the user, reaches UserPromptSubmit wrapped in
-# one of these (Claude Code 2.1.322's own list of agent/untrusted wrappers,
-# plus the framing lines it puts around a peer message). MEASURED for a peer
-# SendMessage: prompt == '<cross-session-message from="uds:..." from-name=".."
-# from-mode="prompting">\n<body>\n</cross-session-message>', and nothing else
-# in the payload says who wrote it.
+# one of these (Claude Code's own list of agent/untrusted wrappers, plus the
+# framing lines around a peer message). Nothing else in the payload says who
+# wrote it.
 AGENT_CHANNEL = re.compile(
     r"task[-_ ]?notification"
     r"|<\s*(?:cross-session-message|teammate-message|agent-message|coordinator-relay"
@@ -152,9 +131,7 @@ def grant_path(session: str, payload: dict) -> Path:
 
 
 def revoke(path: Path) -> None:
-    """A deny takes back any grant an earlier pass of the same call minted:
-    the honest agent that kept committing after a passing check must not
-    find that pass still spendable."""
+    """A deny takes back any grant an earlier pass of the same call minted."""
     try:
         path.unlink(missing_ok=True)
     except OSError as exc:
@@ -169,8 +146,6 @@ def log_exemption(payload: dict, entry: dict) -> None:
     g.append_jsonl(g.session_records(payload) / g.EXEMPTIONS_FILE,
                    {"ts": time.time(), "session": payload.get("session_id"), **entry})
 
-
-# --- UserPromptSubmit ---------------------------------------------------------
 
 def on_prompt(payload: dict) -> None:
     g.ensure_sandbox_dirs()
@@ -205,8 +180,6 @@ def take_override(session: str, now: float, branch: str | None) -> bool:
     return now - float(data.get("ts", 0)) <= g.OVERRIDE_TTL_S
 
 
-# --- PermissionRequest --------------------------------------------------------
-
 def on_permission(payload: dict) -> None:
     session = g.safe_id(payload.get("session_id"))
     tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
@@ -233,8 +206,6 @@ def on_permission(payload: dict) -> None:
     out({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                 "decision": {"behavior": "allow"}}})
 
-
-# --- PreToolUse ---------------------------------------------------------------
 
 def call_dir(payload: dict, call: dict) -> str:
     base_cwd = payload.get("cwd") or "."

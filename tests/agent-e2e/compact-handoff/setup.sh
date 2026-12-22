@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Five large text files, and a project setting that caps the auto-compact
-# window at Claude Code's minimum (100k), so reading them in full crosses it and
-# the built-in compaction runs inside one headless turn. A project-level hook
-# records each compaction and SessionStart hook's input keys, entrypoint and
-# time to RUN, plus PostCompact's compact_summary, for reading the contract, the
-# hook order and the summary the PreCompact instructions shaped.
+# Five large files and a project setting that caps the auto-compact window at
+# Claude Code's minimum (100k), so reading them compacts within one headless turn.
+# A project hook records each compaction and SessionStart hook's input keys,
+# entrypoint and time to RUN, plus PostCompact's compact_summary.
 set -euo pipefail
 WORK="${1:?work dir}" RUN="${2:?run dir}"
 mkdir -p "$WORK/data" "$WORK/.claude"

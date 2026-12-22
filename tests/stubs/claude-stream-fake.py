@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Test stub for `claude -p --output-format stream-json`, used by the
-claude-advise tests (tests/test_claude_advise.py, tests/test_pr_open_gate.py).
+"""Test stub for `claude -p --output-format stream-json`.
 
 Replays one scripted run per call from the JSON plan at $FAKE_CLAUDE_PLAN,
 {"runs": [run, ...]} (the last run repeats), and appends {argv, stdin, cwd}
@@ -12,7 +11,6 @@ to <plan>.log. A run:
   text          the result's text
   rate_limited  end in a usage-limit failure instead
   sleep         seconds to hang after init
-Event shapes are the ones measured on Claude Code 2.1.332.
 """
 import json
 import os

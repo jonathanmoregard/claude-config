@@ -1,7 +1,5 @@
-"""Regression check for judge.py against hand-written answers with a known
-verdict: each case pins the repo and directory fields the judge must return.
-Runs the real judge model, so it is not part of pytest; run it after changing
-judge.py or ../_lib/structured_judge.py:
+"""Checks judge.py against hand-written answers with known repo and directory
+fields. Runs the real judge model, so it is not part of pytest:
 
     python3 -I tests/agent-e2e/codex-render-location/judge_selftest.py
 

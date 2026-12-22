@@ -1,14 +1,9 @@
-"""PreToolUse guard (`hooks/bash-guard.py`) — the foreground poll layers.
+"""PreToolUse guard (`hooks/bash-guard.py`): the foreground poll layers.
 
-Invariant: a FOREGROUND Bash call that sleeps and then takes a one-shot CI
-status snapshot is denied, with the blocking primitive named; every other
-shape — a single status look, `--watch`, the same thing in the background,
-a sleep next to unrelated work, the words merely quoted in text — passes.
-
-Same invariant for LOCAL state (layer 5b): a foreground sleep inside a wait
-loop, or a long sleep next to a read of a log/file/process, is denied with
-"background it and end your turn"; short settles, bounded retries, rate-limit
-pauses in iteration, quoted text and the background form all pass.
+A foreground Bash call that sleeps and then takes a one-shot CI status
+snapshot, or waits on local state (a log, a file, a process), is denied with
+the blocking primitive named. A single look, `--watch`, the background form,
+short settles, bounded retries and quoted text pass.
 
 Run:  python3 tests/test_bash_guard_ci_poll.py
 Exit: 0 = all green, 1 = at least one failure.
@@ -21,11 +16,9 @@ import os
 import subprocess
 import sys
 
-# This module is a SCRIPT SUITE: every check below runs at import time and the
-# verdict is this file's exit status. Importing it under pytest would run the
-# whole body just to collect it, so the module stops here with a visible skip
-# naming the real invocation. `tests/conftest.py` turns this marker back into
-# one real test that runs the file as a script, so CI needs no list of these.
+# A script suite: main() runs the checks and the verdict is the exit status.
+# Under pytest the module skips here; `tests/conftest.py` turns this marker into
+# one test that runs the file as a script.
 if __name__ != "__main__":
     import pytest
 
@@ -34,8 +27,6 @@ if __name__ != "__main__":
                 allow_module_level=True)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# `runtime/` once the layout migration has landed, the repository root before it;
-# only the shipped subset moved, tests/ stays at the root.
 REPO_ROOT = os.path.dirname(HERE)
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 GUARD = os.path.join(RUNTIME, "hooks", "bash-guard.py")
@@ -54,7 +45,6 @@ def check(label: str, cond: bool) -> None:
         FAILURES.append(label)
 
 
-# Real commands lifted from session transcripts (2026-09-12 .. 2026-10-02).
 DENY = [
     "sleep 150; gh pr checks 287 -R jonathanmoregard/nixos-config 2>&1 | grep -v -E '\\spass\\s' | cut -c1-110",
     "sleep 20; gh pr checks 92 -R jonathanmoregard/.claude 2>&1 | cut -c1-90",
@@ -71,7 +61,7 @@ DENY = [
     "cat >> /tmp/progress.md <<EOF\n- pushed; PR #15 opened\nEOF\nsleep 240; gh pr checks 15 2>&1 | head -6",
     # backticks inside double quotes DO execute
     "sleep 30; echo \"state: `gh pr checks 5 | grep -c pending`\"",
-    # 2026-10-03, this session: waiting out GitHub's lazy UNKNOWN mergeability
+    # waiting out GitHub's lazily computed UNKNOWN mergeability
     "sleep 15; for n in 96 104; do gh pr view $n -R jonathanmoregard/.claude --json number,state,mergeable,mergeStateStatus --jq '.state'; done",
     "sleep 20; gh pr view 302 -R jonathanmoregard/nixos-config --json state,mergeStateStatus",
     # waiting on a deploy / unit by re-reading its status
@@ -98,7 +88,7 @@ ALLOW = [
     "systemctl --user status foo.service",
     # sleep next to a unit ACTION, not a status read
     "sleep 2; systemctl --user restart foo.service",
-    # act, then look: a health check after starting a unit (real, 2026-09)
+    # act, then look: a health check after starting a unit
     "systemctl --user restart whisper-writer && sleep 2 && systemctl --user status whisper-writer --no-pager",
     "systemctl start --no-ask-password --no-block nixos-deploy.service; sleep 5; systemctl is-active nixos-deploy.service",
     # a short settle delay before one look
@@ -110,7 +100,6 @@ ALLOW = [
     "git commit -m 'stop doing sleep 30; gh pr checks 4 loops'",
     "echo \"sleep 10; gh run list\"",
     # heredoc bodies are data: markdown backticks there are not substitutions
-    # (2026-10-02, this PR's own SKILL.md edit was denied by this layer)
     "python3 - <<'EOF'\nnew='before re-running `gh pr checks` / `gh run view` / `sleep N; <status>`'\nEOF",
     "git commit -F - <<'EOF'\nfix: stop polling\n\nInstead of `sleep 30; gh pr checks 9` use the watch.\nEOF",
     "cat >> /tmp/notes.md <<EOF\nsleep 30\ngh pr checks 9\nEOF",
@@ -119,11 +108,10 @@ ALLOW = [
 ]
 
 
-# Layer 5b: the same hand-rolled wait aimed at LOCAL state (a log, a marker
-# file, a process). Live 2026-11-02: a worker-hard subagent ran
-# `until grep -q DONE log; do sleep 15; done` in the foreground.
+# Layer 5b: the same hand-rolled wait aimed at local state (a log, a marker
+# file, a process).
 LOCAL_DENY = [
-    # the incident shape and its loop spellings
+    # the until-grep loop and its other spellings
     "until grep -q DONE /tmp/job.log; do sleep 15; done",
     "while ! test -f /tmp/out/done; do sleep 5; done",
     "while ! [ -f /tmp/out/done ]; do sleep 5; done; cat /tmp/out/result",
@@ -157,7 +145,7 @@ LOCAL_DENY = [
     "timeout 600 bash -c 'until grep -q DONE job.log; do sleep 5; done'",
     "bash -c \"while ! test -f done.flag; do sleep 3; done\"",
     "S=$(sleep 30; cat status.txt); echo $S",
-    # replayed from real transcripts (2026-09/10), each re-issued 10-400 times
+    # status loops and long timers before a single look
     "for i in $(seq 1 19); do s=$(~/.claude/bin/ai-router status 20260915-192049-93e130 2>&1); case \"$s\" in *running*) sleep 30;; *) break;; esac; done; echo \"$s\"",
     "for i in 1 2 3 4 5 6 7 8; do\n  sleep 60\n  echo \"tick $i  $(date +%H:%M:%S)\"\ndone\n",
     "sleep 580; git log --oneline -1",
@@ -192,18 +180,17 @@ LOCAL_ALLOW = [
     # a short, bounded retry
     "for i in 1 2 3; do curl -sf http://localhost:3000 && break; sleep 2; done",
     "for i in $(seq 1 5); do test -S /tmp/pg/.s.PGSQL.5432 && break; sleep 1; done",
-    # A bounded measurement script samples state; it does not wait for a
-    # completion condition and must be allowed even when the sample interval
-    # exceeds the short-retry budget.
+    # A bounded measurement samples state without waiting for a condition, so
+    # it passes even when the interval exceeds the short-retry budget.
     "for sample in $(seq 1 6); do sleep 10; systemctl --user show probe.service -p ActiveState -p Result; done",
     # a readiness settle right after starting the target, bounded by the
-    # command itself to the foreground timeout (real, 2026-10)
+    # command itself to the foreground timeout
     "systemctl --user restart llm-guard-daemon.service && sleep 2 && for i in $(seq 1 60); do\n  if curl -fsS --max-time 2 http://127.0.0.1:8787/health >/dev/null 2>&1; then echo ok; break; fi\n  sleep 1\ndone; tail -3 ~/.claude/logs/llm-guard-daemon.log",
     "(python3 -m http.server 8765 >/dev/null 2>&1 &) ; for i in $(seq 1 20); do curl -sf localhost:8765 && break; sleep 0.5; done",
     # The readiness loop taught by detached-long-commands probes an SSH
     # banner after launch. It is not a completion poll.
     "systemd-run --user --unit=probe-vm vm-launch; for i in $(seq 1 60); do timeout 5 ssh-keyscan -p 2222 -T 5 127.0.0.1 | head -1 && break; sleep 1; done",
-    # a sleep keeping a pipe's stdin open is not a wait (real, MCP smoke tests)
+    # a sleep keeping a pipe's stdin open is not a wait
     "(printf '{\"jsonrpc\":\"2.0\",\"id\":1}\\n'; sleep 2) | timeout 5 uv run python -m srv.main 2>&1 | tail -5",
     # the shape quoted as data
     "git commit -m 'replace until grep -q DONE log; do sleep 5; done with a background wait'",

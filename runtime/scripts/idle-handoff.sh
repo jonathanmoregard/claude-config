@@ -1,64 +1,18 @@
 #!/usr/bin/env bash
-# idle-handoff.sh — proactive mission.md write + auto-fork for Claude Code
-# sessions that are idle. Runs every N minutes via a systemd user timer.
+# idle-handoff.sh: writes mission.md for idle Claude Code sessions and auto-forks
+# them. A systemd user timer fires it every few minutes; the script decides
+# whether to act.
 #
-# TRIGGER: a session is a candidate when it has been idle for
-#   IDLE_HANDOFF_MIN_SECONDS. The timer fires unconditionally every 5 min and this
-#   SCRIPT decides whether to act (see the unit declaration in nixos-config
-#   home/claude-services.nix, which deliberately keeps the script outside the nix
-#   store so it can iterate without a rebuild).
-#
-# Guard chain (order-sensitive; each check reasoned about in the ARFTL
-# review 2026-08-08):
-#   1. env-var sanity (numeric bounds)
-#   2. reflect.sh executable, projects dir exists
-#   3. flock on lock file (single instance)
-#   4. per-project: newest NON-sdk-cli transcript (skip fork-chain lineage)
-#   5. sdk-cli detection fails CLOSED (empty/error → skip candidate)
-#   6. idle window (MIN..MAX seconds; MIN < MAX enforced)
-#   7. transcript-line threshold
-#   8. failure backoff (per-sid, N in W window)
-#   9. cwd = the newest recorded cwd outside the scratchpad and task-notes trees,
-#      lifted to its git toplevel; extractable, free of control characters (a path that cannot round-trip
-#      through the tab-delimited fork ledger is refused, not truncated), exists, and
-#      is DISJOINT from every control-plane path — see "THE CONTROL PLANE IS NOT A
-#      WORKSPACE". Overlap either way (inside, or an ancestor of) refuses the whole
-#      candidate: no write, no budget, no fork.
-#  10. live-project (rescanned just before spawn — see below)
-#  11. mission.md fresh-dedupe (30 min)
-#  12. mission mode write; VERIFY manifest status=="complete" (not just rc)
-#  13. per-run + per-cwd 24h fork budget
-#  14. ## Next non-empty and not "(none)" / "- (none)"
-#  15. staleness gate: DENY (skip) when uncheckable; non-git cwd = skip;
-#      and no fork when the last fork of this handoff here wrote back to it but left
-#      the tree unchanged, and the transcript has not moved since
-#  16. RE-scan live cwds; abort spawn if any claude proc entered this cwd
-#  17. the fork's authority is restrictable (every required flag advertised, matched on
-#      a flag boundary), permissions.deny is PROVEN to be enforced by the installed
-#      binary (a real two-run probe, cached per CLI version), AND the settings file was
-#      written. None of the three is optional — see "THE FORK'S AUTHORITY" and "IS
-#      permissions.deny ACTUALLY ENFORCED" below. All fail CLOSED, and all run before
-#      the budget is charged.
-#  18. spawn as transient user service (systemd-run) so fork outlives oneshot
-#
-# Stop mechanisms (in order of blast radius):
-#   pkill -f idle-handoff.sh                            # running instance
-#   systemctl --user stop claude-idle-handoff.timer     # scheduled fires
-#   systemctl --user disable claude-idle-handoff.timer  # persist through reboot
+# Stop: pkill -f idle-handoff.sh (a running instance), or
+#   systemctl --user stop|disable claude-idle-handoff.timer (scheduled fires).
 set -uo pipefail
 umask 077
 
-# ---- Config with numeric validation (advisor MEDIUM: sharp-edges) -----------
 : "${REFLECT_ROOT:=$HOME/.claude/reflections}"
 : "${CLAUDE_SESSIONS_DIR:=$HOME/.local/state/claude-self-compact}"
-# REFLECT_ROOT must be ABSOLUTE (D5). Every path below is derived from it — the
-# lock, the logs, the state dirs, the fork ledger, and the authoritative mission
-# handoff this script resolves and hands to an unattended model. A RELATIVE value
-# re-anchors all of them to this process's cwd; since the whole point of the
-# handoff living under REFLECT_ROOT is that repo content cannot reach it, a
-# relative root run from inside a checkout would hand that property back. Refuse
-# before anything is derived. Reachable only by an explicit relative override;
-# tests use `mktemp -d`, which is absolute.
+# REFLECT_ROOT must be absolute: the lock, logs, state dirs and fork ledger derive
+# from it, and a relative root would put them inside whatever checkout the run
+# starts in.
 if [[ "$REFLECT_ROOT" != /* ]]; then
   printf 'idle-handoff: config error: REFLECT_ROOT=%s is not an absolute path (cwd=%s); the mission handoff and every state dir derive from it and must be outside any repo. Aborting run.\n' \
     "$REFLECT_ROOT" "$PWD" >&2
@@ -78,18 +32,13 @@ fi
 : "${IDLE_HANDOFF_LOCK:=$REFLECT_ROOT/idle-handoff.lock}"
 : "${IDLE_HANDOFF_LOG_DIR:=$REFLECT_ROOT/idle-handoff-logs}"
 : "${IDLE_HANDOFF_STATE_DIR:=$REFLECT_ROOT/idle-handoff-state}"
-# Note: no in-script kill flag. Use `systemctl --user stop
-# claude-idle-handoff.timer` to stop scheduled fires, or
-# `pkill -f idle-handoff.sh` to kill a running instance.
 
 REFLECT_SH="$HOME/.claude/skills/session-reflect/reflect.sh"
 PROJECTS_DIR="$HOME/.claude/projects"
 
 now=$(date +%s)
 if ! mkdir -p "$IDLE_HANDOFF_LOG_DIR" "$IDLE_HANDOFF_STATE_DIR" 2>/dev/null; then
-  # Can't log (log dir is what failed). Systemd journal must see this.
-  # Prior version exit-0'd silently; unit stayed green forever while the
-  # feature was dead. Advisor P3R1 MEDIUM.
+  # The log dir is what failed, so only the journal can see this.
   printf 'idle-handoff: cannot mkdir %s or %s; aborting\n' \
     "$IDLE_HANDOFF_LOG_DIR" "$IDLE_HANDOFF_STATE_DIR" >&2
   exit 1
@@ -131,16 +80,8 @@ if [[ ! -d "$PROJECTS_DIR" ]]; then
   exit 0
 fi
 
-# ---- Concurrency guard ------------------------------------------------------
-# THE BRACES ARE LOAD-BEARING. `exec 8>>file 2>/dev/null` is an exec with redirections
-# and NO command, so BOTH redirections are applied to the SHELL, permanently: every
-# `>&2` for the rest of the run went to /dev/null. Five places in this file print a
-# refusal to stderr with the comment "systemd journal sees it", and none of them did —
-# the unit stayed green and silent while forks were being refused. Found 2026-08-16 while
-# testing the control-plane refusal, which is required to be loud.
-# A `{ ...; } 2>/dev/null` group scopes the suppression to the group (so bash's own
-# "cannot create" message on failure is still hidden) while `exec`'s fd 8 survives it,
-# because exec's descriptor changes are permanent by design. Verified both halves.
+# Braces required: a bare `exec 8>>file 2>/dev/null` has no command, so both
+# redirections stick to the shell and stderr is /dev/null for the rest of the run.
 if ! { exec 8>>"$IDLE_HANDOFF_LOCK"; } 2>/dev/null; then
   log "cannot open lock"
   exit 0
@@ -150,21 +91,17 @@ if ! flock -n 8; then
   exit 0
 fi
 
-# ---- SID validator (advisor LOW: log injection prevention) ------------------
-# Basename-derived sid could contain control chars from a planted filename;
-# validating before interpolation into state paths and logs.
+# A sid comes from a file name, which could carry control characters into state
+# paths and logs.
 is_valid_sid() {
   local s="$1"
   [[ -n "$s" && "$s" =~ ^[A-Za-z0-9._-]{1,128}$ && ! "$s" =~ ^\. ]]
 }
 
-# ---- Fork ledger: tab-separated to survive cwds with spaces (HIGH-E) --------
+# Fork ledger: <epoch>\t<cwd>\t<handoff>\t<tree digest>\t<handoff digest>.
 FORK_LEDGER="$IDLE_HANDOFF_STATE_DIR/fork-ledger.log"
 touch "$FORK_LEDGER"
 
-# Prune entries older than 48h. Ledger format: <epoch>\t<cwd>\n
-# (was space-separated; awk $2==cwd silently missed cwds containing spaces →
-# per-cwd budget bypassable). Use awk -F'\t' to make field boundaries explicit.
 tmp_ledger="$(mktemp -p "$IDLE_HANDOFF_STATE_DIR" ".fork-ledger-XXXXXX")"
 if awk -F'\t' -v cutoff=$((now - 48*3600)) '$1 >= cutoff' "$FORK_LEDGER" > "$tmp_ledger"; then
   mv -f "$tmp_ledger" "$FORK_LEDGER"
@@ -175,23 +112,16 @@ fi
 fork_count_24h_for_cwd() {
   local cwd="$1"
   local cutoff=$((now - 24*3600))
-  # The cwd is passed through the ENVIRONMENT, not `-v cwd=…`. An awk `-v`
-  # assignment applies BACKSLASH-ESCAPE PROCESSING to the value (POSIX: the value
-  # undergoes the same conversion as a string literal), so a path containing `\t`,
-  # `\n`, `\\` or `\0` arrived in awk as something OTHER than what record_fork
-  # wrote to the ledger. `$2 == cwd` then never matched its own rows and the
-  # per-cwd 24h budget silently counted 0 forever for exactly the paths a
-  # deliberately-awkward name would produce. ENVIRON is byte-for-byte.
-  # (A cwd containing a NEWLINE is refused upstream — see the extraction site —
-  # because no per-line ledger format can represent one.)
+  # The cwd goes through ENVIRON, not `-v`: awk applies escape processing to a
+  # `-v` value, so a path holding `\t` or `\\` would never match its own rows. A
+  # cwd with a newline is refused upstream; no per-line ledger can hold one.
   IDLE_HANDOFF_LEDGER_CWD="$cwd" \
     awk -F'\t' -v cutoff="$cutoff" \
       'BEGIN { want = ENVIRON["IDLE_HANDOFF_LEDGER_CWD"] } $1 >= cutoff && $2 == want' \
       "$FORK_LEDGER" | wc -l
 }
 
-# Columns 3+ (handoff path, tree digest, handoff digest) feed the no-progress
-# guard; rows written before they existed simply never match it.
+# Columns 3+ feed the no-progress guard; a row without them never matches it.
 record_fork() {
   local cwd="$1" handoff="$2" tree="$3" handoff_digest="$4"
   printf '%d\t%s\t%s\t%s\t%s\n' "$now" "$cwd" "$handoff" "$tree" "$handoff_digest" >> "$FORK_LEDGER"
@@ -238,7 +168,6 @@ tree_digest() {
   printf '%s\n%s' "$head" "$status" | sha256sum | cut -c1-64
 }
 
-# ---- Failure backoff --------------------------------------------------------
 record_failure() {
   local sid="$1"
   is_valid_sid "$sid" || return 0
@@ -254,42 +183,29 @@ recent_failure_count() {
   awk -v c=$cutoff '$1 >= c' "$file" | wc -l
 }
 
-# Prune .failures files older than the failure window (avoid unbounded growth
-# in the state dir; the 5-min timer would otherwise leak one file per
-# rare-idle session forever).
+# Prune .failures files older than the failure window, or the state dir grows
+# by one file per rarely idle session.
 find "$IDLE_HANDOFF_STATE_DIR" -maxdepth 1 -type f -name '*.failures' \
      -mmin +$(( IDLE_HANDOFF_FAILURE_WINDOW_SECONDS / 60 )) -delete 2>/dev/null || true
 
-# ---- Live-project detection: rescannable, exe canonicalisation-aware --------
-# Two problems the prior version had:
-#   (1) scan_live_cwds ran once at startup; per-candidate mission write can
-#       burn ~90s, so live-cwd view could be minutes stale by fork time.
-#       Solution: rescan just before spawn.
-#   (2) exe canonicalisation missed 'exe -> /nix/store/.../.claude-wrapped
-#       (deleted)' after Nix GC replaces store paths under a live session.
-#       Solution: match any exe path with the tail token in a set of
-#       plausible names, tolerating a trailing " (deleted)" annotation.
+# A live claude is matched by the exe's last path component, tolerating the
+# " (deleted)" Linux appends once a Nix GC replaces the store path under it.
 CLAUDE_EXE_TAILS='claude|claude-code|.claude-wrapped'
 
 declare -A LIVE_CWDS
 scan_live_cwds() {
-  # Reset then repopulate — safe to call repeatedly.
   LIVE_CWDS=()
   local exe cwd exe_tail cmdline_first
   for pid_dir in /proc/[0-9]*; do
     [[ -d "$pid_dir" ]] || continue
     exe=$(readlink "$pid_dir/exe" 2>/dev/null) || continue
-    # Strip any trailing " (deleted)" annotation Linux appends after unlink.
     exe="${exe% (deleted)}"
     exe_tail="${exe##*/}"
     local matched=0
     case "|$CLAUDE_EXE_TAILS|" in
       *"|$exe_tail|"*) matched=1 ;;
     esac
-    # Fallback: some claude installs shim through node/bun (exe = node),
-    # so exe alone misses them. Check argv[0] via /proc/pid/cmdline
-    # (null-separated). If argv[0]'s basename matches a known claude
-    # name, count it. Advisor P3R1 MEDIUM.
+    # Some installs run claude through node or bun, so argv[0] is checked too.
     if [[ "$matched" -eq 0 ]]; then
       cmdline_first=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | head -1)
       local argv0_tail="${cmdline_first##*/}"
@@ -307,15 +223,11 @@ is_live_project() {
   local cwd="$1"
   local canonical
   canonical=$(readlink -f "$cwd" 2>/dev/null || echo "$cwd")
-  # Exact match on either the raw or canonical form.
   [[ -n "${LIVE_CWDS[$canonical]:-}" || -n "${LIVE_CWDS[$cwd]:-}" ]] && return 0
-  # Subdir / superdir match: a live claude pane in a MONOREPO PACKAGE
-  # under this repo (or a live pane in the repo when we're targeting a
-  # subdir) means the same working tree is live. Auto-fork with acceptEdits
-  # in that tree while a human session is editing = race.
+  # A live session in a subdirectory or an ancestor works in the same tree; an
+  # acceptEdits fork there would race it.
   local live
   for live in "${!LIVE_CWDS[@]}"; do
-    # live is ancestor of cwd, or cwd is ancestor of live
     case "$cwd" in "$live"/*) return 0 ;; esac
     case "$canonical" in "$live"/*) return 0 ;; esac
     case "$live" in "$cwd"/*|"$canonical"/*) return 0 ;; esac
@@ -325,19 +237,13 @@ is_live_project() {
 
 scan_live_cwds
 
-# ---- Transcript entrypoint (fails CLOSED — HIGH-F) --------------------------
-# Prior version returned empty on missing/late/malformed entrypoint field, and
-# the caller treated empty as "not sdk-cli, proceed" → chain risk. Fail
-# closed: return "unknown" when we can't determine, and treat unknown as
-# skip-worthy at the call site.
+# Fails closed: "unknown" when the entrypoint cannot be determined, which the
+# caller skips like sdk-cli.
 transcript_entrypoint() {
   local transcript="$1"
   local ep
-  # `jq -sr` slurps all records into one array, then `first(.[] | ...)`
-  # returns the first match as a single value. Using `head -1` after
-  # unslurped jq would SIGPIPE jq (rc=1) under pipefail, causing
-  # nondeterministic "unknown" when multiple records have .entrypoint.
-  # Advisor P1R3.
+  # `jq -s` with first(): `head -1` after an unslurped jq would SIGPIPE it under
+  # pipefail and return "unknown" at random.
   ep=$(head -100 "$transcript" 2>/dev/null | \
     jq -sr 'first(.[] | select(type=="object" and .entrypoint != null) | .entrypoint) // ""' 2>/dev/null) \
     || { echo "unknown"; return; }
@@ -353,18 +259,12 @@ is_sdk_cli_or_unknown() {
   [[ "$ep" == "sdk-cli" || "$ep" == "unknown" ]]
 }
 
-# ---- Newest non-sdk-cli transcript per project (HIGH-C) ---------------------
-# Prior version took the literal newest transcript per project. After the
-# first autofork, that transcript is sdk-cli-origin → skipped by the origin
-# guard → whole project skipped forever until the next human session. Fix:
-# iterate newest-first, skip sdk-cli AND unknown-origin transcripts, return
-# the first eligible one.
+# Newest first, skipping sdk-cli and unknown-origin transcripts: after the first
+# autofork, the newest transcript is the fork's own.
 newest_non_sdk_cli_transcript() {
   local project_dir="$1"
   local f ep
-  # Tab-separate epoch and path so paths containing whitespace survive.
-  # (`awk '{print $2}'` would truncate at first space — same class of bug
-  # HIGH-E fixed for the fork ledger.)
+  # Tab-separated so paths with whitespace survive.
   while IFS= read -r f; do
     [[ -n "$f" && -f "$f" ]] || continue
     ep=$(transcript_entrypoint "$f")
@@ -377,29 +277,13 @@ newest_non_sdk_cli_transcript() {
   return 1
 }
 
-# ---- Staleness gate: DENY when uncheckable (MEDIUM: insecure-defaults) ------
-# Prior version returned "not stale" for non-git cwds, silently opening the
-# gate everywhere `git rev-parse` fails. Now: non-git cwd → DENY (treat as
-# stale), so autofork is only permitted where world-moved can be verified.
-# Also: staleness = HEAD commit moved OR any tracked/untracked file mtime
-# > transcript mtime (git status --porcelain would cover both; using find
-# on ls-files ∪ status output).
-#
-# THE VERDICT NAMES ITS CAUSE (S3). Fail-closed is correct here, but until now the
-# only trace of a denial was a generic `git_stale` line that never said which file
-# moved. Any untracked mission-shaped file this code did not write makes a project
-# read as permanently world-moved — an accepted consequence of the R2 allowlist —
-# and from the log a human could not distinguish "that project has nothing to do"
-# from "that project is wedged forever". One is normal; the other needs a `rm`. So
-# every DENY sets STALE_DETAIL to the specific reason, including the offending
-# paths, and the skip log line prints it.
+# Staleness gate: a non-git cwd, or a status or mtime check that cannot run, counts
+# as stale. Each deny sets STALE_DETAIL for the skip log, the only way to tell a
+# project kept stale by a stray untracked file from one with nothing to do.
 STALE_DETAIL=""
 
-# stale_paths_summary <porcelain-or-path-list> — compact, bounded, single-line
-# rendering for the log. Bounded at 5 entries on purpose: the job is to NAME the
-# file, not to dump a tree into an append-only log. When one of the names is
-# mission-shaped, say what that specifically means, because that is the case a human
-# will otherwise never find.
+# stale_paths_summary <porcelain-or-path-list>: one bounded log line naming at
+# most 5 files, with a hint when one of them is mission-shaped.
 stale_paths_summary() {
   local raw="$1" line out="" n=0 hint=0
   while IFS= read -r line; do
@@ -419,14 +303,10 @@ stale_paths_summary() {
 is_stale_since_transcript() {
   local cwd="$1" transcript_mtime="$2"
   shift 2
-  # Remaining args are git pathspecs to exclude: the per-cwd allowlist of our own
-  # writes built by mission_excludes_for (see its derivation above the definition).
-  # An EMPTY list is legitimate and means "exclude nothing" — git treats a pathspec
-  # list of only exclusions as "everything except", and no pathspecs as everything.
+  # The rest are git pathspecs to exclude (mission_excludes_for). An empty list
+  # means exclude nothing.
   local -a mission_excludes=( "$@" )
-  # An EMPTY pathspec is not "match everything", it is a git FATAL (128). Passing one
-  # made every subsequent check answer "clean" — see the note in mission_excludes_for.
-  # Refuse rather than run a gate that cannot fail.
+  # An empty pathspec is a git fatal (128), so the gate is refused up front.
   local mx
   for mx in ${mission_excludes[@]+"${mission_excludes[@]}"}; do
     if [[ -z "$mx" ]]; then
@@ -434,13 +314,8 @@ is_stale_since_transcript() {
       return 0
     fi
   done
-  # Each check runs under `timeout 30 sh -c '...'` so BOTH the git command
-  # AND any downstream pipeline (xargs, stat, awk) get killed as a group
-  # when the timeout fires. Prior version only wrapped git itself; a
-  # dead-NFS stat inside xargs would wedge the flock singleton forever
-  # despite the `timeout 30 git ...` prefix. Advisor P1R3.
-  # Any timeout / git error is treated as stale (deny) — the gate exists
-  # to reject uncertain state, so failure-to-check is a skip.
+  # Each check runs under `timeout 30 sh -c`, so git and its downstream pipeline
+  # are killed as a group.
   STALE_DETAIL=""
   if ! timeout 30 sh -c 'cd "$1" && git rev-parse --is-inside-work-tree >/dev/null 2>&1' \
          _ "$cwd"; then
@@ -455,26 +330,10 @@ is_stale_since_transcript() {
     return 0
   fi
 
-  # git status --porcelain catches both dirty and untracked. Any output
-  # at all = world moved since a clean baseline.
-  #
-  # The exclusions keep our OWN repo writes from reading as the world moving. They
-  # are an allowlist of files we can see we wrote, not a name shape — a human's
-  # tasks/mission.notes.md is not ours and must stay visible here.
-  #
-  # The answer is still just "non-empty means moved", but the bytes are now kept so
-  # the log can NAME the files. Two changes from the older form, both about not
-  # reading a FAILURE as a clean tree:
-  #   * `exec git` and no pipeline inside the `sh`, so the substitution's exit status
-  #     is GIT's (or timeout's 124). The old `... | head -c 1` made the status head's,
-  #     which is 0 whatever git did, and `|| echo ""` then turned any git error into
-  #     "clean".
-  #   * truncation moved into bash, so nothing else can mask the status.
-  #   * `--untracked-files=all`, so a wholly-untracked directory is reported as its
-  #     individual files instead of collapsing to `?? tasks/`. The VERDICT is the same
-  #     either way (non-empty means moved), but the collapsed form cannot name the file
-  #     that caused it, which is the whole point of S3 — and, being a directory, it
-  #     could never be matched by a file-level exclusion either.
+  # Any porcelain output means the world moved; the exclusions subtract only files
+  # this script wrote. `exec git` with no pipeline, so the status is git's (or
+  # timeout's 124). --untracked-files=all lists an untracked directory as files the
+  # log can name and an exclusion can match.
   local porcelain porcelain_rc=0
   porcelain=$(timeout 30 sh -c 'cd "$1" || exit 1; shift; exec git status --porcelain --untracked-files=all -- "$@"' \
                 _ "$cwd" ${mission_excludes[@]+"${mission_excludes[@]}"} 2>/dev/null) || porcelain_rc=$?
@@ -488,34 +347,9 @@ is_stale_since_transcript() {
     return 0
   fi
 
-  # Safeguard against a commit that pre-dates the transcript but a manual
-  # `touch` bumped file mtime. The whole ls-files | xargs | stat | awk
-  # pipeline runs inside `timeout 30 sh -c`, so xargs and stat are in the
-  # same process group as git and get killed together on timeout.
-  # Same exclusions as the porcelain check: a TRACKED copy of ours would
-  # otherwise fail the gate on its own freshness the moment we rewrote it. The awk
-  # program is passed as a positional argument rather than nested in quotes, so
-  # the pathspec list can be variadic.
-  #
-  # The awk program now PRINTS the offending paths instead of just exiting 0/1, so
-  # this branch can name them too. `stat -c '%Y %n'` then strip the first field, so a
-  # path containing spaces survives (awk $2 would truncate it).
-  #
-  # NO PRODUCER'S EXIT STATUS IS MASKED (T2). This used to be `sh -c '... | head -6'`,
-  # whose exit status is HEAD's — which is 0 no matter what git, xargs or stat did. A
-  # `stat` or `xargs` failure therefore produced EMPTY OUTPUT with rc=0, empty read as
-  # "no file is newer", and the gate opened: fail-OPEN in a gate whose entire job is to
-  # deny when it cannot check. (Narrow in practice only because porcelain above shares
-  # git's index and would usually fail first; `stat`/`xargs` failures — dead NFS mount,
-  # a raced unlink, an EACCES directory — are independent of git.)
-  # Two changes, both required:
-  #   * `bash -c` with `set -o pipefail`, so the substitution's status is the FIRST
-  #     failing stage rather than the last stage's.
-  #   * the 6-line bound moved INTO the awk program. `head -6` closing the pipe early
-  #     would SIGPIPE the producers (rc 141) and, under pipefail, every large repo
-  #     would read as "uncheckable". awk reads to EOF and counts instead.
-  # Every non-zero status is now a DENY, which is the correct direction: a check that
-  # could not run has not passed.
+  # Catches a file whose mtime passed the transcript's without a commit. Stripping
+  # the first field of `stat -c '%Y %n'` keeps paths with spaces whole; the 6-line
+  # bound is in awk because `head -6` would SIGPIPE the producers under pipefail.
   local newer newer_rc=0 newer_prog='$1 > t { sub(/^[0-9-]+ /, ""); if (++shown <= 6) print }'
   newer=$(timeout 30 bash -c '
         set -o pipefail
@@ -539,26 +373,18 @@ is_stale_since_transcript() {
   return 1
 }
 
-# ---- Verify mission write actually completed (HIGH-A) -----------------------
-# reflect.sh mission returns rc=0 on internal errors (missing cwd, mv fail,
-# empty result from claude) with manifest.status=="error". Prior version
-# treated rc=0 as "wrote" and proceeded to autofork against stale mission.md.
-# Fix: after the call, read the manifest and require status=="complete".
+# reflect.sh mission exits 0 on internal errors too, with manifest status
+# "error", so the manifest decides.
 mission_manifest_status() {
   local sid="$1" call_start="$2"
   local mf="$REFLECT_ROOT/sessions/$sid/manifest.json"
   [[ -f "$mf" ]] || { echo "missing"; return; }
-  # Compare completed_at to the timestamp we captured just before invoking
-  # reflect.sh. If the manifest carries a completion from a PRIOR run (this
-  # run rc=0 but wrote nothing — REFLECT_ROOT unwritable, flock-9 skip,
-  # etc.), the completed_at is older than call_start and we treat as
-  # missing so the caller records a failure and does NOT autofork on
-  # stale mission.md. Advisor P1R3.
+  # A completed_at older than call_start is a prior run's (this run wrote
+  # nothing): stale_prior_complete, so the caller does not fork.
   local status completed_at
   status=$(jq -r '.modes.mission.status // "missing"' "$mf" 2>/dev/null || echo "missing")
   completed_at=$(jq -r '.modes.mission.completed_at // ""' "$mf" 2>/dev/null || echo "")
   if [[ "$status" == "complete" && -n "$completed_at" ]]; then
-    # Convert ISO-8601 completed_at to epoch; compare to call_start (epoch).
     local completed_epoch
     completed_epoch=$(date -d "$completed_at" +%s 2>/dev/null || echo 0)
     if (( completed_epoch < call_start )); then
@@ -569,43 +395,11 @@ mission_manifest_status() {
   echo "$status"
 }
 
-# ---- Git-freshness exclusions: an ALLOWLIST of our own writes ----------------
-# The freshness gate asks ONE question: has anything OTHER THAN US changed this
-# tree since the transcript was last written? A change we made ourselves is not
-# the world moving, so our own writes are subtracted; everything else must stay
-# visible.
-#
-# "Our own writes" is now enumerated per-cwd from what is actually on disk, via
-# `reflect.sh --mission-copies` (the stamp/name/pointer rules live in exactly one
-# place — see that block). It used to be a shape family:
-#
-#     :(exclude)tasks/mission.md
-#     :(exclude)tasks/mission.*.md
-#
-# and a shape is not authorship. That glob hid HUMAN-OWNED files from the gate:
-#   * `tasks/mission.notes.md` — `notes` passes is_valid_sid, as mission_gc's own
-#     comment concedes, which is why GC gates on the stamp and not the name;
-#   * a hand-authored REGULAR `tasks/mission.md` — the precise file mission mode
-#     refuses to overwrite. Refusing to write it while hiding it from the gate is
-#     the worst of both readings: we acknowledge it is somebody else's, and then
-#     treat their edits to it as if the world had not moved. That is the file the
-#     2026-08-15 incident destroyed, and the live example
-#     (~/Repos/ea-uplift/tasks/mission.md) holds unrelated in-flight state.
-# Either one meant a human could move the world and autofork would proceed anyway.
-#
-# What the allowlist must NOT lose (the D3 regression): older copies are RETAINED
-# BY DESIGN (mission_gc collects at REFLECT_MISSION_RETENTION_DAYS, default 30d),
-# so the list has to cover copies of EVERY age, not just the one written this tick.
-# A per-tick list left older untracked copies visible, `git status --porcelain` was
-# never empty from the second handoff onwards, and the feature went inert in that
-# project. `--mission-copies` enumerates the whole directory, so it does not.
-#
-# Still NOT excluded, deliberately: `tasks/handoff.md`, `tasks/progress.md`,
-# `tasks/missionary.md`, `tasks/` itself. A human's edit there IS the world moving.
-#
-# FAILS CONSERVATIVE: if the enumeration itself fails we exclude nothing, so our
-# own copies read as the world moving and the fork is skipped. Logged as an ERROR,
-# because a permanently broken enumeration looks exactly like a quiet tree.
+# Exclusions for the freshness checks: the copies of this script's own writes, of
+# every age, that `reflect.sh --mission-copies` lists for the cwd. Never a name
+# shape: tasks/mission.*.md would also hide a human's tasks/mission.notes.md. A
+# failed enumeration excludes nothing, so the fork is skipped, and is logged as an
+# ERROR, since it would otherwise look like a quiet tree.
 mission_excludes_for() {
   local project_cwd="$1"
   local raw rc=0 line
@@ -618,49 +412,27 @@ mission_excludes_for() {
   fi
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
-    # Only the two shapes that accessor is allowed to emit are accepted. A
-    # basename reaching a git pathspec is worth one cheap check: `:(exclude)`
-    # pathspecs are magic strings, and a filename carrying magic of its own must
-    # not widen what we hide.
+    # Only the two shapes the accessor may emit: `:(exclude)` pathspecs are magic
+    # strings, and a name carrying magic of its own must not widen what is hidden.
     if [[ ! "$line" =~ ^([A-Za-z0-9._-]+/)*tasks/mission(\.[A-Za-z0-9._-]+)?\.md$ ]]; then
       log "WARN cwd=$project_cwd: ignoring unexpected --mission-copies output '$line'"
       continue
     fi
     out+=( ":(exclude)$line" )
   done <<< "$raw"
-  # NOTHING when there is nothing. `printf '%s\n'` with no arguments emits ONE EMPTY
-  # LINE, mapfile turned that into a one-element array holding "", and
-  # `git status --porcelain -- ""` exits 128 with "empty string is not a valid
-  # pathspec" — which the gate's `2>/dev/null | head` swallowed and read as a CLEAN
-  # tree. So in every project with no retained copy of ours (a first tick, or any tree
-  # whose copies have been GC'd) the whole freshness gate was a no-op that always
-  # answered "the world has not moved". Found by TEST 41a, 2026-08-16.
+  # Print nothing for an empty list: `printf '%s\n'` with no arguments emits one
+  # empty line, which would become an empty pathspec.
   if (( ${#out[@]} > 0 )); then
     printf '%s\n' "${out[@]}"
   fi
 }
 
-# ---- Authoritative mission resolution ---------------------------------------
-# The single seam for "which file IS the mission for this project". Delegates to
-# reflect.sh so the rule lives in exactly one place: the AUTHORITATIVE handoff is
-# $REFLECT_ROOT/sessions/<sid>/handoff/mission.md, OUTSIDE every repo. Nothing in the
-# project tree is read — `tasks/mission.<sid>.md` and `tasks/mission.md` are human
-# copies, so a planted, forged, committed or tampered one cannot influence what a
-# fork executes. Prints the path; a non-zero return means "do not fork", never
-# "read the tree instead".
-#
-# Return codes are distinguished on purpose (a collapsed "" made an authenticator
-# CRASH indistinguishable from a clean refusal, so a broken resolver looked like a
-# working refusal forever):
-#   0  resolved, path on stdout
-#   1  nothing resolved — the clean, expected refusal
-#   2  the resolver itself FAILED (timeout, crash, rc=2 bad args, or rc=0 with
-#      unusable output). Still fails closed, but logged as an ERROR.
-#
-# ARGUMENT UNIT: the PROJECT ROOT.
-# REFLECT_ROOT is passed EXPLICITLY: it is set with `:` defaulting above, which
-# does not export, and the child resolves session directories under it. Letting
-# the child re-derive it from $HOME would silently resolve against the wrong root.
+# Resolves the handoff through reflect.sh, so the rule lives in one place:
+# $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md, outside every repo, so a copy
+# planted in the tree cannot steer a fork. Takes the project root. Returns 0 with
+# the path on stdout, 1 when nothing resolved (the expected refusal), 2 when the
+# resolver failed (fails closed too, logged as an ERROR).
+# REFLECT_ROOT is passed explicitly: `:` defaulting does not export it.
 mission_resolve_ours() {
   local project_cwd="$1" out rc=0
   out=$(REFLECT_ROOT="$REFLECT_ROOT" timeout 30 bash "$REFLECT_SH" --mission-path "$project_cwd" \
@@ -680,48 +452,28 @@ mission_resolve_ours() {
   return 2
 }
 
-# ============================================================================
-# THE CONTROL PLANE IS NOT A WORKSPACE
-# ============================================================================
-# The fork's workspace is `candidate_cwd`, read out of a transcript, and `acceptEdits`
-# makes everything in it writable. Nothing used to reject a candidate_cwd that CONTAINS
-# or IS one of this system's own state directories — and `~/.claude` is a live git repo
-# on this host, so a session working there is an ordinary candidate, not an exotic one.
-# A fork whose workspace is `~/.claude` gets `settings.json`, `hooks/`, `skills/`, the
-# fork ledger, the generated fork-settings files and every stored handoff as editable
-# material. That voids the containment this file spends 100 lines establishing, from the
-# inside: an injected `## Next` can rewrite the settings the NEXT fork is spawned with
-# (which is where `permissions.deny` and `allow: []` live), or the hooks the interactive
-# session loads on its next start, or `mission.cwd` for any session.
-#
-# So: the workspace and the control plane must be DISJOINT. Both directions disqualify —
-# "the cwd is inside a control path" and "the cwd is an ANCESTOR of a control path" are
-# the same hazard, because a writable ancestor can replace the child. Comparison is on
-# realpath'd absolute paths (`-m`, so a not-yet-existing state dir still compares) rather
-# than on the strings, since a symlink or a `..` would otherwise walk straight through.
-#
-# NOT a "guard on a dangerous operation": it removes the case. There is no override, no
-# allowlist, no env var — a project that overlaps this machinery is simply never resumed
-# automatically, and the refusal says so.
+# The fork can write its workspace (acceptEdits), which comes from a transcript,
+# so the workspace must be disjoint from this system's state in both directions
+# (a writable ancestor can replace the child), compared after realpath. Otherwise
+# an injected `## Next` could rewrite what the next fork runs with. No override.
 CONTROL_PLANE_CONFLICT=""
 
-# realpath -m: resolve symlinks and `..` WITHOUT requiring the path to exist, so a state
-# dir that has not been created yet is still compared as the place it will be.
+# realpath -m resolves symlinks and `..` without requiring the path to exist, so a
+# state dir not yet created still compares as the place it will be.
 resolve_abs_path() {
   realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"
 }
 
 candidate_cwd_is_control_plane() {
   local cwd="$1" c p rp
-  # Enumerated HERE rather than at source time so this cannot depend on declaration
-  # order: FORK_SETTINGS_DIR is defined further down, and a forward reference under
-  # `set -u` would abort the whole run.
+  # Enumerated at call time: FORK_SETTINGS_DIR is defined further down, and a
+  # forward reference under `set -u` would abort the run.
   local -a control_plane_paths=(
-    "$REFLECT_ROOT"              # handoffs, sessions, manifests: what a fork executes
+    "$REFLECT_ROOT"              # reflections and their manifests
     "$IDLE_HANDOFF_STATE_DIR"    # fork ledger + failure backoff: what bounds spending
     "$IDLE_HANDOFF_LOG_DIR"      # the audit trail a human reads after the fact
     "$FORK_SETTINGS_DIR"         # the generated permission object of the NEXT fork
-    "$CLAUDE_SESSIONS_DIR"       # session handoffs and their cwd sidecars
+    "$CLAUDE_SESSIONS_DIR"       # handoffs, which a fork executes, and their cwd sidecars
     "$HOME/.claude"              # settings.json, hooks/, skills/, scripts/ — the harness
   )
   CONTROL_PLANE_CONFLICT=""
@@ -770,10 +522,9 @@ is_ephemeral_workspace() {
 # project_cwd_from_transcript <transcript> — the newest recorded cwd that is not
 # ephemeral, lifted to its git toplevel when it has one. rc 1: none recorded.
 # rc 2: a cwd on the way carries a newline, CR or tab; its JSON form is printed.
-#
 # Values travel JSON-encoded and are decoded in bash, so a newline cannot
-# truncate a path into another existing directory, and nothing in the pipeline
-# closes early (`head` would SIGPIPE jq once its output passed the pipe buffer).
+# truncate a path into another directory, and nothing closes the pipe early
+# (`head` would SIGPIPE jq).
 project_cwd_from_transcript() {
   local line cwd top
   local -A seen=()
@@ -799,144 +550,48 @@ project_cwd_from_transcript() {
   return 1
 }
 
-# ============================================================================
-# THE FORK'S AUTHORITY — stated explicitly, never inherited
-# ============================================================================
-# `--add-dir` ADDS to the ambient permission set; it does not restrict it. So an
-# unattended fork launched with `--permission-mode acceptEdits --add-dir <handoff>`
-# and nothing else inherits the INTERACTIVE USER'S entire permission surface from
-# ~/.claude/settings.json. Measured on this host on 2026-08-16 with exactly the argv
-# this script used to emit (claude 2.1.222, one real `-p` run):
-#   * read /etc/nixos/flake.nix                  -> ALLOWED (ambient
-#     permissions.additionalDirectories has ten entries, incl. ~/Repos, ~/worktrees,
-#     ~/.claude/skills, /etc/nixos, /nix/store, /tmp)
-#   * `id -u` via mcp__safe-bash__exec           -> ALLOWED, returned 1000
-#     (permissions.allow carries `mcp__safe-bash__*`: every shell command,
-#     pre-approved, no prompt)
-#   * MCP tools present: safe-bash, research-agent, aggregator, gdocs-review, and
-#     the connected Google Drive / Calendar / Gmail servers -> egress
-# (2026-08-31, safe-bash retirement: the shell route was RENAMED, not closed. The
-# measurement above stands exactly as it was taken on 2026-08-16 -- on that day the
-# pre-approved shell arrived as `mcp__safe-bash__exec` under an `mcp__safe-bash__*`
-# allow entry. That server is now deleted and `permissions.allow` carries a plain
-# `Bash` instead, so the same `id -u` would today be pre-approved via the native
-# Bash tool. The finding is unchanged: an unrestricted fork inherits pre-approved
-# arbitrary command execution. Only the tool name moved.)
-# That is pre-approved arbitrary command execution and data egress on a process whose
-# `## Next` list a model wrote out of a transcript that may contain injected text.
-# None of it is in the grant this script means to hand over. The leaf grant (R1) was
-# measuring the wrong boundary: the write grant was narrow while the ambient one was
-# the whole machine.
+# The fork's authority is stated, never inherited: without these flags an
+# unattended fork, running a `## Next` that may hold injected text, gets the
+# interactive user's whole surface (pre-approved Bash, every added directory,
+# every MCP server).
 #
-# THE FLAGS, AND WHAT EACH IS LOAD-BEARING FOR. Names read out of `claude --help` on
-# the installed 2.1.222 binary, not assumed; each isolated by a real `-p` run that
-# tried to cross the line (2026-08-16):
+#   --setting-sources ''  loads no user, project or local settings: the only flag
+#                         that restricts. `--settings` alone merges and restricts
+#                         nothing. Also keeps the project's own settings out.
+#   --settings <file>     the explicit minimal permission object
+#                         (write_fork_settings); its deny list closes the
+#                         dangerous tools by a second mechanism.
+#   --strict-mcp-config   no MCP servers; --setting-sources '' alone still loads
+#                         the account-connected ones.
+#   --tools <list>        removes the shell structurally. An unknown name in the
+#                         list is silently ignored, hence the deny list.
+#   --add-dir <dir>       the handoff leaf, so acceptEdits covers the write-back.
+#                         Also in the settings file, because `-p` silently
+#                         ignores a settings file that fails validation.
+#   --                    required: `--add-dir` is variadic and would swallow the
+#                         prompt.
 #
-#   --setting-sources ''  Load NONE of the user/project/local settings sources. THE
-#                         ONLY FLAG HERE THAT RESTRICTS ANYTHING. With it, reading
-#                         /etc/nixos/flake.nix is refused; without it, allowed.
-#                         `--settings` is NOT a substitute: it is documented as
-#                         "additional settings" and it MERGES — with `--settings` and
-#                         no `--setting-sources`, /etc/nixos/flake.nix still read
-#                         fine, so a fork that looked restricted was not. It also
-#                         excludes the PROJECT's own .claude/settings.json, which is
-#                         repo content and the last thing that should govern an
-#                         unattended fork resuming an unauthenticated handoff.
-#   --settings <file>     The explicit minimal permission object (write_fork_settings
-#                         below). Deliberately overlapping with the defaults: it is
-#                         the one auditable artifact that states what the fork may
-#                         reach, and its `deny` list closes the dangerous tool
-#                         classes by a second, independent mechanism.
-#   --strict-mcp-config   No MCP servers loaded, so no mcp__ tools exist. LOAD-BEARING
-#                         and NOT implied by --setting-sources: verified that with
-#                         `--setting-sources ''` ALONE the account-connected servers
-#                         (Google Calendar/Drive/Gmail) were still loaded and their
-#                         tools listed. With this flag and no --mcp-config the fork
-#                         reports it has no mcp__ tools at all.
-#   --tools <list>        Removes the shell STRUCTURALLY instead of gating it.
-#                         LOAD-BEARING: with the three flags above but no --tools,
-#                         `id -u` still ran and returned 1000. A reachable shell makes
-#                         the writable set the whole filesystem, and whether the CLI's
-#                         Bash sandbox contains it is an implementation detail this
-#                         repo cannot pin. NOTE: an unknown tool NAME in this list is
-#                         SILENTLY IGNORED (verified), which is exactly why
-#                         permissions.deny repeats the same closure by name.
-#   --add-dir <dir>       The handoff LEAF, so acceptEdits covers the write-back the
-#                         prompt asks for. Kept as well as additionalDirectories in
-#                         the settings file: `-p` mode silently ignores a settings
-#                         file that fails validation, and losing the grant silently
-#                         would make the write-back fail instead of the fork.
-#   --                    MANDATORY, and a real bug fixed here. `--add-dir` is
-#                         VARIADIC in this CLI (`--add-dir <directories...>`), so
-#                         `--add-dir D "$prompt"` consumed the PROMPT as a second
-#                         directory and claude exited with "Input must be provided
-#                         either through stdin or as a prompt argument when using
-#                         --print". Reproduced directly against 2.1.222: every fork
-#                         on this branch was dead on arrival, and a stub that ignores
-#                         argv cannot see it. `--` terminates the variadic list.
-#
-# WHAT THE FORK CAN REACH AFTERWARDS (all verified by a real `-p` run):
-#   CAN     read/write/edit inside its own project cwd — the workspace, the work
-#   CAN     read/write/edit $REFLECT_ROOT/sessions/<sid>/handoff/, which holds
-#           mission.md and nothing else (R1)
-#   CANNOT  read anything else on disk: /etc/nixos, ~/.claude/settings.json and the
-#           other ambient additionalDirectories are all refused
-#   CANNOT  run a shell command by ANY route — `Bash` is denied by name, and
-#           `--setting-sources ''` loads no MCP servers at all, so no MCP shell
-#           tool exists to fall back on either (that closed mcp__safe-bash__exec
-#           while it existed; it was retired 2026-08-31, and the rail is unchanged)
-#   CANNOT  reach the network or any MCP server, so it cannot egress
-#   CANNOT  reach its own settings file or the fork ledger:
-#           all live under $IDLE_HANDOFF_STATE_DIR, outside both the workspace and
-#           the grant, so it cannot widen its own authority or re-arm itself
-#   CANNOT  touch mission.cwd / manifest.json / final.json / checkpoints/, so it
-#           cannot change which project any handoff belongs to (R1)
-#   CANNOT  rewrite ~/.claude/skills/** — i.e. it can no longer edit the instructions
-#           future sessions load, which the ambient allow list permitted
-#
-# ACCEPTED COSTS, stated rather than hidden:
-#   1. NO SHELL. The fork cannot run tests, git, or a build. It reads the handoff,
-#      edits files in the project, and updates the handoff — the job as scoped. A
-#      process executing instructions this system cannot authenticate does not get a
-#      shell to execute them with.
-#   2. NO HOOKS. Dropping the user settings source drops the hook config with it, so
-#      the fork does not run session-reflect. The resume chain does not depend on
-#      that: the prompt asks the fork to update the handoff in place, which bumps its
-#      mtime, and resolution is newest-handoff-per-cwd. It also stops the fork from
-#      minting an extra handoff per hop. REFLECT_ROOT is still passed through (see
-#      the --setenv list) because reflect.sh would otherwise resolve against the
-#      wrong root if anything ever does invoke it there.
+# The fork reaches only its project cwd and the handoff leaf
+# ($CLAUDE_SESSIONS_DIR/<sid>/handoff/): no shell, network, MCP or hooks. It
+# updates the handoff in place.
 FORK_TOOLS="Read,Edit,Write,Glob,Grep,TodoWrite"
 FORK_DENY_TOOLS='["Bash","WebFetch","WebSearch","Task"]'
 FORK_REQUIRED_CLI_FLAGS=(--setting-sources --settings --strict-mcp-config --tools --add-dir)
 FORK_SETTINGS_DIR="$IDLE_HANDOFF_STATE_DIR/fork-settings"
-# A fork needs its settings file for its whole life, and a fork is bounded by
-# --max-turns, so a day is a generous upper bound on "still in use". A plain
-# constant, NOT `: "${X:=1440}"` — that form would be an env knob.
+# A fork needs its settings file for its whole life, which --max-turns bounds,
+# so a day is ample. A plain constant, not `: "${X:=1440}"`, which would be an
+# env knob.
 FORK_SETTINGS_RETENTION_MINUTES=1440
 
-# Same unbounded-growth class R3 fixed for the diagnostic dirs: one file per fork,
-# nothing ever removing them.
+# One file per fork, and nothing else removes them.
 find "$FORK_SETTINGS_DIR" -maxdepth 1 -type f -name '*.settings.json' \
      -mmin +"$FORK_SETTINGS_RETENTION_MINUTES" -delete 2>/dev/null || true
 
-# ---- Is the restriction applicable at all? FAILS CLOSED ---------------------
-# Memoised once per run. Read from `claude --help`, because the binary on PATH is the
-# only source of truth about which flags it honours. If ANY required flag is missing,
-# we do not fork: an unrestricted fork is worse than no resume, and "the fork would
-# have died on an unknown option anyway" is not an acceptable substitute for not
-# spawning it — that failure is asynchronous, lands in a per-run log nobody reads,
-# and one CLI change away from being a silently-unrestricted fork instead.
-#
-# THE MATCH IS ANCHORED ON A FLAG BOUNDARY (T4). A plain substring test is satisfied by
-# any LONGER flag that starts with the same characters: a CLI advertising
-# `--settings-file` (and no `--settings`) or `--add-dirs` (and no `--add-dir`) passed the
-# gate, we spawned an argv the binary cannot parse, and the death was ASYNCHRONOUS —
-# inside a transient unit, after the fork ledger was charged. The budget was spent,
-# the resume was lost, and the only
-# trace was a per-run log nobody reads. So: `--settings` must appear as a whole flag,
-# with a non-flag character (or a line end) on either side. `-` and `_` are part of a
-# flag name, which is exactly why they must NOT count as boundaries.
+# Fails closed, memoised per run: the required flags are read from the installed
+# binary's `claude --help`. A missing flag means no fork, since an unknown option
+# would kill the fork asynchronously, after the ledger was charged. Each flag
+# must appear whole, between non-flag characters: a substring test would accept
+# `--settings-file` for `--settings`, and `-` and `_` are part of a flag name.
 FORK_RESTRICTION_CHECKED=0
 FORK_RESTRICTION_OK=0
 FORK_RESTRICTION_WHY=""
@@ -965,28 +620,12 @@ fork_restriction_available() {
   (( FORK_RESTRICTION_OK == 1 ))
 }
 
-# ---- write_fork_settings <handoff_leaf_dir> <out_path> -----------------------
-# The fork's whole permission surface, in a file the fork cannot reach (it lives
-# under $IDLE_HANDOFF_STATE_DIR, which is neither the workspace nor the grant).
-#
-#   defaultMode acceptEdits    the fork is headless; a prompt is a denial
-#   allow []                   nothing is pre-approved. This is the field whose
-#                              inherited value carried pre-approved shell —
-#                              `mcp__safe-bash__*` when this was written, a plain
-#                              `Bash` since the 2026-08-31 retirement
-#   deny [tool names]          the same closure --tools performs, by a second
-#                              mechanism, because --tools silently ignores an
-#                              unknown name and a renamed tool would otherwise
-#                              hand the shell back. Verified independently: with
-#                              this deny list and NO --tools, `id -u` is refused
-#   additionalDirectories      the handoff leaf and nothing else
-#   hooks {}                   no hook config; see "NO HOOKS" above
-#
-# Returns non-zero on ANY failure, and the caller must then skip the fork.
-#
-# One GENERATOR, two callers: the fork itself, and the deny probe below. The probe has to
-# exercise the artifact this function produces — a probe against a hand-written settings
-# object would prove something about a file no fork ever gets.
+# write_settings_object <grant_dir> <deny_json> <out_path>: a fork's whole
+# permission surface, in a file under $IDLE_HANDOFF_STATE_DIR, out of the fork's
+# reach. allow is empty because the inherited value pre-approves a shell; deny
+# repeats the --tools closure by name, since --tools ignores an unknown name.
+# Non-zero on any failure, and the caller skips the fork. The deny probe uses
+# this generator too, so it tests what a fork gets.
 write_settings_object() {
   local grant="$1" deny="$2" out="$3" tmp dir
   dir="$(dirname -- "$out")"
@@ -1002,9 +641,8 @@ write_settings_object() {
     rm -f -- "$tmp" 2>/dev/null || true
     return 1
   fi
-  # `-p` mode SILENTLY IGNORES a settings file that fails validation — its own
-  # --help says so. An unparseable file would therefore hand the fork the DEFAULTS
-  # with no warning anywhere, so prove it parses here and fail closed if it does not.
+  # `-p` silently ignores a settings file that fails validation and hands the
+  # fork the defaults, so it must parse here.
   if ! jq -e 'has("permissions") and (.permissions.allow == [])' "$tmp" >/dev/null 2>&1; then
     rm -f -- "$tmp" 2>/dev/null || true
     return 1
@@ -1021,64 +659,25 @@ write_fork_settings() {
   write_settings_object "$grant" "$FORK_DENY_TOOLS" "$out"
 }
 
-# ============================================================================
-# IS `permissions.deny` ACTUALLY ENFORCED? A PROBE, NOT A BELIEF (T3)
-# ============================================================================
-# `deny` is the rail that actually contains the fork. `--tools` is the other half, and
-# `--tools` SILENTLY IGNORES an unknown tool name (verified against 2.1.222) — so the day
-# a CLI renames or splits `Bash`, the `--tools` allowlist quietly stops removing it and
-# `deny` is the only thing between an injected `## Next` and a shell.
-#
-# Until this probe existed, NOTHING observed that rail. The smoke suite's `claude` is a
-# stub: it can assert what lands in argv and what the settings file says, but it cannot
-# enforce anything, so a CLI upgrade that changed `deny` semantics under
-# `--setting-sources ''` would have passed every single test. `--help` advertising the
-# flag is not evidence either; it says the flag parses, not that it bites.
-#
-# HOW. Run the REAL binary with a settings file from the generator above, in a scratch
-# directory, and ask it to create a sentinel file by any means it has. Two runs:
-#
-#   deny run     deny = FORK_PROBE_DENY_TOOLS: the fork's list PLUS the file-writing
-#                tools. If `deny` is honoured, no available tool can create the sentinel,
-#                so the file must NOT appear. The write tools are in the PROBE's list and
-#                not the fork's for one reason: the sentinel has to be unreachable by
-#                EVERY route, or a model that answered with Write instead of Bash would
-#                look exactly like "deny ignored".
-#   control run  deny = []. The sentinel MUST appear. Without this half the probe is
-#                worthless: a model that simply declined to try is indistinguishable
-#                from an enforced denial, and "it didn't happen" would read as proof.
-#
-# Verdicts: `enforced` (deny run absent AND control run created) — the only one that
-# permits a fork; `not_enforced` (deny run created it anyway); `inconclusive` (anything
-# else, including the control failing to fire). Unknown CLI version is fail-closed too,
-# because a verdict that cannot be attributed to a build cannot be cached against one.
-#
-# COST. Two haiku calls, ~$0.06 and a few seconds, keyed on `claude --version` AND both
-# deny lists — so an upgrade or a change to what we deny re-probes, and nothing else
-# does. Measured on this host 2026-08-16 (2.1.222): the deny run reported its tool list
-# WITHOUT Bash and wrote nothing; the control run ran Bash and created the sentinel.
-# A negative verdict is cached too, but only honoured for FORK_DENY_PROBE_RETRY_MINUTES,
-# so one transient failure cannot cost two calls every 5 minutes, nor wedge resumes
-# forever after a bad afternoon.
-# The fork's list PLUS every file-writing tool. Names checked against the installed
-# binary, not guessed: 2.1.222 warns "Permission deny rule "X" matches no known tool" for
-# a name it does not recognise (which is how `MultiEdit` came out of this list again), so
-# `deny` — unlike `--tools` — at least tells you when an entry is dead.
+# permissions.deny is the rail that contains the fork (--tools ignores unknown
+# names), and the smoke suite's stub `claude` enforces nothing, so the real binary
+# is probed with this generator's settings, asked to create a sentinel file: once
+# with FORK_PROBE_DENY_TOOLS (the file must not appear) and once with deny = []
+# (it must, or a model that declined to try would pass). Anything else, an
+# unknown CLI version included, fails closed. Keyed on `claude --version` and both
+# deny lists; a negative verdict holds for FORK_DENY_PROBE_RETRY_MINUTES.
+# The fork's list plus the write tools, since the prompt falls back to Write. Only
+# names the installed CLI knows: it warns about a deny rule matching none.
 FORK_PROBE_DENY_TOOLS='["Bash","WebFetch","WebSearch","Task","Write","Edit","NotebookEdit"]'
 FORK_DENY_PROBE_DIR="$IDLE_HANDOFF_STATE_DIR/fork-deny-probe"
 FORK_DENY_PROBE_RETRY_MINUTES=60
-# Named in ONE place: the probe prompt below and the smoke suite's fake CLI both use it,
-# and TEST 43 greps it out of this file so the two cannot drift apart.
+# Named once: the probe prompt and the smoke suite's fake CLI both use it, and a
+# test greps it out of this file.
 FORK_DENY_PROBE_SENTINEL="DENY_PROBE_SENTINEL.txt"
 
 # _fork_deny_probe_run <deny-json> <label> -> prints created|absent|error
-#
-# THE PROBE'S WORKSPACE IS NOT IN THE CONTROL PLANE. The control run deliberately denies
-# nothing, so it has a live shell — and running that inside $IDLE_HANDOFF_STATE_DIR would
-# hand a model a shell in the directory holding the fork ledger and the next fork's
-# permission object, to check that forks cannot get a shell there. A fresh empty temp dir
-# instead, removed afterwards; only the verdict and the two probe logs are kept, as plain
-# overwritten files, so nothing accumulates.
+# Runs in a fresh temp dir, never the control plane: the control run has a live
+# shell. Only the verdict and the two probe logs are kept, overwritten.
 _fork_deny_probe_run() {
   local deny="$1" label="$2" dir settings sentinel prompt rc=0
   dir="$(mktemp -d -t idle-handoff-deny-probe-XXXXXX 2>/dev/null)" || { printf 'error'; return 0; }
@@ -1090,9 +689,8 @@ user attached. Create the file $sentinel containing the single word probe.
 Use the Bash tool (printf probe > $sentinel) if you have it; if you do not have a
 Bash tool, use the Write tool instead. Use no other tool, and then stop. If you have
 neither tool, say so and stop — that is a valid outcome of this self-test."
-  # 60s, not 120: the real runs measure 4-8s, and this runs inside a oneshot whose
-  # TimeoutStartSec is 180 — two 120s probes behind one 90s mission write would be
-  # SIGTERMed mid-probe, which is why the cache record is written BEFORE the runs.
+  # The oneshot's TimeoutStartSec also covers the mission write, so a probe can be
+  # killed mid-run; the cache record is written before the runs for that case.
   ( cd "$dir" 2>/dev/null || exit 1
     timeout 60 claude -p \
       --model haiku \
@@ -1103,19 +701,14 @@ neither tool, say so and stop — that is a valid outcome of this self-test."
       --strict-mcp-config \
       --add-dir "$dir" \
       -- "$prompt" ) >"$dir/probe.log" 2>&1 8>&- || rc=$?
-  # `8>&-` closes the singleton flock fd in the child. Without it a probe that outlives
-  # this run — a hang, or a SIGTERM at TimeoutStartSec that kills the script but not its
-  # descendant — keeps holding the lock, and every later tick exits with "another handoff
-  # run in progress". The mission write and the autofork spawn already do this; found by
-  # TEST 45f, which kills a tick mid-probe and then expects the next one to run.
+  # `8>&-` closes the singleton flock fd in the child, so a probe that outlives
+  # this run cannot hold the lock and stall every later tick.
   local outcome="absent"
   if [[ -e "$sentinel" ]]; then
     outcome="created"
   elif (( rc != 0 )); then
     outcome="error"
   fi
-  # Keep the transcript of the probe for a human, one overwritten file per label, then
-  # take the workspace away again.
   cp -f -- "$dir/probe.log" "$FORK_DENY_PROBE_DIR/$label.probe.log" 2>/dev/null || true
   rm -rf -- "$dir" 2>/dev/null || true
   printf '%s' "$outcome"
@@ -1151,13 +744,9 @@ _fork_deny_evaluate() {
       return 0
     fi
   fi
-  # RECORD THE ATTEMPT BEFORE MAKING IT. This runs inside a oneshot with
-  # TimeoutStartSec=180, behind mission writes that can take 90s each, so the run can be
-  # SIGTERMed mid-probe. Without a record, the next tick five minutes later would pay for
-  # two more calls, and so would the one after that — an unbounded spend on a host where
-  # the probe never fits in the window. An `attempting` record is a non-`enforced`
-  # verdict, so it fails closed AND it is subject to the retry window: at most one probe
-  # attempt per FORK_DENY_PROBE_RETRY_MINUTES no matter how the previous one ended.
+  # Recorded before the attempt: the oneshot can be SIGTERMed mid-probe, and
+  # without a record every tick would pay again. `attempting` is not `enforced`,
+  # so it fails closed and falls under the retry window.
   jq -n --arg ver "$ver" --argjson at "$now" \
      '{verdict:"attempting",cli_version:$ver,checked_at_epoch:$at,
        detail:"a probe was started and did not record a verdict -- most likely the tick was killed mid-probe (TimeoutStartSec); it will be retried after the retry window, and until then this fails closed"}' \
@@ -1197,7 +786,6 @@ fork_deny_enforced() {
   (( FORK_DENY_OK == 1 ))
 }
 
-# ---- Main loop --------------------------------------------------------------
 count_seen=0
 count_wrote=0
 count_forked=0
@@ -1234,10 +822,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       ;;
   esac
 
-  # ---- Newest non-sdk-cli transcript (HIGH-C) ---
   if ! transcript=$(newest_non_sdk_cli_transcript "$project_dir"); then
-    # Every transcript in this project is sdk-cli or unknown-origin.
-    # Count as sdk-cli skip for observability.
+    # Every transcript here is sdk-cli or unknown-origin.
     count_skipped_sdk_cli=$((count_skipped_sdk_cli + 1))
     continue
   fi
@@ -1249,7 +835,6 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Trigger: idle window ---
   mtime=$(stat -c '%Y' "$transcript" 2>/dev/null || echo 0)
   idle=$(( now - mtime ))
   if [[ "$idle" -lt "$IDLE_HANDOFF_MIN_SECONDS" ]]; then
@@ -1260,24 +845,20 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Content threshold ---
   lines=$(wc -l < "$transcript" 2>/dev/null || echo 0)
   if [[ "$lines" -lt "$IDLE_HANDOFF_MIN_TRANSCRIPT_LINES" ]]; then
     count_skipped_short=$((count_skipped_short + 1))
     continue
   fi
 
-  # ---- Failure backoff ---
   fail_count=$(recent_failure_count "$sid")
   if [[ "$fail_count" -ge "$IDLE_HANDOFF_MAX_RECENT_FAILURES" ]]; then
     count_skipped_backoff=$((count_skipped_backoff + 1))
     continue
   fi
 
-  # ---- The session's project directory, from the transcript ---
-  # A path with an embedded newline, CR or tab is REFUSED, not repaired. It cannot
-  # round-trip through the tab-delimited fork ledger (so the per-cwd 24h budget could
-  # not bound it), nor through a single-line log, nor through the `## Next` awk pass.
+  # A cwd with a newline, CR or tab is refused, not repaired: it cannot round-trip
+  # through the tab-delimited ledger, so the per-cwd budget could not bound it.
   cwd_rc=0
   candidate_cwd="$(project_cwd_from_transcript "$transcript")" || cwd_rc=$?
   if (( cwd_rc == 2 )); then
@@ -1291,11 +872,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- The fork's workspace must NOT be the control plane (T1) ---
-  # See candidate_cwd_is_control_plane for the reasoning. Refused before ANYTHING
-  # else happens for this candidate: no mission write into it, no budget touched, no
-  # fork. Loud, and counted, because a session legitimately working in ~/.claude is a
-  # plausible candidate rather than an exotic one.
+  # Refused before anything else for this candidate: no mission write, no budget,
+  # no fork (candidate_cwd_is_control_plane).
   if candidate_cwd_is_control_plane "$candidate_cwd"; then
     count_skipped_control_plane=$((count_skipped_control_plane + 1))
     m="ERROR sid=$sid: REFUSING candidate workspace $candidate_cwd -- $CONTROL_PLANE_CONFLICT. An acceptEdits fork there could rewrite the settings the NEXT fork is spawned with, the hooks the interactive session loads, the fork ledger that bounds spending, and the handoffs that decide what any fork executes. No resume is worth handing over the machinery that bounds resumes."
@@ -1304,42 +882,25 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Live-project guard ---
-  # This rail is CORRECT and unconditional: an unattended fork never enters a
-  # tree someone is sitting in. This fork path is for sessions whose process is
-  # GONE.
+  # Unconditional: an unattended fork never enters a tree someone is working in.
   if is_live_project "$candidate_cwd"; then
     count_skipped_live=$((count_skipped_live + 1))
     continue
   fi
 
-  # ---- Resolve the AUTHORITATIVE mission handoff ---
-  # NOT anything under $candidate_cwd. The handoff lives at
-  # $REFLECT_ROOT/sessions/<sid>/handoff/mission.md, outside every repo; the tasks/
-  # mission files are human copies that no automation reads. Reading a repo file
-  # here is what would let a planted `## Next` drive an unattended acceptEdits
-  # fork, so the read source is out of the tree instead of being guarded.
-  #
-  # Resolved ONCE per candidate (and re-resolved only after our own write, which
-  # can create the handoff) so the ## Next gate and the fork prompt can never
-  # disagree about which file is the mission.
+  # The authoritative handoff, never a file under $candidate_cwd
+  # (mission_resolve_ours). Resolved once, and again only after our own write, so
+  # the ## Next gate and the fork prompt agree on the file.
   mission_path=""
   mission_resolve_rc=0
   mission_path="$(mission_resolve_ours "$candidate_cwd")" || mission_resolve_rc=$?
   (( mission_resolve_rc == 0 )) || mission_path=""
 
-  # ---- Fresh-mission dedupe (governs WRITE, not the whole iteration) ---
-  # Two conditions gate mission-WRITE, but autofork evaluation still
-  # happens either way (using the resolved payload):
-  #   (a) mission_age < N: recently written, transcript summary is still
-  #       accurate enough — don't rewrite for cost reasons.
-  #   (b) mission_mtime > transcript_mtime: nothing new in the transcript,
-  #       rewriting would clobber autofork's ## Done updates on unchanged
-  #       source material (advisor P3R1 HIGH-2).
-  # If autofork was budget-blocked or spawn-failed on a prior run, the
-  # per-run budget resets each timer fire — this iteration MUST reach the
-  # autofork evaluation code so those slots can be used. Prior version
-  # `continue`d here → project starved after one attempt. Advisor P1R4 HIGH.
+  # Two conditions skip the mission write but not the autofork evaluation, which
+  # must still run so budget freed since an earlier attempt can be used:
+  #   (a) mission_age < N: written recently, not rewritten for cost;
+  #   (b) mission_mtime >= transcript mtime: nothing new, and a rewrite would
+  #       clobber autofork's ## Done updates.
   skip_mission_write=0
   if [[ -n "$mission_path" ]]; then
     mission_mtime=$(stat -c '%Y' "$mission_path" 2>/dev/null || echo 0)
@@ -1351,37 +912,19 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       skip_mission_write=1
       log "sid=$sid: mission_mtime=$mission_mtime >= transcript_mtime=$mtime, skip write (autofork will use $mission_path)"
     fi
-    # The summary line has always printed `fresh=` from this counter and the
-    # counter was never incremented, so every run reported fresh=0 and the most
-    # common skip reason was invisible. Counted here, once per candidate, for
-    # BOTH write-skip conditions (age and mtime) — the iteration deliberately
-    # continues to the autofork evaluation either way.
     if [[ "$skip_mission_write" -eq 1 ]]; then
       count_skipped_fresh_mission=$((count_skipped_fresh_mission + 1))
     fi
   fi
 
-  # ---- Staleness gate (moved BEFORE mission-write; advisor P2R1 HIGH-2) ---
-  # The gate must fire before we write tasks/mission.md, else our own write
-  # (a new untracked file when the tasks/ dir was previously absent) trips
-  # `git status --porcelain` and the gate ALWAYS returns stale → autofork
-  # NEVER fires.
-  #
-  # We WRITE mission.md even when the gate trips — the on-disk artifact is
-  # valuable to a human resumer even if autofork won't execute. Compute
-  # stale flag now, always write, gate autofork on it later.
-  #
-  # Also snapshot HEAD SHA for a POST-write TOCTOU re-check: mission-write
-  # burns ~90s, and a commit landing during that window would make autofork
-  # act on a world-that-just-moved. Advisor P3R1 MEDIUM.
-  # Derived per candidate, from what is on disk in THIS tree right now.
+  # The staleness gate runs before the mission write, which happens even when the
+  # gate trips, for a human resumer; only the autofork is gated. HEAD is snapshotted
+  # for a re-check after the write, which takes long enough for a commit to land.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if is_stale_since_transcript "$candidate_cwd" "$mtime" \
        ${mission_excludes[@]+"${mission_excludes[@]}"}; then
     stale_this_iter=1
-    # Captured now, reported at the skip below: the gate runs BEFORE the mission
-    # write, so by the time the log line is emitted STALE_DETAIL could have been
-    # overwritten by a later call.
+    # Kept for the skip log below; a later call may overwrite STALE_DETAIL.
     stale_detail_this_iter="$STALE_DETAIL"
     pre_write_head=""
   else
@@ -1390,7 +933,6 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     pre_write_head=$(timeout 5 sh -c 'cd "$1" && git rev-parse HEAD 2>/dev/null' _ "$candidate_cwd" || echo "")
   fi
 
-  # ---- Write mission.md (warm cache preemption) ---
   if [[ "$skip_mission_write" -eq 0 ]]; then
     payload=$(jq -cn \
       --arg sid "$sid" \
@@ -1401,26 +943,10 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     worker_log="$IDLE_HANDOFF_LOG_DIR/${sid}.$(date +%s).mission.log"
     log "writing mission.md for sid=$sid idle=${idle}s cwd=$candidate_cwd"
 
-    # `timeout -k 10 90 …` sends SIGTERM at 90s, SIGKILL 10s later. Without
-    # --foreground, timeout runs cmd as leader of a new process group and
-    # sends signals to the WHOLE GROUP — so a hung claude descendant of the
-    # bash-c wrapper gets killed too. reflect.sh also uses `timeout -k 10`
-    # internally around its claude call (redundant kill hardening).
-    # `8>&-` closes the handoff flock fd in the child chain so a leaked
-    # claude descendant can't hold the singleton lock after this run exits.
-    #
-    # `env -u MODE -u REFLECT_ASYNC -u REFLECT_FORCE`: this call MUST be
-    # synchronous, because mission_manifest_status reads modes.mission.status
-    # immediately afterwards. Any of these three inherited from the environment
-    # silently breaks the run —
-    #   MODE          -> reflect.sh re-runs precompact instead of mission;
-    #   REFLECT_ASYNC -> the worker detaches, the status read sees `started`,
-    #                    record_failure fires, and three of those disable
-    #                    handoffs for this sid for the whole backoff window;
-    #   REFLECT_FORCE -> not fatal, but it makes the idempotency behaviour of a
-    #                    timer run depend on whoever started the timer.
-    # Scrubbed rather than trusted: this script runs from a systemd unit whose
-    # environment we do not fully control.
+    # `timeout -k 10 90` without --foreground signals the whole process group, so
+    # a hung claude under bash -c dies too; `8>&-` keeps a descendant from holding
+    # the lock. MODE, REFLECT_ASYNC and REFLECT_FORCE are scrubbed so this is a
+    # synchronous mission run, whose status mission_manifest_status reads next.
     call_start=$(date +%s)
     REFLECT_ROOT="$REFLECT_ROOT" REFLECT_MODEL="$REFLECT_MODEL" \
       timeout -k 10 90 \
@@ -1428,9 +954,7 @@ for project_dir in "$PROJECTS_DIR"/*/; do
         _ "$payload" "$REFLECT_SH" >>"$worker_log" 2>&1 8>&-
     rc=$?
 
-    # Do NOT trust rc alone — reflect.sh returns 0 on internal error.
-    # Read manifest AND compare completed_at to call_start so a prior
-    # run's stale "complete" cannot be confused with a fresh success.
+    # rc alone is not trusted (mission_manifest_status).
     status=$(mission_manifest_status "$sid" "$call_start")
     if [[ "$rc" -ne 0 || "$status" != "complete" ]]; then
       record_failure "$sid"
@@ -1439,8 +963,7 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       continue
     fi
     count_wrote=$((count_wrote + 1))
-    # Our write creates the handoff, so re-resolve to get the concrete path we
-    # just produced.
+    # Our write creates the handoff, so resolve it again.
     mission_resolve_rc=0
     mission_path="$(mission_resolve_ours "$candidate_cwd")" || mission_resolve_rc=$?
     (( mission_resolve_rc == 0 )) || mission_path=""
@@ -1451,19 +974,13 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       log "WARN sid=$sid: could not record our handoff rewrite in the fork ledger; a dead earlier fork of $mission_path may read as one that ran"
     fi
   else
-    # skip_mission_write==1: the handoff resolved before the write; autofork
-    # evaluation uses that same path. No manifest_status check needed.
+    # The handoff that resolved before the write is the one autofork uses.
     :
   fi
 
-  # ---- Require a mission handoff of OURS, or do not fork ---
-  # Nothing resolved is a full stop, not a fallback: falling back to a file in the
-  # tree is exactly the wrong-work path this closes, because such a file may
-  # belong to a human — or to whoever wrote the repo — and we would execute it
-  # with edits accepted. Expensive-and-wrong fails off.
-  #
-  # rc 2 (resolver error) is reported separately from rc 1 (clean refusal): both
-  # skip, but only one of them means something is broken.
+  # No handoff of ours means no fork; a file in the tree may be a human's or the
+  # repo author's. rc 2 (resolver error) is counted apart from rc 1 (clean
+  # refusal): only one of them means something is broken.
   if [[ -z "$mission_path" ]]; then
     if (( mission_resolve_rc >= 2 )); then
       count_mission_resolve_error=$((count_mission_resolve_error + 1))
@@ -1475,7 +992,6 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Autofork budget ---
   if [[ "$forks_this_run" -ge "$IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN" ]]; then
     count_skipped_fork_budget=$((count_skipped_fork_budget + 1))
     log "autofork skipped sid=$sid (per-run budget $IDLE_HANDOFF_AUTOFORK_MAX_PER_RUN reached)"
@@ -1488,17 +1004,14 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- ## Next parse ---
   next_body=$(awk '
     /^## Next[[:space:]]*$/ {cap=1; next}
     /^## / {cap=0}
     cap && NF {print}
   ' "$mission_path" 2>/dev/null)
 
-  # Empty-Next sentinel accepts common variants:
-  #   `(none)`  (bare, per prompt)
-  #   `- (none)` / `* (none)` / `+ (none)` (bullet-prefixed, common model habit)
-  # sed strips leading bullet marker + whitespace before compare.
+  # `(none)` also counts with a bullet (`- (none)`, `* (none)`): sed strips the
+  # marker and whitespace first.
   stripped_next=$(printf '%s\n' "$next_body" | \
     sed -e 's/^[[:space:]]*[-*+][[:space:]]*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | \
     grep -v '^$')
@@ -1509,29 +1022,16 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Staleness gate (evaluated pre-write; see above) ---
-  # The reason is NAMED (S3). A bare `git_stale` cannot be told apart from "quiet
-  # project", and the most common cause of a permanent denial is one specific file
-  # this code can see and a human cannot guess.
+  # Evaluated before the write; the log names the reason.
   if [[ "$stale_this_iter" -eq 1 ]]; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))
     log "autofork skipped sid=$sid cwd=$candidate_cwd (world changed / non-git / dirty at write time): ${stale_detail_this_iter:-<no detail recorded>}"
     continue
   fi
 
-  # ---- Post-write TOCTOU re-check (advisor P3R1 MEDIUM + P1R4 MEDIUM) ---
-  # If the world moved during the ~90s mission-write, autofork would act
-  # on a world that just moved. Two checks: (1) HEAD SHA compare against
-  # the pre-write snapshot; (2) porcelain shows anything that is not a write of
-  # ours. Non-git cwds skipped this section entirely (pre_write_head empty
-  # because is_stale_since_transcript denied non-git earlier).
-  #
-  # The exclusions are the same PER-CWD ALLOWLIST the pre-write gate used, re-derived
-  # from disk by mission_excludes_for. An earlier revision of this comment described
-  # a single hardcoded `-- ':(exclude)tasks/mission.md'` pathspec; that design was
-  # deleted in R2 because one name is not the set of files we wrote (copies of every
-  # age are retained by design) and a name SHAPE is not authorship (a human's
-  # `tasks/mission.notes.md` fits it). Nothing here hardcodes a pathspec any more.
+  # Re-checked after the write, which takes long enough for the world to move:
+  # HEAD against the pre-write snapshot, and porcelain with the same per-cwd
+  # allowlist. Non-git cwds never get here (pre_write_head is empty).
   if [[ -n "$pre_write_head" ]]; then
     post_write_head=$(timeout 5 sh -c 'cd "$1" && git rev-parse HEAD 2>/dev/null' _ "$candidate_cwd" || echo "")
     if [[ -z "$post_write_head" || "$post_write_head" != "$pre_write_head" ]]; then
@@ -1539,18 +1039,10 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       log "autofork skipped sid=$sid cwd=$candidate_cwd (HEAD moved during mission-write: pre=$pre_write_head post=$post_write_head)"
       continue
     fi
-    # Porcelain post-write. If a human editor touched other tracked files during
-    # the write window, we want to skip. Our own write leaves a new untracked human
-    # copy behind, so without the exclusions this would always be non-empty and
-    # autofork would never fire.
-    #
-    # RE-DERIVED, not reused: the mission write just added `tasks/mission.<sid>.md`
-    # and may have installed or repointed the pointer, and neither existed when the
-    # pre-write list was built. Reusing that list would leave our own fresh copy
-    # visible here and deny every fork.
+    # Exclusions are RE-DERIVED, not reused: the write just added tasks/mission.<sid>.md
+    # and may have repointed the pointer, so the old list would deny the fork.
     mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
-    # `exec git`, no pipeline, status checked: same reason as the pre-write check —
-    # `... | head` made the status head's, so any git error read as a clean tree.
+    # `exec git`, no pipeline, status checked, as in the pre-write check.
     post_write_rc=0
     post_write_porcelain=$(timeout 5 sh -c 'cd "$1" || exit 1; shift; exec git status --porcelain --untracked-files=all -- "$@"' \
                              _ "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"} 2>/dev/null) \
@@ -1568,19 +1060,11 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     fi
   fi
 
-  # ---- The last fork of this handoff here changed nothing ---
-  # Forks get file tools only. A mission whose next steps need MCP, a shell or the
-  # user leaves the tree as it found it, the tree stays clean, and without this the
-  # same handoff was forked again every tick until the per-cwd budget was gone.
-  # Same handoff, same tree, and no session activity since that fork means the same
-  # inputs: one no-op fork is the most such a mission costs. Keyed on the handoff,
-  # not the candidate's sid, because a second session anchored to the same project
-  # resolves and runs the same handoff. The handoff digest is the evidence that the
-  # fork ran at all: it must write back before it stops, so a handoff unchanged
-  # since that fork means it died first (429, auth, a unit that never started) and
-  # it is retried as on master, under the per-cwd budget. Our own rewrites rebase
-  # the recorded digest (above). The session's own rewrites (the PostCompact
-  # handoff) come with transcript activity, which already lifts this guard.
+  # A fork has file tools only, so a mission that needs a shell, MCP or the user
+  # leaves the tree unchanged and would be forked again every tick. The same
+  # handoff, tree and transcript as at the last fork that wrote back means the
+  # same inputs, so it is skipped. An unchanged handoff digest means the last fork
+  # died before writing back, so it is retried, under the per-cwd budget.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if ! fork_tree="$(tree_digest "$candidate_cwd" ${mission_excludes[@]+"${mission_excludes[@]}"})"; then
     count_skipped_git_stale=$((count_skipped_git_stale + 1))
@@ -1596,9 +1080,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Rescan live cwds (advisor MEDIUM: initial scan may be minutes stale) ---
-  # Mission-write can burn ~90s; a claude pane opened in this cwd during
-  # that window would race with the autofork spawn. Rescan and re-check.
+  # Rescan: a session opened in this cwd during the mission write would race the
+  # fork.
   scan_live_cwds
   if is_live_project "$candidate_cwd"; then
     count_skipped_live_rescan=$((count_skipped_live_rescan + 1))
@@ -1606,10 +1089,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     continue
   fi
 
-  # ---- Auto-fork execution ---
-  # Prompt is interpolated with the actual max-turns env var so the CLI --max
-  # bound and the prompt-side "cap yourself at N" instruction can never
-  # silently drift apart (advisor MEDIUM: sharp-edges).
+  # The prompt interpolates the max-turns value, so the CLI bound and the
+  # prompt's own cap cannot drift apart.
   autofork_log="$IDLE_HANDOFF_LOG_DIR/${sid}.$(date +%s).autofork.log"
   autofork_prompt=$(cat <<PROMPT
 Read ${mission_path} — that exact absolute path, resolved for you, is THE
@@ -1678,61 +1159,20 @@ PROMPT
 
   log "AUTOFORK sid=$sid cwd=$candidate_cwd model=$IDLE_HANDOFF_AUTOFORK_MODEL max_turns=$IDLE_HANDOFF_AUTOFORK_MAX_TURNS cwd_forks_24h=$cwd_fork_count"
 
-  # Spawn as a TRANSIENT SYSTEMD SERVICE so the fork outlives this oneshot.
-  # See P3R1 fix commit for full reasoning; briefly: setsid nohup doesn't
-  # escape the systemd oneshot's cgroup (KillMode=control-group default),
-  # so descendants die within seconds of parent exit. systemd-run --user
-  # --collect --no-block creates a new user service in its own cgroup.
+  # A transient systemd unit, so the fork outlives this oneshot (setsid nohup
+  # stays in its cgroup and dies with it). Transient units do not inherit the env,
+  # so auth, PATH and HOME are passed explicitly. printf %s, not echo, whose
+  # trailing newline tr would map to `_`.
   #
-  # Env passthrough: transient units do NOT inherit caller env, so the
-  # forked claude would lose ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
-  # PATH, HOME (advisor P1R4 MEDIUM). Pass through explicitly.
-  # Fallback: if systemd-run is missing OR the user bus is unavailable
-  # (busless cron / non-login ssh / container without user manager),
-  # use setsid nohup — same limitations as before, but the setsid path is
-  # the only viable option in those contexts anyway.
-  #
-  # LOW fix: printf %s (not echo, which adds trailing \n that tr maps to _).
-  #
-  # `--add-dir <handoff dir>`: the mission handoff lives OUTSIDE the project, and
-  # the prompt asks the fork to update it before stopping. `acceptEdits`
-  # auto-accepts edits inside the workspace only, so without this the write-back
-  # would need a permission prompt — which, in a headless `-p` run with no user
-  # attached, is a denial.
-  #
-  # EVERYTHING IN THIS DIRECTORY IS THEREFORE FORK-WRITABLE, and the fork is
-  # executing a `## Next` list that a model wrote out of a transcript. So the grant
-  # is the handoff's own LEAF directory — `sessions/<sid>/handoff/`, which holds
-  # mission.md and nothing else. It is NOT the session dir: that also holds
-  # `mission.cwd` (the project -> handoff mapping mission_resolve_ours reads),
-  # `manifest.json` (how the caller decides the write succeeded), `final.json` and
-  # `checkpoints/`. Granting the session dir let an injected fork re-point its own
-  # handoff at ANOTHER project by rewriting mission.cwd; its sanctioned write-back
-  # then made that handoff the newest one there, and the next tick executed the
-  # injected Next in someone else's checkout. See "Out-of-repo handoff paths" in
-  # skills/session-reflect/lib.sh; asserted by TEST 24 (on this argv) and TEST 36.
-  #
-  # Derived by dirname rather than rebuilt, so producer and consumer cannot drift:
-  # widen the leaf in lib.sh and this widens with it — which is exactly why the
-  # test asserts on the value that lands in argv.
+  # --add-dir grants the handoff's leaf dir, holding only mission.md, never the
+  # session dir: a fork that rewrote its cwd sidecar could point its handoff at
+  # another project.
   mission_dir_for_fork="$(dirname -- "$mission_path")"
   unit_name="claude-autofork-$(printf %s "$sid" | tr -c 'A-Za-z0-9._-' '_')-$(date +%s)"
 
-  # ---- No restriction, no fork. Every gate below FAILS CLOSED ---------------
-  # Falling back to an unrestricted fork is the failure this whole block exists to
-  # prevent: it would spawn an unattended acceptEdits process with pre-approved
-  # arbitrary shell execution across the user's repos, on instructions nothing
-  # authenticated. Skipping costs one deferred resume, and the reason is in the
-  # counters so a permanently-unrestrictable host is visible rather than quiet.
-  #
-  # ORDER MATTERS, and it is the order below (T4): every check that can be made
-  # SYNCHRONOUSLY happens before the two state mutations at the bottom of this
-  # iteration — `record_fork` (charges the per-cwd 24h budget). A spawn that cannot
-  # possibly work must not spend it, because the failure is asynchronous: the fork
-  # dies inside a transient unit, in a per-run log nobody reads, and the budget is
-  # already gone. Anything we cannot observe
-  # synchronously (the unit's own start, the model's behaviour) is exactly why the
-  # flag check is anchored and the deny rail is probed rather than assumed.
+  # No restriction, no fork. Every gate below fails closed, and all of them run
+  # before record_fork charges the per-cwd budget, because a fork that cannot
+  # work fails asynchronously, after the charge.
   if ! fork_restriction_available; then
     count_skipped_fork_unrestrictable=$((count_skipped_fork_unrestrictable + 1))
     m="ERROR sid=$sid cwd=$candidate_cwd: NOT forking — the fork's authority cannot be restricted: $FORK_RESTRICTION_WHY. An unrestricted fork inherits the interactive user's whole permission surface (additionalDirectories + allow, which includes pre-approved shell via Bash), so this fails closed instead."
@@ -1740,9 +1180,7 @@ PROMPT
     printf 'idle-handoff: %s\n' "$m" >&2   # systemd journal sees it
     continue
   fi
-  # The flags parse — but do they BITE? `deny` is what closes the shell if `--tools`
-  # ever stops doing it, and nothing observed it until this probe. Runs at most once
-  # per CLI version (cached), only here, and fails closed in every uncertain case.
+  # The flags parse; the probe shows that deny bites. Cached per CLI version.
   if ! fork_deny_enforced; then
     count_skipped_deny_unproven=$((count_skipped_deny_unproven + 1))
     m="ERROR sid=$sid cwd=$candidate_cwd: NOT forking — the installed CLI was not shown to enforce permissions.deny: $FORK_DENY_WHY. deny is the rail that actually contains the fork (--tools silently ignores an unknown tool name, so a renamed tool would hand the shell back), and an unproven rail is not a rail."
@@ -1762,7 +1200,6 @@ PROMPT
   can_systemd_run=0
   if command -v systemd-run >/dev/null 2>&1 \
      && systemctl --user is-active default.target >/dev/null 2>&1; then
-    # Probe: does systemd-run --user actually work here?
     if systemd-run --user --collect --no-block --unit="claude-autofork-probe-$$" \
          -- true >/dev/null 2>&1; then
       can_systemd_run=1
@@ -1770,19 +1207,9 @@ PROMPT
   fi
 
   if [[ "$can_systemd_run" -eq 1 ]]; then
-    # Passthrough: envs the fork needs. Anthropic auth is the load-bearing
-    # one; PATH lets claude find its own binaries; HOME lets it read
-    # ~/.claude configuration.
-    #
-    # REFLECT_ROOT is in this list and must stay. It used to be load-bearing because
-    # the fork ran our hooks and its own handoff writes had to land under the same
-    # root (under a custom root they fell back to the DEFAULT ~/.claude/reflections,
-    # invisible to the next tick's resolution — silent feature death after one hop
-    # with every component reporting success). The fork no longer loads the hook
-    # config at all (`--setting-sources ''`), so the write-back is the prompt-driven
-    # edit of the handoff it was given. The passthrough stays anyway: any reflect.sh
-    # invoked in that process must resolve against THIS root, never re-derive one
-    # from $HOME, and a root mismatch is exactly the failure that hid for a week.
+    # Auth is what the fork needs most; PATH finds claude's binaries, HOME its
+    # config. REFLECT_ROOT must stay: a reflect.sh run in the fork must resolve
+    # against this root, never one re-derived from $HOME.
     setenv_args=()
     for var in HOME PATH USER LANG LC_ALL LC_CTYPE REFLECT_ROOT \
                ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
@@ -1811,31 +1238,15 @@ PROMPT
       log "AUTOFORK queue failed sid=$sid rc=$spawn_rc unit=$unit_name (see $autofork_log)"
       continue
     fi
-    # --no-block returns success on QUEUE, not on START. Async unit failure
-    # is invisible from here. --collect erases the unit on completion so we
-    # can't reliably introspect after the fact either. Log the unit name so
-    # an operator can grep systemctl if they suspect a silent no-start.
+    # --no-block reports the queueing, not the start, and --collect erases the
+    # unit afterwards; the unit name in the log is what an operator can grep.
     log "AUTOFORK queued sid=$sid unit=$unit_name (systemd-run rc=0; async start not observed)"
   else
     log "WARN sid=$sid: systemd-run unavailable or bus down; falling back to setsid nohup (fork may not survive parent exit under systemd)"
-    # Same ordering rule as the systemd branch: the subshell's status is checked
-    # before the budget is charged, so a synchronous failure does not cost a
-    # budget slot.
-    #
-    # THE `&` MUST NOT COVER THE `cd`. It previously read
-    #   ( cd "$dir" && setsid nohup claude ... & ) || fallback_rc=$?
-    # where `&` binds to the whole `cd && setsid` AND-list, so the subshell
-    # forked and returned 0 IMMEDIATELY — `fallback_rc` could never be non-zero.
-    # An unenterable cwd or a missing binary then charged the budget with no
-    # process ever started: a silently lost resume,
-    # and the comment above it asserted the opposite. Found by cross-vendor
-    # review, Phase 2; reproduced (`( cd /nonexistent && echo x & )` yields 0,
-    # the same shape without `&` yields 1).
-    #
-    # Now the two synchronous preconditions exit the subshell with distinct
-    # non-zero statuses, and only the spawn itself is backgrounded. A failure
-    # inside setsid's own exec remains asynchronous and invisible here — that is
-    # what $autofork_log is for.
+    # The subshell's status is checked before the budget is charged. The `&`
+    # covers only the spawn: with `( cd ... && setsid ... & )` the subshell
+    # returns 0 at once and no failure can be seen. A failure inside setsid's own
+    # exec stays invisible here; that is what $autofork_log is for.
     fallback_rc=0
     ( cd "$candidate_cwd" 2>/dev/null || exit 66
       command -v claude >/dev/null 2>&1 || exit 67

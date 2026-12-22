@@ -427,7 +427,6 @@ def test_check_rejects_missing_per_tool_approvals() -> None:
 
 
 def test_check_rejects_leftover_per_tool_approvals() -> None:
-    # An approval whose Claude allow rule is gone must not survive the check.
     for server in PER_TOOL_ALLOWS:
         with round_trip(Inputs(per_tool_allows=False, optional_broker=True)) as rt:
 
@@ -458,10 +457,8 @@ def test_check_rejects_unsafe_sandbox_settings() -> None:
 
 
 def test_renderer_location_is_never_a_writable_root() -> None:
-    """The sync unit renders from a throwaway clone bind-mounted at
-    /tmp/ai-client-config-repo; baking that path into writable_roots made
-    bwrap fail on every sandboxed Codex command once the mount was gone
-    (2026-09-14). The renderer's own location is not a permission source."""
+    """The sync renders from a temporary mount, and a writable root that no longer
+    exists makes bwrap fail on every sandboxed Codex command."""
     with tempfile.TemporaryDirectory(prefix="ai-client-config-repo-") as td:
         sandbox_repo = Path(td)
         with patch.object(render_codex, "REPO", sandbox_repo):

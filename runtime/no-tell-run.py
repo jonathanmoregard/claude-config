@@ -2,10 +2,7 @@
 """
 Stop hook: if the last assistant message tells the user to run a command they
 didn't need to, inject a reminder for Claude to run it directly instead.
-
-Approach: extract code (fenced blocks + inline backticks), keep only chunks
-that plausibly look like shell commands, and flag if the message also mentions
-"run"/"execute" somewhere. Exceptions: sudo/su and DCG-blocked commands.
+Exceptions: sudo/su and DCG-blocked commands.
 """
 import json
 import os
@@ -16,7 +13,7 @@ import sys
 
 DCG_PATH = os.path.expanduser("~/.local/bin/dcg")
 
-# Message must mention running/executing for any flag to fire.
+# An inline command counts only after a run/execute word on its line.
 RUN_WORD_RE = re.compile(
     r'\b(?:run|running|execute|executing|try\s+running)\b',
     re.IGNORECASE,
@@ -28,7 +25,6 @@ FENCED_RE = re.compile(r'```(\w*)[^\n]*\n(.*?)```', re.DOTALL)
 # Inline backtick spans: `...`
 INLINE_RE = re.compile(r'`([^`\n]+)`')
 
-# Languages we treat as "shell". Empty/unlabeled counts too.
 SHELL_LANGS = {"", "bash", "sh", "shell", "zsh", "console", "terminal", "shellscript"}
 
 # Shell metacharacters that signal a real command (not a file path).
@@ -39,9 +35,8 @@ SUDO_RE = re.compile(r'^(sudo\b|su\b)', re.IGNORECASE)
 
 def looks_like_shell_command(s):
     """
-    Heuristic: a backtick span is command-like if it has a space (arguments)
-    or contains shell metacharacters. Bare tokens like `settings.json` or
-    `no-tell-run.py` are treated as file names, not commands.
+    A span is command-like if it has a space (arguments) or a shell
+    metacharacter. Bare tokens like `settings.json` are file names.
     """
     s = s.strip()
     if not s:
@@ -54,7 +49,6 @@ def looks_like_shell_command(s):
 
 
 def extract_candidate_commands(text):
-    """Return list of plausible shell commands found in code spans/blocks."""
     commands = []
 
     # Fenced blocks: accept if language is shell-ish, take first non-comment line.
@@ -71,15 +65,13 @@ def extract_candidate_commands(text):
         if first:
             commands.append(first)
 
-    # Inline backticks: only if they look command-like AND "run"/"execute"
-    # appears on the same line (prevents false positives from summary prose).
+    # Inline spans: only command-like ones with "run"/"execute" in the prose
+    # before the opening backtick on the same line, not inside or after the span.
     text_wo_fenced = FENCED_RE.sub(lambda m: " " * (m.end() - m.start()), text)
     for m in INLINE_RE.finditer(text_wo_fenced):
         span = m.group(1)
         if not looks_like_shell_command(span):
             continue
-        # "run"/"execute" must appear in prose *before* the opening backtick
-        # on the same line — not inside the span or after it.
         line_start = text_wo_fenced.rfind("\n", 0, m.start()) + 1
         before_backtick = text_wo_fenced[line_start:m.start()]
         if RUN_WORD_RE.search(before_backtick):

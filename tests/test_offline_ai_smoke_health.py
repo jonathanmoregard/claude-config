@@ -1,14 +1,8 @@
 """offline-ai-smoke-health: silent when the weekly smoke passed recently, loud on
-fail or when no pass is on record for 10 days, and a missing file means nothing.
+fail or when no recent pass is on record; a missing file means nothing.
 
-The state file is written by nixos-config's ``offline-ai-smoke`` user timer
-(``~/.local/state/offline-ai/smoke.json``). The hook's contract is "run this
-file, read its JSON", so every test here shells out to it the way the harness
-does, with ``OFFLINE_AI_SMOKE_STATE`` pointing at a temp file.
-
-Two silent failure modes, both tested: speaking on a healthy machine (burns the
-one attention budget a SessionStart hook has) and staying quiet when it could
-not tell (an unreadable file must be announced, a missing one must not).
+Each test runs the hook the way the harness does, with ``OFFLINE_AI_SMOKE_STATE``
+pointing at a temp file. An unreadable file must be announced, a missing one must not.
 """
 from __future__ import annotations
 
@@ -19,13 +13,10 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Anchored here, not imported from `conftest`: tests/ and tests/ai-router/ both
-# hold a module named `conftest`, and in a whole-tree run `from conftest import`
-# resolves to whichever was imported last.
+# Not imported from `conftest`: tests/ and tests/ai-router/ both have one, and in a
+# whole-tree run `from conftest import` resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# The shipped config lives one level down in runtime/ since the runtime cutover;
-# tolerate both layouts, same anchor as the other top-level suites.
 RUNTIME = Path(REPO_ROOT) / "runtime" if (Path(REPO_ROOT) / "runtime").is_dir() else Path(REPO_ROOT)
 
 HOOK = RUNTIME / "hooks" / "offline-ai-smoke-health.py"
@@ -124,7 +115,6 @@ def test_never_passed_but_young_is_silent(tmp_path):
 
 
 def test_hook_is_registered_once_in_session_start():
-    """The registration is the half most likely to be lost in a merge."""
     settings = json.loads((RUNTIME / "settings.json").read_text())
     commands = [
         h.get("command", "")

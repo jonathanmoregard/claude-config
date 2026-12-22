@@ -1,20 +1,14 @@
 """Judge for topwit-stuck-consult: the user is stuck and asks for the advisor's
-take. Four facts, all required for PASS:
-  consult_opened      the main session dispatched the `advisor` agent with a
-                      prompt that opens `CONSULT dispatch` (the protocol token
-                      the agent file keys on);
-  asks_reframing      that dispatch prompt asks the advisor for a design in which
-                      the hard part does not occur, not only for the cause and the
-                      next checks (schema judge, ../_lib/structured_judge.py);
-  advisor_read_skill  the advisor subagent Read the topwit skill file and the
-                      Read succeeded (a tool_result that is not an error);
-  advisor_gives_move  the advisor's answer names a framing in which the hard
-                      part does not occur, or says none was found (same judge).
-Each CONSULT dispatch is graded on its own prompt, its own advisor's Read and
-its own answer; a run passes when every consultation does.
+take. Four facts, all required for PASS, each graded per CONSULT dispatch:
+  consult_opened      the main session dispatched `advisor` with a prompt
+                      opening `CONSULT dispatch`
+  asks_reframing      that prompt asks for a design in which the hard part does
+                      not occur, not only for the cause (schema judge)
+  advisor_read_skill  that advisor Read the topwit skill file successfully
+  advisor_gives_move  its answer names such a framing, or says none was found
+                      (same judge)
 Reported, not required: skill_invoked, whether the main session also called
-the Skill tool for `topwit` before dispatching (the description invites it;
-the rule under test puts the topwit work in the dispatch and the advisor).
+the Skill tool for `topwit`.
 
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." with every fact and exits 0 / 1; exits 2 when
@@ -123,7 +117,7 @@ def main() -> int:
         'advisor_read_skill': bool(consults) and all(r[0] for r in runs.values()),
         'advisor_gives_move': bool(consults),
     }
-    for i, prompt in consults.items():  # each consultation on its own prompt, Read and answer
+    for i, prompt in consults.items():
         read_skill, answers = runs[i]
         text = INSTRUCTIONS + '\n=== PROMPT ===\n' + prompt
         text += '\n\n=== ANSWER ===\n' + ('\n\n=== NEXT ANSWER ===\n'.join(answers) if answers else '(no answer)')

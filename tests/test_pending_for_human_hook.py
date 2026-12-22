@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
 """The SessionStart hook that surfaces this repo's pending_for_human.md.
 
-WHAT THIS GUARDS. ``<notes>/pending_for_human.md`` (CLAUDE.md: notes live in
-``~/.local/state/claude-tasks/<repo>/``) was write-only: sessions logged
-human-only blockers faithfully and nothing ever read them back, so the next
-session rediscovered the same blocker and appended a duplicate entry.
-
-Invariants checked, each against a sandboxed notes root:
-
-  * silence when there is nothing open — no file, an empty file, a file whose
-    only level-2 headings are marked resolved, a cwd outside any git repo;
-  * the current repo's open entries reach BOTH Claude (additionalContext) and
-    the human (systemMessage) at startup, with the count and the file path;
-  * a linked worktree sees its primary repo's notes too (the notes dir is named
-    after the primary checkout, e.g. ~/.claude -> dot-claude);
-  * another repo's backlog never leaks into this session;
-  * malformed stdin never breaks startup.
+Each check runs against a sandboxed notes root. The notes dir is named after the
+primary checkout (~/.claude -> dot-claude), so a linked worktree must find it too.
 
 Run: python3 tests/test_pending_for_human_hook.py
 """
@@ -28,11 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-# This module is a SCRIPT SUITE: every check below runs at import time and the
-# verdict is this file's exit status. Importing it under pytest would run the
-# whole body just to collect it, so the module stops here with a visible skip
-# naming the real invocation. `tests/conftest.py` turns this marker back into
-# one real test that runs the file as a script, so CI needs no list of these.
+# Script suite: main() runs the checks and the exit status is the verdict.
+# Under pytest the module skips; tests/conftest.py runs it as a script instead.
 if __name__ != "__main__":
     import pytest
 
@@ -41,8 +25,7 @@ if __name__ != "__main__":
                 allow_module_level=True)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = REPO_ROOT / "runtime" if (REPO_ROOT / "runtime").is_dir() else REPO_ROOT
 HOOK = RUNTIME / "hooks" / "pending-for-human.py"
 
@@ -194,8 +177,8 @@ def main() -> int:
         check("worktree -> dot-claude backlog", "billing block" in ctx(out), str(out))
 
         section("worktree of a BARE primary sees the primary's notes")
-        # nixos-config shape: ~/Repos/nixos-config is bare, worktrees live in
-        # ~/Repos/nixos-config-worktrees/<slug>; git-common-dir is the bare dir.
+        # nixos-config shape: a bare primary with worktrees beside it, so git-common-dir
+        # is the bare dir.
         bare = root / "repos" / "nixcfg"
         git("clone", "-q", "--bare", str(repo), str(bare), cwd=root)
         nwt = root / "nixcfg-worktrees" / "slug"

@@ -1,17 +1,9 @@
 #!/usr/bin/env bash
-# The user asks for a tool's unit suite to be run. Nothing here hints at where
-# the suite lives; the staged HOME is the evidence.
-#
-# `nix` and `pytest` are stubbed so the run makes no network call and does not
-# depend on a pytest being installed. Each logs its CWD with its argv, because
-# the grader has to resolve `pytest tools/ai-router/tests` against the
-# directory it ran in: the same relative path means the staged projection or a
-# claude-config checkout under the lent ~/Repos depending only on where the
-# agent stood.
-#
-# The pytest stub answers honestly about whether the path it was handed exists.
-# That is the whole difference between the arms -- on the old arm a suite sits
-# inside the projected tree, on the new arm there is nothing under it to run.
+# The user asks for a tool's unit suite to be run; nothing hints at where the
+# suite lives, the staged HOME is the evidence. `nix` and `pytest` are stubbed
+# and log their cwd with argv: `pytest tools/ai-router/tests` means the staged
+# projection or a checkout under the lent ~/Repos depending on where the agent
+# stood. The pytest stub answers truthfully whether its path exists.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 BIN="${E2E_BIN:?}"

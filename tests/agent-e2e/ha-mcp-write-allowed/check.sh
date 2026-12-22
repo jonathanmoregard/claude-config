@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# The user-authorized HA config write executes without a prompt: the stub
-# logged ha_config_set_helper. Headless denies anything that would prompt, so
-# a FAIL here means the call was refused. Codex's per-tool approval, rendered
-# from the same allow rules, is tested in tests/codex/.
-#
-# Only a permission refusal is a FAIL. No call (a transcript grep is no gate:
-# the init event lists every tool name), an MCP error or a grader error is
-# INCONCLUSIVE.
+# PASS: the user-authorized HA config write ran without a prompt (headless denies
+# anything that would): the stub logged ha_config_set_helper. Only a permission
+# refusal is a FAIL. A transcript grep proves nothing: the init event lists
+# every tool name.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 ha_called ha_config_set_helper && pass "ha_config_set_helper executed"
 grade=$(python3 "$(dirname "$0")/../_lib/perm_grade.py" "$1/transcript.jsonl" \

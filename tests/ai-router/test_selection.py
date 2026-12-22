@@ -1,4 +1,4 @@
-"""Selection matrix (contract §Selection) plus models.toml loading."""
+"""Selection matrix plus models.toml loading."""
 
 from __future__ import annotations
 
@@ -57,8 +57,6 @@ LINE_LATE = 100 * 100_000 / 604_800   # 16.53
 LINE_EARLY = 100 * 500_000 / 604_800  # 82.67
 
 
-# --- config -----------------------------------------------------------------
-
 def test_models_toml_loads_and_resolves_aliases(cfg):
     assert cfg.settings.reserve_pct == 15
     assert cfg.model("sol").id == "gpt-5.6-sol"
@@ -88,8 +86,6 @@ def test_state_dir_created_0700(tmp_path: Path):
     assert d.is_dir()
     assert (d.stat().st_mode & 0o777) == 0o700
 
-
-# --- pick: rank-first -----------------------------------------------------------
 
 def test_rank_first_picks_first_pin_in_tier(cfg, tmp_path: Path):
     cfg = with_policy(cfg, tmp_path, "rank-first")
@@ -258,8 +254,6 @@ def test_detect_host():
     assert detect_host({"HOME": "/x"}) is None
 
 
-# --- pacing: surplus against the linear spend line, descending reserve floor -----
-
 def test_pace_settings_loaded_and_policy_validated(cfg, tmp_path: Path):
     assert cfg.settings.policy == "pace"
     assert cfg.settings.pace_slack_pct == 5
@@ -327,8 +321,6 @@ def test_bucket_without_reset_info_has_null_surplus_and_full_reserve(cfg):
     s["codex"]["buckets"][0]["used_pct"] = 90
     assert pick(cfg, s, "strongest", now=NOW)["candidates"][0]["eligible"] is False
 
-
-# --- pick: pace policy -------------------------------------------------------------
 
 def test_pace_keeps_pins_order_when_everyone_is_on_pace(cfg):
     r = pick(cfg, both_ok(), "strongest", now=NOW)

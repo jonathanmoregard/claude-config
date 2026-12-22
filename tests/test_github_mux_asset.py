@@ -12,8 +12,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = ROOT / "runtime" if (ROOT / "runtime").is_dir() else ROOT
 WRAPPER = "github-app-mcp-server"
 MUX_SERVER = "/home/jonathan/.claude/mcps/github-mux/server.py"

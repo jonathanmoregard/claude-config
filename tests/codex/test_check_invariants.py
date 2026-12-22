@@ -170,11 +170,9 @@ PROFILE_ALLOWLIST = frozenset(
         "windows_wsl_setup_acknowledged",
     }
 )
-# Keys config.toml carries over from the live file that widen authority, so a
-# profile must not set them. Codex 0.161.0: a profile marking a project
-# trusted makes Codex load that project's .codex/config.toml, a layer that
-# can set anything (`codex --profile p debug prompt-input` shows it loaded).
-# apps.<id>.enabled = true turns on a connector's tools.
+# Keys config.toml carries over that widen authority: a trusted project makes
+# Codex load its .codex/config.toml, and apps.<id>.enabled = true turns on a
+# connector's tools.
 AUTHORITY_RUNTIME_KEYS = frozenset({"projects", "apps"})
 
 
@@ -183,9 +181,8 @@ def test_check_states_the_whole_profile_key_allowlist() -> None:
 
 
 def test_profile_allowlist_is_the_runtime_keys_that_cannot_widen_a_session() -> None:
-    # A key the renderer starts carrying over from the live config.toml is
-    # one Codex writes at runtime; whether a profile may set it is a decision
-    # this turns red until someone makes it.
+    # A runtime key the renderer starts carrying over turns this red until
+    # someone decides whether a profile may set it.
     assert check.PROFILE_KEYS == frozenset(render_codex.CODEX_RUNTIME_KEYS) - AUTHORITY_RUNTIME_KEYS
     assert AUTHORITY_RUNTIME_KEYS <= frozenset(render_codex.CODEX_RUNTIME_KEYS)
 
@@ -204,9 +201,9 @@ def test_profile_with_only_allowlisted_keys_passes() -> None:
 
 
 def test_profile_may_set_no_key_outside_the_allowlist() -> None:
-    # An allowlist, as for agent role files: a denylist of config.toml's
-    # floors let a profile replace the Git broker's command, add an MCP
-    # server, or turn on live web search, and passed.
+    # An allowlist: a denylist of config.toml's floors would let a profile
+    # replace the Git broker's command, add an MCP server, or turn on live web
+    # search.
     cases = [
         {
             "web_search": "live",
@@ -285,10 +282,8 @@ def test_rules_fail_closed_on_unknown_decisions_and_syntax() -> None:
 
 
 def test_rules_reject_network_rules_that_grant_access() -> None:
-    # Codex 0.161 execpolicy has three builtins: prefix_rule, network_rule and
-    # host_executable. network_rule(host, protocol, decision, justification)
-    # with decision "allow" opens the managed network proxy to that host, and
-    # Codex persists approved hosts that way.
+    # network_rule with decision "allow" opens the managed network proxy to that
+    # host, and Codex persists approved hosts that way.
     granting = [
         'network_rule(host="example.com", protocol="https", decision="allow")\n',
         'network_rule("example.com", "https", "allow")\n',
@@ -368,15 +363,13 @@ def allow_capable_builtins(table: dict[str, tuple[int, object, tuple[str, ...]]]
 
 
 def test_check_owns_its_execpolicy_table_and_agrees_with_the_renderer() -> None:
-    # The check states which builtins can grant allow itself, like its other
-    # floors: an edit to the renderer's table alone must turn this red, not
-    # silently move the check along with it.
+    # The check keeps its own table, so an edit to the renderer's alone turns this red.
     assert check.EXECPOLICY_DECISION_BUILTINS is not render_codex.EXECPOLICY_DECISION_BUILTINS
     assert allow_capable_builtins(check.EXECPOLICY_DECISION_BUILTINS) == allow_capable_builtins(
         render_codex.EXECPOLICY_DECISION_BUILTINS
     )
     assert check.EXECPOLICY_DECISION_BUILTINS == render_codex.EXECPOLICY_DECISION_BUILTINS
-    # Codex 0.161.0: prefix_rule defaults to allow, network_rule accepts it.
+    # prefix_rule defaults to allow; network_rule accepts it.
     assert allow_capable_builtins(check.EXECPOLICY_DECISION_BUILTINS) == {
         "prefix_rule": True,
         "network_rule": True,
@@ -396,10 +389,8 @@ def test_report_must_not_claim_max_context_tokens_is_active() -> None:
     assert check.report_invariant_errors([]) == ["report must be an object"]
 
 
-# The agent role key allowlist, written out here: Codex layers a role file
-# over the session, so any key added to check's set (permissions, features,
-# mcp_servers, ...) is one a role file could loosen the session with. Adding
-# one takes an edit here too.
+# The agent role key allowlist, written out here: Codex layers a role file over
+# the session, so any key added to check's set could loosen the session.
 AGENT_ROLE_ALLOWLIST = frozenset(
     {
         "name",

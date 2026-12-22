@@ -1,15 +1,5 @@
-"""Regressions from the 2026-09-14 close-out review, each reproduced before
-the fix (advice-refine-test-loop, findings F2–F4, F6).
-
-  F2  Claude argv had no `--` before the positional prompt: a prompt starting
-      with `-` (markdown bullet) was reported as "unknown option" by the CLI.
-  F3  classify() consulted the quota regex before the exit code: a successful
-      codex run whose recoverable `error` event mentioned 429 became
-      failed:quota, parked the provider until its weekly reset, ran twice.
-  F4  The runner wrote the terminal `failed:quota` status BEFORE linking the
-      retry, so `delegate --wait` could return the failure while the retry
-      was still being decided (seen as an intermittent test failure).
-  F6  The skill documented `delegate --provider codex`; the flag did not exist.
+"""Regressions in claude argv building, error classification, quota-retry
+linking, `delegate --provider` and job list ordering.
 
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/ai-router/test_review_regressions.py
 """
@@ -26,9 +16,6 @@ from ai_router.adapters import PROMPT_PLACEHOLDER
 pytestmark = pytest.mark.usefixtures("stub_providers")
 
 
-# ── F2: option parsing ends before the prompt ──────────────────────────────
-
-
 def test_claude_argv_ends_options_before_prompt(tmp_path: Path):
     argv = adapters.build_argv("claude", "/bin/claude", model="claude-haiku-4-5-20251001", effort=None,
                                sandbox="read-only", cwd=str(tmp_path), schema=None, bare=True, job_dir=tmp_path)
@@ -38,9 +25,6 @@ def test_claude_argv_ends_options_before_prompt(tmp_path: Path):
     assert resume[-2:] == ["--", PROMPT_PLACEHOLDER]
     bullet = adapters.materialize(argv, "- a\n- b")
     assert bullet[-1] == "- a\n- b" and bullet[-2] == "--"
-
-
-# ── F3: a finished run is done, whatever a transient event said ────────────
 
 
 def _codex_success_with_transient_429() -> list[dict]:
@@ -66,9 +50,6 @@ def test_classify_claude_error_result_is_not_done_even_on_exit_zero():
         {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "boom"},
     ]
     assert adapters.classify("claude", 0, events, "") == "error"
-
-
-# ── F4: retry linked before the terminal status ────────────────────────────
 
 
 def test_quota_retry_is_linked_before_terminal_status(state_dir: Path, tmp_path: Path, monkeypatch):
@@ -98,9 +79,6 @@ def test_quota_retry_is_linked_before_terminal_status(state_dir: Path, tmp_path:
     assert jobs.read_meta(d)["retried_as"] == "linked-first"
 
 
-# ── F6: delegate --provider ────────────────────────────────────────────────
-
-
 def test_delegate_provider_constrains_the_pick(capsys, tmp_path: Path, state_dir: Path):
     import os
 
@@ -119,14 +97,10 @@ def test_delegate_provider_constrains_the_pick(capsys, tmp_path: Path, state_dir
     assert rc == 2 and obj["error_class"] == "usage", obj
 
 
-# ── list ordering: same-second jobs (a retry and its parent) ───────────────
-
-
 def test_list_orders_same_second_jobs_by_creation_not_random_suffix(state_dir: Path, tmp_path: Path):
-    """Job ids have one-second resolution plus random hex; a retry created in
-    the same second as its parent used to sort randomly against it (the root
-    of the intermittent test_delegate_quota_retry_via_cli failure). Twenty
-    same-second pairs make a lucky pass astronomically unlikely."""
+    """Job ids have one-second resolution plus random hex, so a retry created in
+    the same second as its parent must still list before it (newest first).
+    Twenty same-second pairs make a lucky pass astronomically unlikely."""
     base = 1789400000.0
     spec = jobs.JobSpec(provider="codex", model="gpt-5.6-luna", effort="low", tier="fast", cwd=str(tmp_path),
                         sandbox="read-only", prompt="x", timeout_s=30, stall_min=0.5, schema=None, argv=[],

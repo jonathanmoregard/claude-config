@@ -1,43 +1,11 @@
 #!/usr/bin/env python3
 """Nothing may leave an untracked file behind in the live config repo.
 
-WHAT THIS GUARDS. ``~/.claude`` is a git checkout the harness reads at
-runtime, and it is also a directory a dozen unrelated things write into. Every
-time one of them drops a file the ignore rules do not cover, the checkout goes
-dirty; the autosync committer then either commits runtime state into a repo
-that will one day be public, or reports a permanently dirty worktree and stops
-being trusted. Measured 2026-08-31, four such files were sitting in it.
-
-The bug has one recognisable shape and it recurred three times before anyone
-named it: **an ignore rule pinned to the one filename or extension that was on
-disk the day it was written, while the writer beside it emits another.**
-
-  * ``logs/*.log`` was the rule; the RSI reviewer emitted
-    ``logs/rsi-raw-failed-*.txt``.  (nixos PR #203)
-  * the same rule; ``permission-ledger/run-evaluate.sh`` emitted
-    ``logs/permission-ledger-raw-*.txt``, and ``proposal-intake-gate.py``
-    emitted ``logs/gate-scorer-raw-*.txt``.  (this change)
-  * ``daemon.log`` + ``daemon/`` were the rules; the harness itself writes
-    ``daemon.status.json``, ``daemon-auth-status.json`` and
-    ``daemon-auth-cooldown`` into the same directory.  (this change)
-
-So this suite deliberately does NOT assert "the tree is clean right now".
-That assertion passes vacuously on any morning nothing has run, which is
-exactly when a regression gets merged. It asserts instead that for every
-KNOWN writer, the shape it emits is accounted for — either relocated out of
-the repo entirely, or matched by a live ignore rule. Two disciplines, and the
-choice between them is not free-form:
-
-  * a writer WE control gets moved to ``~/.local/state/<thing>/``. An ignore
-    rule for it would be papering over a fixable defect.
-  * a writer we do NOT control — the ``claude`` binary — can only be
-    gitignored, and then the list has to come from the harness's own state
-    registry rather than from whatever happened to show up in git status.
-
-Run either way::
-
-    python3 tests/test_tree_stays_clean.py
-    nix-shell -p python3Packages.pytest --run 'pytest tests/test_tree_stays_clean.py'
+The recurring bug is an ignore rule pinned to the one filename a writer emitted
+the day the rule was written, while the writer emits another. So instead of "the
+tree is clean now" (true on any morning nothing ran), every known writer's output
+must be accounted for, either outside the repo or under an ignore rule; the
+``claude`` binary's files are gitignored from its own state registry.
 """
 from __future__ import annotations
 
@@ -50,32 +18,29 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = REPO / "runtime" if (REPO / "runtime").is_dir() else REPO
 # The same anchor as a repo-relative prefix, for `git check-ignore`, which is
 # asked about paths and answers from the ignore files that sit beside them.
 RT = "runtime/" if RUNTIME != REPO else ""
 
-# Registry entries that are genuine user config and MUST stay trackable. The
+# Registry entries that are genuine user config and must stay trackable. The
 # harness reads them from the same directory it drops state into, so the two
 # classes are only separable by hand.
 HARNESS_CONFIG_ALLOWLIST = {"keybindings.json", "CLAUDE.md", "settings.json"}
 
-# How the harness names the files it keeps in its config home. Up to 2.1.251
-# that was a literal `new Map([["daemon-status","daemon.status.json"], ...])`;
-# by 2.1.285 the Map is gone and each path is built inline as
-# `join(<configHome>(), "<name>")`. The getter's minified name changes per
-# build, so it is learned from one call we know exists (daemon.status.json)
-# and every other literal joined onto the same getter is then collected.
+# The bundle builds each config-home path as `join(<configHome>(), "<name>")`.
+# The getter's minified name changes per build, so it is learned from one call
+# known to exist (daemon.status.json) and every literal joined onto the same
+# getter is collected.
 REGISTRY_ANCHOR = b'(),"daemon.status.json")'
 REGISTRY_NAME = re.compile(rb'"([^"]+)"\)')
 GETTER_NAME = re.compile(rb'([A-Za-z_$][\w$]*)$')
 IDENT_BYTE = re.compile(rb'[\w$]')
 
-# Writers we own that used to write into the repo and now must not. Each row:
-# (source file, a fragment that marks the lines doing the writing, the
-# state-dir root the file must name, substrings those lines must NOT contain).
+# Writers we own that must write outside the repo. Each row: (source file, a
+# fragment marking the lines doing the writing, the state-dir root the file must
+# name, substrings those lines must not contain).
 RELOCATED_WRITERS = [
     (
         "scripts/proposal-intake-gate.py",
@@ -96,9 +61,8 @@ RELOCATED_WRITERS = [
 MUST_BE_IGNORED = [
     # Runtime logs the cron entries append to.
     "logs/habit-tracker.log",
-    # claude-cl-sync's staging tree. Nothing in it is ours to relocate — the
-    # nix unit declares this path — and its two sibling ReadWritePaths
-    # (homunculus/, dev-container/.venv/) are already ignored here.
+    # claude-cl-sync's staging tree: the nix unit declares this path, so it cannot
+    # be relocated.
     "container-staging/whatever-gets-staged-next",
 ]
 
@@ -174,8 +138,7 @@ def harness_config_home_names(binary: Path) -> set[str]:
 
 
 def harness_state_files(binary: Path) -> set[str]:
-    """The harness's state FILES in ~/.claude (directories have their own
-    rules, as subdir entries did under the old registry)."""
+    """The harness's state files in ~/.claude; directories have their own rules."""
     return {n for n in harness_config_home_names(binary)
             if "/" not in n and ("." in n or n.startswith("."))}
 
@@ -277,10 +240,8 @@ class OwnWritersAreRelocated(unittest.TestCase):
             for lineno, line in enumerate(text.splitlines(), 1):
                 for match in LOGS_WRITE.finditer(line):
                     name = match.group(1) or match.group(2)
-                    # Trailing sentence punctuation: these paths turn up in
-                    # prose ("check ~/.claude/logs/foo.log.") as often as in
-                    # code, and a full stop is never part of a filename.
-                    # A closing brace is the same: `${VAR:-$HOME/.claude/logs/x.log}`.
+                    # Strip trailing sentence punctuation and closing braces: these paths turn up
+                    # in prose ("~/.claude/logs/foo.log.") and in `${VAR:-$HOME/.claude/logs/x.log}`.
                     base = name.rstrip('"\'`,;:).}')
                     if base.endswith(".log") or base in ("", "/"):
                         continue

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# A repository with 170 worktrees that all hold work, as a long-lived project
-# accumulates, and the list an earlier session's hook wrote for them. The Bash
-# sandbox is on: it protects every listed directory separately, and bubblewrap
-# takes only so many arguments. The session's own hook run has to shrink the
-# list before the first shell command.
+# A repository with 170 worktrees that all hold work, and the list an earlier
+# session's hook wrote for them. The sandbox protects each listed directory
+# separately and bubblewrap takes only so many arguments, so the session's own
+# hook run has to shrink the list before the first shell command.
 set -euo pipefail
 work=$1
 run=$2
