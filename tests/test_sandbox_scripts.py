@@ -289,8 +289,8 @@ def test_trash_refuses(home: Path, args: tuple[str, ...], status: int) -> None:
 @pytest.mark.parametrize("arg", ["", ".", "..", "f/..", "/"],
                          ids=["empty", "dot", "dotdot", "trailing-dotdot", "slash"])
 def test_trash_refuses_an_operand_that_names_no_entry(home: Path, arg: str) -> None:
-    # "" once went through abspath to the working directory and moved all of it
-    # (reproduced at 84c00e9); rm refuses "." and ".." for the same reason.
+    # abspath("") is the working directory, so "" would move all of it; rm refuses
+    # "." and ".." for the same reason.
     project = home / "worktrees" / "project"
     (project / "f").mkdir()
     (project / "keep").write_text("x")
@@ -301,8 +301,8 @@ def test_trash_refuses_an_operand_that_names_no_entry(home: Path, arg: str) -> N
 
 
 def test_trash_follows_a_link_before_its_dotdot(home: Path) -> None:
-    # link -> sub/deep, so link/../item is sub/item. Collapsed as text first it
-    # was ./item, an unrelated file (reproduced at 84c00e9).
+    # link -> sub/deep, so link/../item is sub/item; collapsed as text first it
+    # would be ./item, an unrelated file.
     project = home / "worktrees" / "project"
     (project / "sub" / "deep").mkdir(parents=True)
     (project / "sub" / "item").write_text("meant")
@@ -320,8 +320,8 @@ def test_trash_follows_a_link_before_its_dotdot(home: Path) -> None:
 @pytest.mark.parametrize("arg", ["missing/../item", "file/../item", "loop/../item"],
                          ids=["absent", "not-a-dir", "link-loop"])
 def test_trash_refuses_a_path_whose_parent_cannot_be_walked(home: Path, arg: str) -> None:
-    # A non-strict resolve collapsed missing/.. as text and moved ./item
-    # (reproduced at 3c3f162); the kernel would refuse that path.
+    # A non-strict resolve collapses missing/.. as text and moves ./item; the
+    # kernel refuses that path.
     project = home / "worktrees" / "project"
     (project / "item").write_text("x")
     (project / "file").write_text("y")

@@ -2,10 +2,8 @@
 
 `wait-for agent` is a quiet-only alarm: it exits 5 when neither the subagent's
 transcript nor its meta file has been touched for the idle limit, and never
-reads the transcript's contents. A synthetic transcript under a temporary HOME
-stands in for a real background agent; `sleep` is a stub, so every case
-finishes in a few seconds at most, and `notify-send` is a logging stub so a
-case can prove no desktop notification is sent.
+reads the transcript's contents. `sleep` is a stub, and `notify-send` a logging
+stub so a case can prove no desktop notification is sent.
 """
 from __future__ import annotations
 
@@ -256,7 +254,7 @@ def test_idle_is_agent_only(tmp_path: Path) -> None:
 
 
 def test_non_agent_mode_leading_zero_timeout_is_eight_seconds(tmp_path: Path) -> None:
-    # `--timeout 08` was octal-parsed for every mode: "value too great for base".
+    # `--timeout 08` must not be octal-parsed ("value too great for base").
     env = make_env(tmp_path)
     (Path(env["STUB_DIR"]) / "bin" / "systemctl").write_text(SYSTEMCTL_ACTIVATING)
     (Path(env["STUB_DIR"]) / "bin" / "systemctl").chmod(0o755)

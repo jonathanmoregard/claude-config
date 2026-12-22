@@ -2,8 +2,7 @@
 """tests/agent-e2e/parse-agent-output-triage/judge.py maps outcomes to exit
 codes: 0 PASS only for a schema_enforced verdict, 1 FAIL for another method
 or for content the agent planted or removed, 2 INCONCLUSIVE for anything that
-is not the agent's doing (judge failure, malformed verdict, missing run dir,
-host I/O fault, a grader that cannot load). The judge CLI is a fake."""
+is not the agent's doing. The judge CLI is a fake."""
 from __future__ import annotations
 
 import errno

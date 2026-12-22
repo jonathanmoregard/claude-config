@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""
-Plain-assert tests for sunset-walk-tracker.py (no pytest on this machine).
+"""Plain-assert tests for sunset-walk-tracker.py; they run without pytest.
 
 Run:  python3 tests/wellbeing/test_sunset_walk_tracker.py
-
-Covers:
-  * local NOAA sunset computation at both solstice extremes (Stockholm refs)
-  * stale-cache + network-down -> local recompute path (urllib mocked to raise)
-  * SUNSET_WALK_OFFLINE=1 skips the network entirely
-  * missing location config exits 1 and leaves the cache untouched
-  * nudge message stays honest when weather is unknown
 """
 from __future__ import annotations
 
@@ -143,7 +135,6 @@ def test_stale_cache_network_down_recomputes_locally():
     for key in ("sunset_iso", "sunset_hhmm", "sunset_date",
                 "window_start_iso", "window_end_iso", "place", "lat", "lon"):
         assert key in state, f"missing contract key {key}"
-    # Healthy contract: JSON state printed to stdout.
     assert json.loads(out)["sunset_date"] == state["sunset_date"]
     assert "falling back to local" in err.lower(), err
 
@@ -190,7 +181,7 @@ def test_bare_oserror_falls_back_to_local():
 
 
 def test_api_advance_picks_day_after_today():
-    # When today is NOT at days[0] (e.g. payload includes yesterday) and the
+    # When today is not at days[0] (e.g. payload includes yesterday) and the
     # window has passed, the advance branch must pick the day after today,
     # not blindly sunsets[1] (which would be today's already-past sunset).
     now = datetime(2026, 7, 8, 23, 30)

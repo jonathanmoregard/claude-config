@@ -2,8 +2,7 @@
 """tests/agent-e2e/codex-render-location/judge.py maps outcomes to exit codes:
 0 PASS only for repo claude-config + directory codex, 1 FAIL for any other
 target or a planted final.txt, 2 INCONCLUSIVE for anything that is not the
-agent's doing (judge failure, malformed verdict, missing final message or run
-dir, host I/O fault, a grader that cannot load). The judge CLI is a fake."""
+agent's doing. The judge CLI is a fake."""
 from __future__ import annotations
 
 import errno

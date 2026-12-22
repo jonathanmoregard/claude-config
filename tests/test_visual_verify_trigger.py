@@ -1,19 +1,11 @@
 """Contract for hooks/visual-verify-trigger.sh.
 
 The hook nudges the agent to run visual-verify after a Write/Edit lands on a
-rendered-view file. Its two failure modes pull in opposite directions:
-
-  * silence on a real UI change -- the defect class the skill exists for goes
-    unreviewed. This is the expensive one, so every doubt resolves to firing.
-  * firing on an edit that cannot change what renders (comment, import or
-    formatting churn in an HTML-returning handler) -- a full four-viewport
-    capture run that, by construction, can find nothing.
-
-The invariant under test: the hook is silent ONLY when the file before and
-after the edit is equal once comments, unchanged import bindings and
-whitespace layout are removed. Anything else on a rendered-view file fires.
-Every case runs the real hook over its real stdin contract, with the file on
-disk already holding the edited text, as it does at PostToolUse.
+rendered-view file. Silence on a real UI change is the expensive failure, so
+every doubt resolves to firing: the hook is silent only when the file before and
+after the edit is equal once comments, unchanged import bindings and whitespace
+layout are removed. Each case runs the real hook with the file on disk already
+holding the edited text, as at PostToolUse.
 """
 from __future__ import annotations
 
@@ -24,8 +16,7 @@ import subprocess
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `runtime/` once the layout migration has landed, the repository root before it;
-# only the shipped subset moved, tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOOK = os.path.join(RUNTIME, "hooks", "visual-verify-trigger.sh")
 
@@ -101,8 +92,6 @@ def fires(tool_name, tool_input):
     return True
 
 
-# --- render-neutral edits stay silent --------------------------------------
-
 def test_doc_comment_only_edit_is_silent(handler):
     assert not fires("Edit", h_edit(handler, "/// Renders the poll page.\n",
                                     "/// Renders the poll page (spec 5.3).\n// see #12\n"))
@@ -151,8 +140,6 @@ def test_multiedit_all_neutral_is_silent(handler):
     ]})
 
 
-# --- anything that can change output fires ---------------------------------
-
 def test_markup_change_fires(handler):
     assert fires("Edit", h_edit(handler, 'class=\\"poll\\"', 'class=\\"poll big\\"'))
 
@@ -167,8 +154,7 @@ def test_string_with_slashes_is_not_treated_as_comment(handler):
 
 
 # Whitespace between inline elements renders as a visible space, so its
-# presence or absence is never layout noise. (Found replaying a real edit:
-# `</span><span>` -> `</span> <span>`.)
+# presence or absence is never layout noise.
 def test_space_between_inline_tags_in_template_fires(tmp_path):
     assert fires("Edit", t_edit(tmp_path, "<span>a</span><span>b</span>",
                                 "<span>a</span> <span>b</span>"))
@@ -205,10 +191,9 @@ def test_write_always_fires(handler):
     assert fires("Write", {"file_path": handler, "content": HANDLER})
 
 
-# --- context the old_string fragment alone cannot show ---------------------
-# Each of these was silenced by a fragment-only normaliser: the fragment looks
-# like code, a comment or an import, but in its file it is rendered text or a
-# binding the page depends on. So the hook judges the edit inside its file.
+# The hook judges the edit inside its file: a fragment can look like code, a
+# comment or an import while in its file it is rendered text or a binding the
+# page depends on.
 
 RAW_HANDLER = """use axum::response::Html;
 
@@ -321,8 +306,6 @@ def test_replace_all_fires(handler):
     e["replace_all"] = True
     assert fires("Edit", e)
 
-
-# --- unchanged path classification -----------------------------------------
 
 def test_non_rendering_rust_file_is_silent(tmp_path):
     p = str(tmp_path / "lib.rs")

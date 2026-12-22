@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end tests for secret redaction in tool results, and the write guard.
+"""End-to-end tests for hooks/tool-output-redact.py, secret_redaction.py and
+redaction-marker-write-guard.py.
 
-Covers ``hooks/tool-output-redact.py`` (every tool's result, Bash's included),
-``hooks/secret_redaction.py`` and ``hooks/redaction-marker-write-guard.py``. Each hook runs as a real
-process on the JSON the CLI sends, calling the real ``secret-redact`` on PATH.
-That CLI's own contract and gitleaks' quirks are tested once, in nixos-config
-(checks.x86_64-linux.secret-redact); here only their end-to-end effect is.
-
-No secret-shaped literal is written in this file: every token is generated at
-run time, and ``_safe`` masks tokens out of everything printed.
-
-Run:  python3 tests/test_tool_output_redact.py
-Exit: 0 = all green, 1 = at least one failure.
+Each hook runs as a real process on the JSON the CLI sends and calls the real
+``secret-redact`` on PATH, whose own contract is tested in nixos-config. Tokens are
+generated at run time, never written as literals, and ``_safe`` masks them out of
+everything printed.
 """
 from __future__ import annotations
 
@@ -30,11 +24,8 @@ import tempfile
 import time
 from typing import NamedTuple
 
-# This module is a SCRIPT SUITE: every check below runs at import time and the
-# verdict is this file's exit status. Importing it under pytest would run the
-# whole body just to collect it, so the module stops here with a visible skip
-# naming the real invocation. `tests/conftest.py` turns this marker back into
-# one real test that runs the file as a script, so CI needs no list of these.
+# Script suite: the checks run at import time and the exit status is the verdict.
+# Under pytest the module skips; tests/conftest.py runs it as a script instead.
 if __name__ != "__main__":
     import pytest
 
@@ -44,8 +35,7 @@ if __name__ != "__main__":
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-# `runtime/` once the layout migration has landed, the repository root before it;
-# only the shipped subset moved, tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOOKS = os.path.join(RUNTIME, "hooks")
 HOOK = os.path.join(HOOKS, "tool-output-redact.py")
@@ -64,7 +54,6 @@ import secret_redaction as sr  # noqa: E402
 with open(os.path.join(RUNTIME, "settings.json"), encoding="utf-8") as _fh:
     SETTINGS = json.load(_fh)
 
-# ---- reporting ---------------------------------------------------------
 FAILURES: list[str] = []
 TOKENS: list[str] = []
 
@@ -87,7 +76,6 @@ def section(name: str) -> None:
     print(f"\n== {name} ==")
 
 
-# ---- fixtures -----------------------------------------------------------
 ALNUM = string.ascii_letters + string.digits
 
 
@@ -123,7 +111,6 @@ def b64(n: int) -> str:
 PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + os.urandom(64)).decode()
 
 
-# ---- running hooks --------------------------------------------------------
 class Result(NamedTuple):
     rc: int
     updated: object  # the emitted updatedToolOutput, or None
@@ -205,13 +192,11 @@ def dig(value, path):
     return value
 
 
-# =========================================================================
 section("preconditions")
 check("secret-redact resolves on PATH (nixos-config pkgs.secret-redact)", shutil.which("secret-redact") is not None)
 
-# -------------------------------------------------------------------------
-# Every tool's result shape (from the 2.1.296 CLI's output schemas and real
-# transcripts): the secret goes, the shape stays, binary stays byte-identical.
+# Every tool's result shape, from the CLI's output schemas: the secret goes, the
+# shape stays, binary stays byte-identical.
 section("each tool's result shape")
 gl, gh, tv, cf, gx, oa, gen = (tok(k) for k in
                                ("gitlab", "github", "tavily", "cloudflare", "gocspx", "oauth", "generic"))
@@ -264,7 +249,6 @@ for label, tool, response, planted, binary_paths in SHAPES:
         got = dig(r.updated if isinstance(r.updated, (dict, list)) else response, path)
         check(f"{label}: binary at {path} byte-identical", got == dig(response, path))
 
-# -------------------------------------------------------------------------
 section("benign output and idempotency")
 BENIGN = [
     ("Read", {"type": "text", "file": {
@@ -300,7 +284,6 @@ check("first pass redacts", "[REDACTED:" in json.dumps(first))
 check("a second pass over the redacted result emits nothing",
       run_hook(post("Read", first)).stdout.strip() == "")
 
-# -------------------------------------------------------------------------
 section("encoded secrets: the base64 run carrying a token is redacted")
 for label, make in (("on line 1", lambda e: f"blob: {e}\nnext line stays"),
                     ("on line 3", lambda e: f"x\ny\nblob: {e}\nnext line stays"),
@@ -321,7 +304,6 @@ check("a decoded run next to another finding: both redacted, no nested marker",
       isinstance(r.updated, str) and "[REDACTED:[REDACTED:" not in r.updated
       and enc not in r.updated and gx not in r.updated, r.stdout[:200])
 
-# -------------------------------------------------------------------------
 section("large and odd inputs end to end")
 for magic in ("%PDF-1.4\n", "MZ\n"):
     t = tok()
@@ -351,7 +333,6 @@ check(f"{len(many)} distinct findings: withheld, naming the limit ({r.seconds:.1
       r.rc == 0 and WITHHELD in r.stdout and "distinct secrets" in r.stdout
       and not any(t in r.stdout for t in many), f"rc={r.rc} {r.stdout[:200]}")
 
-# -------------------------------------------------------------------------
 section("skipped tools: the edit tools")
 t = tok()
 for tool, response in (("Edit", {"filePath": "/w/x", "oldString": "a", "newString": "b",
@@ -362,7 +343,6 @@ for tool, response in (("Edit", {"filePath": "/w/x", "oldString": "a", "newStrin
     r = run_hook(post(tool, response))
     check(f"{tool}: this hook emits nothing", r.rc == 0 and r.stdout.strip() == "", r.stdout[:200])
 
-# -------------------------------------------------------------------------
 # Fail closed: a scanner that cannot vouch for the output withholds, in a shape
 # the CLI applies (a refused rewrite shows the original).
 section("fail-closed: the scanner cannot vouch -> withheld")
@@ -397,7 +377,7 @@ check("withhold: path and enum slots keep their values",
       isinstance(r.updated, dict) and r.updated["file"]["filePath"] == "/w/.env"
       and r.updated["type"] == "text")
 
-# A token that is the WHOLE string (no whitespace) is withheld too, as a rewrite.
+# A token that is the whole string (no whitespace) is withheld too, as a rewrite.
 for label, tool, make in (
         ("Read of a token-only file", "Read", lambda v: {"type": "text", "file": {
             "filePath": "/w/key", "content": v, "numLines": 1, "startLine": 1, "totalLines": 1}}),
@@ -459,7 +439,7 @@ r = run_hook(None, raw_stdin='{"tool_name": "SomeTool", "tool_response": '
 check(f"a {sr.MAX_DEPTH - 1}-deep result is still redacted in place",
       r.rc == 0 and deep_tok not in r.stdout and "[REDACTED:gitlab-pat:" in r.stdout, f"rc={r.rc}")
 
-# A secret used as a dict KEY: keys are not rewritten, so the output is withheld.
+# A secret used as a dict key: keys are not rewritten, so the output is withheld.
 for label, env in (("scanner present", None), ("scanner missing", NO_SCANNER)):
     key_tok = tok()
     r = run_hook(post("SomeTool", {"result": {key_tok: 1, "status": "ok"}, "note": "free text"}), env=env)
@@ -473,10 +453,7 @@ check("a module that cannot load: not emitted, the model is told (exit 2)",
 r = run_hook(None, raw_stdin="{not json")
 check("unparseable stdin: exit 2 with a not-inspected notice", r.rc == 2 and "NOT INSPECTED" in r.stderr)
 
-# -------------------------------------------------------------------------
 section("Bash: redacted here, in the shape its output schema requires")
-# The incident this exists for: `cat /run/agenix/...` put a live Anthropic key
-# into the context window.
 t = tok("oauth")
 r = run_hook(bash(f"{t}\n", command="cat /run/agenix/anthropic-api-key"))
 check("a key read out of an agenix secret is redacted, marked with its rule id",
@@ -500,7 +477,6 @@ check("scanner missing: withheld, as an object the Bash schema accepts",
 check("a withhold drops gitOperation rather than rewrite its enum values (the CLI would refuse that)",
       isinstance(r.updated, dict) and "gitOperation" not in r.updated, r.stdout[:300])
 
-# -------------------------------------------------------------------------
 # A Bash result can hand the model a PATH to its full output instead of the
 # bytes. A pointer to bytes nobody inspected is the same leak with one step.
 section("Bash: the overflow file a pointer names")
@@ -535,7 +511,6 @@ check("a pointer outside the harness's tool-results tree is withheld, with a not
       and "rawOutputPath" in r.updated.get("stdout", ""), r.stdout[:300])
 check("...and that file is never written to", untouched == f"GITLAB={t}\n")
 
-# -------------------------------------------------------------------------
 section("Bash: untrusted ingress is tagged")
 UNTRUSTED = "<untrusted_external_content"
 
@@ -592,9 +567,8 @@ r = tagged("gh api repos/o/r/issues/1", stdout=f"body GITLAB={t}\n")
 check("tagged and redacted together", t not in r.stdout and UNTRUSTED in r.stdout and "[REDACTED:" in r.stdout,
       r.stdout[:300])
 
-# -------------------------------------------------------------------------
-# The regression redaction creates: the model sees a marker where the file holds
-# a secret, and writing back what it saw must not replace the secret.
+# The model sees a marker where the file holds a secret; writing back what it
+# saw must not replace the secret.
 section("write guard: a marker is never written over a secret")
 wdir = os.path.join(SCRATCH, "wg")
 os.makedirs(wdir)
@@ -695,7 +669,6 @@ os.chmod(locked, 0o600)
 check("unparseable input carrying a marker is denied",
       decide("Write", raw_stdin='{"tool_name": "Write", [REDACTED:x:3chars] broken') == "deny")
 
-# -------------------------------------------------------------------------
 section("settings.json wiring")
 post_hooks = [(e, h) for e in SETTINGS["hooks"]["PostToolUse"] for h in e["hooks"]
               if "tool-output-redact.py" in h.get("command", "")]
@@ -709,7 +682,6 @@ check("the write guard registered once on PreToolUse, covering every file tool",
       len(pre_hooks) == 1 and all(re.search(pre_hooks[0][0]["matcher"], t)
                                   for t in ("Write", "Edit", "MultiEdit", "NotebookEdit")))
 
-# =========================================================================
 section("Summary")
 shutil.rmtree(SCRATCH, ignore_errors=True)
 if FAILURES:

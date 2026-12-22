@@ -36,8 +36,8 @@ def program(root: Path) -> set[Path]:
         pytest.fail(f"{TSC} missing: run `npm ci --ignore-scripts` first")
     tsc = subprocess.run([str(TSC), "-p", "tsconfig.json", "--listFilesOnly"],
                          cwd=root, capture_output=True, text=True)
-    # --listFilesOnly skips type checking (measured, tsc 7.0.2), so any
-    # non-zero exit is a config or program error.
+    # --listFilesOnly skips type checking, so any non-zero exit is a config or
+    # program error.
     if tsc.returncode != 0:
         pytest.fail(f"tsc exit {tsc.returncode}:\n{tsc.stdout}{tsc.stderr}")
     return {Path(line).resolve() for line in tsc.stdout.splitlines()}

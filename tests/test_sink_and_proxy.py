@@ -15,10 +15,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-# Anchored here, not imported from `conftest`: tests/ and tests/ai-router/ both
-# hold a module named `conftest`, and in a whole-tree run `from conftest import`
-# resolves to whichever was imported last. `egress_guard` and bin/ ship under
-# runtime/.
+# Not imported from `conftest`: tests/ and tests/ai-router/ both have one, and in a
+# whole-tree run `from conftest import` resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME = (os.path.join(REPO_ROOT, "runtime")
            if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT)
@@ -30,9 +28,6 @@ from egress_guard.sink import SinkRegistry, normalize_host  # noqa: E402
 
 CLI = os.path.join(RUNTIME, "bin", "egress-sink")
 LINT = os.path.join(RUNTIME, "bin", "lint-direct-egress")
-
-
-# -- host normalisation ----------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -56,9 +51,6 @@ def test_variants_share_one_sink(tmp_path):
     assert new_a is True and new_b is False
     assert url_a == url_b
     assert reg.hosts() == ["example.com"]
-
-
-# -- ratchet ---------------------------------------------------------------
 
 
 def test_interval_only_ratchets_stricter(tmp_path):
@@ -91,9 +83,6 @@ def test_cli_rejects_nonpositive_interval(tmp_path):
         capture_output=True, text=True,
     )
     assert out.returncode == 2
-
-
-# -- lint ------------------------------------------------------------------
 
 
 def test_lint_flags_direct_upstream_reference(tmp_path):
@@ -136,9 +125,6 @@ def test_lint_allows_marked_lines(tmp_path):
     assert out.returncode == 0
 
 
-# -- proxy -----------------------------------------------------------------
-
-
 INTERVAL_S = 1.0  # the stub sink's spacing
 
 
@@ -172,7 +158,7 @@ class _Stub(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *a):  # silence
+    def log_message(self, *a):
         pass
 
 

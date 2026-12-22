@@ -1,11 +1,9 @@
 // node --test tests/ts/self-contained-ask.test.mts
 //
 // runtime/hooks/self-contained-ask.mts: a Stop hook in which a model judges
-// whether the final reply asks the user something it does not spell out. These
-// tests cover the hook contract around the judge, with the judge stubbed: a
-// function stub for decide(), a fake `claude` on PATH for the process. Whether
-// the real judge reads replies well is measured on real transcripts and by the
-// agent e2e scenarios (tests/agent-e2e/reask-*), not here.
+// whether the final reply asks the user something it does not spell out. The
+// judge is stubbed: a function stub for decide(), a fake `claude` on PATH for
+// the process.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -202,8 +200,8 @@ test("judge: a judge that outlasts its timeout is killed and counts as no verdic
 });
 
 test("judge: a long reply reaches the judge whole, its top included", () => {
-  // Options defined at the top answer an ask at the end; a judge shown only the
-  // tail sent such a reply back (CodeRabbit, PR #133).
+  // Options defined at the top can answer an ask at the end, so the judge must
+  // see the top too.
   const long = "HEAD-MARKER " + "x".repeat(50_000) + " TAIL-MARKER";
   const stdin = withFake("ok", LEANS, (log) => {
     assert.deepEqual(claudeJudge(long), LEANS);

@@ -1,11 +1,8 @@
 """Contract for scripts/upstream-drift.py, against throwaway local git repos.
 
-Invariants: drift on tracked paths becomes one pending proposal per entry with
-collisions on customized paths flagged; a proposal that already records the
-newest relevant upstream commit is never rewritten (any status, archived or
-not); a reviewed proposal comes back as pending only when upstream moves on a
-tracked path; no relevant upstream commit means nothing is written or removed.
-No network: fork and upstream are local repos.
+A proposal that already records the newest relevant upstream commit is never
+rewritten, whatever its status or place; a reviewed one comes back as pending
+only when upstream moves on a tracked path. No network.
 """
 from __future__ import annotations
 
@@ -19,8 +16,7 @@ import sys
 import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
+# Only the projected config lives under runtime/; tests/ stays at the repo root.
 RUNTIME = REPO_ROOT / "runtime" if (REPO_ROOT / "runtime").is_dir() else REPO_ROOT
 SCRIPT = RUNTIME / "scripts" / "upstream-drift.py"
 CONFIG = RUNTIME / "upstream-drift.json"
@@ -191,10 +187,8 @@ def test_every_vendored_skill_link_is_tracked():
     upstream changes to that skill would never surface as drift."""
     entries = json.loads(CONFIG.read_text())["entries"]
     for entry in entries:
-        # Match on the pin, not on a fixed number of `..` hops. The farm is
-        # spelled `../vendor/x` while skills/ sits at the repository root and
-        # `../../vendor/x` once it has moved under runtime/, and both name the
-        # same submodule -- which is all this assertion is about.
+        # Match on the pin, not on a count of `..` hops: `../vendor/x` and
+        # `../../vendor/x` name the same submodule from different depths.
         marker = f"/{entry['pin']}/"
         linked = {os.readlink(p).split(marker, 1)[1]
                   for p in (RUNTIME / "skills").iterdir()
@@ -236,8 +230,8 @@ def test_changed_customized_paths_repropose_for_the_same_upstream(repos):
 
 
 def test_proposal_written_before_manifest_tracking_is_reproposed(repos):
-    """A proposal from before this check records no manifest: it cannot vouch
-    for the customized paths, so it is rendered again."""
+    """A proposal with no manifest cannot vouch for the customized paths, so it is
+    rendered again."""
     repos.commit(repos.upstream, "hooks/session-start", "v2", "faster hook")
     assert repos.run().returncode == 0
     set_status(repos.proposal, "deferred")
