@@ -14,17 +14,6 @@ import { buildCommit, checkOps } from "./tree.mts";
 const temps: string[] = [];
 after(() => { for (const d of temps) rmSync(d, { recursive: true, force: true }); });
 
-function tempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  temps.push(d);
-  return d;
-}
-
-function put(root: string, rel: string, body: string): void {
-  mkdirSync(dirname(join(root, rel)), { recursive: true });
-  writeFileSync(join(root, rel), body);
-}
-
 const git = (repo: string, ...args: string[]): string =>
   execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 
@@ -57,6 +46,17 @@ function fixtureRepo(): { repo: string; base: string } {
   git(repo, "add", "-A");
   execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
   return { repo, base: git(repo, "rev-parse", "HEAD") };
+}
+
+function tempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  temps.push(d);
+  return d;
+}
+
+function put(root: string, rel: string, body: string): void {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), body);
 }
 
 const { repo, base } = fixtureRepo();

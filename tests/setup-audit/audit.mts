@@ -24,13 +24,46 @@ const MAX_RETRIES = 6;
 const git = (repo: string, args: string[]): string =>
   execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-function refSha(repo: string, ref: string): string | null {
-  try { return git(repo, ["rev-parse", "--verify", "-q", ref]); } catch { return null; }
+type Stage = "red" | "green" | "topup" | "loo" | "harm";
+const STAGES: Stage[] = ["red", "green", "topup", "loo", "harm"];
+
+interface Call {
+  stage: Stage;
+  behaviour: string;
+  scenario: string;
+  model: string;
+  arms: { label: string; sha: string; removed: string[] }[];
+  n: number;
+  /** Top-up only: the stage-1 gap between the arms; the widest gaps run first. */
+  gap?: number;
 }
 
-function reportInvalid(invalid: { file: string; errors: string[] }[]): void {
-  for (const { file, errors } of invalid) console.error(`INVALID ${file}\n  ${errors.join("\n  ")}`);
+const runDir = (root: string, c: Call, sha: string, i: number): string => join(root, c.model, c.scenario, armName(sha), String(i));
+
+function complete(root: string, c: Call): boolean {
+  return c.arms.every((a) => Array.from({ length: c.n }, (_, i) => i + 1).every((i) => existsSync(join(runDir(root, c, a.sha, i), "verdict.json"))));
 }
+
+/** Deletes this call's never-started runs (pre-registered exception) and returns how many. */
+function purgeNeverStarted(c: Call, root: string): number {
+  let purged = 0;
+  for (const a of c.arms) {
+    for (let i = 1; i <= c.n; i++) {
+      const run = runDir(root, c, a.sha, i);
+      if (readVerdict(run) !== "INCONCLUSIVE") continue;
+      const reason = neverStarted(run);
+      if (!reason) continue;
+      rmSync(run, { recursive: true, force: true });
+      logLine(root, `delete ${run}: never started: ${reason}`);
+      purged++;
+    }
+  }
+  return purged;
+}
+
+interface RunOpts { root: string; runTree: string; jobs: number; timeout: number; budget: number }
+
+const quote = (s: string): string => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
 
 function cmdRefs(argv: string[]): number {
   const { values } = parseArgs({ args: argv, options: { behaviours: { type: "string" }, check: { type: "boolean" } } });
@@ -49,118 +82,6 @@ function cmdRefs(argv: string[]): number {
   }
   reportInvalid(loaded.invalid);
   return loaded.invalid.length ? 1 : 0;
-}
-
-/** Arms of every valid behaviour in the run tree, built from its own behaviour files. */
-function runTreeArms(runTree: string, only: string[]): { arms: Arms[]; invalid: number } {
-  const loaded = loadBehaviours(join(runTree, "tests/setup-audit/behaviours"), join(runTree, "tests/agent-e2e"), { repo: runTree, base: BASE });
-  reportInvalid(loaded.invalid);
-  const arms = loaded.valid.filter((b) => only.length === 0 || only.includes(b.id)).map((b) => {
-    const a = buildArms(runTree, BASE, b);
-    if (refSha(runTree, `refs/audit/red/${b.id}`) !== a.red) console.error(`warning: refs/audit/red/${b.id} is not ${a.red}; run \`refs\` to pin it`);
-    return a;
-  });
-  return { arms, invalid: loaded.invalid.length };
-}
-
-type Stage = "red" | "green" | "topup" | "loo" | "harm";
-const STAGES: Stage[] = ["red", "green", "topup", "loo", "harm"];
-
-interface Call {
-  stage: Stage;
-  behaviour: string;
-  scenario: string;
-  model: string;
-  arms: { label: string; sha: string; removed: string[] }[];
-  n: number;
-  /** Top-up only: the stage-1 gap between the arms; the widest gaps run first. */
-  gap?: number;
-}
-
-function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root: string): Call | null {
-  const b = arms.behaviour;
-  const n = N[b.class];
-  const gone = removedSkills(b.items);
-  const red1 = tallyRuns(join(root, model, scenario, armName(arms.red)), n.stage1, gone);
-  const call = (list: Call["arms"], runs: number): Call => ({ stage, behaviour: b.id, scenario, model, arms: list, n: runs });
-  const RED = { label: "RED", sha: arms.red, removed: gone };
-  const GREEN = { label: "BASE", sha: arms.base, removed: [] };
-  switch (stage) {
-    case "red": return call([RED], n.stage1);
-    case "green": return red1.fail > 0 ? call([GREEN], n.stage1) : null;
-    case "topup":
-      return unitRow(root, model, scenario, arms).verdict === "open"
-        ? { ...call([RED, GREEN], n.full), gap: rateGap(red1, tallyRuns(join(root, model, scenario, armName(arms.base)), n.stage1)) }
-        : null;
-    case "loo":
-      return arms.loo.size > 0 && unitRow(root, model, scenario, arms).verdict === "weight"
-        ? call([...arms.loo].map(([item, sha]) => ({
-          label: `LOO:${item}`, sha, removed: removedSkills(b.items.filter((i) => i.id === item)),
-        })), n.stage1) : null;
-    case "harm": return red1.missing === 0 && red1.fail === 0 && red1.pass > 0 ? call([GREEN], n.stage1) : null;
-  }
-}
-
-const runDir = (root: string, c: Call, sha: string, i: number): string => join(root, c.model, c.scenario, armName(sha), String(i));
-
-function complete(root: string, c: Call): boolean {
-  return c.arms.every((a) => Array.from({ length: c.n }, (_, i) => i + 1).every((i) => existsSync(join(runDir(root, c, a.sha, i), "verdict.json"))));
-}
-
-interface RunOpts { root: string; runTree: string; jobs: number; timeout: number; budget: number }
-
-function harnessArgv(c: Call, o: RunOpts): string[] {
-  return [
-    join(o.runTree, "runtime/scripts/agent-e2e/agent_e2e.py"), "run", join(o.runTree, "tests/agent-e2e", c.scenario),
-    ...c.arms.flatMap((a) => ["--arm", `${armName(a.sha)}=${a.sha}`]),
-    "--n", String(c.n), "--jobs", String(o.jobs), "--model", MODELS[c.model] ?? c.model,
-    "--out", join(o.root, c.model), "--timeout", String(o.timeout), "--budget", String(o.budget),
-  ];
-}
-
-const quote = (s: string): string => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
-
-function quotaUsed(): number | null {
-  try {
-    const used = (JSON.parse(readFileSync(QUOTA_FILE, "utf8")) as { rate_limits?: { seven_day?: { used_percentage?: unknown } } })
-      .rate_limits?.seven_day?.used_percentage;
-    return typeof used === "number" ? used : null;
-  } catch {
-    return null;
-  }
-}
-
-function logLine(root: string, line: string): void {
-  const stamped = `${new Date().toISOString()} ${line}`;
-  appendFileSync(join(root, "driver.log"), stamped + "\n");
-  console.log(stamped);
-}
-
-function spawnHarness(c: Call, o: RunOpts): Promise<number> {
-  mkdirSync(join(o.root, "logs"), { recursive: true });
-  const fd = openSync(join(o.root, "logs", `${c.model}--${c.scenario}.log`), "a");
-  return new Promise((done) => {
-    const child = spawn("python3", harnessArgv(c, o), { stdio: ["ignore", fd, fd] });
-    child.on("error", () => { closeSync(fd); done(127); });
-    child.on("close", (code) => { closeSync(fd); done(code ?? 1); });
-  });
-}
-
-/** Deletes this call's never-started runs (pre-registered exception) and returns how many. */
-function purgeNeverStarted(c: Call, root: string): number {
-  let purged = 0;
-  for (const a of c.arms) {
-    for (let i = 1; i <= c.n; i++) {
-      const run = runDir(root, c, a.sha, i);
-      if (readVerdict(run) !== "INCONCLUSIVE") continue;
-      const reason = neverStarted(run);
-      if (!reason) continue;
-      rmSync(run, { recursive: true, force: true });
-      logLine(root, `delete ${run}: never started: ${reason}`);
-      purged++;
-    }
-  }
-  return purged;
 }
 
 async function cmdRun(argv: string[]): Promise<number> {
@@ -290,21 +211,63 @@ async function cmdRun(argv: string[]): Promise<number> {
   return invalid || totals.failedCalls ? 1 : 0;
 }
 
-/** Verdict files under ROOT whose arm belongs to no behaviour: a sign the behaviour files moved under the runs. */
-function orphanVerdicts(root: string, arms: Arms[]): number {
-  const known = new Set(arms.flatMap((a) => a.behaviour.scenarios.flatMap((s) =>
-    [a.red, a.base, ...a.loo.values()].map((sha) => `${s}/${armName(sha)}`))));
-  const dirs = (p: string) => existsSync(p) ? readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
-  let orphans = 0;
-  for (const model of dirs(root)) {
-    for (const scenario of dirs(join(root, model))) {
-      for (const arm of dirs(join(root, model, scenario))) {
-        if (known.has(`${scenario}/${arm}`)) continue;
-        orphans += dirs(join(root, model, scenario, arm)).filter((i) => existsSync(join(root, model, scenario, arm, i, "verdict.json"))).length;
-      }
-    }
+function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root: string): Call | null {
+  const b = arms.behaviour;
+  const n = N[b.class];
+  const gone = removedSkills(b.items);
+  const red1 = tallyRuns(join(root, model, scenario, armName(arms.red)), n.stage1, gone);
+  const call = (list: Call["arms"], runs: number): Call => ({ stage, behaviour: b.id, scenario, model, arms: list, n: runs });
+  const RED = { label: "RED", sha: arms.red, removed: gone };
+  const GREEN = { label: "BASE", sha: arms.base, removed: [] };
+  switch (stage) {
+    case "red": return call([RED], n.stage1);
+    case "green": return red1.fail > 0 ? call([GREEN], n.stage1) : null;
+    case "topup":
+      return unitRow(root, model, scenario, arms).verdict === "open"
+        ? { ...call([RED, GREEN], n.full), gap: rateGap(red1, tallyRuns(join(root, model, scenario, armName(arms.base)), n.stage1)) }
+        : null;
+    case "loo":
+      return arms.loo.size > 0 && unitRow(root, model, scenario, arms).verdict === "weight"
+        ? call([...arms.loo].map(([item, sha]) => ({
+          label: `LOO:${item}`, sha, removed: removedSkills(b.items.filter((i) => i.id === item)),
+        })), n.stage1) : null;
+    case "harm": return red1.missing === 0 && red1.fail === 0 && red1.pass > 0 ? call([GREEN], n.stage1) : null;
   }
-  return orphans;
+}
+
+function quotaUsed(): number | null {
+  try {
+    const used = (JSON.parse(readFileSync(QUOTA_FILE, "utf8")) as { rate_limits?: { seven_day?: { used_percentage?: unknown } } })
+      .rate_limits?.seven_day?.used_percentage;
+    return typeof used === "number" ? used : null;
+  } catch {
+    return null;
+  }
+}
+
+function logLine(root: string, line: string): void {
+  const stamped = `${new Date().toISOString()} ${line}`;
+  appendFileSync(join(root, "driver.log"), stamped + "\n");
+  console.log(stamped);
+}
+
+function spawnHarness(c: Call, o: RunOpts): Promise<number> {
+  mkdirSync(join(o.root, "logs"), { recursive: true });
+  const fd = openSync(join(o.root, "logs", `${c.model}--${c.scenario}.log`), "a");
+  return new Promise((done) => {
+    const child = spawn("python3", harnessArgv(c, o), { stdio: ["ignore", fd, fd] });
+    child.on("error", () => { closeSync(fd); done(127); });
+    child.on("close", (code) => { closeSync(fd); done(code ?? 1); });
+  });
+}
+
+function harnessArgv(c: Call, o: RunOpts): string[] {
+  return [
+    join(o.runTree, "runtime/scripts/agent-e2e/agent_e2e.py"), "run", join(o.runTree, "tests/agent-e2e", c.scenario),
+    ...c.arms.flatMap((a) => ["--arm", `${armName(a.sha)}=${a.sha}`]),
+    "--n", String(c.n), "--jobs", String(o.jobs), "--model", MODELS[c.model] ?? c.model,
+    "--out", join(o.root, c.model), "--timeout", String(o.timeout), "--budget", String(o.budget),
+  ];
 }
 
 function cmdReport(argv: string[]): number {
@@ -327,6 +290,43 @@ function cmdReport(argv: string[]): number {
   else process.stdout.write(markdown);
   if (values.json) writeFileSync(values.json, JSON.stringify({ base: BASE, units: report.units, items: report.items, orphans }, null, 2) + "\n");
   return invalid ? 1 : 0;
+}
+
+/** Verdict files under ROOT whose arm belongs to no behaviour: a sign the behaviour files moved under the runs. */
+function orphanVerdicts(root: string, arms: Arms[]): number {
+  const known = new Set(arms.flatMap((a) => a.behaviour.scenarios.flatMap((s) =>
+    [a.red, a.base, ...a.loo.values()].map((sha) => `${s}/${armName(sha)}`))));
+  const dirs = (p: string) => existsSync(p) ? readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
+  let orphans = 0;
+  for (const model of dirs(root)) {
+    for (const scenario of dirs(join(root, model))) {
+      for (const arm of dirs(join(root, model, scenario))) {
+        if (known.has(`${scenario}/${arm}`)) continue;
+        orphans += dirs(join(root, model, scenario, arm)).filter((i) => existsSync(join(root, model, scenario, arm, i, "verdict.json"))).length;
+      }
+    }
+  }
+  return orphans;
+}
+
+/** Arms of every valid behaviour in the run tree, built from its own behaviour files. */
+function runTreeArms(runTree: string, only: string[]): { arms: Arms[]; invalid: number } {
+  const loaded = loadBehaviours(join(runTree, "tests/setup-audit/behaviours"), join(runTree, "tests/agent-e2e"), { repo: runTree, base: BASE });
+  reportInvalid(loaded.invalid);
+  const arms = loaded.valid.filter((b) => only.length === 0 || only.includes(b.id)).map((b) => {
+    const a = buildArms(runTree, BASE, b);
+    if (refSha(runTree, `refs/audit/red/${b.id}`) !== a.red) console.error(`warning: refs/audit/red/${b.id} is not ${a.red}; run \`refs\` to pin it`);
+    return a;
+  });
+  return { arms, invalid: loaded.invalid.length };
+}
+
+function refSha(repo: string, ref: string): string | null {
+  try { return git(repo, ["rev-parse", "--verify", "-q", ref]); } catch { return null; }
+}
+
+function reportInvalid(invalid: { file: string; errors: string[] }[]): void {
+  for (const { file, errors } of invalid) console.error(`INVALID ${file}\n  ${errors.join("\n  ")}`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);

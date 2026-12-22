@@ -3,12 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export type Op =
-  | { rm: string }
-  | { cut: { file: string; text: string } }
-  | { unhook: string }
-  | { unset: { file: string; path: string[] } };
-
 const SETTINGS = "runtime/settings.json";
 
 // Fixed identity and date: the same ops on the same base always give the same commit sha.
@@ -20,6 +14,8 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "setup-audit@invalid",
   GIT_COMMITTER_DATE: "1798000000 +0000",
 };
+
+const dumpJson = (value: unknown): string => JSON.stringify(value, null, 2) + "\n";
 
 interface Git {
   (args: string[], input?: string): Buffer;
@@ -39,6 +35,60 @@ function gitWithIndex(repo: string, index: string): Git {
 
 interface Entry { mode: string; sha: string; path: string }
 
+/** A throwaway index. Without WRITE no blob reaches the object store; UNWRITTEN holds those blobs' text for later ops. */
+interface Index { git: Git; write: boolean; unwritten: Map<string, string> }
+
+type HookGroup = { hooks?: { command?: unknown }[] };
+
+export type Op =
+  | { rm: string }
+  | { cut: { file: string; text: string } }
+  | { unhook: string }
+  | { unset: { file: string; path: string[] } };
+
+/** Applies OPS to BASE's tree without a checkout and returns the commit (parent BASE). */
+export function buildCommit(repo: string, base: string, ops: Op[], message: string): string {
+  return withIndex(repo, base, ops, true, (git) => {
+    const tree = git(["write-tree"]).toString().trim();
+    return git(["commit-tree", "--no-gpg-sign", "-p", base, "-m", message, tree]).toString().trim();
+  });
+}
+
+/** Applies OPS to BASE's tree in a throwaway index, writing no objects: throws on the first op that fails. */
+export function checkOps(repo: string, base: string, ops: Op[]): void {
+  withIndex(repo, base, ops, false, () => undefined);
+}
+
+function withIndex<T>(repo: string, base: string, ops: Op[], write: boolean, then: (git: Git) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "setup-audit-index-"));
+  try {
+    const git = gitWithIndex(repo, join(dir, "index"));
+    git(["read-tree", base]);
+    const ix: Index = { git, write, unwritten: new Map() };
+    for (const op of ops) applyOp(ix, op);
+    return then(git);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function applyOp(ix: Index, op: Op): void {
+  if ("rm" in op) {
+    const under = entries(ix.git).filter((e) => e.path === op.rm || e.path.startsWith(op.rm.replace(/\/$/, "") + "/"));
+    if (under.length === 0) throw new Error(`rm: ${op.rm} is not in the base tree`);
+    ix.git(["update-index", "--force-remove", "-z", "--stdin"], under.map((e) => e.path).join("\0") + "\0");
+  } else if ("cut" in op) {
+    const { entry, text } = readFile(ix, op.cut.file);
+    writeFile(ix, entry, cutOnce(text, op.cut.text, op.cut.file));
+  } else if ("unhook" in op) {
+    const { entry, text } = readFile(ix, SETTINGS);
+    writeFile(ix, entry, unhook(text, op.unhook));
+  } else {
+    const { entry, text } = readFile(ix, op.unset.file);
+    writeFile(ix, entry, unsetKey(text, op.unset.path, op.unset.file));
+  }
+}
+
 function entries(git: Git, pathspec: string[] = []): Entry[] {
   return git(["ls-files", "-s", "-z", "--", ...pathspec]).toString("utf8").split("\0").filter(Boolean).map((line) => {
     const [meta = "", path = ""] = line.split("\t");
@@ -46,9 +96,6 @@ function entries(git: Git, pathspec: string[] = []): Entry[] {
     return { mode, sha, path };
   });
 }
-
-/** A throwaway index. Without WRITE no blob reaches the object store; UNWRITTEN holds those blobs' text for later ops. */
-interface Index { git: Git; write: boolean; unwritten: Map<string, string> }
 
 function readFile(ix: Index, file: string): { entry: Entry; text: string } {
   const entry = entries(ix.git).find((e) => e.path === file);
@@ -62,15 +109,11 @@ function writeFile(ix: Index, entry: Entry, text: string): void {
   ix.git(["update-index", ...(ix.write ? [] : ["--info-only"]), "--cacheinfo", `${entry.mode},${sha},${entry.path}`]);
 }
 
-const dumpJson = (value: unknown): string => JSON.stringify(value, null, 2) + "\n";
-
 export function cutOnce(text: string, cut: string, file: string): string {
   const count = text.split(cut).length - 1;
   if (count !== 1) throw new Error(`cut: text occurs ${count} times in ${file}, expected once: ${JSON.stringify(cut.slice(0, 80))}`);
   return text.replace(cut, () => "");
 }
-
-type HookGroup = { hooks?: { command?: unknown }[] };
 
 export function unhook(settingsText: string, needle: string): string {
   const settings = JSON.parse(settingsText) as { hooks?: Record<string, HookGroup[]> };
@@ -105,47 +148,4 @@ export function unsetKey(jsonText: string, path: string[], file: string): string
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function applyOp(ix: Index, op: Op): void {
-  if ("rm" in op) {
-    const under = entries(ix.git).filter((e) => e.path === op.rm || e.path.startsWith(op.rm.replace(/\/$/, "") + "/"));
-    if (under.length === 0) throw new Error(`rm: ${op.rm} is not in the base tree`);
-    ix.git(["update-index", "--force-remove", "-z", "--stdin"], under.map((e) => e.path).join("\0") + "\0");
-  } else if ("cut" in op) {
-    const { entry, text } = readFile(ix, op.cut.file);
-    writeFile(ix, entry, cutOnce(text, op.cut.text, op.cut.file));
-  } else if ("unhook" in op) {
-    const { entry, text } = readFile(ix, SETTINGS);
-    writeFile(ix, entry, unhook(text, op.unhook));
-  } else {
-    const { entry, text } = readFile(ix, op.unset.file);
-    writeFile(ix, entry, unsetKey(text, op.unset.path, op.unset.file));
-  }
-}
-
-function withIndex<T>(repo: string, base: string, ops: Op[], write: boolean, then: (git: Git) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "setup-audit-index-"));
-  try {
-    const git = gitWithIndex(repo, join(dir, "index"));
-    git(["read-tree", base]);
-    const ix: Index = { git, write, unwritten: new Map() };
-    for (const op of ops) applyOp(ix, op);
-    return then(git);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/** Applies OPS to BASE's tree without a checkout and returns the commit (parent BASE). */
-export function buildCommit(repo: string, base: string, ops: Op[], message: string): string {
-  return withIndex(repo, base, ops, true, (git) => {
-    const tree = git(["write-tree"]).toString().trim();
-    return git(["commit-tree", "--no-gpg-sign", "-p", base, "-m", message, tree]).toString().trim();
-  });
-}
-
-/** Applies OPS to BASE's tree in a throwaway index, writing no objects: throws on the first op that fails. */
-export function checkOps(repo: string, base: string, ops: Op[]): void {
-  withIndex(repo, base, ops, false, () => undefined);
 }
