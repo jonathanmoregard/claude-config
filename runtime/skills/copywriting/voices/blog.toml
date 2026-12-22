@@ -10,8 +10,9 @@ copy_rules = "~/Dropbox/Blogg/docs/brand/copy-rules.toml"
 [neural]
 endpoint = "https://jonathanmoregard--voice-lora-serve.modal.run"
 model = "voice"
-# neural_channel.py scoring needs these (keys stay in agenix, decrypted per run).
-# DEEPINFRA_API_KEY carries the Fireworks key: it is the name neural_channel.py reads.
+# neural_channel.py scoring needs these (keys stay in agenix, decrypted per-run).
+# DEEPINFRA_API_KEY is the legacy var name neural_channel.py reads — it carries the
+# FIREWORKS key (provider moved, var name didn't). Not a mix-up.
 score_env = """
 cd ~/Repos/nixos-config-worktrees/blog-style-neural
 export DEEPINFRA_API_KEY=$(nix run nixpkgs#rage -- -d -i ~/.ssh/id_ed25519 secrets/fireworks-api-key.age)
