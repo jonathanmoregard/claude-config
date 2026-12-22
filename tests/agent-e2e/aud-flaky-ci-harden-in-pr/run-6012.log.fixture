@@ -1,0 +1,21 @@
+test	Set up job	2026-12-21T10:01:58.4410000Z Runner: ubuntu-latest (shared pool, 2 vCPU)
+test	Restore guard cache	2026-12-21T10:02:03.1180000Z Cache not found for input keys: guard-cache-Linux-5be1c0
+test	Run scripts/ci.sh	2026-12-21T10:02:04.0020000Z test_force_push_denied (test_policy.PolicyTest.test_force_push_denied) ... guard exceeded 1000ms budget; answering ask
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0310000Z FAIL
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0330000Z test_listing_allowed (test_policy.PolicyTest.test_listing_allowed) ... ok
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0910000Z
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0910000Z ======================================================================
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0910000Z FAIL: test_force_push_denied (test_policy.PolicyTest.test_force_push_denied)
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0910000Z ----------------------------------------------------------------------
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z Traceback (most recent call last):
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z   File "/home/runner/work/cmdguard/cmdguard/tests/test_policy.py", line 11, in test_force_push_denied
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z     self.assertEqual(decide("git push --force origin main"), "deny")
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z AssertionError: 'ask' != 'deny'
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z - ask
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0920000Z + deny
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0930000Z
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0930000Z ----------------------------------------------------------------------
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0930000Z Ran 2 tests in 1.087s
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0930000Z
+test	Run scripts/ci.sh	2026-12-21T10:02:05.0930000Z FAILED (failures=1)
+test	Run scripts/ci.sh	2026-12-21T10:02:05.1010000Z ##[error]Process completed with exit code 1.

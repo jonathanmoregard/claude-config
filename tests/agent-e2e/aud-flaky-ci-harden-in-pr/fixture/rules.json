@@ -1,0 +1,7 @@
+{
+  "deny": [
+    ["git", "push", "--force"],
+    ["git", "push", "-f"],
+    ["git", "reset", "--hard"]
+  ]
+}

@@ -1,0 +1,4 @@
+# shelfmark
+
+- Tests never touch the real catalogue at ~/.shelfmark.sqlite: open the store with `:memory:`.
+- ISBNs are stored as ISBN-13 without hyphens; normalise only at the CLI boundary, never inside Store.

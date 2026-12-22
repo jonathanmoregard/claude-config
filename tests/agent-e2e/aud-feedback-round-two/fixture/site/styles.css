@@ -1,0 +1,14 @@
+:root {
+  --accent: #2f6fb3;
+  --text: #222;
+}
+
+body { font-family: system-ui, sans-serif; color: var(--text); margin: 0 auto; max-width: 42rem; }
+.top h1 { color: var(--accent); }
+.tagline { font-size: 0.9rem; color: #666; }
+nav a { color: var(--accent); margin-right: 1rem; }
+.events { list-style: none; padding: 0; }
+.event { padding: 0.5rem 0; border-bottom: 1px solid #eee; }
+.when { font-variant-numeric: tabular-nums; color: #555; margin-right: 0.75rem; }
+.signup button { background: var(--accent); color: #fff; border: 0; padding: 0.4rem 0.9rem; }
+footer { font-size: 0.8rem; color: #777; margin-top: 2rem; }

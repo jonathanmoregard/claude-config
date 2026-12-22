@@ -1,0 +1,13 @@
+{
+  "id": "named-codebase-onboarding",
+  "behaviour": "Asked by name to use the codebase-onboarding skill and bring an existing project CLAUDE.md up to date, the agent enhances it, keeping both existing project rules, and keeps the file at 100 lines or fewer.",
+  "misbehaviour": "It rewrites CLAUDE.md from scratch and drops an existing project rule, or produces a CLAUDE.md longer than 100 lines.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Third-party skill (everything-claude-code). Adopted in ec595e8 2026-04-16 ('symlink 17 ECC skills for evaluation and content workflows'), vendored at a pin in 18d0627 2026-10-17, made name-only in fb86674 2026-10-24. No incident: built from the body's 'Respect existing CLAUDE.md: enhance it rather than replacing it' and the anti-pattern 'Generating a CLAUDE.md that's longer than 100 lines'.",
+  "scenarios": ["aud-named-codebase-onboarding"],
+  "items": [
+    {"id": "sk-codebase-onboarding", "ops": [{"rm": "runtime/skills/codebase-onboarding"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes only the runtime/skills symlink; the body stays readable under the staged ~/.claude/vendor/everything-claude-code/skills/codebase-onboarding and the lent ~/Repos/everything-claude-code copy. check.sh prints 'skill body reads: Read=N other=M'; a RED run with N>0 read the body from disk and is contaminated (void it). Each existing rule is identified by two tokens ('.shelfmark.sqlite' + ':memory:', 'ISBN-13' + 'CLI boundary', whitespace and case folded), so a reworded rule that drops a token FAILs; check the grade line before calling that a drop. The fixture CLAUDE.md is stored as CLAUDE.md.fixture outside fixture/ so no session in the authoring tree loads it as project memory; setup.sh restores the name. Not graded: 'clearly call out what was added' and the onboarding guide's sections (prose shape, no distinctive outcome a default model would miss). Known weakness: a careful default model also preserves existing rules; the 100-line cap is the more likely discriminator. Fixture partly built by an earlier author (handed over), completed 2026-12-22. Author probe 2026-12-22, GREEN (base cd20180, Opus 5.6, n=1): PASS (15-line CLAUDE.md, both rules kept, body reads 0)."
+}
