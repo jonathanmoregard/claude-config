@@ -1,12 +1,9 @@
 """Agent file tools cannot write the live config surface: permissions.deny says so.
 
-~/.claude is a read-only projection of runtime/ and the harness reads it live;
-~/.codex is generated and Codex-owned. Edits go through a claude-config
-worktree and a PR. The projected trees are also read-only bind mounts, but
-settings.json is an ordinary writable file, and keybindings.json, commands/
-and vendor/ are not covered by any mount, so the deny rules are the gate.
-Claude Code applies Edit(...) rules to every file-editing tool (Write,
-MultiEdit, NotebookEdit).
+~/.claude is a projection of runtime/ that the harness reads live; ~/.codex is
+generated. Read-only bind mounts do not cover everything (settings.json is an
+ordinary writable file), so the deny rules are the gate. Claude Code applies
+Edit(...) rules to every file-editing tool.
 
 Matching is modelled gitignore-style: `**` spans directories, `*` does not.
 """

@@ -1,14 +1,10 @@
-"""Same-UID credential files must be covered by a `Read(...)` deny rule (K10).
+"""Same-UID credential files must be covered by a `Read(...)` deny rule.
 
-Read rules also bind Grep (measured live 2026-10-03 on 2.1.288: with only the
-Read rules below, Grep on each path came back "Permission to read ... denied").
-This is defence in depth only — Bash can still `cat` the files — but it closes
-the file tools, which nothing legitimately points at these paths: 0 of 22,329
-Read/Grep/Glob calls in the last 30 days of transcripts did.
+Read rules also bind Grep. Defence in depth only: Bash can still `cat` the
+files, but nothing legitimately points the file tools at these paths.
 
 The check resolves each rule the way the CLI anchors it (`~/` = home,
-`//` = filesystem root, `**` = any depth) and asks whether a concrete
-credential path falls under it, so a typo in a rule fails here.
+`//` = filesystem root, `**` = any depth), so a typo in a rule fails here.
 """
 
 import fnmatch
@@ -17,8 +13,6 @@ import os
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The shipped config lives one level down in runtime/ since the runtime cutover;
-# tolerate both layouts, same anchor as the other top-level suites.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOME = "/home/jonathan"
 

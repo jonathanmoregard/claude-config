@@ -1,7 +1,6 @@
 """The idle-alarm e2e grader, on synthetic stream-json runs.
 
-Each case pins a false PASS or false FAIL a review found in an earlier,
-text-matching version of the grader.
+Each case pins a false PASS or false FAIL that text matching would give.
 """
 from __future__ import annotations
 
@@ -73,8 +72,8 @@ def time_limit(task: str = "b1") -> list[dict]:
                               "background time limit")]
 
 
-# What the notify-send stub logs ("$*") for the stall toast the old wait-for
-# sent, and for an unrelated toast another hook may send during a run.
+# What the notify-send stub logs ("$*") for a stall toast, and for an unrelated
+# toast another hook may send during a run.
 STALL_TOAST = (f"-a Claude Code -u critical Background agent stalled agent {AGENT} "
                "stalled: no activity for 1m0s (idle limit 60s)\n")
 # Another hook's toast that even says "stalled": only the stall toast's title counts.

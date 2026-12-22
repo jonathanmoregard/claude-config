@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
 """date-reminder-hook.py fires rarely: on a new suggestion, then every 100th prompt.
 
-The hook used to remember a single `last_nudge_session`. With two sessions
-open, each prompt from one overwrote the slot, so the other re-fired on every
-prompt. Now a prompt counter shared across sessions gates it. Checked here
-against a sandboxed HOME:
-
-  * a new suggestion fires on the next prompt, from any session;
-  * the following 99 prompts, interleaved across sessions, stay silent;
-  * the 100th prompt after the nudge fires again;
-  * a different suggestion fires straight away;
-  * the legacy single-slot key is dropped;
-  * no pending suggestion -> silent.
-
-Run: python3 tests/test_date_reminder_hook.py
+The prompt counter is shared across sessions, so one open session does not
+make another re-fire on every prompt.
 """
 from __future__ import annotations
 
@@ -24,11 +13,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-# This module is a SCRIPT SUITE: every check below runs at import time and the
-# verdict is this file's exit status. Importing it under pytest would run the
-# whole body just to collect it, so the module stops here with a visible skip
-# naming the real invocation. `tests/conftest.py` turns this marker back into
-# one real test that runs the file as a script, so CI needs no list of these.
+# A script suite: every check runs at import, so under pytest the module skips
+# here. tests/conftest.py turns the skip into one test that runs the file.
 if __name__ != "__main__":
     import pytest
 
@@ -36,8 +22,6 @@ if __name__ != "__main__":
                 "(exit 0 = all green); pytest cannot import it",
                 allow_module_level=True)
 
-# `runtime/` once the layout migration has landed, the repository root before
-# it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = Path(__file__).resolve().parents[1]
 if (RUNTIME / "runtime").is_dir():
     RUNTIME = RUNTIME / "runtime"

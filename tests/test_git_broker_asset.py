@@ -9,8 +9,6 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# `runtime/` once the layout migration has landed, the repository root
-# before it. Only the projected subset moves; tests/ stays at the root.
 RUNTIME = ROOT / "runtime" if (ROOT / "runtime").is_dir() else ROOT
 BROKER = RUNTIME / "mcps" / "git-broker"
 LEGACY = RUNTIME / "mcps" / "safe-bash"

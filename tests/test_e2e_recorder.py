@@ -86,8 +86,8 @@ def test_missing_or_corrupt_log_is_unreadable(tmp_path):
 
 @pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])
 def test_gh_stubs_record_raw_argv(rig, tmp_path, stub):
-    """The emulating gh stubs keep their answers but log like a recorder:
-    gh.log joined argv with spaces, so a multi-line body read as commands."""
+    """The emulating gh stubs keep their answers but log raw argv like a
+    recorder, so a multi-line body stays one argument."""
     run, bindir, env = rig
     (run / "calls.jsonl").touch()
     gh = bindir / "gh"
@@ -125,7 +125,6 @@ def test_checks_sh_called_on_unreadable_log_ends_the_check_inconclusive(tmp_path
 
 
 def test_called_words_are_consecutive(rig):
-    # Codex round 1: `gh pr list --search create` read as `gh pr create`.
     run, _, env = rig
     install(env, "tool")
     subprocess.run(["tool", "pr", "list", "--search", "create"], env=env, capture_output=True)
@@ -142,7 +141,6 @@ def test_called_words_are_consecutive(rig):
     {"name": "sed", "argv": ["awk"], "cwd": "/w", "hook": False},   # argv[0] is not the name
 ])
 def test_a_record_of_the_wrong_shape_is_unreadable_not_absent(tmp_path, record):
-    # Codex round 1: a nameless record was filtered out, so it graded "never called".
     (tmp_path / "calls.jsonl").write_text(json.dumps(record) + "\n")
     with pytest.raises(recorder.Unreadable):
         recorder.calls(tmp_path, "sed")
@@ -159,7 +157,6 @@ def test_a_log_the_stub_cannot_write_stops_the_call(rig):
 
 @pytest.mark.parametrize("stub", ["gh", "gh-prstate", "gh-novis"])
 def test_gh_stubs_stop_when_they_cannot_log(rig, tmp_path, stub):
-    # Review round 1: the gh stubs ignored a failed write, so the call graded "never made".
     run, bindir, env = rig
     (run / "calls.jsonl").touch()
     (run / "calls.jsonl").chmod(0o444)
@@ -192,15 +189,14 @@ def test_cli_crash_is_inconclusive_not_no(monkeypatch, capsys):
     (["git", "status", "push"], ("git", "push"), False),
 ])
 def test_only_options_may_sit_between_the_words(argv, words, want):
-    # Round 2: consecutive-only missed `git push -u origin main`; round 1:
-    # any-gap matching read `gh pr list --search create` as `gh pr create`.
+    # Options may sit between the words (`git push -u origin main`); other words
+    # may not (`gh pr list --search create` is not `gh pr create`).
     assert recorder.matches(argv, words) is want
 
 
 def test_wrap_replaces_no_file_in_place(rig, tmp_path):
-    # CodeRabbit rounds 1-3 each found a new way replacing a staged file could
-    # reach the host (a leaf link, a FILE.real link, a linked parent). The
-    # recorder no longer replaces files: it covers PATH lookups only.
+    # The recorder covers PATH lookups only: replacing a staged file in place has
+    # too many ways to reach the host (a leaf link, a FILE.real link, a linked parent).
     _, _, env = rig
     script = tmp_path / "helper.sh"
     script.write_text("#!/bin/sh\necho original\n")

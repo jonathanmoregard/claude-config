@@ -86,7 +86,8 @@ def test_night_locked_question_blocks_the_stop(tmp_path: Path) -> None:
     assert out == {"decision": "block", "reason": out["reason"]}
     assert out["reason"].startswith("The user is likely asleep")
     assert "force pushes" in out["reason"] and "break a directive the user explicitly gave" in out["reason"]
-    # User review: tracked deletions are recoverable, removing a dependency is cheap.
+    # Tracked deletions are recoverable and a dependency is cheap to remove, so
+    # only deleting untracked files is named.
     assert "deleting untracked files" in out["reason"]
     assert "dependencies" not in out["reason"] and "deletions" not in out["reason"]
 
@@ -174,8 +175,8 @@ def test_one_reply_per_turn_across_ask_and_stop(tmp_path: Path) -> None:
 
 
 def test_one_reply_per_turn_after_a_blocked_stop(tmp_path: Path) -> None:
-    # Review round 3: a blocked stop, then an AskUserQuestion (or a reworded
-    # one) in the same turn got a second and third reply.
+    # A blocked stop, then an AskUserQuestion (or a reworded one) in the same
+    # turn, gets no second reply.
     assert run(tmp_path, stop("Which license?", prompt_id="p1"))
     assert run(tmp_path, ask("Which license?", prompt_id="p1")) is None
     assert run(tmp_path, ask("License: MIT or Apache?", prompt_id="p1")) is None

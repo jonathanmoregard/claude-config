@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
 """Every runtime path the `claude` binary keeps in ~/.claude is gitignored.
 
-The binary carries its own answer to "which entries in the config home are
-runtime, not config": the exclusion set it applies when it snapshots a host
-config dir (the code beside the ``.host-config-snapshot-`` prefix). It is a
-literal ``new Set([".claude.json", ".claude.json.backup", ...])``. This suite
-reads that set out of the installed bundle and asserts each entry is ignored
-here, so a directory the harness starts writing next release (``chrome/``
-showed up untracked on 2026-10-02) is caught by the test, not by git status.
+The binary's own list of runtime entries in the config home is the exclusion
+set it applies when snapshotting a host config dir: a literal
+``new Set([".claude.json", ...])`` beside the ``.host-config-snapshot-``
+prefix. This suite reads that set from the installed bundle and asserts each
+entry is ignored here, so a directory a new release starts writing is caught.
 
-Two inverse invariants keep the rules from overreaching: no tracked file may
-become ignored, and ``memory/`` / ``agent-memory/`` stay trackable (the binary
-deliberately leaves those out of its exclusion set: they are user content).
-
-Run::
-
-    python3 tests/test_harness_runtime_dirs_ignored.py
+No tracked file may become ignored, and ``memory/`` / ``agent-memory/`` stay
+trackable: the binary leaves those out of its set as user content.
 """
 from __future__ import annotations
 

@@ -1,8 +1,6 @@
-"""Reproducers for review findings on night-proceed.
+"""night-proceed: headless sessions, parallel asks and the session lock.
 
-The round-1 detector reproducers (N3a/N3b/N7a) tested regex shapes; the regex
-is gone (model classifier, decisions 2026-11-23), and its plumbing is covered in
-test_night_proceed.py.
+The model classifier's plumbing is covered in test_night_proceed.py.
 """
 from __future__ import annotations
 
