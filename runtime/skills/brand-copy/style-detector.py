@@ -27,8 +27,7 @@ from pathlib import Path
 # keeps a single fluke chunk from inflating the band and flagging normal writing.
 Z_OK = 2.0
 
-# ~150 common English function words (articles, pronouns, prepositions,
-# conjunctions, auxiliaries, particles). Hardcoded so the profile is stable.
+# Common English function words, hardcoded so the profile is stable.
 FUNCTION_WORDS = frozenset("""
 a an the this that these those such
 i me my mine myself we us our ours ourselves
@@ -78,9 +77,6 @@ AI_TELLS = [(name, re.compile(pat)) for name, pat in AI_TELL_PATTERNS]
 OPENER_WORDS = frozenset({"the", "this", "it", "in", "a"})
 
 
-# --------------------------------------------------------------------------- #
-# Markdown cleaning + tokenization
-# --------------------------------------------------------------------------- #
 def clean(text: str) -> str:
     """Strip markdown so only the author's prose remains."""
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)           # images
@@ -108,9 +104,6 @@ def split_sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-# --------------------------------------------------------------------------- #
-# Numeric helpers (pure stdlib)
-# --------------------------------------------------------------------------- #
 def cosine_sparse(a: dict, b: dict) -> float:
     if not a or not b:
         return 0.0
@@ -202,9 +195,6 @@ def word_trigrams(words: list[str]) -> list[tuple[str, str, str]]:
     return list(zip(words, words[1:], words[2:]))
 
 
-# --------------------------------------------------------------------------- #
-# Sample = one text (chunk or draft), with derived surface forms
-# --------------------------------------------------------------------------- #
 class Sample:
     def __init__(self, text: str) -> None:
         self.text = text
@@ -214,7 +204,6 @@ class Sample:
 
 
 def chunk_corpus(sents: list[str], chunk_words: int) -> list[Sample]:
-    """Group consecutive sentences into ~chunk_words-sized Samples."""
     chunks: list[Sample] = []
     buf: list[str] = []
     count = 0
@@ -231,9 +220,6 @@ def chunk_corpus(sents: list[str], chunk_words: int) -> list[Sample]:
     return chunks
 
 
-# --------------------------------------------------------------------------- #
-# Reference model built from the corpus (or a training subset)
-# --------------------------------------------------------------------------- #
 class Reference:
     def __init__(self, chunks: list[Sample], top_words: int) -> None:
         self.top_words = top_words
@@ -264,11 +250,9 @@ class Reference:
         self.char3 = rel_from_counts(char_ngrams(all_text, 3))
         self.char4 = rel_from_counts(char_ngrams(all_text, 4))
 
-        # AI-tell rates per phrase: corpus-wide mean (baseline, for display) and
-        # the top of the author's own per-chunk band. A draft phrase is flagged
-        # only when it beats the per-chunk max -- i.e. it lands OUTSIDE the
-        # author's own variation, per the calibration principle -- so the
-        # author's normal single-use spikes don't trip it.
+        # AI-tell rates per phrase: corpus mean (for display) and the per-chunk
+        # max. A draft phrase is flagged only above the per-chunk max, outside
+        # the author's own variation.
         self.tell_baseline = {}
         self.tell_chunk_max = {}
         for name, rx in AI_TELLS:
@@ -281,11 +265,9 @@ class Reference:
     def _delta_model(vocab, chunk_tokens, all_tokens):
         """Return (weight[token]=1/std, corpus_weighted_vec) for cosine delta.
 
-        Mean-centering (the classic z-score) is intentionally omitted: with a
-        single-author corpus the author centroid sits at the origin, so a cosine
-        against it is undefined. We keep the discriminative half of Cosine Delta
-        -- inverse-SD weighting -- which up-weights reliably measured words and
-        stays non-degenerate. Deviation documented per project convention.
+        No mean-centering: with a single-author corpus the author centroid
+        sits at the origin, so a cosine against it is undefined. Only the
+        inverse-SD weighting of Cosine Delta is kept.
         """
         vset = set(vocab)
         chunk_rel = []
@@ -310,9 +292,6 @@ class Reference:
         return 1.0 - cosine_dense(vec, corpus_vec)
 
 
-# --------------------------------------------------------------------------- #
-# Feature extraction: a sample -> {name: scalar value}
-# --------------------------------------------------------------------------- #
 PUNCT = [
     ("comma", ","), ("colon", ":"), ("semicolon", ";"),
     ("question", "?"), ("exclaim", "!"), ("emdash", "—"), ("endash", "–"),
@@ -331,7 +310,6 @@ def compute_features(s: Sample, ref: Reference) -> dict[str, float]:
     f["cos_delta_trigram"] = ref._cos_delta(
         tri, ref.tri_vocab, ref.tri_weight, ref.tri_corpus_vec)
 
-    # function-word chi-square
     chi2 = 0.0
     for w in FUNCTION_WORDS:
         exp = ref.fw_rate.get(w, 0.0) * n
@@ -340,27 +318,22 @@ def compute_features(s: Sample, ref: Reference) -> dict[str, float]:
             chi2 += (obs - exp) ** 2 / exp
     f["funcword_chi2"] = chi2
 
-    # sentence rhythm
     f["sent_mean"] = st.mean(s.sent_lens)
     f["sent_stdev"] = st.pstdev(s.sent_lens) if len(s.sent_lens) > 1 else 0.0
     f["sent_ks"] = ks_2samp(s.sent_lens, ref.sent_lens)
 
-    # vocabulary richness
     f["mtld"] = mtld(words)
     f["yules_k"] = yules_k(words)
 
-    # character n-gram distance vs corpus centroid
     f["char3_dist"] = 1.0 - cosine_sparse(rel_from_counts(char_ngrams(s.text, 3)), ref.char3)
     f["char4_dist"] = 1.0 - cosine_sparse(rel_from_counts(char_ngrams(s.text, 4)), ref.char4)
 
-    # punctuation per 1000 words
     tc = Counter(s.text)
     for name, ch in PUNCT:
         f[f"punct_{name}/1k"] = tc[ch] * per1k
     f["punct_paren/1k"] = (tc["("] + tc[")"]) / 2.0 * per1k
     f["punct_quote/1k"] = (tc['"'] + tc["“"] + tc["”"]) * per1k
 
-    # sentence-opener share (The/This/It/In/A)
     openers = 0
     for sent in s.sents:
         w0 = words_of(sent)
@@ -368,7 +341,6 @@ def compute_features(s: Sample, ref: Reference) -> dict[str, float]:
             openers += 1
     f["opener_share"] = openers / max(len(s.sents), 1)
 
-    # AI-tell total rate per 1000 words
     f["ai_tell/1k"] = sum(len(rx.findall(s.text)) for _, rx in AI_TELLS) * per1k
 
     return f
@@ -405,9 +377,6 @@ LABELS = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# Band evaluation
-# --------------------------------------------------------------------------- #
 def build_bands(chunk_feats: list[dict[str, float]]) -> dict[str, dict]:
     bands = {}
     for name in chunk_feats[0]:
@@ -434,9 +403,6 @@ def evaluate(name: str, value: float, band: dict) -> dict:
             "min": mn, "max": mx, "mean": m, "sd": sd}
 
 
-# --------------------------------------------------------------------------- #
-# Feedback strings for OUT-of-band features
-# --------------------------------------------------------------------------- #
 def make_feedback(name: str, ev: dict, ref: Reference, draft: Sample) -> str:
     v, mn, mx, m, sd = ev["value"], ev["min"], ev["max"], ev["mean"], ev["sd"]
     hi = v > mx
@@ -515,9 +481,6 @@ def _tells_over_baseline(ref: Reference, draft: Sample) -> str:
     return ", ".join(out) or "none"
 
 
-# --------------------------------------------------------------------------- #
-# Scoring a draft against a reference + bands
-# --------------------------------------------------------------------------- #
 def score(draft: Sample, ref: Reference, bands: dict) -> dict:
     results = {}
     dfeat = compute_features(draft, ref)
@@ -532,9 +495,6 @@ def score(draft: Sample, ref: Reference, bands: dict) -> dict:
     return results
 
 
-# --------------------------------------------------------------------------- #
-# Report rendering
-# --------------------------------------------------------------------------- #
 def render_report(results: dict, ref: Reference, n_chunks: int, draft: Sample) -> str:
     lines = []
     order = [
@@ -619,9 +579,6 @@ JSON_ORDER = [
 ]
 
 
-# --------------------------------------------------------------------------- #
-# Self-test: hold out a slice of the corpus, score it against the rest
-# --------------------------------------------------------------------------- #
 def run_self_test(chunks: list[Sample], top_words: int) -> None:
     n = len(chunks)
     if n < 6:
@@ -662,7 +619,6 @@ def run_self_test(chunks: list[Sample], top_words: int) -> None:
           f"({'author not flagged as alien' if frac >= 0.85 else 'bands may be too tight'})")
 
 
-# --------------------------------------------------------------------------- #
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)

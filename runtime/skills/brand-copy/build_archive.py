@@ -24,9 +24,8 @@ SKIP_CLASS_RE = re.compile(
 )
 BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "div", "ul", "ol", "hr"}
 
-# Promotional CTA blocks (share/subscribe/booking pitches). Deliberately narrow so
-# genuine prose that merely mentions sharing/coaching survives; removed blocks are
-# printed for review.
+# Promotional CTA blocks. Narrow, so prose that merely mentions sharing or
+# coaching survives; removed blocks are printed for review.
 CTA_RE = re.compile(
     r"share (this|it) with|share this (post|blog)|please share|"
     r"subscribe to this blog|^unsubscribe$|thank you for reading honest living|"

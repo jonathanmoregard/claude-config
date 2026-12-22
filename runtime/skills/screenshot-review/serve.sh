@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Screenshot review — serve a folder of images to the review tool and open it.
-# Project-independent: point it at ANY folder of images.
 #   Usage: serve.sh <image-dir> [port]
 set -euo pipefail
 
@@ -15,7 +14,7 @@ NAME="$(basename "$DIR")"
 STATE="${XDG_CACHE_HOME:-$HOME/.cache}/screenshot-review"
 mkdir -p "$STATE"
 
-# Free a TCP port robustly — fuser may be absent, so fall back to ss.
+# Free a TCP port; fuser may be absent, so fall back to ss.
 free_port() {
   local port="$1" pids
   command -v fuser >/dev/null 2>&1 && fuser -k "${port}/tcp" 2>/dev/null || true
@@ -39,11 +38,9 @@ imgs=("$DIR"/*.png "$DIR"/*.jpg "$DIR"/*.jpeg "$DIR"/*.webp "$DIR"/*.avif "$DIR"
 shopt -u nocaseglob nullglob
 [ "${#imgs[@]}" -gt 0 ] || { echo "no images found in $DIR" >&2; exit 1; }
 for f in "${imgs[@]}"; do ln -s "$f" "$ROOT/$NAME/"; done
-# Element-pin sidecars: <base>.dom.json next to <base>.png enables Figma-style
-# element pinning in the tool (hover-highlight + click-to-comment).
-# Source sidecars: <base>.source.{html,css,js} — the generated source of that
-# page, surfaced per image in the tool so feedback maps to real markup.
-# Also link annotations.json (may not exist yet — the server writes it into $DIR).
+# Sidecars: <base>.dom.json enables element pinning on <base>.png, and
+# <base>.source.{html,css,js} is that page's generated source. annotations.json
+# is linked even before it exists: the server writes it into $DIR.
 shopt -s nullglob
 for f in "$DIR"/*.dom.json "$DIR"/*.source.html "$DIR"/*.source.css "$DIR"/*.source.js; do
   ln -s "$f" "$ROOT/$NAME/"

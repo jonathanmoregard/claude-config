@@ -68,11 +68,8 @@
 
 set -uo pipefail
 
-# The schema ships in this script's own skill directory, so resolve it from
-# there rather than from $HOME. `${HOME}/.claude/skills/...` named the PROJECTED
-# tree, which made the script depend on being installed and read the installed
-# copy even when running from a worktree -- so a schema edit was validated
-# against its own predecessor. One relative path is correct in both trees.
+# Resolved from this script's own directory, not $HOME, so a run from a
+# worktree uses that worktree's schema.
 HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCHEMA="$HERE/../verdict-schema.json"
 
@@ -81,9 +78,8 @@ MODEL=""
 IMAGES=""
 TIMEOUT=300
 OUT=""
-# Must be an id the account is actually served; check `codex debug models` when
-# this rots. gpt-5.4 stopped being served ~2026-09-04 (400 on every request).
-FALLBACK_MODEL="gpt-5.6-luna"  # a ChatGPT-account Codex rejects gpt-5.4-mini (HTTP 400, 2026-11-24)
+# Must be an id the account is actually served; check `codex debug models`.
+FALLBACK_MODEL="gpt-5.6-luna"
 
 # Refuse sandbox-escaping flags outright. The loop's guarantee that Codex never
 # edits rests on this; a caller that wants it has misread the skill.
@@ -131,18 +127,15 @@ if [[ -n "$IMAGES" ]]; then
   fi
 fi
 
-# Read-only is enforced by a permission PROFILE, not by --sandbox. With managed
-# profiles (/etc/codex/config.toml, nixos-config) Codex ignores --sandbox and
-# runs default_permissions (repos_dev: writable ~/Repos, ~/worktrees); an
-# unknown profile name also fails open. Measured 2026-12-03, codex-cli 0.161.0:
-# the reviewer overwrote a file under `--sandbox read-only`.
+# Read-only is enforced by a permission profile, not by --sandbox: with managed
+# profiles (/etc/codex/config.toml) Codex ignores --sandbox and runs
+# default_permissions, and an unknown profile name fails open.
 READONLY_PROFILE="repos_readonly"
 SANDBOX_CFG=(-c "default_permissions=\"$READONLY_PROFILE\"")
 
 # Fail closed: prove the sandbox blocks a write in the reviewed checkout before
-# any model call. The probe needs no model and costs no quota. It writes with
-# `touch`, not `: >`: where sh is bash in POSIX mode, a failed redirection on
-# a special builtin kills the shell, so a working sandbox printed nothing.
+# any model call (no quota used). `touch`, not `: >`: in POSIX-mode bash a
+# failed redirection on a special builtin kills the shell and prints nothing.
 PROBE="$(mktemp -u "$PWD/.codex-advise-probe.XXXXXX")"
 trap 'rm -f "$PROBE"' EXIT
 # Control: the same write must succeed outside the sandbox, so a BLOCKED below
@@ -174,22 +167,17 @@ QUOTA_PATTERN='usage limit|quota exceeded|rate limit|\b429\b'
 # 429 never reaches this test — the quota branch below claims it first.
 REJECT_PATTERN='"status"[[:space:]]*:[[:space:]]*4[0-9][0-9]|unexpected status 4[0-9][0-9]|\bHTTP 4[0-9][0-9]\b|invalid_request_error|invalid_api_key|model_not_found|unsupported[_ ]model|not supported when using Codex|is not supported (with|when|for)|no such model|unknown model|does not exist or you do not have access'
 
-# One attempt. Sets RESPONSE and STATUS; STATUS is one of:
-#   ok | quota | rejected | stalled | unparseable
-#
-# Every classification reads a channel codex owns, never the transcript. The
-# verdict comes from --output-last-message; a failure is classified from
-# codex's own `error` / `turn.failed` events on the --json stream. Grepping
-# stdout+stderr read the model's and tools' text as well (human mode echoes
-# the prompt and tool output to stderr), so a reviewed diff containing "429"
-# turned a valid verdict into exit 3.
+# One attempt. Sets RESPONSE and STATUS: ok | quota | rejected | stalled |
+# unparseable. Only channels codex owns are read: the verdict from
+# --output-last-message, failures from its `error` / `turn.failed` events and
+# stderr. Never the transcript: a reviewed diff containing "429" would read as
+# a quota error.
 attempt() {
   local model="$1" prompt_suffix="${2:-}"
-  # --sandbox is explicit so ~/.codex/config.toml cannot widen it. Left unset,
-  # the user's default (workspace-write) applied and the reviewer could write.
-  # --ignore-rules: a saved execpolicy `allow` rule must not let a reviewer
-  # command run outside that sandbox; a review needs no rules.
-  # SANDBOX_CFG is what actually makes it read-only on a profile-managed host.
+  # --sandbox is explicit so ~/.codex/config.toml cannot widen it; SANDBOX_CFG
+  # is what makes it read-only on a profile-managed host. --ignore-rules: a
+  # saved execpolicy `allow` rule must not let a reviewer command out of the
+  # sandbox.
   local -a cmd=(codex exec --json --sandbox read-only "${SANDBOX_CFG[@]}" --ignore-rules
     --skip-git-repo-check --output-schema "$SCHEMA" --output-last-message "$LASTMSG")
   [[ -n "$model" ]] && cmd+=(-m "$model")

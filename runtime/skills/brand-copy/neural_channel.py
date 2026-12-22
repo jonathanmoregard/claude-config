@@ -1,51 +1,22 @@
 #!/usr/bin/env python3
 """Neural authorship channels for the brand-copy stylometric detector.
 
-Adds two API-based neural detector channels on top of the existing local
-stylometric authorship detector. The author scores drafts against his own
-~60-essay corpus. Both channels are CALIBRATED against the author's own
-writing: the question is not "is this AI in the abstract" but "does this
-draft sit where the author's real writing sits".
+Two API-based channels, both calibrated against the author's own corpus: the
+question is whether a draft sits where his real writing sits, not whether it
+is AI in the abstract. Standard library only.
 
-Pure standard library only (urllib.request, json, math, argparse, os, sys,
-re, statistics, pathlib). No requests / numpy / torch.
+  style       StyleDistance embedding (Hugging Face): cosine of the draft to
+              the corpus centroid, against the corpus's own cosine band.
+  perplexity  Fast-DetectGPT-lite (DeepInfra): mean token log-prob and a
+              conditional-curvature discrepancy, against the author's band.
 
-CHANNELS
---------
-  style       StyleDistance embedding (Hugging Face). Cosine similarity of a
-              draft to the author-corpus centroid, judged against the author's
-              own in-band cosine distribution.
-  perplexity  Fast-DetectGPT-lite (DeepInfra). Mean token log-prob (perplexity
-              proxy) + a conditional-curvature discrepancy, judged against the
-              author's own band.
+Environment: HF_TOKEN (style), HF_ENDPOINT_URL (optional dedicated endpoint,
+else serverless), DEEPINFRA_API_KEY (perplexity), FASTDETECT_MODEL (optional
+completions model). A channel without its key prints a SKIP line.
 
-ENVIRONMENT VARIABLES
----------------------
-  HF_TOKEN            (required for style channel)   Hugging Face access token.
-  HF_ENDPOINT_URL     (optional)                     Dedicated HF Inference
-                                                     Endpoint URL for
-                                                     StyleDistance/styledistance.
-                                                     If unset, serverless
-                                                     feature-extraction is used.
-  DEEPINFRA_API_KEY   (required for perplexity chan) DeepInfra API key.
-  FASTDETECT_MODEL    (optional)                     Completions model for the
-                                                     perplexity channel. Default
-                                                     meta-llama/Meta-Llama-3.1-8B-Instruct.
-
-If a required key is missing the corresponding channel prints a SKIP line and
-the tool continues; it never crashes on a missing key.
-
-USAGE
------
-  neural_channel.py build-centroid          # one-time: embed corpus, cache
-                                            # centroid + author bands for BOTH
-                                            # channels' calibration
-  neural_channel.py score DRAFT [--json]    # score a draft on both channels
-  neural_channel.py score DRAFT --channel style|perplexity   # one channel
-
-Files:
-  Corpus : /home/jonathan/Dropbox/Blogg/extract/honest_living_archive.md
-  Cache  : /home/jonathan/Dropbox/Blogg/docs/brand/.neural-cache/
+  neural_channel.py build-centroid          # embed corpus, cache both bands
+  neural_channel.py score DRAFT [--json]
+  neural_channel.py score DRAFT --channel style|perplexity
 """
 
 from __future__ import annotations
@@ -62,18 +33,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# --------------------------------------------------------------------------- #
-# Paths / constants
-# --------------------------------------------------------------------------- #
-
 CORPUS_PATH = Path("/home/jonathan/Dropbox/Blogg/extract/honest_living_archive.md")
 CACHE_DIR = Path("/home/jonathan/Dropbox/Blogg/docs/brand/.neural-cache")
 
 STYLE_CENTROID_FILE = "styledistance-centroid.json"
 PERPLEXITY_BAND_FILE = "perplexity-band.json"
 
-CHUNK_WORDS = 500              # ~500-word chunks for embedding
-PERPLEXITY_CALIB_CHUNKS = 15   # ~15 corpus chunks for perplexity calibration
+CHUNK_WORDS = 500
+PERPLEXITY_CALIB_CHUNKS = 15
 
 HTTP_TIMEOUT = 30              # seconds
 HF_LOAD_RETRIES = 3           # retries on 503 "model loading"
@@ -82,21 +49,13 @@ HF_SERVERLESS_URL = (
     "https://router.huggingface.co/hf-inference/models/"
     "StyleDistance/styledistance/pipeline/feature-extraction"
 )
-# Provider is configurable so DeepInfra can be swapped for any OpenAI-compatible
-# completions endpoint that supports echo+logprobs (e.g. Fireworks:
-#   FASTDETECT_COMPLETIONS_URL=https://api.fireworks.ai/inference/v1/completions
-#   FASTDETECT_MODEL=accounts/fireworks/models/llama-v3p1-8b-instruct
-# Together: https://api.together.xyz/v1/completions ). Auth key still read from
-# DEEPINFRA_API_KEY (kept as the env name for wrapper compatibility).
+# Any OpenAI-compatible completions endpoint with echo+logprobs works
+# (Fireworks, Together). The key is still read from DEEPINFRA_API_KEY.
 DEEPINFRA_COMPLETIONS_URL = os.environ.get(
     "FASTDETECT_COMPLETIONS_URL", "https://api.deepinfra.com/v1/openai/completions"
 )
 DEFAULT_FASTDETECT_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
 
-
-# --------------------------------------------------------------------------- #
-# Small errors
-# --------------------------------------------------------------------------- #
 
 class ChannelSkip(Exception):
     """Raised when a channel cannot run (missing key/endpoint). Not fatal."""
@@ -105,10 +64,6 @@ class ChannelSkip(Exception):
 class ChannelError(Exception):
     """Raised on a network/API failure with a human-readable message."""
 
-
-# --------------------------------------------------------------------------- #
-# Corpus loading + markdown stripping
-# --------------------------------------------------------------------------- #
 
 _RE_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")           # ![alt](url)
 _RE_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")           # [text](url) -> text
@@ -126,12 +81,7 @@ _RE_MULTINEWLINE = re.compile(r"\n{3,}")
 
 
 def strip_markdown(text: str) -> str:
-    """Strip markdown noise so only prose remains.
-
-    Removes images, converts links to their anchor text, drops bare URLs,
-    footnote markers/definitions, headers, blockquote markers, horizontal
-    rules, fenced code, and *_`>~ emphasis characters.
-    """
+    """Strip markdown noise so only prose remains."""
     text = _RE_CODE_FENCE.sub(" ", text)
     text = _RE_IMAGE.sub(" ", text)
     text = _RE_LINK.sub(r"\1", text)
@@ -157,7 +107,6 @@ def load_corpus_text() -> str:
 
 
 def chunk_words(text: str, size: int = CHUNK_WORDS) -> list[str]:
-    """Split cleaned text into ~`size`-word chunks."""
     words = text.split()
     chunks = [
         " ".join(words[i : i + size]) for i in range(0, len(words), size)
@@ -167,10 +116,6 @@ def chunk_words(text: str, size: int = CHUNK_WORDS) -> list[str]:
         chunks = chunks[:-1]
     return chunks
 
-
-# --------------------------------------------------------------------------- #
-# Pure-Python vector math
-# --------------------------------------------------------------------------- #
 
 def dot(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
@@ -189,7 +134,6 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def mean_vector(vectors: list[list[float]]) -> list[float]:
-    """Element-wise mean of equal-length vectors."""
     if not vectors:
         raise ValueError("mean_vector: empty input")
     dim = len(vectors[0])
@@ -210,21 +154,14 @@ def safe_std(values: list[float]) -> float:
     return statistics.pstdev(values)
 
 
-# --------------------------------------------------------------------------- #
-# HTTP helper
-# --------------------------------------------------------------------------- #
-
 def http_post_json(
     url: str,
     payload: dict,
     headers: dict,
     timeout: int = HTTP_TIMEOUT,
 ) -> tuple[int, str]:
-    """POST JSON, return (status_code, body_text).
-
-    On an HTTP error status the body is still returned (not raised) so callers
-    can inspect it (e.g. HF 503 model-loading). Network-level failures raise
-    ChannelError with a clear message.
+    """POST JSON and return (status, body). An HTTP error status still returns
+    its body (HF's 503 model-loading); a network failure raises ChannelError.
     """
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
@@ -256,10 +193,6 @@ def _body_snippet(body: str, limit: int = 200) -> str:
     return snippet[:limit]
 
 
-# --------------------------------------------------------------------------- #
-# Channel 1 — StyleDistance embedding (Hugging Face)
-# --------------------------------------------------------------------------- #
-
 def hf_headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -283,7 +216,6 @@ def _flatten_embedding(obj) -> list[float]:
         return [float(x) for x in obj]  # flat sentence embedding
 
     if isinstance(obj[0], list) and obj and isinstance(obj[0][0], (int, float)):
-        # token-level: mean-pool
         token_vectors = [[float(x) for x in tok] for tok in obj]
         return mean_vector(token_vectors)
 
@@ -291,7 +223,6 @@ def _flatten_embedding(obj) -> list[float]:
 
 
 def style_embed(text: str, token: str, endpoint_url: str | None) -> list[float]:
-    """Embed `text` via StyleDistance. Returns a single vector."""
     url = endpoint_url or HF_SERVERLESS_URL
     payload = {"inputs": text}
     # Dedicated endpoints benefit from wait_for_model; serverless honours it too.
@@ -324,7 +255,6 @@ def style_embed(text: str, token: str, endpoint_url: str | None) -> list[float]:
                 time.sleep(wait)
                 continue
 
-        # Any other non-200: fail with a clear message.
         raise ChannelError(
             f"HF embed failed: HTTP {status} — {_body_snippet(body)}"
         )
@@ -333,10 +263,8 @@ def style_embed(text: str, token: str, endpoint_url: str | None) -> list[float]:
 
 
 def build_style_centroid(token: str, endpoint_url: str | None) -> dict:
-    """Embed every corpus chunk, compute centroid + author cosine band.
-
-    Returns the cache dict and writes it to STYLE_CENTROID_FILE.
-    """
+    """Embed every corpus chunk and write the centroid and the author's cosine
+    band to STYLE_CENTROID_FILE; returns that cache."""
     text = load_corpus_text()
     chunks = chunk_words(text)
     if not chunks:
@@ -377,7 +305,6 @@ def build_style_centroid(token: str, endpoint_url: str | None) -> dict:
 
 
 def score_style(draft: str) -> dict:
-    """Score a draft on the style channel. Returns a result dict."""
     token = os.environ.get("HF_TOKEN")
     if not token:
         raise ChannelSkip("HF_TOKEN not set")
@@ -422,10 +349,6 @@ def score_style(draft: str) -> dict:
         "corpus_chunks": cache["count"],
     }
 
-
-# --------------------------------------------------------------------------- #
-# Channel 2 — Fast-DetectGPT-lite perplexity/curvature (DeepInfra)
-# --------------------------------------------------------------------------- #
 
 def deepinfra_headers(key: str) -> dict:
     # Explicit User-Agent: some providers (Fireworks/Cloudflare) 403 the default
@@ -540,7 +463,8 @@ def perplexity_metrics(text: str, key: str, model: str) -> dict:
 
 
 def build_perplexity_band(key: str, model: str) -> dict:
-    """Calibrate perplexity metrics over ~15 corpus chunks. Caches the band."""
+    """Calibrate the perplexity band on the first PERPLEXITY_CALIB_CHUNKS
+    corpus chunks and cache it."""
     text = load_corpus_text()
     chunks = chunk_words(text)
     if not chunks:
@@ -594,7 +518,6 @@ def _in_band(value: float, band: dict) -> bool:
 
 
 def score_perplexity(draft: str) -> dict:
-    """Score a draft on the perplexity/curvature channel."""
     key = os.environ.get("DEEPINFRA_API_KEY")
     if not key:
         raise ChannelSkip("DEEPINFRA_API_KEY not set")
@@ -614,7 +537,6 @@ def score_perplexity(draft: str) -> dict:
     mlp_inside = _in_band(m["mean_logprob"], mlp_band)
     curv_inside = _in_band(m["curvature"], curv_band)
 
-    # Interpretation: both metrics inside the author's band == consistent.
     if mlp_inside and curv_inside:
         verdict = "in-band"
         interp = "perplexity and curvature both sit where the author's real writing sits"
@@ -655,10 +577,6 @@ def score_perplexity(draft: str) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- #
-# Cache
-# --------------------------------------------------------------------------- #
-
 def ensure_cache_dir() -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -678,10 +596,6 @@ def load_cache(name: str) -> dict | None:
     except (json.JSONDecodeError, OSError) as exc:
         raise ChannelError(f"corrupt cache {path}: {exc}") from exc
 
-
-# --------------------------------------------------------------------------- #
-# Reporting
-# --------------------------------------------------------------------------- #
 
 def _fmt(value) -> str:
     if value is None:
@@ -736,15 +650,10 @@ def render_skip(channel: str, reason: str) -> str:
     return f"── Channel: {channel.upper()} ──\n  SKIP ({reason})"
 
 
-# --------------------------------------------------------------------------- #
-# Commands
-# --------------------------------------------------------------------------- #
-
 def cmd_build_centroid(_args: argparse.Namespace) -> int:
     ensure_cache_dir()
     any_ok = False
 
-    # Style channel calibration.
     token = os.environ.get("HF_TOKEN")
     if not token:
         print(render_skip("style", "HF_TOKEN not set"))
@@ -756,7 +665,6 @@ def cmd_build_centroid(_args: argparse.Namespace) -> int:
         except (ChannelError, FileNotFoundError) as exc:
             print(f"[style] build-centroid FAILED: {exc}", file=sys.stderr)
 
-    # Perplexity channel calibration.
     key = os.environ.get("DEEPINFRA_API_KEY")
     if not key:
         print(render_skip("perplexity", "DEEPINFRA_API_KEY not set"))
@@ -808,7 +716,6 @@ def cmd_score(args: argparse.Namespace) -> int:
         print(json.dumps({"draft_source": args.draft, "channels": results}, indent=2))
         return 0
 
-    # Human-readable report.
     print("=" * 60)
     print("NEURAL AUTHORSHIP CHANNELS — per-channel verdicts")
     print("(multi-family ensemble; each channel judged separately)")
@@ -839,10 +746,6 @@ def cmd_score(args: argparse.Namespace) -> int:
     print("-" * 60)
     return 0
 
-
-# --------------------------------------------------------------------------- #
-# Argument parsing
-# --------------------------------------------------------------------------- #
 
 def build_parser() -> argparse.ArgumentParser:
     epilog = (

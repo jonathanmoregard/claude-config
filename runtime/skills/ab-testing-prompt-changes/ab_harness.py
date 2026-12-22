@@ -50,9 +50,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# Superset of tool names Claude Code can expose. Unknown names are ignored, so
-# denying everything and re-allowing config["allowed_tools"] is safe and means
-# new tools default to DENIED rather than silently appearing mid-experiment.
+# Unknown names are ignored, so denying all of these and re-allowing
+# config["allowed_tools"] makes new tools default to denied.
 ALL_TOOLS = [
     "Agent", "Artifact", "AskUserQuestion", "Bash", "BashOutput", "CronCreate",
     "CronDelete", "CronList", "DesignSync", "Edit", "EnterPlanMode",
@@ -88,10 +87,6 @@ DEFAULTS = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# config / paths
-# --------------------------------------------------------------------------- #
-
 def load_config(path: Path) -> dict:
     cfg = {**DEFAULTS, **json.loads(path.read_text(encoding="utf-8"))}
     cfg["_dir"] = path.resolve().parent
@@ -121,9 +116,8 @@ def sh(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
 def resolve_commit(repo: str, sha: str) -> str | None:
     """Full 40-char commit id for any rev spec, or None if it is not a commit.
 
-    Everything that compares SHAs must go through this. `git rev-parse HEAD`
-    inside a worktree always prints 40 chars, so comparing it to a short SHA
-    from the config with `!=` fails for a correctly pinned tree."""
+    Compare SHAs only through this: `git rev-parse HEAD` in a worktree prints
+    40 chars, so `!=` against a short SHA from the config fails."""
     r = sh(["git", "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], cwd=repo)
     out = r.stdout.strip()
     return out if r.returncode == 0 and len(out) == 40 else None
@@ -149,10 +143,6 @@ def worktree_path(cfg: dict, arm: str, n: int) -> Path:
     return Path(cfg["worktree_root"]) / f"{cfg['worktree_prefix']}-{arm}-{n}"
 
 
-# --------------------------------------------------------------------------- #
-# pre-registration lock
-# --------------------------------------------------------------------------- #
-
 def prereg_digest(cfg: dict) -> dict:
     files = [cfg["prereg"], cfg["task_prompt"], *cfg["arms"].values()]
     if cfg.get("grader_rubric"):
@@ -165,9 +155,9 @@ def prereg_digest(cfg: dict) -> dict:
 
 
 def lock_prereg(cfg: dict) -> None:
-    """Freeze rubric + prompt + both arms before the first run. If they changed
-    after runs exist, abort -- editing the rubric once you have seen results is
-    how a null becomes a 'finding'."""
+    """Freeze rubric, prompt and both arms before the first run, and abort if
+    they changed once runs exist: a rubric edited after seeing results turns a
+    null into a 'finding'."""
     lock = runs_dir(cfg) / "prereg.lock.json"
     now = prereg_digest(cfg)
     if lock.exists():
@@ -184,10 +174,6 @@ def lock_prereg(cfg: dict) -> None:
         indent=2), encoding="utf-8")
     print(f"pre-registration locked -> {lock}")
 
-
-# --------------------------------------------------------------------------- #
-# contamination
-# --------------------------------------------------------------------------- #
 
 def tree_text(repo: str, sha: str, max_bytes: int = 2_000_000) -> list[tuple[str, str]]:
     """Every text blob in the pinned tree, as (path, contents).
@@ -218,11 +204,10 @@ def tree_text(repo: str, sha: str, max_bytes: int = 2_000_000) -> list[tuple[str
 
 
 def pattern_mode(pattern: str) -> str:
-    """'E' if the pattern is a usable extended regex, else 'F' (fixed string).
+    """'E' if the pattern compiles as a regex, else 'F' (fixed string).
 
-    Applied to BOTH lists, so a pattern like `def locate(` -- not a valid ERE --
-    degrades to a literal search in the same way on both sides instead of
-    erroring on one and silently passing on the other."""
+    Both lists use it, so an invalid ERE such as `def locate(` is searched
+    literally on both sides instead of erroring on one."""
     try:
         re.compile(pattern)
         return "E"
@@ -231,12 +216,10 @@ def pattern_mode(pattern: str) -> str:
 
 
 def wrapped_hits(pattern: str, blobs: list[tuple[str, str]]) -> list[str]:
-    """Matches of `pattern` that SPAN a line break -- invisible to git grep.
+    """Matches of `pattern` that span a line break, which git grep cannot see.
 
-    A multi-word answer ("clip on the way out") reflowed across two lines is
-    still the answer sitting in the tree. Whitespace in the pattern is treated
-    as `\\s+`; only matches containing a newline are returned (the rest were
-    already caught line-by-line)."""
+    Whitespace in the pattern matches `\\s+`; only matches containing a newline
+    are returned (the rest were caught line by line)."""
     pat = pattern.strip()
     if not re.search(r"\s", pat):
         return []
@@ -250,16 +233,12 @@ def wrapped_hits(pattern: str, blobs: list[tuple[str, str]]) -> list[str]:
 
 
 def cmd_contamination(cfg: dict) -> int:
-    """The experiment is worthless if the answer is discoverable in the tree.
-    Prove it isn't, and print the proof for RESULTS.md.
+    """Prove the answer is not discoverable in the pinned tree, and print the
+    proof for RESULTS.md.
 
-    SEMANTICS (identical for both lists, so the two can never disagree about
-    whether a string occurs in the tree):
-      * `git grep -nIiE` -- extended regex, case-insensitive, line-based;
-      * plus a cross-line pass for any pattern containing whitespace, so a
-        phrase reflowed across two lines is still found.
-    A contamination check that passes silently is the worst failure this tool
-    has, so both directions get the widest net, not the narrowest."""
+    Both lists use the same search, `git grep -nIiE` plus a cross-line pass
+    for patterns containing whitespace, so they cannot disagree about whether
+    a string occurs in the tree."""
     repo, pin = cfg["repo"], cfg["pinned_sha"]
     con = cfg["contamination"]
     rows, ok = [], True
@@ -319,33 +298,14 @@ def cmd_contamination(cfg: dict) -> int:
 
 
 def cmd_worktrees(cfg: dict) -> int:
-    """Create, verify, then SEAL each worktree.
+    """Create, verify, then seal each worktree by deleting its `.git` file.
 
-    Sealing = deleting the worktree's `.git` pointer file. `git worktree add`
-    shares the main repo's object store, and the pointer makes it reachable
-    from inside the tree. A run with only Read/Grep/Glob still cannot decompress
-    objects -- but it CAN read plaintext `logs/HEAD` (reflog subjects),
-    `packed-refs`, `COMMIT_EDITMSG` and branch names, and the commit that FIXED
-    the bug usually explains the answer in its subject line. Denying Bash is
-    necessary but not sufficient.
-
-    Sealing leaves the checked-out source byte-identical and makes git history
-    structurally unreachable from inside the tree. Verification happens before
-    sealing and is recorded to runs/worktrees.json.
-
-    VERIFIED (2026-07-31, sonnet, Read/Grep/Glob only, Bash denied): in an
-    UNSEALED control worktree the agent followed `.git` -> `commondir` and
-    quoted the fix commit's subject out of `COMMIT_EDITMSG` and `logs/HEAD`; in
-    the sealed tree the same prompt returned "NO GIT HISTORY REACHABLE".
-    SCOPE: sealing removes the path from INSIDE the tree. Read/Grep are not
-    path-restricted, so keep the run cwd'd in the sealed tree and keep the main
-    repo's absolute path out of the task prompt.
-
-    The pin is resolved and validated BEFORE the first worktree is created. It
-    used to be compared raw against `git rev-parse HEAD` (always 40 chars) AFTER
-    creating tree #1, so an abbreviated SHA in the config aborted the command
-    with tree #1 already on disk and still UNSEALED -- a contaminated worktree
-    left behind by the very step that exists to prevent contamination.
+    Through that pointer a run with only Read/Grep/Glob can still read
+    plaintext `logs/HEAD`, `packed-refs`, `COMMIT_EDITMSG` and branch names,
+    and the fixing commit's subject usually gives the answer away. Read/Grep
+    are not path-restricted, so keep the run's cwd in the sealed tree and the
+    main repo's path out of the task prompt. The pin is resolved before the
+    first tree is created, so a bad pin leaves no unsealed tree behind.
 
     Cleanup afterwards (the trees are no longer valid worktrees):
         rm -r <path> && git -C <repo> worktree prune
@@ -406,10 +366,6 @@ def verify_pins(cfg: dict) -> None:
             if str(wt) not in record:
                 sys.exit(f"{wt} was never pin-verified; re-run `worktrees`")
 
-
-# --------------------------------------------------------------------------- #
-# running
-# --------------------------------------------------------------------------- #
 
 def build_argv(cfg: dict, prompt: str, system_prompt: str | None, mcp: Path,
                model: str, budget: float, allowed: list[str],
@@ -525,15 +481,11 @@ def mcp_stub(cfg: dict) -> Path:
 
 
 def cmd_probe(cfg: dict) -> int:
-    """ONE run at a deliberately high cap, to MEASURE what a run costs.
+    """One run at a high cap, to measure what a run costs.
 
-    Runs in a SEALED worktree or not at all. Falling back to cfg["repo"] would
-    run the probe against the live tree with `.git` present -- exactly the
-    contamination the sealing exists to prevent, and silently.
-
-    The cap is derived from the WORST probe seen, not the only one: probe cost
-    varies 5x with how much the agent explores, and the run you most want to
-    survive is the exploratory one."""
+    Only in a sealed worktree: the live repo still has `.git`. The cap comes
+    from the worst probe seen, since cost varies with how much the agent
+    explores."""
     prompt = rel(cfg, cfg["task_prompt"]).read_text(encoding="utf-8")
     arm = sorted(cfg["arms"])[0]
     cwd = worktree_path(cfg, arm, 1)
@@ -568,17 +520,12 @@ def cmd_probe(cfg: dict) -> int:
 
 
 def cmd_run(cfg: dict) -> int:
-    """The experiment. RESUMABLE and idempotent by design.
+    """The experiment. A tag with a runs/<tag>.record.json is never run again,
+    so a killed batch costs only the runs still pending.
 
-    Every finished run writes runs/<tag>.record.json, and a tag with a record is
-    never executed again. A wall-clock kill (the first live batch died at 6/20
-    when a shell wrapper timed out) therefore costs you the runs still pending,
-    not the ones you already paid for.
-
-    Resume does NOT re-run INCONCLUSIVE tags either: re-rolling a failed run
-    into a better one is the retry-into-a-replacement the pre-registration
-    forbids. To start a genuinely new batch, delete runs/*.record.json and
-    say so in RESULTS.md."""
+    INCONCLUSIVE tags are not re-run either: that is the retry into a
+    replacement the pre-registration forbids. For a new batch, delete
+    runs/*.record.json and say so in RESULTS.md."""
     lock_prereg(cfg)
     verify_pins(cfg)
     prompt = rel(cfg, cfg["task_prompt"]).read_text(encoding="utf-8")
@@ -630,10 +577,6 @@ def cmd_run(cfg: dict) -> int:
     print("INCONCLUSIVE:", [r["tag"] for r in records if r["status"] != "OK"] or "none")
     return 0
 
-
-# --------------------------------------------------------------------------- #
-# blind grading
-# --------------------------------------------------------------------------- #
 
 def cmd_grade(cfg: dict) -> int:
     rd = runs_dir(cfg)

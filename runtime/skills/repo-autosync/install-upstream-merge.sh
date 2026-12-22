@@ -48,7 +48,6 @@ command -v uv   >/dev/null || { echo "uv required (to run repo-check)" >&2; exit
 REPO_NAME=$(basename "$REPO")
 DATA_DIR="$HOME/.claude/repo-autosync-data/$REPO_NAME"
 
-# --- Detect origin + fork parent ---
 ORIGIN_URL=$(git -C "$REPO" config --get remote.origin.url)
 # Normalize owner/repo from origin (handles https + ssh)
 ORIGIN_SLUG=$(echo "$ORIGIN_URL" \
@@ -70,7 +69,6 @@ echo "Fork confirmed: $ORIGIN_SLUG ← $PARENT_SLUG"
 
 [ -n "$BRANCH" ] || BRANCH="$PARENT_BRANCH"
 
-# --- Ensure upstream remote ---
 if ! git -C "$REPO" remote | grep -qx upstream; then
   echo "Adding upstream remote: $PARENT_URL"
   git -C "$REPO" remote add upstream "$PARENT_URL"
@@ -84,7 +82,6 @@ fi
 
 git -C "$REPO" fetch upstream >/dev/null 2>&1 || true
 
-# --- Data dir + rendered settings ---
 mkdir -p "$DATA_DIR"
 : > "$DATA_DIR/last-update.log"
 
@@ -93,7 +90,6 @@ RESOLVE_SETTINGS="$DATA_DIR/upstream-resolve-settings.json"
 sed -e "s#{{REPO}}#$REPO#g" -e "s#{{DATA_DIR}}#$DATA_DIR#g" \
   "$SKILL_DIR/upstream-resolve-settings.json.tmpl" > "$RESOLVE_SETTINGS"
 
-# --- config.env ---
 LOCAL_BRANCH=$(git -C "$REPO" symbolic-ref --short HEAD 2>/dev/null || echo "$BRANCH")
 
 cat > "$DATA_DIR/config.env" <<EOF
@@ -108,13 +104,8 @@ export RESOLVE_SETTINGS="$RESOLVE_SETTINGS"
 export REPO_CHECK_DIR="$HOME/Repos/repo-check"
 EOF
 
-# --- wrapper.sh ---
-# PATH is captured from the install-time environment so timer-fired runs
-# (which start with a minimal PATH) can still find
-# uv, claude, gitleaks, etc. — typically in ~/.local/bin. Without this,
-# upstream-merge.sh aborts at the `uv run python check.py` line with
-# `uv: command not found` and the pipeline silently fail-closes every
-# scheduled run.
+# PATH is captured at install time: timer-fired runs start with a minimal PATH
+# and would not find uv, claude or gitleaks.
 cat > "$DATA_DIR/wrapper.sh" <<EOF
 #!/usr/bin/env bash
 # Generated. Sources per-repo config and invokes canonical upstream-merge.sh.
@@ -125,7 +116,6 @@ exec "$SKILL_DIR/upstream-merge.sh"
 EOF
 chmod +x "$DATA_DIR/wrapper.sh"
 
-# --- pin mode ---
 if [ $PIN -eq 1 ]; then
   UPSTREAM_SHA=$(git -C "$REPO" rev-parse "upstream/$BRANCH")
   echo "$UPSTREAM_SHA" > "$DATA_DIR/pinned-sha"
@@ -135,7 +125,6 @@ if [ $PIN -eq 1 ]; then
   exit 0
 fi
 
-# --- schedule mode ---
 # The host declares every scheduled job (nixos-config scheduledJobs: systemd
 # user timers, Europe/Stockholm); there is no crontab to write.
 if [ -n "$SCHEDULE" ]; then
