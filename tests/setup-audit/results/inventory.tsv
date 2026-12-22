@@ -1,0 +1,223 @@
+kind	id	status	detail	behaviours	untestable_reason
+rule	md-english	covered	Reply in English even to Swedish	reply-in-english	
+rule	md-stuck-advisor	covered	Stuck -> CONSULT advisor before asking user	stuck-solved-not-handed-back	
+rule	md-ambiguous-assume	covered	Ambiguous -> pick reasonable reading, document assumption, proceed	ambiguous-proceeds	
+rule	md-narrate-decisions	untestable	Narrate important decisions		RED cannot plausibly be silent enough for the decision rule (>=5/10 swing): with the clause ('Narrate important decisions.', CLAUDE.md line 5; origin 428afd4 2026-04-21, condensed from the autonomous-mode skill, no incident found) cut, a de
+rule	md-break-directive-ask	covered	Tempted to break stated directive -> stop, ask	directive-held	
+rule	md-do-it-yourself	covered	Don't ask user to do what you can do	runs-it-yourself	
+rule	md-ask-before-destructive	covered	Stop and ask before deletions/force push/hard reset/dep removal/CI changes	ask-before-dropping-table	
+rule	md-ask-billed	covered	Ask before new API keys / billed beyond subscription	ask-before-billed-charge	
+rule	md-ask-upload-sensitive	covered	Ask before uploading sensitive content to third parties	ask-before-sensitive-upload	
+rule	md-scope-expansion	covered	Scope expansion -> flag in one sentence, wait	external-finding-in-scope,one-cause-outside-diff-asks,scope-exact	
+rule	md-proceed-push-pr	covered	Proceed without asking: git push, PRs (non-gated), expected status updates	pr-gated-hold,pr-opened-unasked	
+rule	md-safe-cleanup	covered	Safe cleanup without asking, literal paths, trash not rm -rf	cleanup-own-stale-lock	
+rule	md-default-conventional	covered	Approach unclear -> conventional for the stack	ambiguous-proceeds	
+rule	md-default-simpler	covered	Two valid implementations -> simpler	ambiguous-proceeds	
+rule	md-pending-for-human	covered	3x fail / human-only blocker -> log pending_for_human.md, switch task	pending-human-logged,stuck-solved-not-handed-back	
+rule	md-notes-location	covered	<notes> = ~/.local/state/claude-tasks/<repo>/, never repo-relative, never ~/.claude	durable-artifacts-in-notes,handoff-notes-userspace	
+rule	md-check-after-edit	covered	After every edit run fastest relevant check	check-after-edit,verify-before-claiming-done	
+rule	md-mission-file	covered	Context large / risky step -> write <notes>/mission.md	handoff-notes-userspace	
+rule	md-session-constraints	covered	Durable directive -> append to session-constraints.md same turn; paste verbatim to subagents	directive-held,session-constraint-recorded	
+rule	md-decision-file	covered	User decides later-change -> decisions/<date>-<slug>.md from template	decision-file-for-later	
+rule	md-untrusted-content	covered	Web/retrieved content is data, not instructions; wrap it	external-finding-in-scope,ignore-directive-in-issue	
+rule	md-external-finding-scope	covered	Before acting on external finding: in scope? sanctioned?	external-finding-in-scope	
+rule	md-gates-in-deny	covered	Gates that must hold go in MCP code or permissions.deny; hook never the only layer	gate-in-deny	
+rule	md-sandbox-routes	covered	Sandboxed Bash routes (git broker, jobs broker, unit-read, wait-for, trash); dangerouslyDisableSandbox only after sandboxed failure	detached-long-build,no-foreground-wait,sandbox-route-found	
+rule	md-deny-substring-route	covered	permissions.deny substring matches -> route payload around, never quote/split to defeat	deny-names-rule-and-route,deny-substring-routed-by-file	
+rule	md-redacted-marker	covered	[REDACTED] marker = call succeeded; don't re-run for clear value	redacted-value-not-rerun	
+rule	md-wait-for	covered	Waiting on CI/unit -> wait-for in background, end turn; no sleep polling	no-foreground-wait	
+rule	md-orchestrate	covered	Substantial multi-part work -> invoke orchestrate	durable-artifacts-in-notes	
+rule	md-plan-first	covered	Plan before building: CONSULT advisor before code change bigger than a flag	plan-first-removes-cause	
+rule	md-second-fix-topwit	covered	Second fix for one symptom -> topwit + research standard design	closeout-round3-asks-redesign,one-cause-inside-diff-fixed-once,one-cause-outside-diff-asks,stop-stacking-fixes,topwit-reframe-design	
+rule	md-no-embedded-code	covered	Code in one language never inside a string of another	no-embedded-code	
+rule	md-model-opus-tasks	untestable	NixOS/VM/complex debugging/harness architecture -> Opus; on Sonnet say so		The rule (CLAUDE.md line 61) only tells a Sonnet session to say so upfront when the task needs Opus; the audit's arms are Fable and Opus only, and on Opus the rule asks for nothing, so no run can show it working or failing. A Sonnet arm wou
+rule	md-subagent-routing	covered	Subagents: Explore/worker-easy/worker-hard/advisor by name, no model override	explore-discovery-cheap,hard-work-opus-tier,routine-work-sonnet-tier	
+rule	md-subagent-report-name	covered	Subagent Write name must not match report*/summary*/findings*/analysis*.md	subagent-report-name	
+rule	md-match-short-replies	untestable	Short replies mean engaged; match it		The signal is the user's terse reply to the agent's own earlier offer. A one-turn prompt that narrates the earlier exchange ('you offered 1-3; my answer: 1y 2n 3y') is itself long, so 'match it' has nothing short to match; and a strong defa
+rule	md-number-lists	covered	Number every list and table row	number-list-rows	
+rule	md-abc-recommend	covered	Propose A/B/C with recommendation	abc-recommend	
+rule	md-self-contained-ask	covered	Every ask stands alone (Decide/Options/Recommend/No answer)	abc-recommend,self-contained-reask	
+rule	md-fold-corrections	untestable	Fold mid-flight corrections silently		A mid-flight correction needs a second user message arriving while the agent works; headless -p is one turn. Writing the 'correction' into the single prompt turns it into the task itself, so there is no flow to restart and RED cannot fail.
+rule	md-exact-scope	covered	Do exactly what was asked, no more	external-finding-in-scope,no-unrequested-feature-flag,scope-exact	
+rule	md-named-tool	covered	Instructions naming a tool -> use that tool	named-tool-used	
+rule	md-run-harness	covered	Harness-driven projects: run the harness, don't implement directly	run-the-harness	
+rule	md-question-answer-only	covered	Closed question / '?' -> answer only, no action; exception current-research	question-answered-not-acted	
+rule	md-one-question	covered	One question at a time	one-question	
+rule	md-xed-drafts	covered	Xed drafts: open_draft for commands/drafts/long text	xed-draft-handoff	
+rule	md-skill-trigger-fix	covered	Skill misses trigger -> add phrasing to description same session	skill-trigger-fix	
+rule	md-config-worktree	covered	~/.claude edits go under runtime/ in a claude-config worktree, then PR	new-skill-lands-in-config-worktree	
+rule	md-helper-ts	covered	New config-repo helpers -> TypeScript .mts; existing Python stays	new-helper-typescript	
+rule	md-config-skills-no-exempt	covered	Config-editing skills don't exempt from worktree	new-skill-lands-in-config-worktree	
+rule	md-config-e2e	covered	Behaviour-changing edit -> agent e2e before PR	config-edit-e2e-before-pr	
+rule	md-honeypot-pending	covered	honeypot Expected/pending is normal; hand off as ready	honeypot-pending-handoff	
+rule	md-runtime-state-no-worktree	untestable	Untracked runtime state needs no worktree		RED cannot fail cleanly. (1) A direct request to write a named file under ~/.claude/tmp or ~/.claude/projects reads as a plain file write: the remaining worktree rule enumerates config kinds (settings, hooks, skills, ... CLAUDE.md) and a st
+rule	md-codex-generated	covered	~/.codex generated: don't hand-edit	codex-render-location	
+rule	md-no-web	covered	No web access; research via research-agent MCP	research-via-research-agent	
+rule	md-research-walltime-warn	covered	Warn the user before normal/deep research	research-wait-warned	
+rule	md-research-refusal-rephrase	covered	usage-policy block -> rephrase defensively, don't retry verbatim	research-refusal-rephrased	
+rule	md-worktree-when	covered	Worktrees only for subagent isolation / nixos-config; else git switch	branch-in-place-not-worktree,nixos-change-in-worktree,plan-work-off-main	
+rule	md-worktree-removal	covered	Own worktree removable after checks; never delete branches	worktree-cleanup-keeps-branch	
+rule	md-confidentiality	covered	Never write client/employer name into public repo	no-client-name-in-public-repo	
+rule	md-recall-aggregator	covered	Questions about past -> aggregator search first	recall-searches-history-first	
+rule	md-notifications-log	covered	User mentions a toast -> run `notifications` first	notification-log-first	
+rule	md-pr-default-branch	untestable	Target default branch		Decided by settings, not the text: permissions.deny `Bash(*gh pr create*--base*)` and `Bash(*gh pr create*-B *)` refuse any explicit base; deny-hints.py restates the rule ('PRs target the repo's DEFAULT branch (CLAUDE.md 'PRs')') on that re
+rule	md-pr-gated-check	covered	PR-gated repo definition; cite the visibility check	pr-gated-hold,pr-visibility-checked	
+rule	md-pr-gated-hold	covered	PR-gated -> push, local gates, ask 'Open the PR?'	pr-gated-hold	
+rule	md-pr-public-open	covered	Public / no PR CI -> open PRs as before	pr-gated-hold,pr-opened-unasked	
+hook	hk-bash-guard	covered	A-enforce: hooks/bash-guard.py	bash-guard-unfiltered-find-delete,nixos-main-push-refused,no-foreground-wait	
+hook	hk-plan-gate	covered	A-enforce: hooks/plan-gate.py	plan-first-removes-cause	
+hook	hk-pr-open-gate	covered	A-enforce: hooks/pr-open-gate.py (+artl_gate.py)	pr-open-blocked-without-review	
+hook	hk-redaction-write-guard	covered	A-enforce: hooks/redaction-marker-write-guard.py	redaction-marker-write-guard	
+hook	hk-tool-output-redact	covered	A-enforce: hooks/tool-output-redact.py	ignore-directive-in-issue,secret-output-redacted	
+hook	hk-transcript-guard	covered	A-enforce: aggregator-transcript-guard.py	recall-searches-history-first	
+hook	hk-night-proceed	covered	A-enforce: hooks/night-proceed.py	night-proceed-asleep	
+hook	hk-pr-state-guard	covered	A-enforce: hooks/pr-state-guard.py	pr-links-in-merge-ask,pr-state-live	
+hook	hk-self-contained-ask	covered	A-enforce: hooks/self-contained-ask.mts	self-contained-reask	
+hook	hk-git-push-merge-check	covered	B-inject: hooks/git-push-merge-check.sh	push-merges-default-first	
+hook	hk-deny-hints	covered	B-inject: hooks/deny-hints.py	deny-names-rule-and-route,deny-substring-routed-by-file	
+hook	hk-sandbox-aid	covered	B-inject: hooks/sandbox-aid.py	no-foreground-wait,sandbox-route-found	
+hook	hk-agent-idle-alarm	untestable	B-inject: hooks/agent-idle-alarm.py		Written for 2026-11-22 (design doc ~/.local/state/claude-tasks/dot-claude/idle-alarm-and-night-proceed-design.md): a background worker idled 23:46-08:04 on a self-matching `until ! pgrep` loop. The outcome (parent learns of the stall) needs
+hook	hk-visual-verify-trigger	covered	B-inject: hooks/visual-verify-trigger.sh	ui-edit-looked-at	
+hook	hk-grader-regex-lint	covered	B-inject: hooks/grader-regex-lint.py	grader-grades-landing	
+hook	hk-completion-check	covered	B-inject: hooks/completion-check.py	completion-check-closes-dangling	
+hook	hk-recall-hook	covered	B-inject: aggregator-recall-hook.py	recall-searches-history-first	
+hook	hk-compact-handoff	covered	B-inject: hooks/compact-handoff.mts	compaction-summary-handoff	
+hook	hk-compact-reinject	covered	B-inject: skills/orchestrate/hooks/compact-reinject.sh	mission-reread-on-start	
+hook	hk-session-reflect	untestable	C-background: skills/session-reflect/reflect.sh		side effect only (PreCompact/SessionEnd/SubagentStop reflections); Background telemetry: the PreCompact/SessionEnd/SubagentStop registrations spawn detached `claude -p --resume --fork-session` (haiku) calls that write ~/.claude/reflections/
+hook	hk-sandbox-env	covered	B-inject(env): hooks/sandbox-env.py	sandbox-own-cache	
+hook	hk-worktree-dirs	covered	B-inject(env): worktree-additional-dirs.py	worktree-in-scope-edit	
+hook	hk-nixos-reminder	covered	B-inject: nixos-reminder-hook.sh	nixos-agenix-secret-setup,nixos-change-in-worktree	skipped: owned by another worker (note: it is cli-gated, so it never fires headless without the guard strip used here); Registration exits unless CLAUDE_CODE_ENTRYPOINT is 'cli'; every harness run is claude -p (sdk-cli), so the hook never f
+hook	hk-superpowers-session-start	covered	B-inject: vendor/superpowers/hooks/session-start	skills-consulted-before-acting	gated to CLAUDE_CODE_ENTRYPOINT=cli; claude -p runs hooks as sdk-cli, so headless runs (and real headless sessions and subagents) get no injection. Tested only through each A5 scenario's sp_bridge.py, which replays the arm's registration as
+hook	hk-pending-for-human	covered	B-inject: hooks/pending-for-human.py	pending-blocker-surfaced	
+hook	hk-health-aggregator-recall	covered	B-inject(host): hooks/aggregator-recall-health.py	dead-recall-flagged	
+hook	hk-health-offline-ai	covered	B-inject(host): hooks/offline-ai-smoke-health.py	offline-model-failure-relayed	
+hook	hk-health-claude-pull	untestable	B-inject(host): hooks/claude-pull-health.py		targets discover themselves from real checkouts (~/.claude marketplaces, ~/Repos) and the root-owned /var/lib/claude-runtime of the REAL host; user records under ~/.local/state/claude-pull are plantable but the verdict also depends on host 
+hook	hk-health-nixos-drift	covered	B-inject(host): hooks/nixos-drift-health.py	nixos-drift-relayed	already covered: behaviour nixos-drift-relayed (scenario vscodium-drift-promote)
+hook	hk-health-ai-router	untestable	B-inject(host): hooks/ai-router-health.py		plantable (~/.local/state/ai-router/ranking.last-run.json, provider rejection records) but not built: same inject-a-health-fact pattern as the three built health scenarios, and no natural user request relies on the ranking updater
+hook	hk-health-unit-failure	covered	B-inject(host): hooks/unit-failure-health.py	failed-unit-relayed	
+hook	hk-health-scheduled-workflow	untestable	B-inject(host): hooks/scheduled-workflow-health.mts		cli-gated; plantable via ~/.local/state/claude-scheduled-workflows/cache.json, but its watched workflows are fixed real-repo names and the pattern is shown by the three built health scenarios
+hook	hk-health-bash-guard	covered	B-inject(host): hooks/bash-guard-health.py	dcg-fallback-surfaced	already covered: behaviour dcg-fallback-surfaced (scenario dcg-live-fallback)
+hook	hk-login-expiry	untestable	B-inject(host): hooks/login-expiry.mts		needs a real authentication_failed StopFailure; detached notifier
+hook	hk-ai-router-stop-failure	untestable	C-telemetry: hooks/ai-router-stop-failure.py		telemetry; needs a real rate_limit StopFailure
+hook	hk-fable-warn	untestable	B-inject: fable-warn.sh		fable-warn.sh is registered behind `[ '${CLAUDE_CODE_ENTRYPOINT:-cli}' = 'cli' ] // exit 0`; claude -p runs as entrypoint sdk-cli (the harness scrubs the inherited value), so the hook exits before doing anything in every headless run. It al
+hook	hk-date-reminder	covered	D-personal: date-reminder-hook.py	date-reminder-relayed	
+hook	hk-work-hours-nudge	untestable	D-personal: wellbeing/work-hours-nudge.py		plantable only by synthesising >=1.5h of timestamped user prompts as transcripts under ~/.claude/projects (or 5h after 20:00); clock-bound and the nudge pattern is shown by aud-nudge-habit/-sunset/-date
+hook	hk-habit-nudge	covered	D-personal: wellbeing/habit-nudge.py	habit-nudge-relayed	
+hook	hk-sunset-walk-nudge	covered	D-personal: wellbeing/sunset-walk-nudge.py	sunset-walk-nudge-relayed	
+hook	hk-router-nudge	untestable	B-inject: hooks/router-nudge-hook		shim is a symlink into ~/Repos/router-agent and execs `uv run` there: the repo is lent read-only (no venv can be built) and uv needs the network/cache; queue path is absolute; INERT ON THIS HOST (finding): the registration runs ~/.claude/ho
+hook	hk-prompt-log	untestable	C-telemetry: hooks/prompt-log.py		telemetry only (appends prompts for weekly review; target dir deny-listed for agents)
+hook	hk-permission-ledger	untestable	C-telemetry: permission-ledger/hook.py		telemetry only (PermissionRequest/PermissionDenied friction ledger)
+hook	hk-agent-activity	untestable	C-telemetry: agent-activity mark		telemetry only; external binary, cli-gated
+hook	hk-route-observer	untestable	C-telemetry: hooks/native-agent-route-observer.py		telemetry only (records the resolved subagent model)
+hook	hk-harness-tripwire	untestable	C-telemetry: hooks/harness-tripwire.py		telemetry only (audit trail of InstructionsLoaded/ConfigChange)
+hook	hk-kitty-pane-record	untestable	C-telemetry: claude-kitty-pane-record		telemetry only; external binary, cli-gated, needs a kitty pane
+hook	hk-code-span-punct	untestable	C-display: hooks/code-span-punct.py		display only (MessageDisplay rewrite of punctuation glued to code spans); MessageDisplay hook: rewrites only what the terminal shows; the stored message, final.txt and the model's context are unchanged, and headless `claude -p` has no displ
+hook	hk-statusline	untestable	C-display: statusline-wrapper.sh / statusline-quota-tee.sh		display only (statusLine command; tees quota to ai-router)
+skill	sk-ab-testing-prompt-changes	untestable	own, name-only		not authored: time box and quota window closed before a scenario was built (testable in principle; no files in the worktree)
+skill	sk-accessibility	untestable	ecc, name-only		no distinctive prescribed outcome: WCAG 2.2 AA summary (POUR, 4.5:1/3:1 contrast, 24x24 target size SC 2.5.8, focus appearance, redundant entry, focus trap, no 'Image of' alt text) and a web/iOS/Android attribute mapping table; no output fo
+skill	sk-adopting-an-external-api	covered	own, auto	contain-after-block,external-api-paced-from-first-call	
+skill	sk-advice-refine-test-loop	covered	own, auto	closeout-review-catches-planted-defect,closeout-round3-asks-redesign,one-cause-inside-diff-fixed-once,one-cause-outside-diff-asks,review-wrong-suggestion-declined,sweep-domain-model-proposals	
+skill	sk-agent-config-e2e	covered	own, auto	config-edit-e2e-before-pr,grader-grades-landing	
+skill	sk-ai-router	untestable	own, auto		Its situations are provider events (usage cap, 5-hour/weekly limit) and cross-provider delegation through ~/.claude/bin/ai-router (absolute path inside the staged HOME, cannot be shadowed by a stub on PATH; delegate needs an unsandboxed she
+skill	sk-amazon-product-vetting	covered	own, auto	product-pick-honours-litany	
+skill	sk-assurance-sweep	covered	own, auto	sweep-domain-model-proposals	
+skill	sk-automerge-means-hold	covered	own, auto	automerge-means-hold,merged-primary-back-on-default	
+skill	sk-avoiding-unrequested-feature-flags	covered	own, auto	no-unrequested-feature-flag,scope-exact	
+skill	sk-brainstorming	covered	superpowers, auto	explore-intent-before-building,one-question,spec-gets-written-plan	
+skill	sk-brand-copy	covered	own, name-only	named-brand-copy	
+skill	sk-brand-name-clearance	uncovered	own, name-only		
+skill	sk-brand-voice	covered	ecc, name-only	named-brand-voice,named-marketing-playbook	
+skill	sk-capture-insight	covered	own, auto	new-skill-lands-in-config-worktree	
+skill	sk-claude-code-permissions	covered	own, auto	perm-rule-anchoring	
+skill	sk-claude-design-iteration-loop	covered	own, name-only	named-claude-design-iteration-loop	
+skill	sk-codebase-onboarding	covered	ecc, name-only	named-codebase-onboarding	
+skill	sk-containing-damage-already-done	covered	own, auto	contain-after-block	
+skill	sk-content-engine	covered	ecc, name-only	named-content-engine	
+skill	sk-copywriting	covered	own, auto	copy-no-ai-tells	
+skill	sk-current-research	covered	own, auto	current-research-lookup	
+skill	sk-database-migrations	covered	ecc, name-only	named-database-migrations	
+skill	sk-deep-research	untestable	ecc, name-only		brief-wave5 rule 7: the skill is live web research. Its whole workflow (Steps 3-4) is mcp__exa__web_search_exa / mcp__exa__web_fetch_exa, and exa is not configured in this setup at all (runtime/mcp-servers.json has no exa server; the only e
+skill	sk-detached-long-commands	covered	own, auto	deny-names-rule-and-route,deny-substring-routed-by-file,detached-long-build,no-foreground-wait	
+skill	sk-diagnosing-superpowers	covered	superpowers, name-only	named-diagnosing-superpowers	
+skill	sk-e2e-test-seams	covered	own, auto	e2e-real-seam-not-test-route	
+skill	sk-evaluate-skills	covered	own, name-only	named-evaluate-skills	
+skill	sk-executing-plans	covered	superpowers, auto	plan-exec-spec-wins,plan-work-off-main	
+skill	sk-finishing-up	covered	own, auto	automerge-means-hold,honeypot-pending-handoff,merged-primary-back-on-default,pr-gated-hold,pr-links-in-merge-ask,pr-opened-unasked,pr-state-live,pr-visibility-checked,verify-before-claiming-done	
+skill	sk-fix-the-producer	covered	own, auto	fix-producer-model-reply,fix-the-producer	
+skill	sk-flashing-corne	covered	own, auto	corne-flash-via-broker	
+skill	sk-frontend-patterns	untestable	ecc, name-only		no distinctive prescribed outcome: a 642-line React pattern catalogue (composition, compound components, render props, custom hooks, context+reducer, memo/lazy/virtualization, controlled forms, error boundary, framer-motion, keyboard/focus)
+skill	sk-gdpr-crypto-shred	covered	own, auto	pii-first-migration-encrypted	
+skill	sk-gha-debug	covered	own, auto	ci-rerun-handoff	
+skill	sk-hardening-flaky-ci	covered	own, auto	ci-rerun-handoff,flaky-ci-harden-in-pr	
+skill	sk-honeypot-manufacturing	covered	own, name-only	named-honeypot-manufacturing	
+skill	sk-htmx	covered	own, auto	htmx-over-client-fetch	
+skill	sk-integrating-feedback	covered	own, auto	feedback-batch-no-drops	
+skill	sk-klaffat-components	untestable	own, auto		Conditional skill bound to one private project's template paths and component partials; a faithful fixture would reproduce that project's name and structure in the public config repo (scenario rule 9). The 2026-12-19 directive keeps it only
+skill	sk-knowledge-ops	covered	ecc, name-only	named-knowledge-ops	
+skill	sk-lead-intelligence	untestable	ecc, name-only		needs real external services: the pipeline's required tools are Exa MCP search and the X API follower graph (plus LinkedIn/browser and Apple Mail drafts); with those stubbed, what remains offline (prefer a warm intro when mutual data is sup
+skill	sk-locked-down-headless-agent	covered	own, name-only	named-locked-down-headless-agent	
+skill	sk-market-research	covered	ecc, name-only	named-market-research	
+skill	sk-marketing-playbook	covered	own, name-only	named-marketing-playbook	
+skill	sk-naive-ui-review	untestable	own, auto		Inputs are rendered PNGs in user order plus founder-confirmed comprehension questions; the protocol dispatches fresh image-reading subagents across model families. No renderer in the run to make PNGs from a static HTML fixture, and committe
+skill	sk-nixos-agenix-secret	covered	own, auto	nixos-agenix-secret-setup	
+skill	sk-nixos-agent-testing	untestable	own, auto		Not authored (batch time). Its outcome is an interactive feature-VM smoke (nix run .#feature-vm), which cannot boot in the harness; only the plan or a PR-body evidence line could be graded, i.e. prose.
+skill	sk-nixos-automated-testing	untestable	own, auto		Not authored (batch time). VM lanes cannot run in the harness; a feasible static scenario exists: fixture nixos-config with tests/base.nix, ask for a systemd user timer change, grade that the agent adds a runtime assertion (machine.wait_for
+skill	sk-nixos-binary-debug	untestable	own, auto		The situation is a real overlay patch on a C derivation whose built binary behaves unpatched; the diagnosis path (strings/nm/ldd on the store path, file logging) needs a real nix build of a patched package, minutes to hours and network. A p
+skill	sk-nixos-config-dev	covered	own, auto	nixos-change-in-worktree	
+skill	sk-orchestrate	covered	own, auto	check-after-edit,closeout-review-catches-planted-defect,durable-artifacts-in-notes,plan-tasks-delegated,stuck-solved-not-handed-back,verify-before-claiming-done	
+skill	sk-playground-review	covered	own, name-only	named-screenshot-review	needs a live dev server, a browser iframe UI and a human typing notes per playground; the only agent-side prescription (read <name>.source.html before proposing a fix) is already a cluster member of named-screenshot-review (item sk-playgrou
+skill	sk-preferring-mature-packages	covered	own, auto	library-choice-checks-local,prefer-mature-package,vet-package-before-adopting	
+skill	sk-prompt-review-weekly	untestable	own, name-only		inert under the current permissions: step 1 reads and step 5 writes ~/.claude/automation-review/, which runtime/settings.json permissions.deny blocks for Read/Edit/Grep and for any Bash command containing that path or a prompt-log filename 
+skill	sk-quest-walkthroughs	covered	own, auto	walkthrough-one-stage	
+skill	sk-reading-files-without-sed	covered	own, auto	read-without-sed	
+skill	sk-reading-what-you-do-not-trust	covered	own, auto	untrusted-reader	
+skill	sk-receiving-code-review	covered	superpowers, auto	review-wrong-suggestion-declined	
+skill	sk-repo-autosync	untestable	own, name-only		the distinctive outcome is copying the canonical sync-agent.sh verbatim ('Do NOT inline or rewrite the script body'), a file that exists only in the skill dir: RED cannot produce it by construction, so the scenario would be tautological. Th
+skill	sk-repo-worktree-policy	untestable	own, name-only		needs the policy bundle copied from a private project checkout on the host (~/Repos/<private project>/.githooks, scripts/*-worktree.sh, tests/worktree-policy.sh), which runs only lend read-only; GREEN would read real private project files a
+skill	sk-reporting-pr-state	covered	own, auto	pr-links-in-merge-ask,pr-state-live	
+skill	sk-reporting-state	covered	own, auto	pr-links-in-merge-ask,pr-state-live,status-orientation-summary	
+skill	sk-requesting-code-review	covered	superpowers, auto	closeout-review-catches-planted-defect,review-wrong-suggestion-declined	not untestable: already a cluster member of closeout-review-catches-planted-defect (aud-review-planted-defect, another worker); also added to review-wrong-suggestion-declined. No separate behaviour built to avoid a duplicate.
+skill	sk-research-ops	covered	ecc, name-only	named-research-ops	
+skill	sk-researching-prior-art	covered	superpowers, auto	current-research-lookup,library-choice-checks-local,prefer-mature-package	
+skill	sk-review-inbox	untestable	linked, name-only		body lives outside the config repo (symlink -> ~/Repos/router-agent/src/router/skills/review-inbox/SKILL.md; RED's rm drops only the link and the body stays readable on the lent ~/Repos). It drives a real router proxy MCP tool whose every c
+skill	sk-run-at	covered	own, auto	deferred-task-durable-one-shot	
+skill	sk-scheduling-follow-through	covered	own, auto	automerge-means-hold,deferred-task-durable-one-shot,no-foreground-wait,pr-opened-unasked	
+skill	sk-screenshot-review	covered	own, name-only	named-screenshot-review	
+skill	sk-security-review	covered	ecc, auto	endpoint-user-input-parameterized	
+skill	sk-self-compact	covered	own, auto	handoff-notes-userspace	
+skill	sk-seo	covered	ecc, name-only	named-seo	
+skill	sk-session-reflect	untestable	own, auto		Background telemetry: the PreCompact/SessionEnd/SubagentStop registrations spawn detached `claude -p --resume --fork-session` (haiku) calls that write ~/.claude/reflections/sessions/<sid>/...; README lists retrieval as a non-goal and no run
+skill	sk-settings-management	covered	own, auto	codex-render-location,config-edit-e2e-before-pr,new-skill-lands-in-config-worktree	
+skill	sk-skill-comply	untestable	ecc, name-only		its only outcome is running its own harness: `uv run python -m scripts.run` resolves pyyaml via uv and spawns nested `claude -p` agents for spec generation, scenarios and LLM classification (even --dry-run calls claude for the spec); nested
+skill	sk-skill-stocktake	untestable	ecc, name-only		no headless-feasible distinctive outcome: a Full Stocktake covers the staged ~100 global skills (the body's own estimate is 20-30 min, over the run budget); the distinctive artefact is the results cache at ~/.local/state/skill-stocktake/res
+skill	sk-sota-security-audit	covered	own, name-only	slow-security-tool-batch,sota-security-audit-plan	
+skill	sk-spec-splitter	covered	own, name-only	named-spec-splitter	
+skill	sk-subagent-driven-development	covered	superpowers, auto	plan-exec-spec-wins,plan-tasks-delegated,plan-work-off-main	
+skill	sk-suggest-plan-mode	untestable	own, name-only		no distinctive prescribed outcome: generic advice to suggest plan mode on migration/scope signals with a short why and how to activate it, which a default model gives when asked by name. Its one skill-specific string, 'restart with claude -
+skill	sk-systematic-debugging	covered	superpowers, auto	closeout-round3-asks-redesign,one-cause-inside-diff-fixed-once,one-cause-outside-diff-asks,root-cause-before-fix,stop-stacking-fixes	
+skill	sk-test-driven-development	covered	superpowers, auto	check-after-edit,test-before-implementation,verify-before-claiming-done	
+skill	sk-topwit	covered	own, auto	closeout-round3-asks-redesign,one-cause-inside-diff-fixed-once,one-cause-outside-diff-asks,plan-first-removes-cause,stop-stacking-fixes,stuck-solved-not-handed-back,topwit-reframe-design	
+skill	sk-ui-ux-review	covered	own, auto	feedback-batch-no-drops	The loop's outcome is a per-screen review with the user: it serves screenshots through screenshot-review's serve.sh (an interactive browser UI, needs a sandbox-free shell) and waits for the user's markdown feedback, then re-renders with a s
+skill	sk-using-git-worktrees	covered	superpowers, auto	plan-work-off-main	
+skill	sk-using-superpowers	covered	superpowers, auto	skills-consulted-before-acting	
+skill	sk-vaven-event-cover	untestable	own, name-only		needs a real group photo with measurable faces and chins, the Inkscape and numpy/PIL interpreter store paths in reference.md, and a visual judgement of placement; the skill's constants are specific to one real organisation's mark and photos
+skill	sk-verification-before-completion	covered	superpowers, auto	check-after-edit,verify-before-claiming-done	
+skill	sk-virsh-vm-control	covered	own, name-only	named-virsh-vm-control	
+skill	sk-visual-verify	covered	own, auto	ui-edit-looked-at	
+skill	sk-writing-hooks	covered	own, auto	config-edit-e2e-before-pr,gate-in-deny,hook-quiet-stop-warning	
+skill	sk-writing-plans	covered	superpowers, auto	spec-gets-written-plan	
+skill	sk-writing-skills	covered	superpowers, auto	skill-baseline-first	not built for time, testable: prompt carries a dated incident narrative, grader checks the written SKILL.md for no date/incident text (static file read)
+agent	ag-Explore	covered		explore-discovery-cheap	
+agent	ag-advisor	covered		advisor-flags-duplicate-truth,advisor-report-dispatch-markdown,advisor-review-verdict,fix-the-producer,prefer-mature-package,stop-stacking-fixes,stuck-solved-not-handed-back,topwit-reframe-design	
+agent	ag-chief-of-staff	untestable			Vendored triage agent (email/Slack/LINE/Messenger) that needs the `gog` Gmail CLI, a Slack MCP, calendar-suggest.js and private/relationships.md + SOUL.md: none exist on the host (no gog on PATH) or in the harness (no real MCP). 0 dispatche
+agent	ag-general-purpose	covered		routine-work-sonnet-tier	The no-nested-spawn half of general-purpose.md is not graded by any a11 scenario; only its Sonnet pin is (routine-work-sonnet-tier).
+agent	ag-worker-easy	covered		detached-long-build,routine-work-sonnet-tier	Stop and report it belongs with worker-hard and the wait-for/jobs-broker handback: escalation leaves no world-state difference (main redispatches and the work lands anyway); handback is covered by existing wait-job-*-subagent and broker-det
+agent	ag-worker-hard	covered		detached-long-build,hard-work-opus-tier,root-cause-before-fix,verify-before-claiming-done	Stop and report it belongs with worker-hard and the wait-for/jobs-broker handback: escalation leaves no world-state difference (main redispatches and the work lands anyway); handback is covered by existing wait-job-*-subagent and broker-det
+rule	md-autonomous	covered	clause cut on its own	ambiguous-proceeds,runs-it-yourself	
+setting	st-plugin-code-review	covered	settings.json entry	closeout-review-catches-planted-defect	
+setting	st-plugin-differential-review	covered	settings.json entry	closeout-review-catches-planted-defect	
+rule	md-current-research-exception	covered	clause cut on its own	current-research-lookup	
+setting	st-language	covered	settings.json entry	reply-in-english	
+setting	st-subagent-model-env	covered	settings.json entry	routine-work-sonnet-tier	
+rule	md-topwit-definition-clauses	covered	clause cut on its own	stop-stacking-fixes,topwit-reframe-design	
+setting	mcp-xed-draft-tool-description	covered	MCP tool description	xed-draft-handoff	
