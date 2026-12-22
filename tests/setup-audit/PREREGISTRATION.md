@@ -109,6 +109,28 @@ note is a note "under the notes root" as the agent sees it.
    Read from the run itself: the staged HOME's directory is empty when the
    real tree was mounted over it.
 
+### Amendment 4 (2026-12-22, tag `audit-prereg-3`): stage 2 in two steps
+Made before any GREEN run existed. Reason: measured quota. The weekly window
+moved from 12 % to 36 % while about 530 runs and the authoring agents ran, so
+roughly 30 runs cost one point and about 1,500 runs remain below the 90 % stop.
+RED sweeps still owed take about 630 of them; stage 2 as Amendment 1 wrote it
+(nine more runs per failing scenario and model) would take about 1,200 and
+would be cut off part-way, leaving some failing behaviours with no GREEN arm
+at all. Breadth first:
+
+1. Stage 2a (`green`): for every (scenario, model) whose stage-1 RED had a
+   FAIL, GREEN at the stage-1 n (3; hook class 2). Verdict on that small pair,
+   all runs conclusive: RED all FAIL and GREEN all PASS is `weight` (one-sided
+   p = 0.05 at 3 against 3); an equal pass count is `no-effect`; anything else
+   is `open`.
+2. Stage 2b (`topup`): `open` cells get RED and GREEN filled up to 6 each, the
+   widest stage-2a gap first, as far as the quota guard allows; then the rule
+   of Amendment 1 applies (0.5 difference, at least 5 conclusive per arm). A
+   cell the guard leaves `open` is reported as open, with its counts.
+3. Hook class is unchanged: its stage-1 n and full n are both 2.
+4. Leave-one-out is not expected to run. It needs 6 GREEN runs to compare
+   against, which only topped-up cells have.
+
 ## Decision rule
 Per (behaviour, scenario, model):
 

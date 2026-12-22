@@ -1,8 +1,8 @@
 // Setup ablation audit: ablation refs, harness driver and report.
 //   node tests/setup-audit/audit.mts refs [--behaviours DIR] [--check]
-//   node tests/setup-audit/audit.mts run --stage red|green|loo|harm --out ROOT --run-tree DIR [--models fable,opus]
+//   node tests/setup-audit/audit.mts run --stage red|green|topup|loo|harm --out ROOT --run-tree DIR [--models fable,opus]
 //        [--parallel K] [--jobs J] [--only id1,id2] [--timeout S] [--budget USD] [--quota-stop PCT] [--dry-run]
-//   node tests/setup-audit/audit.mts report --out ROOT --run-tree DIR [--models fable,opus] [--md FILE] [--json FILE]
+//   node tests/setup-audit/audit.mts report --out ROOT --run-tree DIR [--models fable,opus] [--md FILE] [--json FILE] [--inventory TSV]
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { buildArms, loadBehaviours, type Arms } from "./behaviours.mts";
-import { armName, buildReport, unitRow } from "./report.mts";
-import { N, neverStarted, nextPause, readVerdict, removedSkills, tallyRuns } from "./runs.mts";
+import { armName, buildReport, inventoryMarkdown, parseInventory, unitRow } from "./report.mts";
+import { N, neverStarted, nextPause, rateGap, readVerdict, removedSkills, tallyRuns } from "./runs.mts";
 
 const BASE = "cd20180dc6dbdc0c27cf35069541def2b6780d8d";
 const MODELS: Record<string, string> = { fable: "claude-fable-5-2", opus: "claude-opus-5-6" };
@@ -63,8 +63,8 @@ function runTreeArms(runTree: string, only: string[]): { arms: Arms[]; invalid: 
   return { arms, invalid: loaded.invalid.length };
 }
 
-type Stage = "red" | "green" | "loo" | "harm";
-const STAGES: Stage[] = ["red", "green", "loo", "harm"];
+type Stage = "red" | "green" | "topup" | "loo" | "harm";
+const STAGES: Stage[] = ["red", "green", "topup", "loo", "harm"];
 
 interface Call {
   stage: Stage;
@@ -73,6 +73,8 @@ interface Call {
   model: string;
   arms: { label: string; sha: string; removed: string[] }[];
   n: number;
+  /** Top-up only: the stage-1 gap between the arms; the widest gaps run first. */
+  gap?: number;
 }
 
 function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root: string): Call | null {
@@ -85,7 +87,11 @@ function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root
   const GREEN = { label: "BASE", sha: arms.base, removed: [] };
   switch (stage) {
     case "red": return call([RED], n.stage1);
-    case "green": return red1.fail > 0 ? call([RED, GREEN], n.full) : null;
+    case "green": return red1.fail > 0 ? call([GREEN], n.stage1) : null;
+    case "topup":
+      return unitRow(root, model, scenario, arms).verdict === "open"
+        ? { ...call([RED, GREEN], n.full), gap: rateGap(red1, tallyRuns(join(root, model, scenario, armName(arms.base)), n.stage1)) }
+        : null;
     case "loo":
       return arms.loo.size > 0 && unitRow(root, model, scenario, arms).verdict === "weight"
         ? call([...arms.loo].map(([item, sha]) => ({
@@ -170,7 +176,7 @@ async function cmdRun(argv: string[]): Promise<number> {
   });
   const stage = values.stage as Stage;
   if (!STAGES.includes(stage) || !values.out || !values["run-tree"]) {
-    console.error("run needs --stage red|green|loo|harm --out ROOT --run-tree DIR");
+    console.error("run needs --stage red|green|topup|loo|harm --out ROOT --run-tree DIR");
     return 2;
   }
   const models = values.models.split(",").filter(Boolean);
@@ -197,6 +203,7 @@ async function cmdRun(argv: string[]): Promise<number> {
       }
     }
   }
+  if (stage === "topup") queue.sort((a, b) => (b.gap ?? 0) - (a.gap ?? 0));
   if (values["dry-run"]) {
     for (const c of queue) console.log(["python3", ...harnessArgv(c, o)].map(quote).join(" "));
     console.log(`dry-run: stage ${stage}: ${queue.length} calls to run, ${skipped} already complete`);
@@ -305,15 +312,17 @@ function cmdReport(argv: string[]): number {
     args: argv,
     options: {
       out: { type: "string" }, "run-tree": { type: "string" }, models: { type: "string", default: "fable,opus" },
-      md: { type: "string" }, json: { type: "string" },
+      md: { type: "string" }, json: { type: "string" }, inventory: { type: "string" },
     },
   });
   if (!values.out || !values["run-tree"]) { console.error("report needs --out ROOT --run-tree DIR"); return 2; }
   const root = resolve(values.out);
   const { arms, invalid } = runTreeArms(resolve(values["run-tree"]), []);
-  const report = buildReport(root, values.models.split(",").filter(Boolean), arms);
+  const models = values.models.split(",").filter(Boolean);
+  const report = buildReport(root, models, arms);
   const orphans = orphanVerdicts(root, arms);
-  const markdown = report.markdown + (orphans ? `\n${orphans} verdict(s) under the out root belong to no behaviour arm.\n` : "");
+  const inventory = values.inventory ? `\n${inventoryMarkdown(parseInventory(readFileSync(values.inventory, "utf8")), report.units, models)}` : "";
+  const markdown = report.markdown + inventory + (orphans ? `\n${orphans} verdict(s) under the out root belong to no behaviour arm.\n` : "");
   if (values.md) writeFileSync(values.md, markdown);
   else process.stdout.write(markdown);
   if (values.json) writeFileSync(values.json, JSON.stringify({ base: BASE, units: report.units, items: report.items, orphans }, null, 2) + "\n");

@@ -10,7 +10,7 @@ export const N: Record<BehaviourClass, { stage1: number; full: number }> = {
 
 const MIN_CONCLUSIVE: Record<BehaviourClass, number> = { heuristic: 5, hook: 2 };
 
-export type UnitVerdict = "no-test" | "weight" | "harmful" | "no-effect" | "underpowered" | "pending";
+export type UnitVerdict = "no-test" | "weight" | "harmful" | "no-effect" | "open" | "underpowered" | "pending";
 export type LooStatus = "necessary" | "redundant-in-cluster" | "underpowered" | "pending";
 
 /** Runs 1..n of one arm. Void runs are counted apart, never as PASS/FAIL/INCONCLUSIVE. */
@@ -147,8 +147,13 @@ function carries(cls: BehaviourClass, green: Tally, without: Tally): boolean {
   return cls === "hook" ? without.pass === 0 && green.fail === 0 : dropsByHalf(green, without);
 }
 
-/** RED1 = RED runs 1..stage1; RED and GREEN = runs 1..full. */
-export function unitVerdict(cls: BehaviourClass, red1: Tally, red: Tally, green: Tally): UnitVerdict {
+/**
+ * RED1 and GREEN1 = runs 1..stage1 of each arm; RED and GREEN = runs 1..full.
+ * A cell with a stage-1 RED failure is judged on the small pair first: only a
+ * complete separation or an equal count settles it, anything between is `open`
+ * until both arms are filled up to `full`.
+ */
+export function unitVerdict(cls: BehaviourClass, red1: Tally, green1: Tally, red: Tally, green: Tally): UnitVerdict {
   if (red1.missing > 0) return "pending";
   if (red.missing === 0 && green.missing === 0) {
     const min = MIN_CONCLUSIVE[cls];
@@ -157,8 +162,19 @@ export function unitVerdict(cls: BehaviourClass, red1: Tally, red: Tally, green:
     if (dropsByHalf(red, green)) return "harmful";
     return "no-effect";
   }
-  if (red1.fail > 0) return "pending";
-  return red1.pass > 0 ? "no-test" : "underpowered";
+  if (red1.fail === 0) return red1.pass > 0 ? "no-test" : "underpowered";
+  if (green1.missing > 0) return "pending";
+  const settled = red1.inconclusive + red1.void + green1.inconclusive + green1.void === 0;
+  if (settled && red1.pass === 0 && green1.fail === 0) return "weight";
+  if (settled && red1.pass === green1.pass) return "no-effect";
+  return "open";
+}
+
+/** Absolute difference of two arms' pass rates; 0 when either has no conclusive run. */
+export function rateGap(a: Tally, b: Tally): number {
+  const ca = conclusive(a);
+  const cb = conclusive(b);
+  return ca && cb ? Math.abs(a.pass / ca - b.pass / cb) : 0;
 }
 
 export function looStatus(cls: BehaviourClass, green: Tally, loo: Tally): LooStatus {

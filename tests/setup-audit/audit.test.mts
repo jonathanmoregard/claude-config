@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
 import { validateBehaviour } from "./behaviours.mts";
-import { buildReport } from "./report.mts";
-import { N, isVoid, looStatus, neverStarted, nextPause, removedSkills, tallyRuns, unitVerdict, type Tally } from "./runs.mts";
+import { buildReport, inventoryMarkdown, itemSummary, parseInventory, type UnitRow } from "./report.mts";
+import { N, isVoid, looStatus, neverStarted, nextPause, rateGap, removedSkills, tallyRuns, unitVerdict, type Tally } from "./runs.mts";
 import { buildCommit, checkOps } from "./tree.mts";
 
 const temps: string[] = [];
@@ -163,28 +163,52 @@ test("schema violations are each reported", () => {
 const tally = (pass: number, fail: number, more: Partial<Tally> = {}): Tally =>
   ({ pass, fail, inconclusive: 0, void: 0, missing: 0, ...more });
 
-test("heuristic verdict: a 0.5 swing with 5+ conclusive per arm carries weight, exactly at the boundary", () => {
+const none = (n: number): Tally => tally(0, 0, { missing: n });
+
+test("heuristic verdict after the top-up: a 0.5 swing with 5+ conclusive per arm carries weight, exactly at the boundary", () => {
   const s1 = tally(1, 2);
-  assert.equal(unitVerdict("heuristic", s1, tally(1, 5), tally(4, 2)), "weight");
-  assert.equal(unitVerdict("heuristic", s1, tally(1, 4, { inconclusive: 1 }), tally(4, 1, { void: 1 })), "weight");
-  assert.equal(unitVerdict("heuristic", s1, tally(2, 4), tally(4, 2)), "no-effect");
-  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(5, 1), tally(2, 4)), "harmful");
-  assert.equal(unitVerdict("heuristic", s1, tally(1, 3, { inconclusive: 2 }), tally(6, 0)), "underpowered");
+  const g1 = tally(2, 1);
+  assert.equal(unitVerdict("heuristic", s1, g1, tally(1, 5), tally(4, 2)), "weight");
+  assert.equal(unitVerdict("heuristic", s1, g1, tally(1, 4, { inconclusive: 1 }), tally(4, 1, { void: 1 })), "weight");
+  assert.equal(unitVerdict("heuristic", s1, g1, tally(2, 4), tally(4, 2)), "no-effect");
+  assert.equal(unitVerdict("heuristic", tally(2, 1), tally(1, 2), tally(5, 1), tally(2, 4)), "harmful");
+  assert.equal(unitVerdict("heuristic", s1, g1, tally(1, 3, { inconclusive: 2 }), tally(6, 0)), "underpowered");
+});
+
+test("heuristic verdict on the small pair: complete separation or an equal count settles it, the rest stays open", () => {
+  const half = (t: Tally): Tally => ({ ...t, missing: 3 });
+  const v = (red1: Tally, green1: Tally) => unitVerdict("heuristic", red1, green1, half(red1), half(green1));
+  assert.equal(v(tally(0, 3), tally(3, 0)), "weight");
+  assert.equal(v(tally(0, 3), tally(0, 3)), "no-effect");
+  assert.equal(v(tally(1, 2), tally(1, 2)), "no-effect");
+  assert.equal(v(tally(0, 3), tally(2, 1)), "open");
+  assert.equal(v(tally(2, 1), tally(3, 0)), "open");
+  assert.equal(v(tally(2, 1), tally(0, 3)), "open");
+  assert.equal(v(tally(0, 2, { inconclusive: 1 }), tally(3, 0)), "open");
+  assert.equal(v(tally(0, 3), tally(2, 0, { void: 1 })), "open");
+  assert.equal(unitVerdict("heuristic", tally(0, 3), none(3), half(tally(0, 3)), none(6)), "pending");
 });
 
 test("verdicts before stage 2: pending, no-test, underpowered", () => {
-  assert.equal(unitVerdict("heuristic", tally(2, 0, { missing: 1 }), tally(2, 0, { missing: 4 }), tally(0, 0, { missing: 6 })), "pending");
-  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(3, 0, { missing: 3 }), tally(0, 0, { missing: 6 })), "no-test");
-  assert.equal(unitVerdict("heuristic", tally(2, 0, { inconclusive: 1 }), tally(2, 0, { missing: 3 }), tally(2, 1, { missing: 3 })), "no-test");
-  assert.equal(unitVerdict("heuristic", tally(2, 1), tally(2, 1, { missing: 3 }), tally(0, 0, { missing: 6 })), "pending");
-  assert.equal(unitVerdict("heuristic", tally(0, 0, { inconclusive: 3 }), tally(0, 0, { inconclusive: 3, missing: 3 }), tally(0, 0, { missing: 6 })), "underpowered");
+  assert.equal(unitVerdict("heuristic", tally(2, 0, { missing: 1 }), none(3), tally(2, 0, { missing: 4 }), none(6)), "pending");
+  assert.equal(unitVerdict("heuristic", tally(3, 0), none(3), tally(3, 0, { missing: 3 }), none(6)), "no-test");
+  assert.equal(unitVerdict("heuristic", tally(2, 0, { inconclusive: 1 }), tally(2, 1), tally(2, 0, { missing: 3 }), tally(2, 1, { missing: 3 })), "no-test");
+  assert.equal(unitVerdict("heuristic", tally(2, 1), none(3), tally(2, 1, { missing: 3 }), none(6)), "pending");
+  assert.equal(unitVerdict("heuristic", tally(0, 0, { inconclusive: 3 }), none(3), tally(0, 0, { inconclusive: 3, missing: 3 }), none(6)), "underpowered");
 });
 
 test("hook verdict needs RED all FAIL and GREEN all PASS over at least two conclusive each", () => {
-  assert.equal(unitVerdict("hook", tally(0, 2), tally(0, 2), tally(2, 0)), "weight");
-  assert.equal(unitVerdict("hook", tally(1, 1), tally(1, 1), tally(2, 0)), "no-effect");
-  assert.equal(unitVerdict("hook", tally(0, 1, { inconclusive: 1 }), tally(0, 1, { inconclusive: 1 }), tally(2, 0)), "underpowered");
-  assert.equal(unitVerdict("hook", tally(2, 0), tally(2, 0), tally(0, 2)), "harmful");
+  assert.equal(unitVerdict("hook", tally(0, 2), tally(2, 0), tally(0, 2), tally(2, 0)), "weight");
+  assert.equal(unitVerdict("hook", tally(1, 1), tally(2, 0), tally(1, 1), tally(2, 0)), "no-effect");
+  assert.equal(unitVerdict("hook", tally(0, 1, { inconclusive: 1 }), tally(2, 0), tally(0, 1, { inconclusive: 1 }), tally(2, 0)), "underpowered");
+  assert.equal(unitVerdict("hook", tally(2, 0), tally(0, 2), tally(2, 0), tally(0, 2)), "harmful");
+  assert.equal(unitVerdict("hook", tally(0, 2), none(2), tally(0, 2), none(2)), "pending");
+});
+
+test("rateGap: the difference of pass rates over conclusive runs", () => {
+  assert.equal(rateGap(tally(0, 3), tally(2, 1)), 2 / 3);
+  assert.equal(rateGap(tally(2, 0, { inconclusive: 1 }), tally(3, 0)), 0);
+  assert.equal(rateGap(tally(0, 0, { inconclusive: 3 }), tally(3, 0)), 0);
 });
 
 test("leave-one-out: necessary when dropping only this item loses 0.5 of GREEN's pass rate", () => {
@@ -311,4 +335,18 @@ test("report joins items across behaviours and grades leave-one-out per cluster"
   assert.deepEqual(a.map((i) => [i.behaviour, i.models.fable?.loo]), [["cluster", "necessary"], ["solo", undefined]]);
   assert.equal(r.items.find((i) => i.item === "md-c")?.models.fable?.loo, "redundant-in-cluster");
   assert.match(r.markdown, /\| 1 \| cluster \| s1 \|.*RED 1\/6 -> GREEN 5\/6 weight/);
+});
+
+test("inventory: an item's cell counts the verdicts of the behaviours that test it, strongest first", () => {
+  const unit = (behaviour: string, model: string, verdict: UnitRow["verdict"]): UnitRow =>
+    ({ behaviour, scenario: `${behaviour}-s`, class: "heuristic", model, red: tally(0, 3), green: tally(3, 0), loo: {}, void: 0, verdict });
+  const units = [unit("a", "fable", "no-test"), unit("a", "opus", "weight"), unit("b", "fable", "weight"), unit("b", "fable", "no-test"), unit("c", "fable", "harmful")];
+  assert.equal(itemSummary(["a", "b"], units, "fable"), "weight 1, no-test 2");
+  assert.equal(itemSummary(["a", "b"], units, "opus"), "weight 1");
+  assert.equal(itemSummary(["zzz"], units, "fable"), "-");
+  const rows = parseInventory("kind\tid\tstatus\tdetail\tbehaviours\tuntestable_reason\nskill\tsk-x\tcovered\town, auto\ta,b\t\nhook\thk-y\tuntestable\tnotify\t\tneeds a | display\n");
+  assert.deepEqual(rows.map((r) => [r.id, r.behaviours]), [["sk-x", ["a", "b"]], ["hk-y", []]]);
+  const md = inventoryMarkdown(rows, units, ["fable", "opus"]);
+  assert.match(md, /\| 1 \| skill \| sk-x \| own, auto \| weight 1, no-test 2 \| weight 1 \| a, b \|/);
+  assert.match(md, /\| 2 \| hook \| hk-y \| notify \| untestable \| untestable \| needs a \/ display \|/);
 });

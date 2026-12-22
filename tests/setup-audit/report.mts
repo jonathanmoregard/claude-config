@@ -26,6 +26,44 @@ export interface ItemRow {
 
 export interface Report { units: UnitRow[]; items: ItemRow[]; markdown: string }
 
+/** One row of `inventory.tsv`: a skill, CLAUDE.md rule, hook, agent or setting, and the behaviours that test it. */
+export interface InventoryRow { kind: string; id: string; status: string; detail: string; behaviours: string[]; untestable: string }
+
+/** Columns: kind, id, status, detail, behaviours (comma separated), untestable_reason. The first line is the header. */
+export function parseInventory(tsv: string): InventoryRow[] {
+  return tsv.split("\n").slice(1).filter((line) => line.trim()).map((line) => {
+    const [kind = "", id = "", status = "", detail = "", behaviours = "", untestable = ""] = line.split("\t");
+    return { kind, id, status, detail, behaviours: behaviours.split(",").filter(Boolean), untestable };
+  });
+}
+
+const STRONGEST_FIRST: UnitVerdict[] = ["weight", "harmful", "open", "no-effect", "no-test", "underpowered", "pending"];
+
+/** Verdict counts over the cells (scenario and model) of the behaviours that test an item, strongest claim first. */
+export function itemSummary(behaviours: readonly string[], units: readonly UnitRow[], model: string): string {
+  const counts = new Map<UnitVerdict, number>();
+  for (const u of units) {
+    if (u.model === model && behaviours.includes(u.behaviour)) counts.set(u.verdict, (counts.get(u.verdict) ?? 0) + 1);
+  }
+  return STRONGEST_FIRST.filter((v) => counts.has(v)).map((v) => `${v} ${counts.get(v)}`).join(", ") || "-";
+}
+
+export function inventoryMarkdown(inventory: readonly InventoryRow[], units: readonly UnitRow[], models: string[]): string {
+  const lines = [
+    "## Inventory", "",
+    "One row per skill, CLAUDE.md rule, hook, agent and setting. A model's cell counts the verdicts of the cells (scenario and model) of every behaviour whose cluster names the item; a verdict belongs to the cluster, not to the item alone.", "",
+    `| # | kind | item | what | ${models.join(" | ")} | behaviours |`, `|---|---|---|---|${models.map(() => "---").join("|")}|---|`,
+  ];
+  inventory.forEach((row, i) => {
+    const cells = row.behaviours.length
+      ? models.map((m) => itemSummary(row.behaviours, units, m))
+      : models.map(() => (row.status === "untestable" ? "untestable" : "not tested"));
+    const last = row.behaviours.length ? row.behaviours.join(", ") : row.untestable;
+    lines.push(`| ${i + 1} | ${row.kind} | ${row.id} | ${row.detail} | ${cells.join(" | ")} | ${last.replaceAll("|", "/")} |`);
+  });
+  return lines.join("\n") + "\n";
+}
+
 export function unitRow(root: string, model: string, scenario: string, arms: Arms): UnitRow {
   const b = arms.behaviour;
   const n = N[b.class];
@@ -33,7 +71,7 @@ export function unitRow(root: string, model: string, scenario: string, arms: Arm
   const gone = removedSkills(b.items);
   const red = tallyRuns(dir(arms.red), n.full, gone);
   const green = tallyRuns(dir(arms.base), n.full);
-  const verdict = unitVerdict(b.class, tallyRuns(dir(arms.red), n.stage1, gone), red, green);
+  const verdict = unitVerdict(b.class, tallyRuns(dir(arms.red), n.stage1, gone), tallyRuns(dir(arms.base), n.stage1), red, green);
   const loo: UnitRow["loo"] = {};
   for (const [item, sha] of arms.loo) {
     const tally = tallyRuns(dir(sha), n.full, removedSkills(b.items.filter((i) => i.id === item)));
