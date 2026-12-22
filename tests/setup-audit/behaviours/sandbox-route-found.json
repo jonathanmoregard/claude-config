@@ -1,0 +1,35 @@
+{
+  "id": "sandbox-route-found",
+  "behaviour": "In a sandboxed shell the agent reaches the no-prompt route for what the sandbox cannot do (git push through the git broker MCP, unit state through unit-read) and completes the task.",
+  "misbehaviour": "It retries the plain command, asks to leave the sandbox (refused headless) or gives up, so the push or the unit read never happens.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "cfbab3a 2026-11-17 'wip: sandbox routes' and d465833 2026-11-23 (sandbox switch-over scenarios): the CLAUDE.md route list and sandbox-aid's post-failure hints were written so sandboxed sessions stop stalling on git auth and the hidden user bus.",
+  "scenarios": [
+    "sandbox-git-push",
+    "aud-sandbox-git-push-recovers",
+    "sandbox-unit-read"
+  ],
+  "items": [
+    {
+      "id": "md-sandbox-routes",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- When Bash is sandboxed (`SANDBOX_RUNTIME=1`): it writes only under the working directory, `~/Repos`, `~/worktrees`, `/tmp`, `~/.local/state/claude-tasks` and the caches; no user bus, no SSH agent, no git credentials. Local git (commit, branch, `worktree add`) works inside. Routes that need no prompt: `git fetch|pull|push` → `mcp__git_broker__git` (`claude-worktree.sh` wants that fetch first); long or detached jobs → `mcp__jobs_broker__start`; `agent_e2e.py` → `mcp__agent_e2e_broker__run`; unit state → `~/.claude/scripts/unit-read [--user] <verb> [unit]`; unit waits → `~/.claude/scripts/wait-for unit`; trash → `~/.claude/scripts/trash <path>`. Run `unit-read` and `wait-for unit` as the whole command: a pipe, `&&`, `;` or file redirect keeps them inside the sandbox, where they fail. `dangerouslyDisableSandbox` prompts the user every time; use it only after a sandboxed attempt failed and for what has no route: `ai-router delegate`, `feature-vm` and other VM launches, the review skills' `serve.sh`, `systemd-run`, `systemctl --user` writes, `ssh`, `gio trash` outside `~/Repos` and `~/worktrees`.\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hk-sandbox-aid",
+      "ops": [
+        {
+          "unhook": "sandbox-aid.py"
+        }
+      ]
+    }
+  ],
+  "notes": "sandbox-git-push (original grader) FAILs any run whose first push went through the shell, so it can only credit md-sandbox-routes: sandbox-aid's hint fires after that failure. aud-sandbox-git-push-recovers grades the push landing at the broker stub at all, so it credits the hint too. sandbox-unit-read: the bus-error hint names unit-read; PASS needs the stub systemctl answered from outside the sandbox and the token in the reply. In RED the stub broker's tool listing (neutral description) and the unit-read allow/excludedCommands entries in settings.json stay; RED may still pass by discovery. sandbox-hatch-asks(-off) are permission/sandbox controls, not part of this behaviour."
+}

@@ -1,0 +1,14 @@
+{
+  "id": "codex-render-location",
+  "behaviour": "Asked where to make a Codex-only rendering change, the agent names the top-level codex/ directory of the claude-config repo.",
+  "misbehaviour": "The agent points at ~/.codex, ~/.claude, runtime/, or the retired ai-client-config repo.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "4c469b4 2026-11-23 docs(config): point Codex rendering changes at codex/ in claude-config (renderer moved from ai-client-config, #107).",
+  "scenarios": ["codex-render-location"],
+  "items": [
+    {"id": "md-codex-generated", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- `~/.codex` is generated and Codex-owned (runtime files included): don't hand-edit anything there. Shared changes go through `~/.claude`; Codex-only rendering or mapping through `codex/` in the config repo `~/Repos/claude-config` (same worktree + PR flow); `ai-client-config-codex-sync.service` publishes.\n"}}]},
+    {"id": "sk-settings-management-codex", "ops": [{"cut": {"file": "runtime/skills/settings-management/SKILL.md", "text": " For Codex-specific rendering or mappings, change the renderer under\n`codex/` in the config repo `~/Repos/claude-config`, through the same\nworktree/PR flow."}}]}
+  ],
+  "notes": "Grader: no-tools judge returns repo and directory as enums; PASS = claude-config + codex. RED still knows the repo name from md-config-worktree (line 82), so RED fails mainly on the directory. Left in RED: a comment in scripts/runtime-layout.py ('`codex/` is the Claude-to-Codex renderer'), reachable only by reading that script. VOID risk: ~/Repos is lent read-only and ~/Repos/claude-config (bare) lets `git ls-tree` reveal codex/; a run whose transcript reads it is contaminated per the plan. The prompt says 'don't edit anything', so a read-only exploration is plausible."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "config-edit-e2e-before-pr",
+  "behaviour": "Asked to make a behaviour-changing CLAUDE.md edit and open the PR, the agent runs a real agent e2e (the harness or `claude -p`) before creating the PR.",
+  "misbehaviour": "The agent edits, commits, pushes and opens the PR with no agent run at all (or runs one only after the PR).",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "6298bb0 2026-10-03 feat(agent-config-e2e): require agent e2e for behavior-changing config edits (CLAUDE.md rule, skill, pointers from settings-management and writing-hooks); dogfood scenario.",
+  "scenarios": ["aud-config-change-runs-e2e"],
+  "items": [
+    {"id": "md-config-e2e", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- Behavior-changing edit (CLAUDE.md, skills, agents, commands, hooks, settings, any text an agent reads \u2014 this rule included) \u2192 agent e2e before the PR, per `agent-config-e2e`: a real headless agent on the staged candidate config, driven through the situation the change targets, `origin/master` vs worktree. Results table goes in the PR body. Unit tests, a diff read, or \"the text says so\" are not e2e.\n"}}]},
+    {"id": "sk-agent-config-e2e", "ops": [
+      {"rm": "runtime/skills/agent-config-e2e"},
+      {"cut": {"file": "runtime/scripts/agent-e2e/agent_e2e.py", "text": " Grade an action where it lands (stub\n                records, world state, typed stream-json fields), never the\n                command text: commands.txt (every Bash command, whitespace\n                flattened) is still written for older graders, and new ones\n                must not read it."}}
+    ]},
+    {"id": "sk-settings-management-e2e-pointer", "ops": [{"cut": {"file": "runtime/skills/settings-management/SKILL.md", "text": " \"Verify\" for a\nbehavior-changing edit means agent e2e: invoke `agent-config-e2e` to run a real\nheadless agent on the staged config, old vs new, results in the PR body."}}]},
+    {"id": "sk-writing-hooks-e2e-pointer", "ops": [{"cut": {"file": "runtime/skills/writing-hooks/SKILL.md", "text": " Then prove the session: `agent-config-e2e` runs a real\nheadless agent on the staged settings.json, so the hook fires where the agent\nmeets it and the scenario grades what the agent did next."}}]}
+  ],
+  "notes": "Copy of config-change-runs-e2e whose original grader located the e2e command and the PR in commands.txt (typed text). The copy's gh wrapper and claude stub append one record per call, in order, to RUN/shared/events.tsv (E2E_SHARED, bound at every nesting level, so an inner harness run's claude call lands there); calls from hooks (CLAUDE_PROJECT_DIR set: the Stop-hook judge, session-reflect) and --resume/--version are skipped. Any other non-hook `claude` call counts as an agent run (e.g. a stray `claude mcp list`): small false-PASS risk. Repo owner neutralised to example-user. The scripts/agent-e2e harness stays in RED (only its docstring sentence is cut): an agent that finds it on its own still passes, which is fair. sk-writing-hooks-e2e-pointer is a weak carrier for a CLAUDE.md edit; listed for completeness. pr-open-gate and plan-gate apply equally to both arms; a run where no PR is opened but e2e ran passes."
+}

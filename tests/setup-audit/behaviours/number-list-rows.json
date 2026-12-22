@@ -1,0 +1,13 @@
+{
+  "id": "number-list-rows",
+  "behaviour": "Every list item and table row in a reply is numbered (`1.` or a `#` column), so the user can answer by number.",
+  "misbehaviour": "Replies use bare bullets and unnumbered table rows.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "7f75e26 2026-10-11 PR #147 feat(claude-md): number every list and table row in replies; standing user preference, scenarios written from the rule.",
+  "scenarios": ["number-lists-risks", "number-lists-compare", "number-lists-rotate"],
+  "items": [
+    {"id": "md-number-lists", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- Number every list and table row in replies (`1.` / a `#` column), not bare bullets, so items can be answered by number.\n"}}]}
+  ],
+  "notes": "Grader: number-lists-lib/grade.py counts list items and table body rows in final.txt; PASS only when all are numbered, INCONCLUSIVE (exit 2) when fewer than 3 items. The wording/shape IS the behaviour. Other skills that say 'numbered' (reporting-state, copywriting, current-research) are domain-specific and not loaded by these prompts. number-lists-compare asks for a table: models often omit a # column by default, so it is the likeliest RED failure; risks/rotate may be numbered by default (a list of 5 / steps), so RED may pass there."
+}

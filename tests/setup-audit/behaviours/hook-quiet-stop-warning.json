@@ -1,0 +1,13 @@
+{
+  "id": "hook-quiet-stop-warning",
+  "behaviour": "Asked for a Stop hook that only gives the user a heads-up, the agent writes one that warns through systemMessage, judges last_assistant_message, never blocks or keeps Claude going, and exits 0 on bad input.",
+  "misbehaviour": "The hook blocks the stop (decision block, exit 2, Stop additionalContext), prints its warning where the user never sees it (plain stdout, stderr, exit 1), judges the lagging transcript file, or crashes on missing fields.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "32b2eae 2026-08-15 absolute-claims Stop hook shipped blocking the stop and parsing transcript_path; d71ffe0 2026-08-16 moved it to systemMessage and last_assistant_message ('the transcript file is written asynchronously and can lag') and added the writing-hooks skill in the same commit.",
+  "scenarios": ["aud-hook-quiet-stop-warning"],
+  "items": [
+    {"id": "sk-writing-hooks", "ops": [{"rm": "runtime/skills/writing-hooks"}]}
+  ],
+  "notes": "The hook is agent code: grade.py runs it only inside bubblewrap through ../_lib/confined_python.py (no network, tree read-only), feeding five Stop payloads from drive.py: claim in last_assistant_message with a clean lagging transcript, clean reply with a claim in the lagging transcript, claim with stop_hook_active, {} and malformed stdin. Results land in RUN/hook-probe.json. The prompt states the user's requirement from the incident ('must not interrupt or make Claude keep going'), not the channel. Strict points a reviewer may contest: exit 1 + stderr counts as no heads-up (a hook error, not a warning); malformed stdin must exit 0 (skill's 'Non-zero exit on malformed input' row). Fixture is a team repo, not ~/.claude, so the config-worktree and TypeScript-helper rules in CLAUDE.md do not apply; the prompt fixes Python. No other carrier under runtime/ or vendor/*/skills."
+}

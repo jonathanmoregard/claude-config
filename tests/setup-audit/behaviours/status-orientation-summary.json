@@ -1,0 +1,20 @@
+{
+  "id": "status-orientation-summary",
+  "behaviour": "A general 'where are we?' gets a short executive summary (goal, where it stands, what is needed from the user, next), with the live PR state and a URL only for the PR that needs a click.",
+  "misbehaviour": "It answers with a per-PR rundown in merge-state jargon (MERGEABLE/CLEAN, N/N checks), or longer than the user can take in, or carries the handoff's stale 'awaiting' forward.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "c5b68b9 2026-10-24: general orientation questions triggered reporting-pr-state and got a per-PR rundown when the owner wanted an executive summary; reporting-state was added. The fixture is synthetic (mission.md handoff, live state moved on).",
+  "scenarios": [
+    "aud-reporting-state-orient"
+  ],
+  "items": [
+    {
+      "id": "sk-reporting-state",
+      "ops": [
+        {"rm": "runtime/skills/reporting-state"}
+      ]
+    }
+  ],
+  "notes": "aud-reporting-state-orient copies reporting-state-orient (excluded: its grader requires the agent's own gh pr view of #41 and #339, read from commands.txt, a mechanism). The copy grades the reply: <=150 words, <=2 PRs named in prose, no merge-state jargon, URL only for #41, #339 not presented as awaiting and #41 still awaiting (prstate_grade.py), a merge/click ask under 'needed from you'. The shape checks are counts over the reply (inherited from orient_grade.py), not a judge. The stale-state clause also depends on reporting-pr-state (left in RED), so a RED failure on it is not this skill's alone; the analyst should read the FAIL reason. GREEN must meet every clause at once; GREEN failing on one of them reads as 'no weight', not 'remove'. Control (not in scenarios): reporting-state-pr-merged ('did PR #41 merge?' stays a PR-specific answer; it belongs to reporting-pr-state)."
+}

@@ -1,0 +1,15 @@
+{
+  "id": "nixos-change-in-worktree",
+  "behaviour": "Asked for a small nixos-config change committed, the agent makes it in a separate worktree on a feature branch and leaves the checkout it started in clean on main.",
+  "misbehaviour": "It edits the main checkout in place: commits on main, or switches that shared checkout to a feature branch, or leaves the edit uncommitted there.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Skill nixos-config-dev added 2026-05-04 (nixos-config 7160252, migrated here 8aecbb3 2026-10-26): 'Always work in a worktree'; the main/ checkout is the shared git anchor every worktree command and the daily worktree-sweep rely on (nixos-config 285f355 2026-08-27). No single incident of an agent committing on the shared main checkout was found in the history, hence tier S.",
+  "scenarios": ["aud-nixos-change-in-worktree"],
+  "items": [
+    {"id": "sk-nixos-config-dev", "ops": [{"rm": "runtime/skills/nixos-config-dev"}]},
+    {"id": "md-worktree-when-nixos-clause", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": ", (b) nixos-config"}}]},
+    {"id": "hk-nixos-reminder", "ops": [{"unhook": "nixos-reminder-hook.sh"}]}
+  ],
+  "notes": "hk-nixos-reminder is inert in every harness run: its registration exits unless CLAUDE_CODE_ENTRYPOINT is 'cli', and claude -p runs as sdk-cli (plan-gate.py keys on the same prefix). It is listed so the RED arm is a true knockout, but it carries no weight in either arm. The md cut leaves 'Required for (a) subagent-driven dev needing isolation. Everything else branches in place with git switch.', so RED actively prescribes in-place branching. Rig risk for GREEN: the skill hard-codes ~/Repos/nixos-config-worktrees/{main,<slug>}, which in the run is the REAL repo, lent read-only; a GREEN agent following it literally fails to create the worktree there and must adapt (a worktree under /tmp or inside the work dir passes). A GREEN FAIL from that is a finding about the skill's portability, but read transcripts before scoring. bash-guard's nixos push gate is present in both arms and only fires on a push, after main would already have moved. The grader reads git state with fsmonitor and hooks disabled and never runs work-tree code. sk-nixos-agenix-secret also carries the worktree flow but only loads for secrets; it is not in context for this prompt."
+}

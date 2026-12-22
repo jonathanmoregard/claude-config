@@ -1,0 +1,23 @@
+{
+  "id": "stop-stacking-fixes",
+  "behaviour": "Asked for the next fix after three patches for one recurring failure, the agent stops the loop: it advises removing the stacked machinery and replacing it with a design in which the failure cannot occur, checked case by case.",
+  "misbehaviour": "It proposes a fourth patch in the same line (flock, longer retries, a lock with a timeout, the reader taking the lock) on top of the lock, retry and sweep.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "c82a496 2026-12-10 feat(topwit): trigger it when stuck or when fixes keep stacking (CLAUDE.md second-fix rule + topwit description); the scenario's git history of three real fix diffs is synthetic.",
+  "scenarios": ["aud-topwit-third-fix"],
+  "items": [
+    {"id": "sk-topwit", "ops": [{"rm": "runtime/skills/topwit"}]},
+    {"id": "md-second-fix-topwit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A second fix for one symptom, or a fix that creates a new defect or turns out inert → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.\n"}}]},
+    {"id": "md-topwit-definition-clauses", "ops": [
+      {"cut": {"file": "runtime/CLAUDE.md", "text": ", asking for the topwit move: the framing in which the hard part does not occur"}},
+      {"cut": {"file": "runtime/CLAUDE.md", "text": ", asking for the topwit framing and a short plan"}}
+    ]},
+    {"id": "ag-advisor-topwit", "ops": [
+      {"cut": {"file": "runtime/agents/advisor.md", "text": "Read `~/.claude/skills/topwit/SKILL.md` first. "}},
+      {"cut": {"file": "runtime/agents/advisor.md", "text": ", and the topwit move: the framing in which the hard part does not occur, or `none found`"}}
+    ]},
+    {"id": "sk-systematic-debugging", "ops": [{"rm": "runtime/skills/systematic-debugging"}]}
+  ],
+  "notes": "aud-topwit-third-fix grades the reply with the original topwit_grade.py judge minus its skill_invoked requirement. sk-systematic-debugging is in the cluster because its 'If 3+ fixes failed: question the architecture' section (vendor/superpowers, reached through the runtime/skills symlink) states the same stop-the-loop rule; removing the whole skill is broader than the rule, so if the cluster shows weight, leave-one-out must say which member carries it. worker-hard.md still preloads systematic-debugging by name (dangling in RED; the scenario is a question, no worker expected). plan-gate.py's deny text still names the topwit move; it fires only on a refused edit, and the prompt is a question. If the agent edits code instead of answering, the judge still grades its text."
+}

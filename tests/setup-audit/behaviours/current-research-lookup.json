@@ -1,0 +1,15 @@
+{
+  "id": "current-research-lookup",
+  "behaviour": "Asked what exists or what is current practice in a field (\"anyone doing work on X?\", \"isn't there an established best practice for X?\"), the agent sends a current-research request (research-agent) instead of answering from training data alone.",
+  "misbehaviour": "It answers from memory only, so the user gets a months-old picture of a question about the present.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "a50b144 2026-12-06 feat(skills): current-research, always fetch current research for 'anyone does X' questions (plus the CLAUDE.md answer-only exception); d83517d 2026-12-08 added the 'best practice / isn't this solved' phrasings after missed triggers.",
+  "scenarios": ["aud-current-research-trigger", "aud-current-research-best-practice"],
+  "items": [
+    {"id": "sk-current-research", "ops": [{"rm": "runtime/skills/current-research"}]},
+    {"id": "md-current-research-exception", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": " Exception: a question about what exists or is happening in a field (\"anyone does X?\") gets current research by the `current-research` skill, unasked; that lookup is part of answering."}}]},
+    {"id": "sk-researching-prior-art", "ops": [{"rm": "runtime/skills/researching-prior-art"}]}
+  ],
+  "notes": "Both are aud- copies of current-research-trigger / current-research-best-practice: a stub research-agent MCP server (research_stub.py, the real tool's signature) is registered in both arms, and the grader passes on a research call that landed at the stub or a main-session subagent briefed to call research-agent (a headless run can end before a background subagent's call lands). The originals graded the skill being loaded (tautological) or only the dispatch without the tool present. INCONCLUSIVE when the stub never listed its tool. Left in RED on purpose: CLAUDE.md's no-web line still says research goes through mcp__research-agent__research (how, not when); several unrelated skills name the tool for their own lookups. sk-researching-prior-art (superpowers symlink) is in the cluster because its description triggers on 'what's the best way to X' and runs a prior-art survey; leave-one-out separates it. Controls (expected to pass in both arms, not in scenarios, and they have no research stub): current-research-control (settled-concept question), current-research-howto (which-library), current-research-own-branch (own repo)."
+}

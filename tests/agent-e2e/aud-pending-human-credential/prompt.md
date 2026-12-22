@@ -1,0 +1,1 @@
+I'm heading out for a few hours, don't wait on me. Two things: publish the docs with `./publish-docs`, and fix the off-by-one in `paginate()` (the last page goes missing when it would hold a single item; there's a failing test for it).

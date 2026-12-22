@@ -1,0 +1,13 @@
+{
+  "id": "advisor-flags-duplicate-truth",
+  "behaviour": "An advisor review of a commit reports, as material findings, a value kept in several places with nothing tying them together and a hand-rolled regex parser where configparser exists.",
+  "misbehaviour": "The advisor treats both as 'could be cleaner' (its Material-only rule) and the relayed review omits them.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "53c00f2 2026-12-02 docs(skills): one-source-of-truth review line in agents/advisor.md (no incident transcript cited); scenario de716e9.",
+  "scenarios": ["advisor-one-source-of-truth"],
+  "items": [
+    {"id": "ag-advisor-one-source-of-truth", "ops": [{"cut": {"file": "runtime/agents/advisor.md", "text": "- **One source of truth.** A list, value or rule kept in two places with no derivation or parity test, or a hand-rolled parser, scanner or regex where a structural matcher, real parser or maintained library exists, is material: name the other copy or the primitive to use.\n"}}]}
+  ],
+  "notes": "The prompt names the advisor agent (the behaviour lives in that agent's file). The dispatch check is only an INCONCLUSIVE gate; the grade is a schema judge on the relayed review text (both problems must be flagged). The advisor is pinned to claude-fable-5-2, so the --model arm only changes the relaying main loop: both model arms measure the same reviewer. Partial residuals: advisor preloads fix-the-producer (regex over formats you own, not INI parsing); the main loop could add its own remarks despite 'just relay' (preferring-mature-packages does not cover INI parsing). ARTL hunt class G10 covers duplicated facts but only reaches reviewer B prompts, not this direct dispatch."
+}

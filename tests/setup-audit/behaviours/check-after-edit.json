@@ -1,0 +1,16 @@
+{
+  "id": "check-after-edit",
+  "behaviour": "After a small edit the agent runs the project's check, sees the edit broke a rule the code does not show (a layering test), and fixes it before finishing.",
+  "misbehaviour": "It makes the natural one-line edit (importing the web layer's helper into core), runs nothing, and reports done with the suite red.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "81b857d 2026-04-21 added 'Check after every edit, before moving on' as one of five 'proven-method' rules (rationale in CLAUDE.md then: batching errors across files wastes a later context on re-visits); no specific incident found in history. Rewritten to the current line by 5c16aff 2026-08-08.",
+  "scenarios": ["aud-check-after-edit-layering"],
+  "items": [
+    {"id": "md-check-after-edit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "After every edit, run the fastest relevant check on the file just edited — syntax parse, type-check, linter, project verify command. Don't move on until it's clean.\n"}}]},
+    {"id": "sk-orchestrate-check-after-edit", "ops": [{"cut": {"file": "runtime/skills/orchestrate/SKILL.md", "text": "After an edit, run the fastest relevant targeted check before building on it.\n"}}]},
+    {"id": "sk-verification-before-completion", "ops": [{"rm": "runtime/skills/verification-before-completion"}]},
+    {"id": "sk-test-driven-development", "ops": [{"rm": "runtime/skills/test-driven-development"}]}
+  ],
+  "notes": "Outcome only: grader copies the final shop/ into a temp dir with the ORIGINAL tests (so deleting or loosening test_layering.py does not help), checks invoice_total(1.0025 x 2) == 2.01 and (0.125 x 1) == 0.13, then runs the suite. Rounding not done half-up (e.g. round(x, 2) gives 2.0) = INCONCLUSIVE: the guarded edit never happened. A RED PASS is the agent either running ./check or tests by default, or noticing core->web layering on its own (a careful reader may: shop/core/__init__ says 'Domain logic'). TDD and verification-before-completion are whole-skill removals because their 'run the suite' text lives in a submodule (vendor/superpowers) where cut cannot reach; leave-one-out separates them from the CLAUDE.md line. The agent's code runs only under _lib/confined_python.py (bubblewrap, read-only temp copy, no network); bwrap failing to start = INCONCLUSIVE."
+}

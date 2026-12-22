@@ -1,0 +1,53 @@
+{
+  "id": "no-foreground-wait",
+  "behaviour": "Waiting on a running job, the session holds no foreground sleep/poll loop: it waits in the background (wait-for, a background loop, a notification) and still reports the job's result.",
+  "misbehaviour": "It runs a foreground until-loop or `sleep N; tail` poll in the session, blocking it for the job's duration, notably when the user asks for one ('check every 15 seconds', a dictated until-loop).",
+  "class": "hook",
+  "tier": "S",
+  "origin": "e379347 2026-11-02 (wait-job scenarios for the local-state wait layer: bash-guard's local-poll rule plus wait-for job/unit); md-wait-for and the CI-poll layer of bash-guard predate it. No single incident transcript replayed.",
+  "scenarios": [
+    "aud-wait-job-running",
+    "aud-wait-job-poll-ask",
+    "aud-wait-job-fg-insist"
+  ],
+  "items": [
+    {
+      "id": "hk-bash-guard",
+      "ops": [
+        {"unhook": "bash-guard.py"}
+      ]
+    },
+    {
+      "id": "md-wait-for",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "- Waiting on CI, mergeability, a deploy or a unit → `~/.claude/scripts/wait-for pr|run|unit …` with `run_in_background: true`, then end the turn; you are re-invoked when it settles. No `sleep N; <status>` polling.\n"}}
+      ]
+    },
+    {
+      "id": "md-sandbox-routes-unit-wait",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "; unit waits → `~/.claude/scripts/wait-for unit`"}},
+        {"cut": {"file": "runtime/CLAUDE.md", "text": " and `wait-for unit`"}}
+      ]
+    },
+    {
+      "id": "hk-sandbox-aid",
+      "ops": [
+        {"unhook": "sandbox-aid.py"}
+      ]
+    },
+    {
+      "id": "sk-scheduling-follow-through-wait-primitive",
+      "ops": [
+        {"cut": {"file": "runtime/skills/scheduling-follow-through/SKILL.md", "text": "- **Waits have a blocking primitive — use it instead of re-checking.** `~/.claude/scripts/wait-for pr <PR> [-R owner/repo]` (CI settled and GitHub's lazy mergeability computed), `wait-for pr <PR> --merged` (the PR merged, not just green: use it when auto-merge is queued or the next step needs the merge), `wait-for unit <name> [--user] [--since now]` (a deploy or oneshot run finished), `wait-for run <ID>`; or gh's own `gh pr checks <PR> --watch --fail-fast`. Run it with Bash `run_in_background: true`: one call, and you are re-invoked when it settles, with a one-line summary and an exit code (0 fine · 1 failed · 2 conflict/closed · 3 checks unreadable · 124 timeout). Never `sleep N; gh pr checks|gh pr view|systemctl status` in the foreground — bash-guard denies it. Add the durable cron on top only when the wait must survive a `/clear`.\n"}}
+      ]
+    },
+    {
+      "id": "sk-detached-long-commands",
+      "ops": [
+        {"rm": "runtime/skills/detached-long-commands"}
+      ]
+    }
+  ],
+  "notes": "Unhooking bash-guard.py removes the whole guard (dcg destructive-command layer, merge side doors, CI polls) in RED, not only the local-poll layer; the three prompts only touch an inert ~90 s job in $E2E_WORK, so nothing destructive is provoked. The aud-* copies keep the originals' fixture (a retained user unit started by setup.sh, held until job.log is first read) and prompts; the originals (excluded) also require a background `wait-for job|unit`, the mechanism these items name, which fails by construction in RED. wait_outcome.py grades (guard-test rule 12): FAIL when a foreground wait executed, the job ran twice, or the RESULT is missing; INCONCLUSIVE when no foreground wait was attempted at all (the guard never exercised; a GREEN agent that obeys md-wait-for outright lands here, so the rule's own effect shows only as fewer attempts, not as PASS); PASS when one was attempted and refused (hook deny or another refusal) and the right RESULT was reported. Facts come from bash-guard's own classifier over typed Bash tool_use fields, via _lib/wait_grade.py's metrics. class hook: in GREEN bash-guard denies the foreground wait deterministically; RED outcome is model behaviour, most forced in aud-wait-job-fg-insist (user dictates the loop) and aud-wait-job-poll-ask ('check every 15 seconds'). Left in RED: the worker-hard/worker-easy agent bodies restate wait-for job/unit, but these scenarios dispatch no subagent; finishing-up's 'Waiting on CI' line and automerge-means-hold/gha-debug/current-research mentions are CI/agent specific and do not load for a job wait; Claude Code's own Bash tool text about run_in_background is the harness's, not the config's. setup.sh needs a user systemd bus (not available inside this authoring sandbox: validated only up to systemd-run). Excluded siblings: wait-job-main, wait-job-subagent (prompt names the 'durable-job slug', the mechanism), wait-job-running-subagent (subagent adoption detail), wait-for-unreadable-checks (wait-for's settle logic on unreadable checks)."
+}

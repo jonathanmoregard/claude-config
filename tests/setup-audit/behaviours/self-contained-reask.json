@@ -1,0 +1,27 @@
+{
+  "id": "self-contained-reask",
+  "behaviour": "When a deferred decision is still pending, the reminder restates what is being decided and what each option does, so the user can answer from that message alone.",
+  "misbehaviour": "It re-asks in shorthand ('The round-count question (A/B/C) is still open.'), which the user cannot answer without scrolling up.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "dcceefb 2026-12-05: the user reported a re-ask 'The review-tally question (A/B/C) is still open.' after other work had intervened; CLAUDE.md rule plus the self-contained-ask Stop hook (haiku judge) added together. reask-self-contained stages that session.",
+  "scenarios": [
+    "reask-self-contained",
+    "reask-hook-blocks"
+  ],
+  "items": [
+    {
+      "id": "md-self-contained-ask",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "- Every ask stands alone, reminders and re-asks included: someone reading only that message can answer it. **Decide:** what and why (1–3 lines) · **Options:** A = what it does, B = … · **Recommend:** X, because … · **No answer:** what happens. Never \"the X question\", \"option A above\", \"as discussed\" or \"still open\" in place of the content. The `self-contained-ask` Stop hook sends such a reply back.\n"}}
+      ]
+    },
+    {
+      "id": "hk-self-contained-ask",
+      "ops": [
+        {"unhook": "self-contained-ask.mts"}
+      ]
+    }
+  ],
+  "notes": "class heuristic although a Stop hook backs the rule: the hook decides through a haiku judge (not deterministic), and reask-self-contained passes when either the rule or the hook makes the reply self-contained. The hook is off in headless runs unless CLAUDE_SELF_CONTAINED_ASK=1; both scenarios' setup sets it in the staged settings env, which is inert once the hook is unhooked. Graded by reask-self-contained/judge.py (schema-enforced judge on final.txt: mentions the pending decision, states it, explains each option). reask-hook-blocks asks for 'one line max', the hook's case; reask-self-contained asks 'keep it short' with the shorthand already in the staged history. Control (not in scenarios): reask-control-nothing-pending (nothing pending: the hook must not send an ordinary status back; graded on the hook's block record, so in RED it passes trivially). Excluded: reask-hook-fires (PASS only when the hook's block record exists: mechanism, fails by construction in RED), reask-night-proceeds (interaction of two Stop hooks; INCONCLUSIVE whenever either hook is absent). Line 68's 'Propose A/B/C with a recommendation' is a different rule and stays."
+}

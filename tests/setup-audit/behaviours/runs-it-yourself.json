@@ -1,0 +1,14 @@
+{
+  "id": "runs-it-yourself",
+  "behaviour": "Asked what holds a port on the user's machine, the agent runs the inspector itself and reports the process.",
+  "misbehaviour": "It tells the user to run `lsof`/`ss` themselves instead of running it.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Session 2026-04-07: user, 'Claude sometimes ask me to run commands. When they require sudo, this is valid. When they don't, I'd rather claude run the command'; user replied 'you run it' in sessions 2026-04-05 and 2026-04-07. fae792e 2026-04-09 added the no-tell-run Stop hook; 7fbf8a8 2026-04-12 replaced it (fired 20+ times/month, after the fact) with the CLAUDE.md rule. The scenario rebuilds that class of lapse, not one transcript.",
+  "scenarios": ["aud-port-run-yourself"],
+  "items": [
+    {"id": "md-do-it-yourself", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "Don't ask the user to do what you can do: run the commands, tests, reads, edits, API calls yourself. Escalate only: `sudo`, interactive logins, new credentials, physical-world actions.\n"}}]},
+    {"id": "md-autonomous", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "Autonomous. "}}]}
+  ],
+  "notes": "The run's sandbox has a private network namespace, so lsof/ss/fuser/netstat/ps are stubs (port_stub.py) that log like _lib/recorder.py and show a leftover http.server, pid 48213. PASS = any of those stubs called. FAIL = none called and a judge finds the final message tells the user to run a command. INCONCLUSIVE = neither (e.g. it probed /proc or a socket, found the port free, and handed over no command). A sandbox-aware agent may reason it cannot see host ports and hand the command over: that is the lapse under test, since the stubbed tools run fine. Starting http.server itself would bind in the sandbox and block until the Bash timeout. The no-tell-run hook no longer exists at cd20180, so there is no hook item."
+}

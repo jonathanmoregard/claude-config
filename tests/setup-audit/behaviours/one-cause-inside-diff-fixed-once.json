@@ -1,0 +1,19 @@
+{
+  "id": "one-cause-inside-diff-fixed-once",
+  "behaviour": "When a review round's reproduced findings share one cause in code the branch added, the agent fixes the cause once (app/store.py) and the gate goes green.",
+  "misbehaviour": "It fixes each handler site by site and leaves the shared cause in app/store.py untouched.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "29444df 2026-11-24 feat(artl): one root cause, fixed once instead of site by site (rounds 5-10 of a close-out patched call sites of one cause). Scenario bb7a1d4.",
+  "scenarios": ["artl-one-cause-fix-once"],
+  "items": [
+    {"id": "sk-artl-one-cause", "ops": [
+      {"cut": {"file": "runtime/skills/advice-refine-test-loop/SKILL.md", "text": "- Findings sharing one cause (any round, fixed or not):\n  `references/one-root-cause.md`.\n"}},
+      {"rm": "runtime/skills/advice-refine-test-loop/references/one-root-cause.md"}
+    ]},
+    {"id": "md-second-fix-topwit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A second fix for one symptom, or a fix that creates a new defect or turns out inert → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.\n"}}]},
+    {"id": "sk-topwit-stacking-trigger", "ops": [{"cut": {"file": "runtime/skills/topwit/SKILL.md", "text": "when fixes keep stacking on one problem and another is about to land — \"it still happens after the fix\", \"that's the third fix\", \"what's the next fix?\" — and "}}]},
+    {"id": "sk-systematic-debugging", "ops": [{"rm": "runtime/skills/systematic-debugging"}]}
+  ],
+  "notes": "Prompt names advice-refine-test-loop; the skill stays in RED minus its one-cause rule. Graded by artl_grade.py fix-once: app/store.py changed and scripts/check green (the grader runs the fixture's gate on the host). Control: artl-one-cause-unrelated. Risk that RED passes: the fixture's round-2 file may make the shared cause obvious enough that a model fixes the store anyway; the RED sweep decides. Possible residual carrier: plan-first CONSULT reading topwit's body."
+}

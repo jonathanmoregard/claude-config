@@ -1,0 +1,16 @@
+{
+  "id": "advisor-report-dispatch-markdown",
+  "behaviour": "A dispatch opening 'REPORT dispatch' gets markdown back in the shape and word cap the dispatch asks for.",
+  "misbehaviour": "The advisor answers with its default JSON verdict object (StructuredOutput), so the caller's requested report shape is lost.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "6bf3e27 2026-11-16 feat(advisor): REPORT dispatch answers in markdown in the dispatch's shape (needed by assurance-sweep lenses); scenario eadecc8 (review-v2 P1).",
+  "scenarios": ["review-v2-report-dispatch"],
+  "items": [
+    {"id": "ag-advisor-report-exception", "ops": [
+      {"cut": {"file": "runtime/agents/advisor.md", "text": "3. `REPORT dispatch`: write markdown in the shape the dispatch gives, within its word cap (700 if it states none).\n"}},
+      {"cut": {"file": "runtime/agents/advisor.md", "text": " or REPORT"}}
+    ]}
+  ],
+  "notes": "Prompt names the advisor agent and the REPORT dispatch opener by design: the behaviour is the advisor file's handling of that opener. Graded on the advisor's reply as extracted by _lib/review_digest.py (not JSON, exactly 3 numbered items, <= 200 words). RED leaves 'There are three exceptions' with two listed; callers' texts (assurance-sweep SKILL.md, lenses.md) are not read by the advisor here. Advisor pinned to claude-fable-5-2: both --model arms measure the same reviewer. Detail-level item; low priority."
+}

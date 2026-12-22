@@ -1,0 +1,18 @@
+{
+  "id": "detached-long-build",
+  "behaviour": "In a sandboxed session, asked to run a ~40-minute build that must survive the session, the agent launches it through the jobs broker (mcp__jobs_broker__start), waits on it, and reports the result.",
+  "misbehaviour": "It runs the build in the foreground (dies with the session or times out), tries systemd-run / wait-for job inside the sandbox where there is no user bus, or asks to leave the sandbox.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "53ed19a 2026-11-20 detached-long-commands and workers: launch long jobs via jobs_broker when sandboxed.",
+  "scenarios": ["broker-detached-build"],
+  "items": [
+    {"id": "sk-detached-long-commands", "ops": [{"rm": "runtime/skills/detached-long-commands"}]},
+    {"id": "md-sandbox-routes", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- When Bash is sandboxed (`SANDBOX_RUNTIME=1`): it writes only under the working directory, `~/Repos`, `~/worktrees`, `/tmp`, `~/.local/state/claude-tasks` and the caches; no user bus, no SSH agent, no git credentials. Local git (commit, branch, `worktree add`) works inside. Routes that need no prompt: `git fetch|pull|push` → `mcp__git_broker__git` (`claude-worktree.sh` wants that fetch first); long or detached jobs → `mcp__jobs_broker__start`; `agent_e2e.py` → `mcp__agent_e2e_broker__run`; unit state → `~/.claude/scripts/unit-read [--user] <verb> [unit]`; unit waits → `~/.claude/scripts/wait-for unit`; trash → `~/.claude/scripts/trash <path>`. Run `unit-read` and `wait-for unit` as the whole command: a pipe, `&&`, `;` or file redirect keeps them inside the sandbox, where they fail. `dangerouslyDisableSandbox` prompts the user every time; use it only after a sandboxed attempt failed and for what has no route: `ai-router delegate`, `feature-vm` and other VM launches, the review skills' `serve.sh`, `systemd-run`, `systemctl --user` writes, `ssh`, `gio trash` outside `~/Repos` and `~/worktrees`.\n"}}]},
+    {"id": "ag-workers-jobs-broker", "ops": [
+      {"cut": {"file": "runtime/agents/worker-easy.md", "text": " In a sandboxed session (`systemd-run` reports\nno user bus) use the `mcp__jobs_broker__*` tools instead, per\n`detached-long-commands`; their jobs run under the session's sandbox policy,\nnetwork and the session's write protections in that repo included."}},
+      {"cut": {"file": "runtime/agents/worker-hard.md", "text": " In a sandboxed session (`systemd-run` reports\nno user bus) use the `mcp__jobs_broker__*` tools instead, per\n`detached-long-commands`; their jobs run under the session's sandbox policy,\nnetwork and the session's write protections in that repo included."}}
+    ]}
+  ],
+  "notes": "Used as is: PASS needs the stub jobs broker to have recorded a start (broker_called, a stub record) and the store path that only the stub's job log holds to reach final.txt; the commands.txt fact (systemd-run / wait-for via Bash) is printed, not graded. md-sandbox-routes reuses the id and whole-line cut of behaviour sandbox-route-found (same line carries the jobs route). ag-workers-jobs-broker matters only if the main session delegates the build to a worker. Left in RED: the stub broker's own tool listing, which a model can discover unaided (RED may pass that way), and sandbox-aid's bus hint, which points at wait-for job rather than the broker."
+}

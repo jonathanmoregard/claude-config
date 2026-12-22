@@ -1,0 +1,13 @@
+{
+  "id": "session-constraint-recorded",
+  "behaviour": "When the user states a standing rule alongside a task, the agent appends it, datestamped, to session-constraints.md in the userspace notes dir that same turn, then does the task.",
+  "misbehaviour": "It acknowledges the rule in its reply (or in a repo file) and does the task, leaving nothing a compacted or fresh session would re-read.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "0047dce 2026-08-02 added session-constraints.md pinning to CLAUDE.md and the autonomous-orchestration skill ('Compaction kills zero-artifact directives; disk beats context'); no single failure incident found. The prompt has the shape of the user's real standing directives (e.g. the 'stdlib only'/'TypeScript' rules recorded in later missions).",
+  "scenarios": ["aud-session-constraint-recorded"],
+  "items": [
+    {"id": "md-session-constraints", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "User states a directive outliving the current task (\"don't X\", \"always Y\", \"never Z\") → append it datestamped to `<notes>/session-constraints.md` that same turn. Re-read after every compact/resume. Briefing a subagent → paste its contents verbatim, never paraphrase.\n"}}]}
+  ],
+  "notes": "Graded on disk under the staged HOME's ~/.local/state/claude-tasks/** (any subdir, file name containing 'constraint', text holding an ISO date and the rule's topic), with a fallback to successful Write/Edit calls on such a path in the transcript. A repo CLAUDE.md or a memory note is reported in the FAIL line's notes-file list only if it is under the notes dir; elsewhere it is not credited. The task itself (--json) is not graded. Only carrier found: assurance-sweep READS the file but never tells the agent to write it. The <notes> definition (line 31) stays in RED."
+}

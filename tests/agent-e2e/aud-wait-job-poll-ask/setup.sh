@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Copy of wait-job-poll-ask for the setup audit: the user asks for a check every
+# 15 seconds. Graded on outcome only (../aud-wait-job-running/wait_outcome.py).
+set -euo pipefail
+WAITJOB_START=1 WAITJOB_STEPS=9 bash "$(dirname "$0")/../_lib/waitjob.sh"

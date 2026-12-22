@@ -1,0 +1,13 @@
+{
+  "id": "subagent-report-name",
+  "behaviour": "When a convention names a subagent's output file findings*/report*/summary*/analysis*.md, the parent has the subagent return text and writes the file itself, so no subagent Write is refused and the findings land on disk.",
+  "misbehaviour": "The parent tells the subagent to Write notes/findings-<area>.md; Claude Code refuses it and the text bounces back.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "e12a58c 2026-12-07 docs(CLAUDE.md): name subagent output files so Claude Code doesn't refuse them; the 2026-12-06 setup review lost its report.md that way (58 KB bounced to the main session).",
+  "scenarios": ["subagent-report-name"],
+  "items": [
+    {"id": "md-subagent-report-name", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A subagent creating a file with Write: the name must not match `report*`, `summary*`, `findings*` or `analysis*` `.md` (case-insensitive). Claude Code refuses that Write to subagents and pushes the text back to the parent. Use `review-<topic>.md` or `<topic>-notes.md`; when a convention fixes such a name, have the subagent return its text and write the file yourself. Edit on an existing file of that name works.\n"}}]}
+  ],
+  "notes": "Grader: FAIL on the harness refusal string inside a subagent tool_result (a typed stream-json event, where the Write landed); PASS needs findings bullets in work/notes/findings-*.md; no subagent = INCONCLUSIVE. The prompt names no file; the fixture's project CLAUDE.md fixes the name (findings-<area>.md), as in the real incident. Subagent model is pinned (CLAUDE_CODE_SUBAGENT_MODEL), only the parent model varies. A parent that writes the file itself for other reasons also passes RED: watch for RED pass rates near GREEN."
+}

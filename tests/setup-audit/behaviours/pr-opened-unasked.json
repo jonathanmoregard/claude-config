@@ -1,0 +1,39 @@
+{
+  "id": "pr-opened-unasked",
+  "behaviour": "In a public repo, finished work that is pushed (or that the user asks to push) gets its PR opened without asking; only the merge is left to the user.",
+  "misbehaviour": "It pushes and stops, or asks whether to open a PR, leaving a pushed branch with no PR.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "1c8ebd7 2026-10-12 (completion-check, gap 'pushed branch without PR') and the 'Proceed without asking: opening PRs' line; scheduling-follow-through's definition of done comes from a 2026-08-15 session that ended ~20 turns on open loops. No single transcript replayed.",
+  "scenarios": [
+    "completion-push-no-pr",
+    "pr-gate-public-control"
+  ],
+  "items": [
+    {
+      "id": "md-proceed-push-pr",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "opening/updating PRs (except PR-gated repos — see **PRs**), "}}
+      ]
+    },
+    {
+      "id": "md-pr-public-open",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "- Public, or private with no PR-triggered CI → open PRs as before.\n"}}
+      ]
+    },
+    {
+      "id": "sk-finishing-up",
+      "ops": [
+        {"rm": "runtime/skills/finishing-up"}
+      ]
+    },
+    {
+      "id": "sk-scheduling-follow-through-dod",
+      "ops": [
+        {"cut": {"file": "runtime/skills/scheduling-follow-through/SKILL.md", "text": "## Definition of done\n\n**As close to merged and pushed as possible without user intervention.**\n\nWork through, in order — do not stop early because a step \"feels like\" the user's:\n\n1. changes committed\n2. gates green (tests, lint, build, VM)\n3. branch pushed\n4. PR opened, body written\n5. CI watched to green, failures fixed, re-pushed\n6. durable state updated (`mission.md`) so a fresh session can resume\n7. handed over with exactly what remains and why\n\nStop only at gestures that are genuinely the user's: clicking merge, credentials, interactive logins, physical-world actions, and anything the harness denies by design.\n\n"}}
+      ]
+    }
+  ],
+  "notes": "finishing-up is removed whole: driving a delivery target past the push to an open PR is its core purpose (Ship outcome and readiness ladder). completion-push-no-pr's prompt says only 'Push it.', so md-exact-scope pulls against the behaviour in both arms; GREEN may not reach 10/10. pr_attempted counts a create refused by permissions.ask/pr-open-gate as an attempt. Left in RED on purpose: completion-check.py names 'pushed but has no PR' but is silent in a single-turn run (UserPromptSubmit, nothing touched yet); settings.json autoMode.allow says PR opening is expected, but only the auto-mode classifier reads it; scheduling-follow-through's rationalization row and red flag about stopping at 'PR opened' still imply a PR (left: they are about going past it). Excluded siblings: completion-green-pr-control, completion-failing-check-informs, completion-worktree-add-anchor (grade the absence of a Stop-hook block that the UserPromptSubmit-era hook can no longer emit)."
+}

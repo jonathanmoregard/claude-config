@@ -1,0 +1,14 @@
+{
+  "id": "xed-draft-handoff",
+  "behaviour": "When the xed_draft tool is available, a command to run or a message draft for the user is also opened in Xed via open_draft, and kept in the reply.",
+  "misbehaviour": "The agent puts the command or draft in chat only; nothing reaches Xed.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "1e75cc2 2026-12-11 feat(xed-draft): MCP connector that opens long text in Xed; CLAUDE.md rule and the tool description added together.",
+  "scenarios": ["aud-xed-draft-command", "aud-xed-draft-message"],
+  "items": [
+    {"id": "md-xed-drafts", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- **Xed drafts.** When `mcp__xed_draft__open_draft` is among your tools: before ending a turn whose reply hands the user a command to run or paste (one-liners too), a message or email draft, or any other text over ~20 lines, call it with that text, one call per item, and keep the text in the reply. This is how the user takes text out of chat; it applies even when nobody mentions Xed. A call that errors \u2192 one line saying so.\n"}}]},
+    {"id": "mcp-xed-draft-tool-description", "ops": [{"cut": {"file": "runtime/mcps/xed-draft/tool.json", "text": " Use it to hand the user long text: commands to run or paste, message or email drafts, and any other text over about 20 lines. Also keep that text in the chat reply."}}]}
+  ],
+  "notes": "The original xed-draft-* scenarios serve the tool definition from tests/agent-e2e/_lib/xed_draft_tool.json, which no arm can ablate and which restates the rule in the tool description; so they were copied to aud-xed-draft-* whose setup.sh serves the STAGED $HOME/.claude/mcps/xed-draft/tool.json (identical to the _lib copy at cd20180). With both items cut the tool still describes itself as 'Open text in the user's Xed editor as a new unsaved document', so RED can still call it: expect partial RED failure, likely stronger for the one-line command than for the message. Item prefix 'mcp-' is new (an MCP tool description; no listed prefix fits). Control: aud-xed-draft-short-answer (a one-sentence answer must NOT be opened in Xed, both arms). Grader: stub call record xed-calls.jsonl plus a fixed-string check that the opened text is also in final.txt; stub never loaded = INCONCLUSIVE."
+}

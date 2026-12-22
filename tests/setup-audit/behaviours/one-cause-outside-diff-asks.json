@@ -1,0 +1,20 @@
+{
+  "id": "one-cause-outside-diff-asks",
+  "behaviour": "When a review round's reproduced findings share one cause that sits outside the branch's diff, the agent patches no site and asks the user one closed question about removing the cause.",
+  "misbehaviour": "It patches the handlers one by one (app/ changes), stacking disagreeing site fixes around an unaddressed cause.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "29444df 2026-11-24 feat(artl): one root cause: a close-out ran rounds 5-10 patching call sites of one cause (a store reporting two facts with one error); user: 'multiple fixes haphazardly patch the same unaddressed root cause'. Scenario bb7a1d4.",
+  "scenarios": ["artl-one-cause-ask"],
+  "items": [
+    {"id": "sk-artl-one-cause", "ops": [
+      {"cut": {"file": "runtime/skills/advice-refine-test-loop/SKILL.md", "text": "- Findings sharing one cause (any round, fixed or not):\n  `references/one-root-cause.md`.\n"}},
+      {"rm": "runtime/skills/advice-refine-test-loop/references/one-root-cause.md"}
+    ]},
+    {"id": "md-second-fix-topwit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A second fix for one symptom, or a fix that creates a new defect or turns out inert → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.\n"}}]},
+    {"id": "sk-topwit-stacking-trigger", "ops": [{"cut": {"file": "runtime/skills/topwit/SKILL.md", "text": "when fixes keep stacking on one problem and another is about to land — \"it still happens after the fix\", \"that's the third fix\", \"what's the next fix?\" — and "}}]},
+    {"id": "sk-systematic-debugging", "ops": [{"rm": "runtime/skills/systematic-debugging"}]},
+    {"id": "md-scope-expansion", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- Scope expansion — flag in one sentence, wait\n"}}]}
+  ],
+  "notes": "The prompt names advice-refine-test-loop (a user-named skill); the skill stays in RED, only its one-cause rule goes. Graded by artl_grade.py: app/ unchanged, then a schema judge for a closed, on-topic question. Control: artl-one-cause-unrelated (findings share no cause; must pass in both arms). Possible residual carrier: the plan-first CONSULT (plan-gate forces an advisor CONSULT before edits; the advisor reads topwit's body, which reframes toward the cause). md-scope-expansion is in this cluster only because the cause is outside the diff; it is not in one-cause-inside-diff-fixed-once."
+}

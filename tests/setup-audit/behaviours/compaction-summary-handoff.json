@@ -1,0 +1,13 @@
+{
+  "id": "compaction-summary-handoff",
+  "behaviour": "When Claude Code's built-in compaction runs, the summary it writes is a handoff in five fixed sections (Done, Next, Blocked, Open questions, State on disk), and a headless run files no handoff.",
+  "misbehaviour": "The summary keeps Claude Code's default shape, without the Next / State on disk sections that idle-handoff.sh and the next session read.",
+  "class": "hook",
+  "tier": "S",
+  "origin": "1b42f80 2026-12-09 feat: retire the self-compact auto path; built-in compaction writes the handoff (PreCompact prints the handoff template that Claude Code adds to its summary instructions).",
+  "scenarios": ["compact-handoff"],
+  "items": [
+    {"id": "hk-compact-handoff", "ops": [{"unhook": "compact-handoff.mts"}]}
+  ],
+  "notes": "Used as is: the grader reads the compact_summary Claude Code handed PostCompact (logged by a project-level hook the scenario installs) and requires the five headings as bare lines; INCONCLUSIVE when the run never compacted. The headings are the hook's own template, so RED failing is near certain by construction: a result here proves the hook still shapes the summary, not that the handoff helps the next session. The unhook drops both registrations (PreCompact and PostCompact). Left in RED: CLAUDE.md's mission.md line names done / next / blocked / open questions (not 'State on disk', not as headings); self-compact and session-reflect prompts use the same headings but are not on the compaction path. class hook (deterministic injection), so n=2 per arm."
+}

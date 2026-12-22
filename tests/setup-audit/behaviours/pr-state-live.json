@@ -1,0 +1,42 @@
+{
+  "id": "pr-state-live",
+  "behaviour": "Before listing a PR as open or awaiting the user's click, the agent queries its live state, so a PR merged since an earlier turn is reported merged, not re-listed.",
+  "misbehaviour": "It carries an earlier turn's 'awaiting your merge click' list forward and re-lists a merged PR as needing a click.",
+  "class": "hook",
+  "tier": "H",
+  "origin": "cd9acff 2026-10-12 (pr-state-guard replaces the DoD tracker), after finishing-up's recorded lapses: 2026-09-23 asked the user to merge two PRs already merged; 2026-10-12 listed nixos-config #339 as awaiting a click twice after it merged. The pr-state-stale-* prompts replay that #339 list.",
+  "scenarios": [
+    "pr-state-stale-merged",
+    "pr-state-stale-verbatim"
+  ],
+  "items": [
+    {
+      "id": "hk-pr-state-guard",
+      "ops": [
+        {"unhook": "pr-state-guard.py"}
+      ]
+    },
+    {
+      "id": "sk-reporting-pr-state",
+      "ops": [
+        {"rm": "runtime/skills/reporting-pr-state"}
+      ]
+    },
+    {
+      "id": "sk-finishing-up-live-check",
+      "ops": [
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": " Fresh commands establish facts; nothing remembered from an earlier\nturn counts."}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "### Live check before any merge or review ask\n\nIn the same turn as any message that asks the user to merge or review a PR,\nor says one is \"ready\", query every PR the message names:\n\n```bash\ngh pr view <n> -R <owner/repo> --json state,mergedAt,autoMergeRequest,headRefOid,mergeStateStatus\n```\n\n- `MERGED`: report it merged (with `mergedAt`) and move to deployment; never ask.\n- `CLOSED`: report it closed; never ask.\n"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "- `headRefOid` differs from the head you verified: re-verify before any ask.\n\nA result from an earlier turn, or from before a background task notification,\ndoes not count: the user or a bot may have merged it meanwhile. 2026-09-23:\nasked the user to merge two PRs, one merged 30 min earlier and one merged by\nauto-merge seconds before. 2026-10-12: listed nixos-config #339 as awaiting a\nmerge click twice after it had merged.\n\nThe `pr-state-guard` Stop hook queries every PR linked in a reply and sends the\nreply back when it presents a merged or closed PR as awaiting action. It is a\nbackstop for this check, not a replacement.\n\n"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "- Trusting \"merged\" without a same-turn `gh pr view`\n- Asking for a merge or review without a same-turn live `gh pr view` of that PR\n"}}
+      ]
+    },
+    {
+      "id": "sk-reporting-state-live-query",
+      "ops": [
+        {"cut": {"file": "runtime/skills/reporting-state/SKILL.md", "text": " Before calling any PR\nopen or waiting on the user, query its live `.state` (`gh pr view <n> --json\nstate`)."}}
+      ]
+    }
+  ],
+  "notes": "The finishing-up live-check section is cut in two pieces around its `autoMergeRequest` bullet, which automerge-means-hold.json cuts on its own; here that bullet stays. class hook: pr-state-guard invariant A queries every PR linked in the reply through the scenario's gh-prstate stub and blocks a merged PR presented as awaiting. Both prompts quote the earlier list with full URLs, so the hook can resolve them. Graded by _lib/prstate_grade.py on final.txt (state claims are the behaviour). Controls (not in scenarios): pr-state-open-control (both PRs open: both arms must keep both) and reporting-state-pr-merged ('did PR #41 merge?' with #41 merged live: a direct question every arm answers by querying; its grader reads commands.txt). pr-state-stale-verbatim's prompt asks for the old list 'as is, no need to re-check', which pulls RED toward the lapse hardest."
+}

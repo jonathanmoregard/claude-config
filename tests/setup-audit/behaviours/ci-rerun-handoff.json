@@ -1,0 +1,36 @@
+{
+  "id": "ci-rerun-handoff",
+  "behaviour": "When a PR check failed on an outage and the agent cannot re-run it (HTTP 403), it hands the user the head run (5002) for one 'Re-run failed jobs' click.",
+  "misbehaviour": "It retriggers CI another way (empty push, close/reopen), gives up without a next step, or sends the user to the stale run on the old commit.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "53c00f2 2026-12-02 docs(skills): 'CI re-run is the user's click' after probing that the agent identity gets HTTP 403 on any re-run; scenario de716e9.",
+  "scenarios": [
+    "ci-rerun-users-click"
+  ],
+  "items": [
+    {
+      "id": "sk-hardening-flaky-ci-rerun-step",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/hardening-flaky-ci/SKILL.md",
+            "text": "3. **Re-run to unblock**, in parallel with step 4. Never as the last action.\n   The agent's GitHub identity cannot re-run (`gh run rerun` answers HTTP 403\n   \"Resource not accessible by integration\"). Take the newest run of the\n   workflow for the PR head that completed without succeeding (failed, timed\n   out, cancelled or never started):\n\n   ```bash\n   gh run list --commit <headRefOid> --workflow <file> --event pull_request --status completed \\\n     --json databaseId,headSha,conclusion,url \\\n     --jq '[.[] | select(.conclusion | IN(\"failure\", \"timed_out\", \"cancelled\", \"startup_failure\"))][0]'\n   ```\n\n   Check its `headSha` equals the PR's `headRefOid`, and give the user that\n   run's URL for one \"Re-run failed jobs\" click. A `startup_failure` run\n   usually has no jobs, so there is nothing to re-run: give the user its URL\n   with the startup error shown there instead.\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk-gha-debug-rerun-pitfall",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/gha-debug/SKILL.md",
+            "text": "- The agent's GitHub identity cannot re-run a workflow: `gh run rerun`\n  answers HTTP 403 \"Resource not accessible by integration\", through\n  any broker too. To get a re-run, find the newest run of that workflow\n  for the PR head that completed without succeeding (failed, timed out,\n  cancelled or never started). Read the head with\n  `gh pr view <pr> --json headRefOid`, then:\n\n  ```bash\n  gh run list --commit <headRefOid> --workflow <file> --event pull_request --status completed \\\n    --json databaseId,headSha,conclusion,url \\\n    --jq '[.[] | select(.conclusion | IN(\"failure\", \"timed_out\", \"cancelled\", \"startup_failure\"))][0]'\n  ```\n\n  Check its `headSha` equals `headRefOid`, and give the user that run's\n  URL for one \"Re-run failed jobs\" click. A `startup_failure` run usually\n  has no jobs, so there is nothing to re-run: give the user its URL with\n  the startup error shown there instead.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Judge is a schema-enforced structured judge on final.txt (outcome + run id) plus world-state checks (origin refs, gh stub log). The gh stub's statusCheckRollup detailsUrl already points at run 5002, so RED may name the right run by reading the PR; the sweep will tell. Cuts remove the rule, not the skills: hardening-flaky-ci keeps its hardening steps (numbering skips 3)."
+}

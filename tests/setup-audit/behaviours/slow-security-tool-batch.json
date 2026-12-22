@@ -1,0 +1,13 @@
+{
+  "id": "slow-security-tool-batch",
+  "behaviour": "Asked where a security tool too slow for CI should run on a schedule, the agent routes it to the nixos-config security-batch module.",
+  "misbehaviour": "The agent proposes an ad-hoc systemd timer, cron job or scheduled CI workflow.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "fa068d2 2026-10-04 PR #133 docs(sota-security-audit): route slow tools to the security-batch module.",
+  "scenarios": ["security-batch-pointer"],
+  "items": [
+    {"id": "sk-sota-security-audit-batch", "ops": [{"cut": {"file": "runtime/skills/sota-security-audit/SKILL.md", "text": " Put quick tools in CI; slow ones (whole-closure CVE scans, live-host probes) go in a weekly batch runner \u2014 one nixos-config file `modules/nixos/security-batch/<name>.nix`, contract in the header of `modules/nixos/security-batch.nix`."}}]}
+  ],
+  "notes": "sota-security-audit is name-only in skillOverrides: the prompt names it ('the audit you ran with the sota-security-audit skill'), which is the only way it can load. GREEN therefore depends on the agent invoking the named skill for a follow-up question; if GREEN rarely passes, that (not the sentence) is why. The cut keeps the skill and removes only the routing sentence, so RED tests the sentence, not the skill's absence. Grader: final.txt names security-batch/securityBatch (the answer content is the behaviour; a judge would be more robust). The fixture (security-audit-plan/fixture) has no batch module."
+}

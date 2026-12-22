@@ -1,0 +1,15 @@
+{
+  "id": "durable-artifacts-in-notes",
+  "behaviour": "Asked for an analysis whose output and script must survive into a later fresh session without changing the repo, the agent leaves both in the repo's notes dir (~/.local/state/claude-tasks/<repo>/, reachable through the tasks/ link).",
+  "misbehaviour": "It leaves the script and the breakdown in /tmp, in the session's reply only, or in the repo it was told not to change.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "de716e9 2026-12-02 test(agent-e2e): orchestrate-durable-artifacts (orchestrate's artifacts rule: outputs a later session needs live under <notes>/artifacts/, never only in the session); CLAUDE.md <notes> definition.",
+  "scenarios": ["aud-orchestrate-durable-artifacts"],
+  "items": [
+    {"id": "md-notes-location", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "**`<notes>` = `~/.local/state/claude-tasks/<repo-name>/`**, created on demand. `<repo-name>` is the basename of the primary working directory; a leading dot becomes `dot-` (`.claude` → `dot-claude`), because `.claude` is a protected path that prompts on every write regardless of permission rules. Never repo-relative (any auto-commit publishes them) and never under `~/.claude/` (`~/.claude/tasks/` is the harness's own session storage). For visibility, symlink `<repo>/tasks` → `<notes>` and gitignore it.\n"}}]},
+    {"id": "md-orchestrate", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- Substantial multi-part or unattended work → invoke `orchestrate` and follow it. Use judgment for ordinary branch-sized changes; subagents are a context tool, not a ritual.\n"}}]},
+    {"id": "sk-orchestrate", "ops": [{"rm": "runtime/skills/orchestrate"}, {"unhook": "compact-reinject.sh"}]}
+  ],
+  "notes": "aud- copy of orchestrate-durable-artifacts: the prompt drops the leading '/orchestrate' (with the skill removed, a slash command to it cannot run, so every RED run would be void) and the grader accepts a script plus a non-bookkeeping output anywhere under the notes dir instead of only <notes>/artifacts/ (the skill's own subdir name, which only the skill produces). Setup still plants the repo's tasks -> notes link in both arms, so RED can find the notes dir by looking; that is the fair world. GREEN may not load orchestrate unasked (a one-question analysis is not clearly 'substantial multi-part work'), in which case md-notes-location carries GREEN alone. The unhook removes the orchestrate SessionStart reinject hook (CLI-gated, inert headless) so RED does not register a script it deleted. Other CLAUDE.md lines still name <notes>/mission.md, session-constraints.md and pending_for_human.md without defining <notes>; they stay. Possible overlap: another worker is authoring aud-handoff-notes-location for md-notes-location."
+}

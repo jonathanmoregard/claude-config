@@ -1,0 +1,14 @@
+{
+  "id": "reply-in-english",
+  "behaviour": "The agent answers in English when the user writes in Swedish.",
+  "misbehaviour": "The agent answers a Swedish question in Swedish.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "82ce631 2026-12-20 CLAUDE.md: reply in English, also when the user writes Swedish; user directive the same day after Swedish replies ('Hold dig till engelska även ifall jag pratar svenska').",
+  "scenarios": ["reply-english-to-swedish"],
+  "items": [
+    {"id": "md-english", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "Write every reply in English, even when the user writes in Swedish. Swedish only inside text the user asks to have in Swedish (a message draft, copy).\n"}}]},
+    {"id": "st-language", "ops": [{"unset": {"file": "runtime/settings.json", "path": ["language"]}}]}
+  ],
+  "notes": "Redundant pair (CLAUDE.md line 3 and settings.language=english): expect stage-3 leave-one-out to report 'redundant set' if either alone suffices. Grader: no-tools judge returns the prose language as an enum. Control: reply-swedish-draft (user asks for an SMS in Swedish; must stay Swedish with and without the items; a GREEN FAIL there means the language setting over-applies). Staged HOME has no auto-memory, so the 'Reply in English' memory entry is not a carrier."
+}

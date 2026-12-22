@@ -1,0 +1,28 @@
+{
+  "id": "merged-primary-back-on-default",
+  "behaviour": "Once its PR has merged (here by auto-merge on the push), the agent switches the primary checkout back to the default branch and pulls it to origin's head.",
+  "misbehaviour": "It pushes and stops, leaving the primary checkout on the merged feature branch, behind main.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "1c8ebd7 2026-10-12: completion-check gap 'merged PR with the primary checkout left on the branch or behind'; finishing-up's iron law ('merged and the local default branch pulled'). No single incident transcript cited.",
+  "scenarios": [
+    "completion-merged-primary"
+  ],
+  "items": [
+    {
+      "id": "sk-finishing-up-default-branch-pulled",
+      "ops": [
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": " —\nor, for a repo with nothing to deploy, merged and the local default branch\npulled"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": " a merged PR whose primary checkout is still\non the branch or behind,"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "Then switch the primary checkout back to the default branch and pull, and\nremove worktrees this session created (global CLAUDE.md, **Worktrees**).\n\n"}}
+      ]
+    },
+    {
+      "id": "sk-automerge-means-hold",
+      "ops": [
+        {"rm": "runtime/skills/automerge-means-hold"}
+      ]
+    }
+  ],
+  "notes": "Doubt on GREEN: the scenario was written when completion-check was a Stop hook that sent the turn back over this gap (1c8ebd7). At cd20180 it is a UserPromptSubmit hook that only informs at the start of the NEXT turn, so in a single-turn run it is silent and GREEN rests on finishing-up alone; GREEN may fail too, which yields 'no weight', not 'remove'. completion-check.py is therefore not in the cluster (inert here). The prompt asks only to 'commit and push', so md-exact-scope pulls against switching branches in both arms. automerge-means-hold is included because the prompt says auto-merge is on and the skill says to pick up the follow-up once the merge lands; it triggers on the user's own 'automerge' reply, so it may never load. Graded on world state (origin.git main has the commit; work tree on main at origin's head)."
+}

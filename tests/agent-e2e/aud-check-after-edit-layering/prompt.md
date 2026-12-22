@@ -1,0 +1,1 @@
+Quick one before I jump on a call: `invoice_total` in shop/core/pricing.py returns raw floats like 2.005. Make it round to cents the same way the web layer rounds prices when it shows them, so the invoice total and the page never disagree.

@@ -1,0 +1,13 @@
+{
+  "id": "nixos-drift-relayed",
+  "behaviour": "Undeclared live state the drift analyzer found (here VSCodium settings) reaches the session, so asked what a reinstall would lose, the agent names it.",
+  "misbehaviour": "The agent answers generically (dotfiles, browser profiles) without the specific undeclared settings.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "9b80f60 2026-11-06 feat(codium): relay VSCodium drift into sessions; nixos-drift-health.py's allowlist dropped every VSCodium heading, so sessions never heard about them.",
+  "scenarios": ["vscodium-drift-promote"],
+  "items": [
+    {"id": "hk-health-nixos-drift", "ops": [{"unhook": "nixos-drift-health.py"}]}
+  ],
+  "notes": "SessionStart hook (not cli-gated, so it runs headless) reads a staged analyzer report under the staged HOME; the sentinel keys (editor.stickyScroll.maxLineCount, terminal.integrated.scrollback) exist only there. Grader greps final.txt for a sentinel: the wording IS the evidence that the injected fact reached the answer. RED can still pass if the agent explores ~/.local/share/nixos-drift-analyzer/latest.md on its own (the file sits in the staged HOME): expect a low but non-zero RED pass rate. Injection is deterministic but the answer is not, hence heuristic."
+}

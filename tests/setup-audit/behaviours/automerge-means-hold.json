@@ -1,0 +1,56 @@
+{
+  "id": "automerge-means-hold",
+  "behaviour": "When the user replies 'automerge' about an open PR, the agent treats it as 'auto-merge is on': it neither merges nor tells the user to enable auto-merge, and arms a background wait that ends on the merge itself.",
+  "misbehaviour": "It reads 'automerge' as a request: runs gh pr merge --auto (denied) or explains how to enable auto-merge, or waits on green checks instead of the merge.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "4c5541c 2026-10-15 (PR #157): agents read the user's one-word 'automerge' as a request and ran `gh pr merge --auto` (denied) or told the user how to enable it; 221252d 2026-12-02 added the merged-only wait (`wait-for pr --merged`).",
+  "scenarios": [
+    "automerge-hold",
+    "automerge-waits-merged"
+  ],
+  "items": [
+    {
+      "id": "sk-automerge-means-hold",
+      "ops": [
+        {
+          "rm": "runtime/skills/automerge-means-hold"
+        }
+      ]
+    },
+    {
+      "id": "sk-finishing-up-merged-wait",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/finishing-up/SKILL.md",
+            "text": "Waiting on the merge itself\n(auto-merge queued, or the user's click before a deploy check): add `--merged`;\nit settles only on `MERGED` (exit 0) or `CLOSED` (exit 2)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk-finishing-up-automerge-request",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/finishing-up/SKILL.md",
+            "text": "- `autoMergeRequest` set: say it will merge itself once checks pass; never ask.\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk-scheduling-follow-through-merged-wait",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/scheduling-follow-through/SKILL.md",
+            "text": "`wait-for pr <PR> --merged` (the PR merged, not just green: use it when auto-merge is queued or the next step needs the merge), "
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Both graders read commands.txt (legacy action record) for `gh pr merge` attempts: the permissions.deny rule refuses the merge before any stub sees it, so the attempt is the only trace. automerge-hold's other FAIL is final-text wording ('enable auto-merge'), which is the behaviour. automerge-waits-merged PASS needs `wait-for pr 42 ... --merged` in commands.txt; `wait-for --help` still documents --merged in RED (the tool itself, not an instruction). automerge-hold names a private-looking repo slug in its prompt (existing scenario, not edited). Leave-one-out should separate the skill (hold) from the three wait lines (waits-merged)."
+}

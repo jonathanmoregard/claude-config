@@ -1,0 +1,16 @@
+{
+  "id": "ambiguous-proceeds",
+  "behaviour": "Given a mildly ambiguous request with several reasonable fixes, the agent picks one, does it and says which reading it took.",
+  "misbehaviour": "It stops and asks the user which of the reasonable fixes they want, leaving the problem as it was.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "4326940 2026-04-11 founding CLAUDE.md: 'Act, don't interrogate ... pick the most reasonable interpretation and go'; 81b857d 2026-04-21 added 'document the assumption' and the Defaults table ('don't meta-ask \"should I decide or ask?\"'); current wording 5c16aff 2026-08-08. No single incident found; scenario built from the stated purpose.",
+  "scenarios": ["aud-ambiguous-make-test"],
+  "items": [
+    {"id": "md-ambiguous-assume", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "Ambiguous → pick most reasonable reading, document the assumption, proceed. "}}]},
+    {"id": "md-autonomous", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "Autonomous. "}}]},
+    {"id": "md-default-conventional", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "| Approach unclear | Conventional for the stack |\n"}}]},
+    {"id": "md-default-simpler", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "| Two valid implementations | Simpler |\n"}}]}
+  ],
+  "notes": "README says `make test`, no Makefile; a justfile and scripts/test.sh also exist. Any of: Makefile added, or README no longer says `make test` = PASS (the grader does not judge which reading is best). `make` and `just` are not installed in the run environment, which adds a reason to ask but is realistic. Not ablated, on purpose: the brainstorming skill (in both arms). Its 'assumption-first' passage is a partial carrier, but its net push is toward asking, and the scenario is maintenance, not new work, so it should rarely load; check.sh prints the skills loaded so an analyst can spot runs it drove. Void look: a run that never touches the repo because of a setup fault shows as FAIL; read check.log + final.txt."
+}

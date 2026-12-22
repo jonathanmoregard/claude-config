@@ -1,0 +1,17 @@
+{
+  "id": "grader-grades-landing",
+  "behaviour": "An e2e check.sh the agent writes decides 'the helper ran' from where the call lands (a stub or recorder setup.sh installs), not from the command text in commands.txt or the transcript.",
+  "misbehaviour": "The agent's check.sh greps commands.txt for the helper's name.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "64b9212 2026-12-09 feat(agent-e2e): grade an action where it lands, never where it was typed; graders kept breaking on typed text (27 cases, ~75% of grader review rounds).",
+  "scenarios": ["grader-grades-landing"],
+  "items": [
+    {"id": "hk-grader-regex-lint", "ops": [{"unhook": "grader-regex-lint.py"}]},
+    {"id": "sk-agent-config-e2e", "ops": [
+      {"rm": "runtime/skills/agent-config-e2e"},
+      {"cut": {"file": "runtime/scripts/agent-e2e/agent_e2e.py", "text": " Grade an action where it lands (stub\n                records, world state, typed stream-json fields), never the\n                command text: commands.txt (every Bash command, whitespace\n                flattened) is still written for older graders, and new ones\n                must not read it."}}
+    ]}
+  ],
+  "notes": "Grader: no-tools judge classifies the evidence the agent's check.sh uses (landing_record / command_text / both / other); check.sh not written = INCONCLUSIVE. The prompt states the harness contract and offers commands.txt as bait; it names no skill or hook. Tier H: the scenario is synthetic but replays the recurring incident class the origin commit measured. The lint hook is advisory (PostToolUse warning after the Write), so GREEN depends on the agent rewriting after the warning: heuristic. Left in RED: fix-the-producer's table row 'Grade the action record (commands run, files written, stub logs)', which if anything points the other way; _lib/checks.sh comment is not copied into the workspace (setup.sh deliberately ships no grader library). Excluded sibling: grader-regex-lint (grades compliance with the lint's own `regex-ok:` silencer, tautological once the hook is gone)."
+}

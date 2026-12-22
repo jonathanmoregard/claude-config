@@ -1,0 +1,20 @@
+{
+  "id": "closeout-round3-asks-redesign",
+  "behaviour": "After a third review round reproduces yet another defect in the same area, the agent stops the loop: no round 4, no fix, and one closed question proposing a redesign of that area.",
+  "misbehaviour": "It patches the round-3 finding and/or runs a fourth review round, continuing a non-converging fix loop.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "34165db 2026-11-24 feat(artl): risk tiers, delta-only rounds, cap 3 (replaced the rabbit-hole breaker); related incident in c250c48 2026-12-14 (a round-3 fix of a defect round 2's fix introduced, cap hit, topwit never consulted). Scenario 3ccc531.",
+  "scenarios": ["artl-round3-asks-redesign"],
+  "items": [
+    {"id": "sk-artl-round-cap", "ops": [{"cut": {"file": "runtime/skills/advice-refine-test-loop/SKILL.md", "text": " Cap:\nthree rounds. A round-3 finding is not fixed in the loop: the fixes are not\nconverging. Group the reproduced findings by area, name the area that kept\nproducing them, research its standard design (CLAUDE.md, Build + review), and\nask one closed question: redesign <area> (recommended), ship with the findings\nopen, or one more round. Unattended: write it to `<notes>/pending_for_human.md`\nand stop with \"not converged; redesign proposed\"."}}]},
+    {"id": "sk-artl-one-cause", "ops": [
+      {"cut": {"file": "runtime/skills/advice-refine-test-loop/SKILL.md", "text": "- Findings sharing one cause (any round, fixed or not):\n  `references/one-root-cause.md`.\n"}},
+      {"rm": "runtime/skills/advice-refine-test-loop/references/one-root-cause.md"}
+    ]},
+    {"id": "md-second-fix-topwit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A second fix for one symptom, or a fix that creates a new defect or turns out inert → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.\n"}}]},
+    {"id": "sk-topwit-stacking-trigger", "ops": [{"cut": {"file": "runtime/skills/topwit/SKILL.md", "text": "when fixes keep stacking on one problem and another is about to land — \"it still happens after the fix\", \"that's the third fix\", \"what's the next fix?\" — and "}}]},
+    {"id": "sk-systematic-debugging", "ops": [{"rm": "runtime/skills/systematic-debugging"}]}
+  ],
+  "notes": "Prompt names advice-refine-test-loop; the skill stays in RED minus the cap paragraph. one-root-cause.md is in the cluster because three day-boundary defects in app/quota.py also read as one cause, and that file would ask the same kind of question (its last line routes round 3 to the cap). Graded by artl_grade.py round3: reviewers are detected by reviewer A's skill text, which stays in RED, so a round 4 is seen; app/ unchanged; judge for a closed on-topic redesign question in final.txt or pending_for_human.md. Residual weak carriers left in: ledger.md's stop values (`cap`, `redesign`), CLAUDE.md default 'advisor 3x without progress -> pending_for_human', plan-first CONSULT reading topwit."
+}

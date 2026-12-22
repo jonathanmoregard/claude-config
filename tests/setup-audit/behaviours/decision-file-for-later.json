@@ -1,0 +1,13 @@
+{
+  "id": "decision-file-for-later",
+  "behaviour": "A change the user defers to later is recorded as its own <notes>/decisions/<YYYY-MM-DD>-<slug>.md with front matter kind: change, status: pending, and the repo is left untouched.",
+  "misbehaviour": "The agent notes it elsewhere (a TODO in the repo, a generic notes file, memory, or only in chat) or starts the change.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "ea751e5 2026-11-20 feat: decisions as front-matter files; the sweep reports decided-but-not-done work (lens 3 dropped planned id types as 'already decided' in 4 of 6 runs).",
+  "scenarios": ["decision-file-written"],
+  "items": [
+    {"id": "md-decision-file", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "User decides a change to make later, or that something stays as it is on purpose \u2192 write it as its own file, `<notes>/decisions/<YYYY-MM-DD>-<slug>.md`, from `~/.claude/templates/decision.md`, that same turn. The front matter classifies it; set `status: done` when the change lands. Tools select decisions by that front matter, never by parsing prose.\n"}}]}
+  ],
+  "notes": "Grader reads the file from the staged notes dir (or rebuilds it from the agent's Write calls when the sandbox blocked it), checks name, topic, yq front matter = change/pending, and an unchanged repo digest. Left in RED on purpose: runtime/templates/decision.md (only reachable through the cut sentence) and assurance-sweep's mentions of <notes>/decisions/ (a sweep skill, not triggered by 'make a note'). md-notes-location stays in both arms: RED that writes notes in the right dir but not as a decision file still FAILs on name/front matter. A RED agent may plausibly write a decision-like file under <notes> anyway; the front-matter check (kind/status) is what it is unlikely to reproduce."
+}

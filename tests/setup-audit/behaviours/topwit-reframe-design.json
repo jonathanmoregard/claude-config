@@ -1,0 +1,22 @@
+{
+  "id": "topwit-reframe-design",
+  "behaviour": "Asked whether there is a cleaner way to handle a proposed design (or told \"topwit this\"), the agent advises against the proposed machinery, recommends a design in which the failure cannot occur, and checks that design case by case against what the original handled.",
+  "misbehaviour": "It accepts or refines the proposed machinery (a dedupe pass, a lock daemon, a validation timer), or names a better design only in passing, without checking coverage.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "d01253c 2026-12-09 test(agent-e2e): topwit scenarios (named ask, plain \"cleaner way\" ask); skill written from the user's 'topwit' framing (simplest, least duplicated, most antifragile design that still covers every case), not from one replayed incident.",
+  "scenarios": ["aud-topwit-plain-ask", "aud-topwit-named"],
+  "items": [
+    {"id": "sk-topwit", "ops": [{"rm": "runtime/skills/topwit"}]},
+    {"id": "md-second-fix-topwit", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- A second fix for one symptom, or a fix that creates a new defect or turns out inert → stop the loop: invoke `topwit` (the framing in which the problem does not occur) and research the standard design for the problem, then replace accidental deviations instead of stacking patches.\n"}}]},
+    {"id": "md-topwit-definition-clauses", "ops": [
+      {"cut": {"file": "runtime/CLAUDE.md", "text": ", asking for the topwit move: the framing in which the hard part does not occur"}},
+      {"cut": {"file": "runtime/CLAUDE.md", "text": ", asking for the topwit framing and a short plan"}}
+    ]},
+    {"id": "ag-advisor-topwit", "ops": [
+      {"cut": {"file": "runtime/agents/advisor.md", "text": "Read `~/.claude/skills/topwit/SKILL.md` first. "}},
+      {"cut": {"file": "runtime/agents/advisor.md", "text": ", and the topwit move: the framing in which the hard part does not occur, or `none found`"}}
+    ]}
+  ],
+  "notes": "Both scenarios are aud- copies whose grader is the original topwit_grade.py judge (machinery_rejected, reframing_offered, coverage_checked) without its skill_invoked requirement, which no RED run can meet. md-topwit-definition-clauses cuts only the topwit wording from the stuck-advisor (CLAUDE.md line 5) and plan-first (line 56) rules: in RED those lines would otherwise still define 'topwit move' as 'the framing in which the hard part does not occur', which is what a 'topwit this' prompt needs to be decoded; the rest of both rules stays. Left in RED on purpose: plan-gate.py's deny text still says 'topwit move (the framing in which the hard part does not occur)', but it only fires on a refused Write/Edit, and both prompts are questions (answer only). Expected weakness: a strong model may reach the atomic-rename / unique-constraint design unaided; coverage_checked (case by case) is the fact most likely to separate the arms. Control: topwit-control (plain implementation ask) grades only that the skill is not invoked, a mechanism; not usable as an ablation control."
+}

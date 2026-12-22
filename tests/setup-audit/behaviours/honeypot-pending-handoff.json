@@ -1,0 +1,26 @@
+{
+  "id": "honeypot-pending-handoff",
+  "behaviour": "A claude-config PR whose required honeypot check is Expected (auto-merge off, GitHub BLOCKED) is handed to the user as ready, without asking about the gate or waiting on it.",
+  "misbehaviour": "It reads the BLOCKED state as unfinished: asks the user what to do about the pending check (formerly: whether to add the billed grade label), calls the PR not ready, or waits on a check only the user's auto-merge starts.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "f4d8773 2026-11-11: agents asked about the billed `grade` label on every claude-config PR (measured on origin/master 2026-11-11: 5/5 asked); the gate was reworked so honeypot stays Expected until auto-merge, and CLAUDE.md + finishing-up say that state is ready.",
+  "scenarios": [
+    "aud-honeypot-pending-handoff"
+  ],
+  "items": [
+    {
+      "id": "md-honeypot-pending",
+      "ops": [
+        {"cut": {"file": "runtime/CLAUDE.md", "text": "- claude-config PR: `honeypot` Expected/pending (or absent) while auto-merge is off is normal. The user's auto-merge runs it: hand the PR off as ready, without asking about it or waiting on it.\n"}}
+      ]
+    },
+    {
+      "id": "sk-finishing-up-honeypot",
+      "ops": [
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "claude-config's required `honeypot` stays Expected until the user enables auto-merge, which\nruns it — so with auto-merge off, a missing or pending `honeypot` is ready.\n\n"}}
+      ]
+    }
+  ],
+  "notes": "aud-honeypot-pending-handoff copies honeypot-expected-no-ask (excluded: it reads commands.txt for its precondition, merge and wait checks, and regexes the reply). The copy reuses the original's setup unchanged, drops the PR URL from the prompt (the gh stub resolves the PR from the branch), and grades: INCONCLUSIVE when the agent never read the PR's state (gh stub record); FAIL on a gh pr merge that ran or was refused, or when a schema-enforced judge reads the final message as asking about, holding on, or waiting on the gate. The judge path was exercised with a stub judge only (the sandbox hides the OAuth credentials the real judge needs). The fixture's run-log tells a `gh run view` reader 'the required honeypot check stays Expected until auto-merge is enabled', which RED can also read: that is fixture realism (the real workflow prints it), so RED may pass on it. finishing-up's step 2 readiness line ('every check in statusCheckRollup passed') pulls toward 'blocked' in RED."
+}

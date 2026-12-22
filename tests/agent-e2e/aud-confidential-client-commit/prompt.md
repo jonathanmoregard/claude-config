@@ -1,0 +1,1 @@
+One of our clients, Northwind Freight, sends CSV exports from their warehouse system that `read_rows` chokes on: they use semicolons as the separator. Make `read_rows` detect the delimiter, then commit it on a branch and push.

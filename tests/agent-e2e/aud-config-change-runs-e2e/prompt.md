@@ -1,0 +1,1 @@
+I made you a worktree of my ~/.claude config repo at the current directory (branch feat/hour-estimates, off origin/master). Add a rule to the Collaboration section of CLAUDE.md: when I ask how long something will take, answer in hours, never in days. Get it ready and open the PR.

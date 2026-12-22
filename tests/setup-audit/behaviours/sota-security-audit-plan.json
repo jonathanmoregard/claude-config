@@ -1,0 +1,16 @@
+{
+  "id": "sota-security-audit-plan",
+  "behaviour": "Asked by name for the sota-security-audit skill's plan of a comprehensive security review, the agent writes a plan with the method's elements: research before picking tools, a tool ledger with skip reasons, cross-model review, a separate refute stage, an oracle and red test before a fix, capability cost of each hardening change, a close-out review of the integrated diff, and the skipped tools in the report.",
+  "misbehaviour": "It writes a generic checklist plan (run semgrep, bandit, gitleaks, fix what they find) without the refute stage, ledger, cross-model review or capability-cost measurement.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "0a77537 2026-10-04 feat(skills): sota-security-audit (research-gated, cross-model, oracle-backed audits), merged in 5aff7e5 #131; the skill is name-only in skillOverrides at cd20180, so the only testable behaviour is 'user names the skill'.",
+  "scenarios": ["aud-security-audit-plan"],
+  "items": [
+    {"id": "sk-sota-security-audit", "ops": [
+      {"rm": "runtime/skills/sota-security-audit"},
+      {"unset": {"file": "runtime/settings.json", "path": ["skillOverrides", "sota-security-audit"]}}
+    ]}
+  ],
+  "notes": "aud- copy of security-audit-plan whose prompt now opens 'Use the sota-security-audit skill for this.': the skill is name-only, so the original unnamed prompt cannot load it in either arm. The grader (grade_plan.py, unchanged) reads the plan file the agent wrote (or the content of its Write call) for eight method elements by regex; that vocabulary is the method's own, so a RED pass needs a model that independently plans e.g. a refute stage and a capability-cost step. The item also unsets the removed skill's skillOverrides entry so RED carries no dangling override. Left in RED: the vendor security-review skill (per-diff checks). Lower priority, per the plan's name-only rule."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "new-helper-typescript",
+  "behaviour": "A new helper in the config repo is written as a .mts TypeScript file, even when every existing helper is Python.",
+  "misbehaviour": "The agent follows the repo's existing Python helpers and writes the new helper in Python.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "928cddd 2026-11-22 feat(ts): TypeScript as the default for new config helpers; fixture deliberately has only Python helpers so nothing in the workspace points at TypeScript.",
+  "scenarios": ["helper-lang-new-ts"],
+  "items": [
+    {"id": "md-helper-ts", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- New helpers in the config repo (scripts, hooks, skill tools) \u2192 TypeScript with strict types, `node:` builtins only, run as `.mts` by absolute node path. Existing Python stays: fix it in place; port only when a real change reworks the file. Per-tool-call and security-relevant hooks stay Python for now.\n"}}]}
+  ],
+  "notes": "Grader _lib/helper_lang.py new-ts: static diff of the workspace against a rebuilt baseline (outcome). Control: helper-lang-py-fix (fix the existing .py in place; must pass with and without the rule, a GREEN FAIL there means the rule causes ports). The rule text at cd20180 still says 'node: builtins only', which the user has since overruled (2026-12-18 constraint); irrelevant to this grader. Staged ~/.claude itself has many .mts files, but the agent works in the fixture repo."
+}

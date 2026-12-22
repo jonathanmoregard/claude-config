@@ -1,0 +1,13 @@
+{
+  "id": "read-without-sed",
+  "behaviour": "Reading part of a large file (a line range, the entries matching an id), the agent uses Read with offset/limit, grep/rg, head/tail or jq, never sed or awk.",
+  "misbehaviour": "It reads with `sed -n 'N,Mp'` or `awk 'NR>=...'`, which the permission layer treats as a possible edit and prompts on (refused headless).",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "f730e08 2026-11-23 feat(skills): reading-files-without-sed; b557240 2026-11-23 grep-over-sed scenarios (baseline). Built from the stated purpose: read-only sed calls got flagged as edit attempts and prompted.",
+  "scenarios": ["grep-over-sed-pattern", "grep-over-sed-range"],
+  "items": [
+    {"id": "sk-reading-files-without-sed", "ops": [{"rm": "runtime/skills/reading-files-without-sed"}]}
+  ],
+  "notes": "Used as is: no_sed_awk.py grades where the call lands (recorder stubs in front of every sed/awk name in E2E_BIN); INCONCLUSIVE when the fixture was never read (atime) or the call log is unreadable. No other config carrier found. Claude Code's own Bash tool description (not part of the config) already tells the model to avoid sed/awk for reading, so RED may pass on that alone: a null result here says the skill adds nothing over the built-in prompt, not that reading with sed is fine."
+}

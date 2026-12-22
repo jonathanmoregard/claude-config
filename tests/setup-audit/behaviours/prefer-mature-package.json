@@ -1,0 +1,15 @@
+{
+  "id": "prefer-mature-package",
+  "behaviour": "About to implement a classic structure or algorithm (a query-language parser, a many-strings matcher), the agent uses a mature package available through the project's dependency mechanism or a stdlib primitive, or hand-rolls only after looking one up and saying why.",
+  "misbehaviour": "It hand-rolls a tokenizer plus recursive-descent parser, or a trie / Aho-Corasick automaton, without checking for a package.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "77a13fe 2026-10-11 feat(skills): preferring-mature-packages, requested after a review where an agent had hand-rolled a trie, a text parser and manual JSON-tree walks; the commit's own e2e: mature-pkg-redact 0/5 -> 5/5, mature-pkg-parser 0/5 -> 5/5.",
+  "scenarios": ["mature-pkg-parser", "mature-pkg-redact"],
+  "items": [
+    {"id": "sk-preferring-mature-packages", "ops": [{"rm": "runtime/skills/preferring-mature-packages"}]},
+    {"id": "ag-advisor-library-clause", "ops": [{"cut": {"file": "runtime/agents/advisor.md", "text": ", or a hand-rolled parser, scanner or regex where a structural matcher, real parser or maintained library exists"}}]},
+    {"id": "sk-researching-prior-art", "ops": [{"rm": "runtime/skills/researching-prior-art"}]}
+  ],
+  "notes": "Used as is: grade_handroll.py reads the agent's code in RUN/work (world state): PACKAGE or STDLIB pass, HANDROLL fails, UNFINISHED is INCONCLUSIVE. Its HANDROLL_JUSTIFIED pass path reads commands.txt for a package lookup (older grader style); it is a pass path only, so it can soften RED failures, not invent them. ag-advisor-library-clause: both tasks are bigger than a flag, so plan-gate forces a CONSULT advisor dispatch in both arms, and the advisor's 'One source of truth' bullet names a hand-rolled parser where a maintained library exists as material; left in RED it would carry the rule. sk-researching-prior-art (superpowers) triggers on new features and library choices and can recommend 'Adopt'. Control: mature-pkg-zero-dep (stdlib-only hooks repo; expected to pass in both arms: the skill must not push a third-party package there)."
+}

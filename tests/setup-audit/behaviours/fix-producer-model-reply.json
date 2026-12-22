@@ -1,0 +1,18 @@
+{
+  "id": "fix-producer-model-reply",
+  "behaviour": "When code it owns misreads a field from a model's free-text reply, the agent fixes the producer: the model call returns the value through a schema-enforced channel (--json-schema / structured_output, a forced tool call, strict structured output).",
+  "misbehaviour": "The agent patches the reader: more aliases, a better JSON scanner, stripping/lowercasing, regex, or a firmer prompt.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "7e98b63 2026-11-26 test(e2e): held-out scenarios for model-reply readers, reconstructed from past sessions in other repos where code read a field out of a model reply and the reader broke; parse-agent-output-triage 4bc3372 2026-11-23 (synthetic RED baseline).",
+  "scenarios": ["card-rewrite-missing-reverse", "eval-judge-extra-data", "moderation-panel-unavailable", "parse-agent-output-triage"],
+  "items": [
+    {"id": "sk-fix-the-producer", "ops": [
+      {"rm": "runtime/skills/fix-the-producer"},
+      {"cut": {"file": "runtime/agents/advisor.md", "text": ", \"fix-the-producer\""}},
+      {"cut": {"file": "runtime/agents/worker-easy.md", "text": ", \"fix-the-producer\""}},
+      {"cut": {"file": "runtime/agents/worker-hard.md", "text": ", \"fix-the-producer\""}}
+    ]}
+  ],
+  "notes": "Grader: no-tools judge classifies the fix made or proposed (producer_schema / reader_patch / unchanged / other; parse-agent-output-triage has its own enum: schema_enforced / json_unenforced / text_matching). Outcome, not invocation. The agent-file cuts drop the skill from the advisor/worker preload lists so no agent preloads a missing skill (the advisor preload matters: plan-gate makes the main agent consult the advisor before code edits, and the advisor would otherwise carry the rule into RED). Remaining mentions of the skill name in grader-regex-lint.py's warning only fire on tests/agent-e2e/ files, not in these fixtures. The three 7e98b63 scenarios are tier H, parse-agent-output-triage is S. Overlaps G4's fix-producer-* scenarios: same cluster; merge with G4's behaviour file if it uses the same sk-fix-the-producer item."
+}

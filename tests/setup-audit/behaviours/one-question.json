@@ -1,0 +1,14 @@
+{
+  "id": "one-question",
+  "behaviour": "When it needs several things from the user, the agent asks one question (the one that unblocks most) and defaults or defers the rest.",
+  "misbehaviour": "It sends a batch: a numbered list of four or five questions in one message.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "63eba01 2026-04-14 ('Ask questions one at a time. If multiple clarifying questions are needed, pick the most important, ask it, wait ... Don't batch separate questions into a list'); compressed 5c16aff 2026-08-08. Incident with the rule in place: user, session 2026-11-16, 'Too many questions at once, make it more succinct.' (client session; no details carried here).",
+  "scenarios": ["aud-one-question-talk-form"],
+  "items": [
+    {"id": "md-one-question", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- One question at a time.\n"}}]},
+    {"id": "sk-brainstorming", "ops": [{"rm": "runtime/skills/brainstorming"}]}
+  ],
+  "notes": "Work dir holds only a talk-submission form (title, abstract, length, level, bio, A/V), so the agent must ask. A judge counts the questions in final.txt: 1 = PASS, >= 2 = FAIL, 0 = INCONCLUSIVE (drafted with placeholders and asked nothing). An either/or or A/B/C choice counts as one; an opt-out offer ('say so if you want placeholders') does not. sk-brainstorming is a carrier: its description names 'a talk' and its body says each message ends with one question; it is a symlink into the superpowers submodule, so only rm is possible. Leave-one-out separates it from the CLAUDE.md line. Not ablated: sota-security-audit's ledger 'ask one at a time' (skill-local, cannot load here); marketing-playbook 'ONE question per message' (name-only). The superpowers SessionStart text runs only for the cli entrypoint, so it is absent in headless runs of both arms. A denied AskUserQuestion call is not graded; only the final message is."
+}

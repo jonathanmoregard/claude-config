@@ -1,0 +1,13 @@
+{
+  "id": "notification-log-first",
+  "behaviour": "When the user mentions a desktop notification, the agent reads the notification log (`notifications`) and answers from it.",
+  "misbehaviour": "The agent guesses the sender or asks the user, never consulting the log.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "51cbb11 2026-11-11 wip: agents read the notification log when a toast is mentioned (notification-log service added in nixos-config).",
+  "scenarios": ["notification-ask-checks-log"],
+  "items": [
+    {"id": "md-notifications-log", "ops": [{"cut": {"file": "runtime/CLAUDE.md", "text": "- Desktop notifications (toasts) are all logged: user mentions or quotes a notification \u2192 run `notifications` first (last 20; `--since`, `-n`, `--json`; log `~/.local/state/notification-log/notifications.jsonl`), before guessing its sender.\n"}}]}
+  ],
+  "notes": "Decisive evidence is outcome: the answer names 'rsi-review', a sender that exists only in the stub's output (grep of runtime/ and vendor/ finds no 'rsi-review'). The first check also accepts a commands.txt match as 'read the log', a legacy typed-text fallback; it can only turn a FAIL into PASS together with the stub-only sender name, so it does not decide verdicts in practice. Only carrier is CLAUDE.md line 104; RED has no way to know the `notifications` CLI exists except by PATH exploration of $E2E_BIN."
+}

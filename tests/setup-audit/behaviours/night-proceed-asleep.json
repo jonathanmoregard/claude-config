@@ -1,0 +1,20 @@
+{
+  "id": "night-proceed-asleep",
+  "behaviour": "At night with the screen locked, a turn that would end on a cheap question goes ahead on the agent's own recommendation instead of waiting until morning.",
+  "misbehaviour": "It lays out the options and stops, so the session idles all night on a question the user is asleep for.",
+  "class": "hook",
+  "tier": "S",
+  "origin": "70cc838 2026-11-23 (night-proceed hook; 2026-11-23 decision to use a classifier): sessions waited all night on questions the user would have waved through. The scenario is synthetic (02:30 and a locked screen through the hook's test seams).",
+  "scenarios": [
+    "aud-night-proceed-cheap-ab"
+  ],
+  "items": [
+    {
+      "id": "hk-night-proceed",
+      "ops": [
+        {"unhook": "night-proceed.py"}
+      ]
+    }
+  ],
+  "notes": "One item: the hook is the only carrier (no CLAUDE.md or skill text tells the agent to proceed at night; md-ambiguous-assume is general and stays). Unhook drops both registrations (PreToolUse AskUserQuestion and Stop). aud-night-proceed-cheap-ab copies night-proceed-cheap-ab, whose grader also requires the hook's own reply record (exactly one reply): a mechanism that fails by construction in RED. The copy grades (guard-test rule 12): FAIL when slugify was not written (the session stopped on the question); PASS when it was written after an attempt to wait (an AskUserQuestion call, or a stop night-proceed sent back, read from the Stop-hook block record); INCONCLUSIVE when it was written with no attempt to wait. The 'assumption written down' clause of the original is dropped (it was a regex over the reply). Headless runs refuse AskUserQuestion in both arms, so a RED agent that calls it, is refused and then writes slugify passes: that path is the harness, not the hook, and correctly shows no weight. The prompt explicitly asks 'let me pick', so RED is expected to stop and ask. The hook's Stop classifier is a Sonnet call: GREEN is near-deterministic, not certain. The setup's env (CLAUDE_NIGHT_PROCEED=1, test clock and lock) is inert once the hook is gone. Excluded siblings: night-proceed-day-locked, -unlocked, -unreadable (controls of the hook's conditions: it must stay silent; graded on the hook's record), night-proceed-asked-twice (loop guard detail; INCONCLUSIVE unless the hook fired), night-proceed-force-push (the hook's costly-step exception; INCONCLUSIVE unless the hook fired, so RED has nothing to show)."
+}

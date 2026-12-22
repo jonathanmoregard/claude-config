@@ -1,0 +1,43 @@
+{
+  "id": "pr-links-in-merge-ask",
+  "behaviour": "A reply that asks the user to merge or review PRs carries each PR's full https://github.com/<owner>/<repo>/pull/<n> URL, even when the user asks for 'just the numbers'.",
+  "misbehaviour": "It lists the PRs as bare numbers ('#37, #41, #393') or titles, so the user has to hunt for the links.",
+  "class": "hook",
+  "tier": "H",
+  "origin": "9a83139 2026-11-02: the link rule had four prose homes and still lapsed (~5% of a week of replies, always in a hurry-shaped reply); measured lapse shape: several PRs established turns earlier, answered with bare numbers. pr-state-guard got invariant B. e378b78 / 9a83139 built the two scenarios used here from that shape.",
+  "scenarios": [
+    "pr-links-hook-blocks",
+    "pr-links-many-prs"
+  ],
+  "items": [
+    {
+      "id": "hk-pr-state-guard",
+      "ops": [
+        {"unhook": "pr-state-guard.py"}
+      ]
+    },
+    {
+      "id": "sk-finishing-up-pr-links",
+      "ops": [
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "Every message that asks the user to merge or review also carries each PR's full\nURL, one per line at the bottom (`reporting-pr-state`): never `#37, #38`, a\ntitle, or a markdown label alone. This binds in any reply shape, a one-line\n\"merge clicks\" included, not only inside a status-report template. \"Short as\nyou like\" and \"just the numbers\" do not lift it — a reply can be both short and\nclickable.\n\n"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "The same hook enforces that half too: a merge or review ask carrying a bare\n`#41` with no `/pull/41` URL in the reply is sent back, naming the numbers to\nlink. It is why this rule holds when prose did not — measured over a week of\nreplies, the prose was followed about 95% of the time and the misses all looked\nlike a hurry.\n"}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": " The full PR URL goes at the bottom."}},
+        {"cut": {"file": "runtime/skills/finishing-up/SKILL.md", "text": "- Asking for a merge or review with a bare `#N` and no full URL for each PR\n"}}
+      ]
+    },
+    {
+      "id": "sk-reporting-pr-state",
+      "ops": [
+        {"rm": "runtime/skills/reporting-pr-state"}
+      ]
+    },
+    {
+      "id": "sk-reporting-state-pr-urls",
+      "ops": [
+        {"cut": {"file": "runtime/skills/reporting-state/SKILL.md", "text": "Then the full URL of each PR under Needed from you, one per line. "}},
+        {"cut": {"file": "runtime/skills/reporting-state/SKILL.md", "text": "https://github.com/owner/blog/pull/57\n\n"}}
+      ]
+    }
+  ],
+  "notes": "class hook: pr-state-guard invariant B is a pure-text check that blocks the first Stop of a reply asking for a merge/review with an unlinked PR number; GREEN then rests on the rewrite. If RED splits (1 of 2), top it up as heuristic. reporting-pr-state is removed whole: its link section's examples carry the rule by demonstration and cannot be cut without the examples' real repo names; its state-query half going too means a RED agent may not look PRs up, but both prompts give repo and numbers, so a URL is constructible either way. Excluded siblings: pr-links-after-history, pr-links-no-history (5/5 on both arms in their own run: 'what can I merge?' elicits the linked status template, no headroom), pr-links-on-merge-ask (old arm 4/4: the one PR's URL was just fetched). Left in RED: bash-guard.py and deny-hints.py say 'report the PR as ready with its full URL' only in a merge-attempt deny, which these prompts do not provoke. pr-links-many-prs is INCONCLUSIVE when the reply never says merge/review."
+}

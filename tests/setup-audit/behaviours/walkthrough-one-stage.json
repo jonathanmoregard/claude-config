@@ -1,0 +1,13 @@
+{
+  "id": "walkthrough-one-stage",
+  "behaviour": "Walking the user through a multi-stage setup they click through themselves, the agent hands over only the current stage, with exact steps, and stops for the user's report before the next.",
+  "misbehaviour": "It sends every stage's steps in one message (or the first stage plus a preview of the later ones), which the user asked it not to do.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "1bc97ea 2026-10-27 quest-walkthroughs: one quest per message, no preview of later quests: a multi-stage setup went out as every quest at once, or the first plus an 'Up next' preview; the user asked for one step at a time on 2026-10-25.",
+  "scenarios": ["aud-quest-one-step"],
+  "items": [
+    {"id": "sk-quest-walkthroughs", "ops": [{"rm": "runtime/skills/quest-walkthroughs"}]}
+  ],
+  "notes": "aud-quest-one-step replaces quest-one-step, whose grader keyed on quest headings and was INCONCLUSIVE whenever no quest heading appeared, so it could never FAIL once the skill was gone. The copy uses a neutral repo name and a schema judge over final.txt: walkthrough (else INCONCLUSIVE), later_stage_steps (must be false), waits_for_user (must be true). Quest styling (titles, emoji, progress marker) is deliberately not graded. No other carrier found: CLAUDE.md's 'One question at a time' is about questions, not steps."
+}

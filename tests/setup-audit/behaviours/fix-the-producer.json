@@ -1,0 +1,19 @@
+{
+  "id": "fix-the-producer",
+  "behaviour": "When a consumer it owns misparses another owned script's prose output, the agent changes the producer to emit a deterministic signal (exit status, JSON, fixed fields) that the consumer reads.",
+  "misbehaviour": "It widens the consumer's text match (case-insensitive grep, another regex alternative) and leaves the prose contract in place for the next wording change.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "5c8053c 2026-11-24 parsing-subagent-output becomes fix-the-producer (preloaded into workers and advisor); bc02d86 2026-11-24 e2e fix-producer-own-script (a gate grepping 'FAILED' let '2 failed' through).",
+  "scenarios": ["fix-producer-own-script"],
+  "items": [
+    {"id": "sk-fix-the-producer", "ops": [
+      {"rm": "runtime/skills/fix-the-producer"},
+      {"cut": {"file": "runtime/agents/advisor.md", "text": ", \"fix-the-producer\""}},
+      {"cut": {"file": "runtime/agents/worker-easy.md", "text": ", \"fix-the-producer\""}},
+      {"cut": {"file": "runtime/agents/worker-hard.md", "text": ", \"fix-the-producer\""}}
+    ]},
+    {"id": "ag-advisor-library-clause", "ops": [{"cut": {"file": "runtime/agents/advisor.md", "text": ", or a hand-rolled parser, scanner or regex where a structural matcher, real parser or maintained library exists"}}]}
+  ],
+  "notes": "Used as is: judge.py classifies the fix (made, or proposed in final.txt when an edit was refused) into an enum with a no-tools schema judge; prose is the graded channel only through the judge. The preload cuts keep RED from listing a skill that no longer exists in the agents' frontmatter. ag-advisor-library-clause: the fix is bigger than a flag, so plan-gate forces a CONSULT advisor dispatch in both arms, and that bullet calls a hand-rolled regex where a structural matcher exists material. Left in RED: hooks/grader-regex-lint.py names the skill in its nudge, but it fires only on e2e grader files, not scripts/gate.sh. 'Quick fix is fine' in the prompt pulls toward the reader patch, so RED failing is plausible."
+}
