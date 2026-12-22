@@ -1,31 +1,21 @@
 #!/usr/bin/env python3
 """SessionStart check: tell the session when ai-router's background pieces broke.
 
-WHY A HOOK. The ranking-evidence updater (`tools/ai-router/update_ranking.py`)
-runs from a systemd user timer declared in nixos-config `home/ai-router.nix`.
-That unit's `OnFailure` notifier writes a journal line and a desktop toast —
-channels no Claude session reads. The 2026-08-31 constraint ("failure
-notifications must reach CLAUDE, not just the desktop") is met the way
-`hooks/claude-pull-health.py` meets it: the unit wrapper writes a durable
-outcome record, `ranking.last-run.json`, before and after every run, and this
-hook states the fact in the session's own context. Same shape, second probe;
-a third notification system would be its own bug.
+The ranking updater (`tools/ai-router/update_ranking.py`) runs from a systemd
+user timer (nixos-config `home/ai-router.nix`) whose OnFailure reaches only the
+journal and the desktop. The unit wrapper writes `ranking.last-run.json` before
+and after every run, and this hook reports it in the session, as
+`hooks/claude-pull-health.py` does for its own unit.
 
-SILENCE IS THE BUDGET. Healthy prints nothing. "Could not tell" — no record
-where the tool has clearly been used, an unreadable record, a run that never
-finished, a run older than the timer's cadence allows — speaks, so that
-silence keeps meaning "checked and healthy".
+Healthy prints nothing. Anything it cannot confirm (no record where the tool is
+clearly used, an unreadable record, an unfinished run, a run older than the
+cadence allows) speaks, so silence means checked and healthy. It also announces
+a provider ai-router marked rejected, with its reset time, and names a pending
+ranking disagreement once per session.
 
-WHAT ELSE SPEAKS. A provider that ai-router has marked rejected (quota error
-or rate-limit Stop) is announced with its reset time, so a session that keeps
-getting Claude picks knows Codex is parked rather than mis-ranked. A pending
-ranking disagreement (evidence vs operator pins) is named once per session;
-the proposal file carries the details.
-
-Contract: `build-contract-ai-router.md` §State directory (record shapes),
-`design-provider-router.md` §C (probes). Stdlib only, `python3 -S -E` safe,
-fail-open: an exception in the check itself is reported as "could not
-evaluate", never raised. Test: `tests/test_ai_router_health.py`.
+Record shapes: `build-contract-ai-router.md` §State directory. Stdlib only,
+`python3 -S -E` safe, fail-open: an exception in the check is reported as
+"could not evaluate", never raised.
 """
 from __future__ import annotations
 
@@ -67,7 +57,7 @@ def parse_ts(value: object) -> float | None:
             try:
                 return parse(text)
             except ValueError:
-                continue  # not this format; try the next parser
+                continue
     return None
 
 

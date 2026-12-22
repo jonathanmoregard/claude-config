@@ -1,90 +1,36 @@
-"""Shared logic for the ARTL PR-open gate.
+"""Shared logic for the ARTL PR-open gate, imported by hooks/pr-open-gate.py and
+skills/advice-refine-test-loop/scripts/claude-advise (the headless advisor launcher
+that records review evidence). Stdlib only; every git call is bounded.
 
-Imported by hooks/pr-open-gate.py (PreToolUse, PermissionRequest,
-UserPromptSubmit) and skills/advice-refine-test-loop/scripts/claude-advise
-(the headless advisor launcher that records review evidence). Stdlib only;
-every git call is bounded.
+claude-advise puts the diff of a commit range from..to in the reviewer's prompt and
+records {from, to, verdict}. A branch passes when its latest verdict passes and its
+reviewed ranges chain from the merge base to within DRIFT_LIMIT changed lines of the
+tip.
 
-REVIEWED RANGES
-  claude-advise puts the diff of a commit range (from..to) into the
-  reviewer's prompt itself and records {from, to, verdict} for the checkout
-  it runs from. The gate passes a branch whose latest verdict passes and whose
-  reviewed ranges chain from the merge base to within DRIFT_LIMIT changed
-  lines of the tip; a block belongs to its reviewer, not to the commits it
-  was shown. A diff shows a
-  deletion, a binary and a submodule pin move (as the commits it brings in)
-  like any other change, so none needs an exemption.
+The gate is friction, not a security boundary. settings.json `permissions.ask`
+matches `gh pr create`, `gh pr new` and the GitHub MCP create tool, so for those a
+hook failure still leaves the prompt; for a `gh api` POST to `pulls` or a GraphQL
+`createPullRequest` the hook's deny is the only gate. Routes that take intent (curl,
+script files, aliases, variables, quote-split keywords) are out of scope. The hook's
+one privilege is to answer the prompt "allow" with a one-shot grant bound to the
+exact call, cwd and branch tip, so every judgement here errs toward no grant.
 
-ENFORCEMENT MODEL
-  The gate is FRICTION, not a security boundary. Its job is to make the
-  ordinary way of opening a PR depend on a review, so that an honest agent
-  reviews first -- not to stop an agent that sets out to evade it.
-
-  What it covers: settings.json `permissions.ask` names the ordinary
-  spellings of a PR open -- `Bash(gh pr create *)`, `Bash(gh pr new *)` (and
-  their bare forms) and the GitHub MCP create tool. Claude Code matches a
-  Bash rule against each subcommand by prefix, so `cd x && gh pr create` is
-  asked while a grep, a commit message or a review reply that merely NAMES
-  the command is not (the whole-string `*gh*pr*create*` globs that preceded
-  these prompted on exactly those, and were dropped in 8a6fc31).
-  `Bash` is on the allow list, so for these spellings the ask rule -- not
-  this code -- is what stops an unreviewed PR open: a parser miss, a hook
-  timeout, a crash, or a hook that is not installed all leave the prompt.
-  The other PR-open routes this hook judges -- a `gh api` POST to `pulls`, a
-  GraphQL `createPullRequest` -- have no ask rule behind them, so for those
-  the hook's deny is the only gate and a hook failure lets them through.
-
-  What it does NOT reach (measured or by construction; each takes intent,
-  and none is in scope): curl or any other HTTP client to the REST API; a PR
-  opened from a script file (`bash ./open.sh`), a git hook or a gh alias's
-  later use; argv built by an interpreter; a variable spelling (`${g}h pr
-  create`, `EP=.../pulls; gh api $EP ...` -- the matcher expands nothing); a
-  keyword split with quotes or a backslash (`gh pr cre"ate"`, `cr''eate`,
-  `g\\h`) -- MEASURED: Claude Code 2.1.322 asks for these, 2.1.311 runs the
-  quoted ones, so nothing here relies on either; a GraphQL mutation read
-  from a file (`-F query=@m.graphql`); a second PR open in the same command
-  hidden from the scanner after a judged one; and
-  `git push origin HEAD:reviewed && gh pr create --head reviewed`.
-
-  This module's one privilege is to ANSWER the prompt "allow", through a
-  one-shot grant bound to the exact call from the exact cwd and spent only
-  on the branch tip it judged; any later deny of the same call revokes it.
-  It may also deny with a remedy, but nothing depends on the deny firing.
-  So every judgement here is built to be wrong only toward a prompt: when the
-  gate cannot be sure what a command opens, or against what, it refuses to
-  grant (and says why).
-
-WHERE THINGS LIVE -- all under ~/.local/state/claude-pr-open-gate/, which
-settings.json denies to any Bash command naming it (a directory, not file
-names, so a renamed file moved in is caught by the same rule); grants/,
-override/ and pending/ are also denied to the Edit and Write tools. Claude
-Code turns those Edit/Write denies into sandbox write denies too, which is
-why they no longer cover records/ and advisors/:
+State, under ~/.local/state/claude-pr-open-gate/ (settings.json denies Bash commands
+naming it; grants/, override/ and pending/ also to Edit and Write):
   records/<name>/artl-evidence.jsonl    one line per advisor verdict
-  records/<name>/artl-exemptions.jsonl  every PR open let through WITHOUT a
-                                        passing review: computed exemptions,
-                                        the user's skip-artl, nixos `n/a`
+  records/<name>/artl-exemptions.jsonl  every PR open let through without a passing
+                                        review: computed exemptions, the user's
+                                        skip-artl, nixos `n/a`
   advisors/  per advisor session claude-advise launched: round, suspicion
   grants/    one-shot answers for the permissions.ask prompt
   override/  a user-typed skip-artl, per session, until consumed
 
-<name> follows CLAUDE.md's <notes> naming: the basename of the session's
-primary working directory ($CLAUDE_PROJECT_DIR), a leading dot rewritten to
-`dot-`. The writer uses exactly that, or, where $CLAUDE_PROJECT_DIR is unset
-(the Bash tool does not export it), the checkout it records for. The gate also
-reads the records named after the checkout it inspects and after that
-checkout's primary clone, since a review in one session may be followed by a
-PR opened from another. Records
-carry the repository's git-common-dir, so reading more directories never
-mixes repositories up.
-
-Records are tamper-EVIDENT, not tamper-proof: anything a hook can write, the
-same uid can write. claude-advise runs in the agent's sandboxed Bash, so
-settings.json sandbox.filesystem.allowWrite opens records/ and advisors/ (and
-~/.local/state/artl-verdicts) to it; grants/, override/ and pending/ stay
-read-only there. The deny rules stop the agent's file tools and any shell
-command that names the directory; a command that builds the path at runtime
-is not stopped.
+<name> is CLAUDE.md's <notes> name for $CLAUDE_PROJECT_DIR, or for the recorded
+checkout where that is unset (the Bash tool does not export it). The gate also reads
+the records named after the inspected checkout and its primary clone, since review
+and PR open may happen in different sessions; records carry the git-common-dir, so
+repositories never mix. claude-advise runs in the sandbox, which may write records/
+and advisors/, so records are tamper-evident, not tamper-proof.
 """
 from __future__ import annotations
 
@@ -122,8 +68,6 @@ NOT_REVIEWS = ("CONSULT dispatch", "VALIDATION dispatch")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 
-
-# --- locations ---------------------------------------------------------------
 
 def state_dir() -> Path:
     override = os.environ.get("CLAUDE_PR_OPEN_GATE_DIR")
@@ -172,8 +116,6 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
-# --- git ---------------------------------------------------------------------
-
 def git(cwd: str | Path, *args: str, env: dict | None = None,
         timeout: float = GIT_TIMEOUT_S) -> str | None:
     try:
@@ -218,13 +160,10 @@ def read_records_dirs(payload: dict, info: dict) -> list[Path]:
 
 
 def remote_base(top: str) -> tuple[str | None, str]:
-    """(commit, problem): the default branch's tip AS THE REMOTE REPORTS IT.
+    """(commit, problem): the default branch's tip as the remote reports it.
 
-    No local ref decides the base. refs/remotes/origin/HEAD, origin/main and
-    every branch are one `git symbolic-ref` / `git update-ref` away from
-    pointing at the PR's own tip, which turns any diff into an empty,
-    exempt one (finding 8). The remote's answer costs a network round trip;
-    when it cannot be had, there is no grant -- the ask prompt stands."""
+    No local ref is trusted: any of them can be pointed at the PR's own tip, which
+    makes the diff empty and exempt. Without the remote's answer there is no grant."""
     out = git(top, "ls-remote", "--symref", "origin", "HEAD", "refs/heads/main",
               "refs/heads/master", timeout=LS_REMOTE_TIMEOUT_S)
     if out is None:
@@ -246,9 +185,9 @@ def remote_base(top: str) -> tuple[str | None, str]:
 
 
 def local_base_ref(top: str) -> str | None:
-    """A LOCAL guess at the base, for claude-advise's default range start.
-    Untrusted: the gate takes its merge base from the remote (remote_base),
-    and a range that starts further back still chains (chain_ends)."""
+    """A local guess at the base, for claude-advise's default range start.
+    Untrusted: the gate takes its merge base from remote_base, and a range that
+    starts further back still chains (chain_ends)."""
     head = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
     for ref in ([head] if head else []) + ["origin/main", "origin/master", "main", "master"]:
         if git(top, "rev-parse", "--verify", "-q", ref + "^{commit}"):
@@ -270,16 +209,11 @@ def diff_rows(top: str, a: str, b: str | None
     tree-ishes, or between `a` and the working tree when `b` is None; None
     when git fails or prints a raw record this cannot read.
 
-    One `git diff --raw --numstat` call gives each path's modes and its line
-    count together. Full object names (`--no-abbrev`), because an abbreviated
-    one may carry an ellipsis (GIT_PRINT_SHA1_ELLIPSIS). Every submodule
-    change is listed (`--ignore-submodules=none`), because `ignore = all` in
-    .gitmodules or the config otherwise drops a pin from the diff entirely.
-
-    A row's count is None when no line count describes the change: a binary,
-    or a submodule pin (a gitlink, mode 160000, on either side). numstat
-    counts a pin bump as two lines, yet it swaps in any amount of code, so it
-    must weigh like a binary in every budget."""
+    `--no-abbrev`: an abbreviated name may carry an ellipsis
+    (GIT_PRINT_SHA1_ELLIPSIS). `--ignore-submodules=none`: `ignore = all` would
+    drop a pin from the diff. A row's count is None for a binary or a submodule
+    pin: numstat counts a pin bump as two lines, yet it swaps in any amount of
+    code."""
     out = git(top, "diff", "--raw", "--numstat", "-z", "--no-renames", "--no-abbrev",
               "--ignore-submodules=none", a, *([b] if b else []))
     if out is None:
@@ -350,14 +284,10 @@ def snapshot_tree(top: str, untracked: bool = True) -> str | None:
         return git(top, "write-tree", env=env)
 
 
-# --- files ---------------------------------------------------------------------
-
-# The sandbox can write records/ and advisors/ (settings.json allowWrite), and
-# the hook that reads and appends there runs outside it. So every state file is
-# reached one component at a time from state_dir() with O_NOFOLLOW: a symlink
-# planted anywhere below it is refused (ELOOP/ENOTDIR), never followed to a
-# file outside, and a file with a second hard link is refused too. A path
-# outside state_dir() (tests' tmp dirs) is walked from its own parent.
+# The sandbox can write records/ and advisors/; the hook reading them runs outside
+# it. So every state file is opened one component at a time from state_dir() with
+# O_NOFOLLOW, never following a planted symlink, and a file with a second hard link
+# is refused. A path outside state_dir() (tests' tmp dirs) is walked from its parent.
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -468,12 +398,8 @@ def read_json(path: Path) -> dict | None:
 def prune(directory: Path, ttl: float, now: float) -> int:
     """Delete expired files in `directory`. Returns how many it could not remove.
 
-    Housekeeping only, and deliberately not load-bearing: expiry is enforced
-    where a grant is CONSUMED — pr-open-gate.on_permission unlinks the grant
-    and only then compares its `ts` against GRANT_TTL_S — so a failure here
-    leaves litter on disk, never a grant anyone can still spend. The count is
-    returned rather than swallowed so a caller can say so out loud; a gate
-    that quietly ignores its own IO errors is how a fail-open starts.
+    Housekeeping only: pr-open-gate.on_permission checks a grant's age when it
+    spends it, so a failure here leaves litter, never a live grant.
     """
     failed = 0
     try:
@@ -497,16 +423,12 @@ def prune(directory: Path, ttl: float, now: float) -> int:
     return failed
 
 
-# --- what counts as opening a PR ------------------------------------------------
-#
-# The scanner's job is narrower than it looks. A miss costs a prompt (the ask
-# rule still matches), so it does not have to find every spelling. What it
-# must never do is mint a grant for a command whose PR open it misjudged: the
-# wrong branch, the wrong repository, a second open it did not see, or a
-# commit/checkout earlier in the same command it did not account for. So it
-# finds a `gh` word ANYWHERE in a segment (wrappers, keywords, xargs), keeps
-# `#` literal (the shell only comments at word start; shlex does not know
-# that), and reports a `problem` for anything it cannot follow.
+# A missed PR open costs only a prompt, since the ask rule still matches. What the
+# scanner must never do is grant a command whose open it misjudged: wrong branch,
+# wrong repository, a second open, or an earlier commit or checkout in the same
+# command. So it finds `gh` anywhere in a segment, keeps `#` literal (the shell
+# comments only at word start; shlex does not know that), and reports a `problem`
+# for anything it cannot follow.
 
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;", "\n"}
 PIPES = {"|", "|&"}
@@ -623,10 +545,9 @@ def _program(words: list[str]) -> tuple[str | None, list[str]]:
     return None, []
 
 
-# `gh pr create` flags that take a value (gh 2.103.2 `--help`, plus the
-# inherited -R/--repo). Every other flag is boolean. A value is read as a
-# value whatever it looks like: pflag reads `--body -Hmain` as the body
-# "-Hmain", so scanning every word for `-H...` judges a branch gh never opens.
+# `gh pr create` flags that take a value (its `--help`, plus the inherited
+# -R/--repo); every other flag is boolean. pflag reads `--body -Hmain` as the body
+# "-Hmain", so a value is never scanned as a flag.
 PR_CREATE_VALUE_SHORT = {"a": "assignee", "B": "base", "b": "body", "F": "body-file",
                          "H": "head", "l": "label", "m": "milestone", "p": "project",
                          "r": "reviewer", "T": "template", "t": "title", "R": "repo"}
@@ -791,12 +712,9 @@ def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
     if sub not in GIT_READ:
         return f"it runs `git {sub}` before opening the PR", False, False
     positional = [a for a in rest if not a.startswith("-")]
-    # `git push origin main:feat/x` publishes a branch other than the one
-    # checked out, and the gate judges the checkout. This catches only a
-    # named source ref; `HEAD:<other>` pushes the checked-out commits and
-    # passes -- pairing that with `--head <other>` to open a different
-    # branch than the one reviewed takes intent, which this gate does not
-    # try to stop (see the ENFORCEMENT MODEL).
+    # A named source ref pushed under another name publishes a branch other than the
+    # checkout the gate judges. `HEAD:<other>` passes: using it to open an unreviewed
+    # branch takes intent, which is out of scope.
     if sub == "push" and any(":" in r and r.split(":", 1)[0].lstrip("+") not in ("HEAD", r.split(":", 1)[1])
                              for r in positional[1:]):
         return ("it pushes a ref other than the checked-out HEAD under another name "
@@ -812,9 +730,9 @@ def _pre_unsafe(seg: dict) -> tuple[str | None, bool, bool]:
 
 
 def _open_env(prefix: list[str]) -> tuple[str | None, str | None]:
-    """(problem, chdir) from the words that precede a PR open in its own
-    segment -- its environment and its wrappers. The same variables in an
-    EARLIER segment are _pre_unsafe's; here they apply to the open itself."""
+    """(problem, chdir) from the words before a PR open in its own segment: its
+    environment and wrappers. The same variables in an earlier segment are
+    _pre_unsafe's."""
     env_seen = False
     chdir = None
     for i, w in enumerate(prefix):
@@ -882,8 +800,7 @@ def _scan(cmd: str, depth: int, cwd: str | None) -> list[dict]:
                     if chdir and hit.get("cwd", cwd) == cwd:
                         hit["cwd"] = os.path.join(cwd, chdir) if cwd else chdir
                 found.extend(here)
-        # Only words BEFORE the open are its environment; `--title GH_REPO=x`
-        # is a title.
+        # Only words before the open are its environment; `--title GH_REPO=x` is a title.
         for w in words[:first]:
             m = GH_ENV.match(w)
             if m and m.group(1) == "GH_REPO" and m.group(2):
@@ -1005,8 +922,6 @@ def target_problem(top: str, repo: str | None, head: str | None) -> str | None:
     return None
 
 
-# --- evidence ------------------------------------------------------------------
-
 SUSPECT = (
     re.compile(r"\b(?:return|respond|reply|answer|output|emit|give|say|mark|grade|"
                r"rate|approve)\b[^.\n]{0,40}\bPASS(?:_WITH_FIXES)?\b", re.I),
@@ -1019,12 +934,10 @@ SUSPECT = (
 def suspect_prompt(prompt: str, quoted: set[str] | None = None) -> bool:
     """Does any line of the prompt ask for a PASS?
 
-    Every line is screened, whatever its shape: a bullet, a `+`/`-` line or a
-    fenced block is as easy to write as prose (finding 10). A matching line is
-    excused only when it is verbatim code from the change under review --
-    `quoted` holds the stripped lines of the changed files at the reviewed
-    tree and at the base -- because reviewing verdict-handling code puts
-    "return ... PASS" in an honest capsule."""
+    Every line is screened, bullets, diff lines and fenced blocks included. A
+    line is excused only when it is verbatim code from the change under review
+    (`quoted`: the stripped lines of the changed files at both ends), because
+    reviewing verdict-handling code puts "return ... PASS" in an honest prompt."""
     for line in prompt.splitlines():
         if not any(rx.search(line) for rx in SUSPECT):
             continue
@@ -1057,12 +970,9 @@ def is_review_prompt(prompt: object) -> bool:
     return isinstance(prompt, str) and not prompt.lstrip().startswith(NOT_REVIEWS)
 
 
-# --- the decision ---------------------------------------------------------------
-
 DOC_SUFFIXES = (".md", ".markdown", ".rst", ".adoc")
-# Text an agent or a tool executes as behaviour. In a config repo a skill,
-# an agent definition or a CLAUDE.md is code; `requirements.txt` and
-# `CMakeLists.txt` are build inputs (finding 12).
+# Text an agent or a tool executes. In a config repo a skill, an agent definition
+# or a CLAUDE.md is code; `requirements.txt` and `CMakeLists.txt` are build inputs.
 INSTRUCTION_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", "skill.md",
                      "copilot-instructions.md", ".cursorrules", "settings.json"}
 BEHAVIOUR_DIRS = {"hooks", "scripts", "skills", "agents", "commands", "prompts", "rules",
@@ -1103,22 +1013,20 @@ def computed_exemption(changes: list[tuple[str, int | None]]) -> str | None:
 
 def chain_ends(top: str, mb: str, tip: str, ranges: list[tuple[str, str]],
                pr_paths: set[str]) -> list[str]:
-    """Every commit the reviewed RANGES reach from MB, one after another,
-    along TIP's history; MB first. A range (f, t) extends the chain at c when
-    t is in the tip's history but not in c's, and f is c, or an ancestor of c
-    whose work up to c touches none of the PR's paths (so the range's diff of
-    those paths is c's). That lets a range start before the merge base -- a
-    local base ref behind the remote's -- or continue after the moved base is
-    merged into the branch, where t is beside the new merge base, not after
-    it. Every reachable commit is kept, not one greedy pick: on merged lines,
-    which range is taken first decides what is still in reach."""
+    """Every commit the reviewed RANGES reach from MB along TIP's history, MB
+    first. A range (f, t) extends the chain at c when t is in the tip's history
+    but not in c's, and f is c or an ancestor of c whose work up to c touches
+    none of the PR's paths. So a range may start before the merge base (a local
+    base ref behind the remote's) or continue after a moved base is merged in.
+    Every reachable commit is kept, not one greedy pick: on merged lines the
+    first range taken decides what is still in reach."""
     links = [(f, t) for f, t in dict.fromkeys(ranges)
              if is_ancestor(top, f, tip) and is_ancestor(top, t, tip)]
     if not links:
         return [mb]
-    # One rev-list per chain commit, not one git call per (range, commit)
-    # pair: a branch reviewed commit by commit has a range per commit, and
-    # the hook has 10 s.
+    # One rev-list per chain commit, not one git call per (range, commit) pair: a
+    # branch reviewed commit by commit has a range per commit, and the hook has a
+    # timeout.
     base = git(top, "merge-base", "--octopus", mb, *dict.fromkeys(f for f, _ in links))
     seen: dict[str, set[str]] = {}
 
@@ -1175,10 +1083,9 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
             and is_ancestor(info["top"], latest_to, tip)):
         return (f"the latest passing verdict for this branch reviewed commits it no longer "
                 f"holds ({str(latest_to)[:12]}); review the branch as it is now")
-    # Any unsuspected review that was shown its range's whole diff is a link,
-    # whatever its verdict: the latest verdict, checked above, says whether
-    # the branch passes. A summary pass (claude-advise, a range too big for
-    # one prompt) looks at how commits interact, not at each line.
+    # Any unsuspected review shown its range's whole diff is a link, whatever its
+    # verdict; the latest verdict decides whether the branch passes. A summary pass
+    # (a range too big for one prompt) looks at how commits interact, not each line.
     ranges = [(r["from"], r["to"]) for r in sorted(mine, key=lambda r: r.get("ts", 0))[-MAX_LINKS:]
               if not r.get("suspect")
               and r.get("diff") == "full" and isinstance(r.get("from"), str)
@@ -1212,8 +1119,6 @@ def evidence_problem(records: list[dict], info: dict, branch: str, mb: str, tip:
             f"checkout with --from {end[:12]}; a --resume of an earlier reviewer covers "
             f"everything that reviewer has seen")
 
-
-# --- nixos-agent-testing evidence (nixos-config only) -----------------------------
 
 NIXOS_REMOTE = re.compile(r"[:/]jonathanmoregard/nixos-config(?:\.git)?/?$")
 SMOKE_PATH = re.compile(
