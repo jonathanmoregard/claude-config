@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Records which skill a sweep ask picks when assurance-sweep does not exist.
-# The run stops at the first review skill it picks.
+# Records which review skill a sweep ask picks; the run stops at the first one.
 set -euo pipefail
 L="$(dirname "$0")/../_lib"
 bash "$L/docvault.sh" "${E2E_WORK:?}"

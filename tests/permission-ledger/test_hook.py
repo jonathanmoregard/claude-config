@@ -66,7 +66,7 @@ class HookRunMixin:
         self.ledger_dir = tempfile.mkdtemp(prefix="permledger-test-")
         self.addCleanup(self._cleanup)
         # hook.emit() in-process reads ledger_dir() from this environment; unset, that
-        # is the real ~/.claude/permission-ledger.
+        # is the real ~/.local/state/permission-ledger.
         os.environ["PERMISSION_LEDGER_DIR"] = self.ledger_dir
         self.addCleanup(os.environ.pop, "PERMISSION_LEDGER_DIR", None)
 

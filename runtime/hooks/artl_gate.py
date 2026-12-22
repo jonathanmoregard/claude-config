@@ -423,7 +423,8 @@ def prune(directory: Path, ttl: float, now: float) -> int:
     return failed
 
 
-# A missed PR open costs only a prompt, since the ask rule still matches. What the
+# A missed `gh pr create` or `gh pr new` costs only a prompt, since the ask rule
+# still matches; a `gh api` open has none. What the
 # scanner must never do is grant a command whose open it misjudged: wrong branch,
 # wrong repository, a second open, or an earlier commit or checkout in the same
 # command. So it finds `gh` anywhere in a segment, keeps `#` literal (the shell

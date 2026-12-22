@@ -2,8 +2,8 @@
 failures to a Claude session, which the timer's OnFailure notifier cannot reach.
 
 The unit wrapper writes `ranking.last-run.json` before and after every run. A
-healthy state prints nothing; a missing, unparseable or stale record speaks, as
-does a provider ai-router has marked rejected.
+healthy state, or no state dir, prints nothing; a missing, unparseable or stale
+record speaks, as does a provider ai-router has marked rejected.
 """
 from __future__ import annotations
 

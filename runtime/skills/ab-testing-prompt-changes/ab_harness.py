@@ -50,8 +50,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# Unknown names are ignored, so denying all of these and re-allowing
-# config["allowed_tools"] makes new tools default to denied.
+# Denied unless config["allowed_tools"] lists them. Unknown names are ignored, so
+# the list may name tools a CLI version lacks.
 ALL_TOOLS = [
     "Agent", "Artifact", "AskUserQuestion", "Bash", "BashOutput", "CronCreate",
     "CronDelete", "CronList", "DesignSync", "Edit", "EnterPlanMode",
@@ -204,10 +204,9 @@ def tree_text(repo: str, sha: str, max_bytes: int = 2_000_000) -> list[tuple[str
 
 
 def pattern_mode(pattern: str) -> str:
-    """'E' if the pattern compiles as a regex, else 'F' (fixed string).
+    """'E' if Python's `re` compiles the pattern, else 'F' (fixed string).
 
-    Both lists use it, so an invalid ERE such as `def locate(` is searched
-    literally on both sides instead of erroring on one."""
+    Both lists use it, so `def locate(` is searched literally on both sides."""
     try:
         re.compile(pattern)
         return "E"
@@ -236,9 +235,9 @@ def cmd_contamination(cfg: dict) -> int:
     """Prove the answer is not discoverable in the pinned tree, and print the
     proof for RESULTS.md.
 
-    Both lists use the same search, `git grep -nIiE` plus a cross-line pass
-    for patterns containing whitespace, so they cannot disagree about whether
-    a string occurs in the tree."""
+    Both lists use the same search, `git grep -nIi` in pattern_mode's mode plus
+    a cross-line pass for patterns containing whitespace, so they cannot disagree
+    about whether a string occurs in the tree."""
     repo, pin = cfg["repo"], cfg["pinned_sha"]
     con = cfg["contamination"]
     rows, ok = [], True

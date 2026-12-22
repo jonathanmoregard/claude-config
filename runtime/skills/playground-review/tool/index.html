@@ -48,9 +48,8 @@
     font-size: 12px;
   }
   .toolbar button:hover, .toolbar a:hover { border-color: var(--accent); }
-  /* Element-pin overlay on top of iframe (postMessage-driven).
-     Individual absolute-positioned children of `.stage` — NO full-cover
-     wrapper — so no browser can glitch clicks-through cross-origin iframe. */
+  /* Element-pin overlay. Separate children of `.stage`, not a full-cover wrapper,
+     which could catch clicks meant for the iframe. */
   .hoverbox {
     position: absolute; z-index: 3; pointer-events: none;
     border: 2px solid var(--accent);
@@ -137,17 +136,12 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const list = $('list'), empty = $('empty'), notes = $('notes');
-  // Iframe is REPLACED on every nav (not just src-swapped) because
-  // Chromium refuses to navigate away from a `chrome-error://` state
-  // (a prior CSP/CORS failure sticks). Rebuilding the DOM element
-  // gives every load a fresh error-state-free frame.
+  // Replaced on every nav: after a failed load Chromium keeps the iframe on its
+  // `chrome-error://` page even when src changes.
   let stage = $('stage');
   function swapStage(newSrc) {
-    // Ordering per research (Firefox bug 1994668 / whatwg/html #490):
-    // src MUST be set BEFORE insertion, and load listener BEFORE src, or
-    // the initial about:blank load event race fires + real navigation
-    // event may be missed. Rebuilding the DOM element also unsticks any
-    // chrome-error://chromewebdata/ state from a prior failed load.
+    // Listener before src, and src before insertion: otherwise the load event of the
+    // initial about:blank races the real one (whatwg/html #490).
     const parent = stage.parentElement;
     const fresh = document.createElement('iframe');
     fresh.id = 'stage';
@@ -155,19 +149,16 @@
     fresh.style.height = '100%';
     fresh.style.border = '0';
     fresh.style.display = 'block';
-    // Listener before src.
     fresh.addEventListener('load', () => console.log('[playground-review] iframe load:', fresh.src));
     fresh.addEventListener('error', () => console.error('[playground-review] iframe error:', fresh.src));
-    // src before DOM insertion.
     fresh.src = newSrc;
     parent.replaceChild(fresh, stage);
     stage = fresh;
     return fresh;
   }
   const urlbadge = $('urlbadge'), openext = $('openext'), current = $('current'), savedEl = $('saved');
-  // Boot diagnostics — announce build + preemptively kill stale caches
-  // that broke the tool across the last 4 iterations. Advisor round
-  // 2026-08-03: cache-persistence + no in-band diag was the root cause.
+  // The build id shows in the console which copy is running. Service workers are
+  // removed because one could serve a stale copy.
   const BUILD = 'pgr-2026-08-18-k'; // bump on every tool edit
   console.log('%c[playground-review] build ' + BUILD, 'font-weight:bold;color:#6ea8fe');
   if ('serviceWorker' in navigator) {
@@ -188,8 +179,8 @@
   const headingFor = (name) => '## ' + name;
 
   async function load() {
-    // Prefer inline manifest injected by server (klaffat /dev/pgr/) →
-    // same-origin single-server mode; no cross-origin iframe.
+    // Embedded mode: the server (klaffat /dev/pgr/) injects the manifest, and the
+    // iframe is same-origin.
     const inline = document.getElementById('pgr-manifest');
     if (inline && inline.textContent) {
       try {
@@ -208,8 +199,7 @@
       }
     }
     if (!Array.isArray(entries) || !entries.length) { empty.textContent = 'empty manifest'; return; }
-    // Canonicalize host so localhost/127.0.0.1 don't split localStorage.
-    // Handles relative URLs (same-origin mode) by resolving against tool origin.
+    // localhost and 127.0.0.1 give the same storage key. The URL may be relative.
     const canonicalHost = (u) => new URL(u, location.origin).host.replace('localhost', '127.0.0.1');
     folderKey = 'pgreview:' + canonicalHost(location.href) + ':' + canonicalHost(entries[0].url);
     notes.value = localStorage.getItem(folderKey) || '';
@@ -233,20 +223,16 @@
     });
   }
 
-  // Cache-buster: browser MUST re-fetch iframe target on every nav so
-  // template + CSP edits land without hard-refresh. Uses BUILD id +
-  // Date.now to also bust reload of the same URL.
+  // A unique query per nav makes the browser fetch the page again, so template and
+  // CSP edits show without a hard refresh. Returns an absolute URL.
   function bustCache(url) {
-    // Handles both absolute + relative URLs. Returns absolute string.
     const u = new URL(url, location.origin);
     u.searchParams.set('_pgr', BUILD + '-' + Date.now());
     return u.toString();
   }
 
-  // Iframe watchdog: wait for the pg-pin-ready handshake. On timeout,
-  // auto-retry ONCE (rebuild iframe w/ fresh cache-bust); second timeout
-  // shows diag banner. Vite-style liveness pattern applied to iframe
-  // reload (research §2).
+  // Waits for the iframe's pg-pin-ready handshake. A timeout rebuilds the iframe;
+  // when the retries are used up, the diag banner shows.
   let bridgeTimer = null;
   let bridgeReady = false;
   let retryCount = 0;
@@ -266,12 +252,8 @@
     }, 4000);
   }
 
-  // Pin mode toggle (menu bar). Default OFF so playground controls work
-  // out-of-box. When ON, any click on iframe = pin comment (playground
-  // interaction suspended). When OFF, clicks pass to playground normally.
-  // Cross-frame protocol: parent sends pg-pin-set-mode; iframe hijacks
-  // clicks only when on. Alt-modifier requirement dropped (Alt binds to
-  // window-manager actions on some desktops).
+  // Off by default so the playground's own controls work. While on, the iframe turns
+  // every click into a pin. The parent sets the mode with pg-pin-set-mode.
   let pinMode = false;
   const pinBtn = $('pinmode');
   function updatePinBtn() {
@@ -293,20 +275,15 @@
   function go(n) {
     if (!entries.length) return;
     idx = Math.max(0, Math.min(entries.length - 1, n));
-    retryCount = 0; // fresh nav resets retry budget
+    retryCount = 0;
     const e = entries[idx];
-    // Update sidebar selection.
     [...list.children].forEach((li, i) => li.classList.toggle('sel', i === idx));
-    // Rebuild iframe DOM node — src-swap fails when frame is stuck on
-    // chrome-error://chromewebdata/ from a prior failed load.
     swapStage(bustCache(e.url));
     armBridgeWatchdog();
-    // Auto-snapshot the generated source of every playground the reviewer
-    // actually opens, so the handover is never missing the markup behind a
-    // note. Silent + best-effort: cross-origin frames and embedded mode
-    // (no write-back endpoint) just fall through to the manual button.
+    // Snapshots the source of every playground the reviewer opens, so the agent has the
+    // markup behind each note. Fails silently for a cross-origin frame, or without the
+    // write-back endpoint (embedded mode).
     stage.addEventListener('load', () => setTimeout(() => autoSnapshot(e), 400), { once: true });
-    // Resolve relative URLs against the tool origin for display.
     const abs = new URL(e.url, location.origin).toString();
     urlbadge.textContent = abs;
     openext.href = abs;
@@ -368,12 +345,9 @@
     armBridgeWatchdog();
   };
   // ---- generated-source snapshot (html + css + js) ----
-  // A playground note ("this radio is too tight") is only actionable if the
-  // agent can find the markup that produced it. The iframe is same-origin in
-  // embedded mode (and in standalone mode whenever the dev server and tool
-  // share an origin), so read its post-render DOM, the CSS that applied, and
-  // the JS that shipped — write them next to playgrounds.json via POST when
-  // the standalone server is behind us, else fall back to browser downloads.
+  // The agent needs the markup behind a note to act on it. Reads the rendered DOM, CSS
+  // and scripts of a same-origin iframe. The standalone server writes them next to
+  // playgrounds.json; without it the browser downloads them.
   const SRC_BANNER = (name, url, kind) =>
     (kind === 'html' ? '<!-- ' : '// ') +
     'playground-review source snapshot · ' + name + ' · ' + url +
@@ -460,7 +434,7 @@
       snapped.add(entry.name);
       const w = await res.json();
       savedEl.textContent = 'source → ' + w.written.join(', ');
-    } catch { /* cross-origin frame, or no write-back endpoint — manual button covers it */ }
+    } catch { /* cross-origin frame, or no write-back endpoint */ }
   }
 
   $('srcsnap').onclick = async () => {
@@ -532,7 +506,6 @@
   }
 
   function renderPins() {
-    // Wipe existing badges (siblings of iframe under .stage).
     Array.from(stageContainer.querySelectorAll('.badge')).forEach(b => b.remove());
     if (!entries[idx]) return;
     for (const p of currentPins()) {
@@ -623,18 +596,15 @@
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || typeof d !== 'object') return;
-    // Handshake proves the pin script loaded + can talk to parent.
     if (d.type === 'pg-pin-ready') {
       bridgeReady = true;
       clearTimeout(bridgeTimer);
       retryCount = 0;
       diag.style.display = 'none';
-      // Sync pin mode to the fresh iframe on load.
       sendPinMode();
       return;
     }
-    // Hover overlay shows regardless of pin mode (visual affordance for
-    // element inspection). Only click-to-pin popover is gated below.
+    // The hover overlay shows in both modes, for inspecting elements.
     if (d.type === 'pg-pin-hover' && d.rect) {
       hoverbox.style.display = 'block';
       hoverbox.style.left = d.rect.x + 'px';
@@ -649,7 +619,7 @@
     }
   });
 
-  // Re-render pins on iframe navigation (each go() flips idx).
+  // Pins belong to one playground, so every go() redraws them.
   const _origGo = go;
   go = function(n) { _origGo(n); closeForm(); hoverbox.style.display = 'none'; setTimeout(renderPins, 100); };
 })();

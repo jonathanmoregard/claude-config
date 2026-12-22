@@ -423,9 +423,9 @@ def test_a_symlinked_claude_in_the_real_home_runs(tmp_path, in_real_home, on_pat
 
 
 def test_a_run_under_the_real_home_sees_no_sibling_and_no_account_state(tmp_path, in_real_home):
-    """--out inside the real HOME, as the broker lays it out: only the run's own
-    directory is bound back over the HOME mount, so other runs' staged homes and
-    the real ~/.claude.json stay out of reach."""
+    """--out inside the real HOME, as the broker lays it out: of the out dir, only
+    the run's own directory is bound back, so other runs' staged homes and the real
+    ~/.claude.json stay out of reach."""
     _require_sandbox()
     import pwd as _pwd
     real = _pwd.getpwuid(os.getuid()).pw_dir

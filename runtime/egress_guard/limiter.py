@@ -8,8 +8,8 @@ and released before the sleep, so a slow or crashed participant cannot wedge
 the others.
 
 Widening a limit means editing the policy file; nothing takes an override.
-`EGRESS_GUARD_POLICY` and `EGRESS_GUARD_STATE` select policy and state, so the
-shipped server is registered with an empty `env` (a test enforces it).
+`EGRESS_GUARD_POLICY` and `EGRESS_GUARD_STATE` select policy and state, so a
+registered server must not set them.
 Unreadable state is treated as "a request just went out", not as "no history".
 """
 from __future__ import annotations
@@ -659,8 +659,8 @@ class EgressGuard:
         cannot shorten an earlier, longer one.
         """
         if cooldown_s is None:
-            # The policy is read only for the default, so a malformed policy
-            # cannot stop pushback from being recorded.
+            # The policy is read only for the default: an explicit cooldown is
+            # recorded even under a malformed policy.
             cooldown_s = float(self.resource_policy(resource)["block_cooldown_s"])
         cooldown_s = _finite(cooldown_s, "cooldown_s")
         if cooldown_s <= 0:

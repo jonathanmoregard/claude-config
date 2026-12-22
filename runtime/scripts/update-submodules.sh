@@ -4,7 +4,7 @@
 # Each bump is committed in a throwaway detached worktree off freshly fetched
 # origin/master, pushed to its own branch and opened as a PR; no local branch
 # is made. Idempotent: the branch name encodes the target commit, so a bump
-# whose branch is already on origin is skipped.
+# whose branch already has a PR is skipped.
 set -euo pipefail
 
 # scripts/config-repo.sh decides where the checkout is; CLAUDE_SUBMODULE_REPO

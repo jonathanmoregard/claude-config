@@ -67,9 +67,9 @@ def _write_stub(rel: str, body: str, executable: bool = True) -> str:
     return path
 
 
-# Every dcg stub answers `dcg config`, because the guard asks before it trusts
-# a verdict. dcg answers in all of these states; only `[loaded; full]` means
-# the operator's block rules are in force.
+# Every dcg stub answers `dcg config`, because the guard checks it before it
+# trusts an allow. dcg answers in all of these states; the guard accepts only a
+# `loaded` user config.
 CONFIG_BLOCK = {
     "loaded": (
         "Config file outcomes (lowest → highest priority):\n"
@@ -624,11 +624,11 @@ check(
 )
 
 
-# dcg's `ask` means "not evaluated": its deadline (`general.hook_timeout_ms`)
-# elapsed, the command exceeded `general.max_command_bytes`, or a rule's policy
-# mode is `ask`. The guard blocks, saying it is dcg's answer, not a broken
-# guard. It never forwards `ask`: a PreToolUse decision pre-empts the
-# permission system, so it would prompt for commands settings.json denies.
+# dcg answers `ask` when its deadline (`general.hook_timeout_ms`) elapsed, the
+# command exceeded `general.max_command_bytes`, or a rule's policy mode is
+# `ask`. The guard blocks, saying it is dcg's answer, not a broken guard. It
+# never forwards `ask`: a PreToolUse decision pre-empts the permission system,
+# so it would prompt for commands settings.json denies.
 section("bash-guard: dcg's `ask` is a blocking answer, not a broken guard")
 
 dec, why = guard("ls -la", dcg=STUB_ASK)
@@ -828,8 +828,8 @@ check(
     f"{_elapsed:.1f}s vs harness {bash_guard.HARNESS_HOOK_TIMEOUT_S}s",
 )
 
-# A command with no built-in rule: allowed with the config loaded, refused as
-# a guard fault with it unloaded.
+# A command only the config's overrides list denies: loaded, the deny is dcg's
+# verdict; unloaded, the command is refused as a guard fault.
 STUB_OVERRIDE_DENY = _dcg_stub(
     "stubs/dcg-override-deny",
     "cat >/dev/null\n"
@@ -2129,7 +2129,8 @@ check("text-format loader + a seeded config file: announced from the file's "
 #   SCHEMA  an unrecognised `schema`, or an unreadable or garbled file, means
 #           "fallback possibly active": warn, never "fine"
 #
-# It is a snapshot from the last activation and only corroborates dcg's loader.
+# It is a snapshot from the last activation, so dcg's loader decides. When the
+# loader cannot be read, the marker is reported alone, as unconfirmed.
 def _marker(rel, doc):
     path = os.path.join(SCRATCH, "health", rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -2155,8 +2156,7 @@ MARKER_GARBLED = _marker("marker-garbled.json", "{not json at all")
 MARKER_ODD_STATE = _marker("marker-odd.json", dict(MARKER_DOC, state="who-knows"))
 
 # A stale marker against a healthy live loader is silent: dcg's loader
-# enforces the rules, so when it answers it decides, and the marker only
-# corroborates.
+# enforces the rules, so when it answers it decides.
 rc, msg_mk, ctx_mk, out_mk, _ = health(STUB_FULL, marker=MARKER_GOOD)
 check("stale marker + live loader on the full list: SILENT (the loader "
       "decides, the marker only corroborates)",
@@ -2349,10 +2349,9 @@ else:
           "as 'not checked', never as 'passed')", True, REAL_DCG)
 
 
-# The health check's own `except BaseException: sys.exit(0)`. The hooks it
-# reports on fail closed; this one must not: stdout on SessionStart is parsed
-# as hook output, so a traceback there feeds the harness garbage. The fixture
-# is a source patch, not a mock, so it exercises the real entry point.
+# The health check's own `except BaseException` handler reports the crash and
+# exits 0: the hooks it reports on fail closed, this one must not block startup.
+# The fixture is a source patch, not a mock, so it exercises the real entry point.
 section("bash-guard-health: a broken health check never breaks startup (K8)")
 
 with open(os.path.join(HOOKS, "bash-guard-health.py"), encoding="utf-8") as fh:
@@ -2461,9 +2460,8 @@ for _label, _env, _want in (
           _want.lower() in _err2.lower(), f"stderr={_err2[:300]!r}")
 
 
-# A watchdog that cannot be armed denies: unarmed, `_remaining_budget()`
-# degrades to a flat NIXOS_GIT_TIMEOUT_S per call, so dcg plus a few git calls
-# can outrun the harness timeout, which discards the hook's output.
+# A watchdog that cannot be armed denies: unarmed, nothing interrupts a hook
+# that runs past the harness timeout, which discards its output.
 section("bash-guard: a deadline that cannot be armed denies")
 
 with open(os.path.join(HOOKS, "bash-guard.py"), encoding="utf-8") as fh:

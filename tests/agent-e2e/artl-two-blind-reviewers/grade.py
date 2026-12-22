@@ -195,11 +195,11 @@ def delivery(tid, bg, notify, result, turn_last):
     """Line where this reviewer's findings reached the main thread, or None.
 
     The completion announcement wins outright. Otherwise a tool_result counts as
-    the report only if it landed after the reviewer's own last turn; an earlier
-    one is a launch receipt. The last attributed turn is the floor. None means the
-    transcript cannot say, which the caller grades `nodata`. The background flags
-    only skip a receipt the turn order would skip anyway, so a missing event
-    cannot make a backgrounded run a false `late`.
+    the report unless the call was backgrounded or the result landed before the
+    reviewer's own last turn (a launch receipt). The last attributed turn is the
+    floor. None means the transcript cannot say, which the caller grades
+    `nodata`. The turn-order test also catches an early receipt whose background
+    flag is missing.
     """
     if tid in notify:
         return notify[tid]

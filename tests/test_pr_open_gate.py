@@ -21,8 +21,6 @@ call itself depend on evidence the parent cannot write through its tools:
     a gate that times out degrades to a prompt. A hook `allow` does NOT lift an
     ask rule (measured, 2.1.322), so the gate mints a one-shot grant and the
     PermissionRequest handler answers the ask with it. No grant -> the prompt.
-
-Each test names the production change that would make it fail.
 """
 from __future__ import annotations
 
@@ -177,8 +175,7 @@ class Sandbox:
         return git(self.work, "rev-parse", rev)
 
     def records_dir(self) -> Path:
-        # Under the gate's state dir, which permissions.deny covers whole; not under
-        # <notes>, which the agent may write.
+        # Under the gate's state dir, not under <notes>, which the agent may write.
         return self.state / "records" / "widget"
 
     def records(self) -> list[dict]:

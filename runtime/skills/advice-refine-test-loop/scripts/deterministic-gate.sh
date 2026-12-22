@@ -147,8 +147,7 @@ old_left > 0 || new_left > 0 {
   if (skip_file) next
   text = substr($0, 2)
   # A waiver may also sit on the added line directly above. `prevline == newline - 1`
-  # keeps that to the physical line above; without it an earlier waiver would
-  # silence a match in another hunk or file.
+  # keeps that to the physical line above.
   for (i = 1; i <= nr; i++) {
     if (text ~ rpat[i]) {
       tag = "arftl-allow:[ ]*" rid[i]
@@ -324,9 +323,9 @@ if [[ -n "$FINDINGS" ]]; then
   FINDINGS=$(printf '%s\n' "$FINDINGS" | grep -v '^__DATA_EXEMPT__' | sed '/^$/d')
 fi
 
-# Content-based secret detection; no gitleaks is exit 2, not a pass. Both the
-# range (committed) and the index (staged, not committed) are scanned, so this
-# lane judges the same bytes as the pattern rules. A hit in either is a BLOCKER.
+# Content-based secret detection; no gitleaks is exit 2, not a pass. The range
+# (committed) and the index (staged, not committed) are scanned; a hit in either
+# is a BLOCKER.
 LEAKS=0
 LEAK_DETAIL=""
 if command -v gitleaks >/dev/null 2>&1; then

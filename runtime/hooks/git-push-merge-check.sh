@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# PreToolUse hook: if the branch being pushed is behind origin/<default>, tell
-# Claude to merge first. Advisory: always exits 0. The matcher screens only by
-# tool name, so git-push commands are filtered here.
+# PreToolUse hook: on a git push, if the checked-out branch is behind
+# origin/<default>, tell Claude to merge first. Advisory: always exits 0. The
+# matcher screens only by tool name, so git-push commands are filtered here.
 # Not redundant with bash-guard.py's nixos push gate, which hard-denies only on
 # nixos-config remotes; this runs in every repo.
 set -euo pipefail

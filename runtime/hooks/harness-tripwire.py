@@ -53,7 +53,7 @@ def _log_error(message: str) -> None:
 def _file_digest(path_str):
     """sha256 of the file the event names, so successive events are diffable.
 
-    None for anything unreadable, oversized or absent.
+    None for anything unreadable or absent, "oversize" past MAX_HASH_BYTES.
     """
     if not path_str:
         return None

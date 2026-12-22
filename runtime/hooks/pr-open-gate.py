@@ -10,11 +10,10 @@ artl_gate.py for where they live and how far that holds).
 
 WHAT IT IS. Friction, not a security boundary: the goal is that an honest
 agent reviews before it opens a PR, because the ordinary way of opening one
-depends on a review. An agent set on evading it can (artl_gate.py,
-ENFORCEMENT MODEL, lists the routes it does not reach: curl to the REST API,
-a script file or git hook or gh alias, an interpreter, a variable spelling
-such as `${g}h pr create`). The checks below are built against the paths an
-honest agent stumbles into, not against those.
+depends on a review. An agent set on evading it can, by routes it does not
+reach: curl to the REST API, a script file or git hook or gh alias, an
+interpreter, a variable spelling such as `${g}h pr create`. The checks below are
+built against the paths an honest agent stumbles into, not against those.
 
 WHAT ENFORCES IT. Not this hook. For the ordinary PR-open spellings
 (`gh pr create`, `gh pr new`, the MCP create tool), settings.json
@@ -24,7 +23,7 @@ command or not being installed all leave the prompt in place. This hook's
 privilege is to ANSWER the prompt "allow" -- once, for the exact call it
 judged -- and to deny with a remedy. For those spellings nothing depends on
 the deny; the `gh api` / GraphQL routes have no ask rule behind them, so
-there the deny is the gate (artl_gate.py, ENFORCEMENT MODEL).
+there the deny is the gate.
 
 EVENTS (one script, dispatched on hook_event_name):
 

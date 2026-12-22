@@ -11,9 +11,9 @@ The rewrite keeps the original's exact shape: the CLI validates
 output when it does not match. So redaction and withholding change only strings.
 
 Fails closed: a scanner fault withholds every string except the slots in
-WITHHOLD_KEEPS. With no shape to withhold into, exit 2, whose stderr reaches the
-model. The scan ends by the hook's own deadline, before the harness timeout
-that would discard the rewrite.
+WITHHOLD_KEEPS or MCP_WITHHOLD_KEEPS. With no shape to withhold into, exit 2,
+whose stderr reaches the model. The scan ends by the hook's own deadline, before
+the harness timeout that would discard the rewrite.
 """
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ SKIP_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 
 # Strings a withhold keeps, per tool, by path ("*" is any list index): the slots
 # the tool's output schema pins to an enum or literal, which the CLI needs to
-# accept the rewrite, and Read's filePath, the model's own input. A tool not
-# listed keeps none.
+# accept the rewrite, and Read's filePath, the model's own input. An `mcp__` tool
+# keeps MCP_WITHHOLD_KEEPS; any other tool not listed keeps none.
 WITHHOLD_KEEPS = {
     "Read": frozenset({("type",), ("file", "type"), ("file", "filePath"), ("file", "cells", "*", "cellType"),
                        ("file", "cells", "*", "outputs", "*", "image", "media_type")}),

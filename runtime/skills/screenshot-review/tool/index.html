@@ -262,9 +262,8 @@
     } catch { /* no dom sidecar — pixel pins still work */ }
   }
 
-  // Generated-source sidecars (<base>.source.html/.css/.js from visual-verify).
-  // Surfaced as links, not inlined: the agent reads the files, the reviewer just
-  // needs to see they exist and be able to peek at the markup behind a surface.
+  // Source sidecars (<base>.source.html/.css/.js) from visual-verify. Linked, not
+  // inlined: the agent reads the files, the reviewer only needs a peek.
   const SOURCE_KINDS = [['html', '.source.html'], ['css', '.source.css'], ['js', '.source.js']];
   async function loadSource(f) {
     srcEl.textContent = '';
@@ -365,9 +364,8 @@
     return { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s };
   }
 
-  // Deepest-not-ancestor + area penalty, per SOTA research 2026-08-02
-  // (Firefox picker bug 1889500 + browser-use predicate). Also returns the
-  // ancestor chain (deepest→root) so Alt+wheel can cycle outward.
+  // Of the elements under the cursor that are not an ancestor of another one, the
+  // smallest wins. Its ancestor chain is kept so Alt+wheel can move outward.
   let hitChain = [];      // dom-node indices, deepest → shallowest
   let hitDepth = 0;       // 0 = deepest match; incremented by Alt+wheel
 
@@ -384,9 +382,8 @@
   }
   function buildChain(cands) {
     if (!cands.length) return [];
-    // Drop candidates that are ancestors of another candidate (via parentIdx).
-    // parentIdx may be -1 (root) or point to an element NOT in the candidate
-    // set (unpainted wrapper) — walk the whole chain either way.
+    // Drop ancestors of other candidates. A parent may itself not be a candidate
+    // (unpainted wrapper), so walk the whole chain. parentIdx is -1 at the root.
     const candSet = new Set(cands);
     const isAncestor = new Set();
     for (const i of cands) {
@@ -397,8 +394,8 @@
       }
     }
     const survivors = cands.filter((i) => !isAncestor.has(i));
-    // Full-width container penalty: multiply area by 3 if wider than 90%
-    // of the capture (headers/main sections lose to any deeper candidate).
+    // Penalise near full-width elements (headers, main sections), so a narrower
+    // candidate tends to win.
     const imgW = img.naturalWidth || 1;
     const score = (i) => {
       const r = dom[i].rect;
@@ -408,7 +405,6 @@
     };
     survivors.sort((a, b) => score(a) - score(b));
     const deepest = survivors[0];
-    // Ancestor chain for cycle-outward (deepest → root).
     const chain = [deepest];
     let p = dom[deepest].parentIdx;
     while (p >= 0) { chain.push(p); p = dom[p].parentIdx; }
@@ -444,8 +440,7 @@
     const box = img.getBoundingClientRect();
     const s = dispScale() * domScale();
     const dx = (e.clientX - box.left) / s, dy = (e.clientY - box.top) / s;
-    // If the cursor moved outside the current hoverEl's rect, reset the
-    // cycle depth so the next candidate resolves fresh.
+    // Leaving the hovered element ends its Alt+wheel cycling.
     if (hoverEl) {
       const r = hoverEl.rect;
       if (dx < r.x || dx > r.x + r.w || dy < r.y || dy > r.y + r.h) hitDepth = 0;
@@ -456,8 +451,7 @@
   });
   img.addEventListener('mouseleave', () => { hoverbox.style.display = 'none'; });
 
-  // Alt+wheel cycles the hover through the ancestor chain — deepest → root.
-  // Wheel down = go outward (parent); wheel up = go inward (child).
+  // Alt+wheel walks the ancestor chain: down = outward (parent), up = inward (child).
   stage.addEventListener('wheel', (e) => {
     if (!e.altKey || !pinMode || !hitChain.length) return;
     e.preventDefault();
@@ -678,15 +672,12 @@
   document.addEventListener('keydown', (e) => {
     if (!files.length) return;
     if (openForm) return; // note form owns the keyboard
-    // Ctrl/Meta+arrow always navigates images.
+    // Ctrl/Meta+arrow navigates even while typing in the notes.
     if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowRight') { e.preventDefault(); go(idx + 1); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowLeft')  { e.preventDefault(); go(idx - 1); return; }
     if (e.key === 'a' && document.activeElement !== notes) { e.preventDefault(); togglePin(); return; }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-      // Bare Left/Right = nav BUT only when focus isn't the notes textarea
-      // (typing/dictating in the textarea must never yank the image away).
-      // FB-3C1 déjà: user says "I said once before, fix!!!" — bare-arrow is
-      // the natural nav gesture; Ctrl+arrow was extra friction.
+      // Bare Left/Right navigates, except while typing in the notes.
       if (document.activeElement !== notes) {
         if (e.key === 'ArrowRight') { e.preventDefault(); go(idx + 1); return; }
         if (e.key === 'ArrowLeft')  { e.preventDefault(); go(idx - 1); return; }

@@ -7,8 +7,8 @@ end a turn. Stateless; every prompt re-derives everything.
 
 A checkout counts when a successful tool call in this session's transcript or
 its subagents' (`<transcript dir>/<session>/subagents/agent-*.jsonl`) ran
-`git commit`, `git push`, `git worktree add`, `gh pr create`,
-`scripts/claude-worktree.sh` or a git-broker equivalent in it.
+`git commit`, `git push` or `gh pr create` in it, or created it with
+`git worktree add`, `scripts/claude-worktree.sh` or a git-broker equivalent.
 
 Gaps are measured live with git and gh, without fetching. Never a
 gap: an open green PR awaiting the merge click, pending checks, a closed PR, a

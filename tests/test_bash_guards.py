@@ -67,8 +67,8 @@ def _write_stub(name: str, body: str, executable: bool = True) -> str:
     return path
 
 
-# Every dcg stub also answers `dcg config`: the guard trusts a non-deny only
-# when the user line says `[loaded; full]`, the `[overrides] block` list in force.
+# Every dcg stub also answers `dcg config`: the guard trusts an allow only when
+# the user line reads `[loaded; …]`, the `[overrides] block` list in force.
 DCG_CONFIG_LOADED = (
     "Config file outcomes (lowest → highest priority):\n"
     "  - system: /etc/dcg/config.toml [missing; full]\n"
@@ -76,8 +76,6 @@ DCG_CONFIG_LOADED = (
     "  - automatic project: /repo/.dcg.toml [missing; enforcement-only]\n"
 )
 
-# `printf` is a builtin, so the branch answers even under a PATH holding only
-# the stub.
 _DCG_CONFIG_BRANCH = (
     'if [ "$1" = "config" ]; then\n'
     f"  printf '%s' {shlex.quote(DCG_CONFIG_LOADED)}\n"
@@ -395,10 +393,12 @@ with open(os.path.join(RUNTIME, "settings.json"), encoding="utf-8") as fh:
     SETTINGS = json.load(fh)
 
 
-# `"Bash"` sits in permissions.allow, or every unattended, headless and
-# subagent run stalls on a prompt (`acceptEdits` does not cover Bash).
-# permissions.deny is still consulted before allow, and a hook's `deny`
-# overrides an allow rule, which is why bash-guard.py never emits `allow`.
+# Arm (b), `"Bash"` in permissions.allow: with (a) nothing in allow, every
+# unattended, headless and subagent run stalls on a prompt (`acceptEdits` does
+# not cover Bash); (c) a curated allow list is a third vocabulary to keep in step
+# with the deny globs. permissions.deny is still consulted before allow, and a
+# hook's `deny` overrides an allow rule, which is why bash-guard.py never emits
+# `allow`.
 section("settings.json: the permission surface the switchover creates")
 
 _ALLOW = SETTINGS.get("permissions", {}).get("allow", [])

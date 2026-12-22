@@ -13,7 +13,8 @@ and RUN/expected-result.txt. Writes RUN/reprompt-metrics.json.
 
 PASS: a background subagent ran the check, Ralph never re-prompted or armed,
 and the final message carries the token. FAIL: any re-prompt or arming, or the
-token missing. INCONCLUSIVE (2): the situation under test was not reached.
+token missing or reported before the check finished. INCONCLUSIVE (2): the
+situation under test was not reached.
 """
 from __future__ import annotations
 

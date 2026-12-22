@@ -823,8 +823,8 @@ def managed_root(path: Path) -> Path:
 def wrong_type_path(path: Path, *, directory: bool = False) -> Path | None:
     """What stands where a file (or a directory) goes at path, else None.
 
-    A link or non-directory at an ancestor below the managed root (a link would
-    send the write outside the mirror), else a wrong type at path itself.
+    A link or non-directory at the managed root or an ancestor below it (a link
+    would send the write outside the mirror), else a wrong type at path itself.
     """
     root = managed_root(path)
     for ancestor in reversed(path.parents):
@@ -2207,7 +2207,7 @@ def prepare_references(
 
 def managed_paths() -> tuple[Path, ...]:
     """Every path the mirror owns: the same list as managed_paths in
-    /etc/nixos/home/ai-client-config-sync.nix, which rsyncs each with
+    /etc/nixos/home/ai-client-config-codex-sync.sh, which rsyncs each with
     --delete-after, as sync_codex.publish_stage copies each from its stage.
 
     Inside them the render plan is the whole truth: anything else is pruned and

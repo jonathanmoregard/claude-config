@@ -492,10 +492,11 @@ def redact_dir(path: pathlib.Path, *, required: bool) -> list[str]:
     the errors. Each file is opened once, read-only and O_NOFOLLOW, and
     rewritten through that inode (_rewrite) only when a secret was found.
 
-    REQUIRED fails closed: a file that cannot be scanned is withheld (replaced
-    by a WITHHELD line) and its error returned. The broker sets it, as its runs
-    are Read-allowed. Without it a missing scanner is a warning and the files
-    stay as they are; any other failure still withholds.
+    A file the scanner fails on, or one past the scan limit, is withheld
+    (replaced by a WITHHELD line) and its error returned. REQUIRED, which the
+    broker sets since its runs are Read-allowed, also withholds when the scanner
+    is missing and removes a file that cannot be opened; without it a missing
+    scanner is only a warning and the files stay as they are.
     """
     client = _redaction_client()
     cli = shutil.which(SECRET_REDACT)

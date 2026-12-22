@@ -16,9 +16,9 @@ import os
 import subprocess
 import sys
 
-# A script suite: every check runs at import time and the verdict is the exit
-# status. Under pytest the module skips here; `tests/conftest.py` turns this
-# marker into one test that runs the file as a script.
+# A script suite: main() runs the checks and the verdict is the exit status.
+# Under pytest the module skips here; `tests/conftest.py` turns this marker into
+# one test that runs the file as a script.
 if __name__ != "__main__":
     import pytest
 
@@ -145,6 +145,7 @@ LOCAL_DENY = [
     "timeout 600 bash -c 'until grep -q DONE job.log; do sleep 5; done'",
     "bash -c \"while ! test -f done.flag; do sleep 3; done\"",
     "S=$(sleep 30; cat status.txt); echo $S",
+    # status loops and long timers before a single look
     "for i in $(seq 1 19); do s=$(~/.claude/bin/ai-router status 20260915-192049-93e130 2>&1); case \"$s\" in *running*) sleep 30;; *) break;; esac; done; echo \"$s\"",
     "for i in 1 2 3 4 5 6 7 8; do\n  sleep 60\n  echo \"tick $i  $(date +%H:%M:%S)\"\ndone\n",
     "sleep 580; git log --oneline -1",

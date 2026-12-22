@@ -152,7 +152,7 @@ def _named_tree(entry: dict) -> tuple[tuple[Path, str] | None, str | None, bool]
         candidates.append((override, "AGGREGATOR_READER_DIR", False))
     args = entry.get("args")
     # Normalised: a hand-edited config can put any JSON type here, and
-    # `enumerate(5)` would raise into the silent fail-open floor.
+    # `enumerate(5)` would raise.
     args = args if isinstance(args, list) else []
     for i, a in enumerate(args):
         if a == "--directory" and i + 1 < len(args):
@@ -364,8 +364,8 @@ def _probe_invocation() -> Probe:
     if path is not None:
         note = None
         if path.suffix == ".py":
-            # The source probe, and every test stub: a module with no shebang
-            # and no exec bit.
+            # The source probe, a module with no shebang and no exec bit, and
+            # the .py test stubs.
             argv = [sys.executable, str(path), "--json"]
         else:
             # Anything else is a program; the packaged probe is a bash wrapper.
@@ -525,8 +525,6 @@ def _last_resort(exc: BaseException, probe: Probe | None) -> None:
 def main() -> int:
     probe = None
     try:
-        # Inside the announcing try: with fd 0 closed `sys.stdin` is None, and
-        # the resulting AttributeError must be announced, not silent.
         try:
             # A closed fd 0 is an ordinary way to be launched, not a fault.
             if sys.stdin is not None:
@@ -634,8 +632,7 @@ def _check(probe: Probe) -> int:
         state = verdict["state"]
         summary = verdict["summary"]
         if not isinstance(state, str) or not isinstance(summary, str):
-            # The key existing proves nothing about its type, and a non-string
-            # would raise into the silent floor.
+            # The key existing proves nothing about its type.
             raise TypeError("state and summary must both be strings")
     except (ValueError, KeyError, TypeError):
         _announce(

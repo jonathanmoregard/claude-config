@@ -109,10 +109,11 @@ REDACTIONS = [
         ),
         r"\1[REDACTED:aws-secret]",
     ),
-    # Provider keys used on this host. No leading \b, so a key glued to a word
-    # character (`\nsk-...` in printf, `%3Dsk-...` in a URL) is still caught. The
-    # Anthropic kind is not enumerated: api03, oat01, admin01, the OAuth refresh
-    # token (ort01) and the claude.ai session key (sid01) share the shape.
+    # Provider keys used on this host. The sk-ant-, sk-proj-style and AIza rules
+    # have no leading \b, so such a key glued to a word character (`\nsk-...` in
+    # printf, `%3Dsk-...` in a URL) is still caught. The Anthropic kind is not
+    # enumerated: api03, oat01, admin01, the OAuth refresh token (ort01) and the
+    # claude.ai session key (sid01) share the shape.
     (re.compile(r"sk-ant-[a-z]{2,8}\d{2}-[A-Za-z0-9_-]{20,}"), "[REDACTED:api-key]"),
     (re.compile(r"sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_-]{40,}"), "[REDACTED:api-key]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{12,}"), "[REDACTED:api-key]"),

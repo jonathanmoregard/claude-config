@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Script suite: the checks run at import time and the exit status is the verdict.
+# Script suite: main() runs the checks and the exit status is the verdict.
 # Under pytest the module skips; tests/conftest.py runs it as a script instead.
 if __name__ != "__main__":
     import pytest

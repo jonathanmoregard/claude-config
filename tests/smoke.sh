@@ -93,9 +93,9 @@ fail() {
 }
 info() { echo "  -> $*"; }
 
-# Live-repo isolation: no test may write into a real repo. Mission mode resolves
-# its artifact from the payload cwd (`<cwd>/tasks/mission.md`), not from
-# REFLECT_ROOT, and PreCompact fires it, so every payload cwd is a scratch dir.
+# Live-repo isolation: no test may write into a real repo. Mission mode writes
+# its tasks/ copy and pointer into the payload cwd, not under REFLECT_ROOT, so
+# every payload cwd is a scratch dir.
 TEST_CWD="$(mktemp -d -t reflect-cwd-XXXXXX)"
 
 assert_isolated_cwd() {
@@ -426,9 +426,9 @@ exit 0
 KITTEN
 chmod +x "$STUB_SCRATCH/kitten"
 
-# The PATH this script was invoked with. Only TEST 50 uses it: test_deny_globs.py
-# reads the CLI's wildcard matcher out of the compiled bundle behind `claude`,
-# which the stub has none of. Everything else wants the stubbed PATH.
+# The PATH this script was invoked with, before the stubs go in front. TEST 50a
+# resolves the CLI on it and TEST 50 runs the guard modules with it; everything
+# else wants the stubbed PATH.
 SMOKE_HOST_PATH="$PATH"
 
 export PATH="$SPAWN_SHIM_DIR:$STUB_HELP_DIR:$STUB_SCRATCH:$PATH"
@@ -519,8 +519,8 @@ echo "$PAYLOAD" | bash "$REFLECT_SH" sessionend
 rc=$?
 (( rc == 0 )) || fail "rerun exit=$rc"
 
-# Wait for quiescence, not a duration: a re-run that wrongly spawned a worker
-# would pass whenever the worker was slower than the sleep.
+# Wait for quiescence, not a fixed delay: a wrongly spawned worker slower than
+# the delay would leave the mtime unchanged and pass.
 spawn_wait_quiescent 60 \
   || fail "2: work spawned by the idempotency re-run never finished, so the mtime below is not final: $SPAWN_HOLDERS"
 
@@ -594,8 +594,8 @@ fi
 
 info "two sequential PreCompacts wrote 2 checkpoints, final_complete stayed false"
 
-# The 2nd PreCompact pre-fires mission mode, which writes <cwd>/tasks/mission.md:
-# it must land in the scratch cwd, never the live repo.
+# Expects the 2nd PreCompact to pre-fire mission mode, writing
+# <cwd>/tasks/mission.md: it must land in the scratch cwd, never the live repo.
 assert_repo_tasks_untouched "after TEST 3b (2nd-compact mission pre-fire)"
 for _ in $(seq 1 40); do
   [[ -f "$TEST_CWD/tasks/mission.md" ]] && break
@@ -957,8 +957,8 @@ info "path-traversal rejection OK (${MALF_COUNT} malformed records in $MALF_DIR,
 
 # Errexit starts with TEST 7's `set -e` and stays on for the rest of the file
 # (blocks suspend it with their own `set +e`/`set -e`). From then on a bare
-# failing command aborts with exit 1 and no FAIL: line, so a status to report
-# must be read in an `||` list (`cmd || rc=$?`) or an `if` condition.
+# failing command aborts with its own status and no FAIL: line, so a status to
+# report must be read in an `||` list (`cmd || rc=$?`) or an `if` condition.
 test_begin "TEST 7: worker sentinel gating"
 set +e
 bash "$REFLECT_SH" --worker sessionend </dev/null >/dev/null 2>&1
@@ -1230,10 +1230,10 @@ chmod 755 "$RO_PARENT"
 rm -rf "$RO_PARENT" 2>/dev/null || true
 info "unwritable REFLECT_ROOT surfaced as JSON record + stderr line"
 
-# The detached worker inherits the dispatcher's flock (fd 9) and holds it
-# through the claude call and the mv to final.json. Otherwise a second
-# dispatcher past the reaper window spawns a second worker, and one reflection
-# is lost in the race on final.json.
+# The detached worker takes the per-mode flock itself and holds it through the
+# claude call and the mv to final.json. Otherwise a second dispatcher past the
+# reaper window spawns a second worker, and one reflection is lost in the race
+# on final.json.
 test_begin "TEST 13: stale-reaper race — worker holds lock through claude call"
 
 # Slow stub — 4s so the second dispatcher fires while the first worker is mid-call.
@@ -1290,7 +1290,7 @@ fi
 (( RACE2_CONC_COUNT == 1 )) \
   || fail "expected exactly 1 skipped_concurrent record for the racing dispatcher (got $RACE2_CONC_COUNT). Fix not effective — second dispatcher was not blocked."
 
-# Leftover .artifact-* tmp files would mean a worker lost the mv race.
+# Leftover .artifact-* files would mean a worker wrote its tmp and never moved it.
 LINGER=$(find "$REFLECT_ROOT/sessions/$RACE2_SID" -maxdepth 1 -type f -name '.artifact-*' 2>/dev/null | wc -l)
 (( LINGER == 0 )) \
   || fail "expected 0 leftover .artifact-* tmp files, got $LINGER (indicates racing mv)"
@@ -1481,8 +1481,8 @@ jq -e '.modes.precompact.completed_at != null' "$HANG_MANIFEST" >/dev/null \
   || fail "D3: terminal status must carry completed_at"
 info "hung model: internal timeout won in ${hang_ms}ms, terminal status written"
 
-# The 2nd-compact mission pre-fire runs detached (REFLECT_ASYNC=1). Synchronous,
-# it adds a second model call inside the PreCompact hook and overruns the 60s cap.
+# Expects the 2nd-compact mission pre-fire to run detached: synchronous, it adds a
+# second model call inside the PreCompact hook and overruns the 60s cap.
 test_begin "TEST 17: D2 — mission pre-fire is detached, in-hook time stays bounded"
 # 6s stub: long enough that a synchronous mission call dominates the measurement.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
@@ -2054,8 +2054,8 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# Self-compact: the trigger fires at a fraction of the detected context window
-# and hands reset+resume to idle-handoff. It must be impossible for it to loop.
+# Self-compact: the trigger fires at an absolute token count (FIRE_AT_TOKENS) and
+# hands reset+resume to idle-handoff. It must be impossible for it to loop.
 SC_STATE_DIR="$CLAUDE_SESSIONS_DIR"
 SC_TRIGGER="$WORKTREE/self-compact-trigger.py"
 SC_USAGE="$WORKTREE/context_usage.py"
@@ -2085,7 +2085,7 @@ mk_context_transcript() {
 uncapped() {
   # Run an occupancy entrypoint against the model window only. The entrypoints
   # also read the autoCompactWindow cap from $HOME/.claude/settings.json and
-  # CLAUDE_CODE_AUTO_COMPACT_WINDOW; tests/test_context_window_cap.py covers it.
+  # CLAUDE_CODE_AUTO_COMPACT_WINDOW; both are cleared here.
   local h
   h="$(mktemp -d -t reflect-uncapped-XXXXXX)"
   env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW HOME="$h" "$@"
@@ -2167,7 +2167,7 @@ STUB
 sc_wait_marker() {
   # $1=sid. Polls for what the trigger produces: a request marker and the fire
   # state in the session's directory. The live session writes the handoff over
-  # its terminal; tests/live-kitty.sh covers that.
+  # its terminal, which this suite cannot observe.
   local sid="$1" i
   for (( i = 0; i < 120; i++ )); do
     [[ -f "$CLAUDE_SESSIONS_DIR/$sid/request.json" ]] && \
@@ -3785,8 +3785,7 @@ echo "$(jq -cn --arg sid "$R1_SID" --arg tp "$TRANSCRIPT" --arg cwd "$R1_CWD" \
   '{session_id:$sid,transcript_path:$tp,hook_event_name:"IdleHandoff",cwd:$cwd}')" \
   | bash "$REFLECT_SH" mission || fail "36: mission run failed"
 canonical_stub
-# cwd is the shared scratch dir: one precompact cannot trigger the 2nd-compact
-# pre-fire, but the payload cwd stays isolated anyway.
+# cwd is the shared scratch dir, so this payload stays isolated too.
 echo "$(jq -cn --arg sid "$R1_SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_CWD" \
   '{session_id:$sid,transcript_path:$tp,hook_event_name:"PreCompact",trigger:"manual",cwd:$cwd}')" \
   | bash "$REFLECT_SH" precompact >/dev/null 2>&1 || true
@@ -3878,9 +3877,10 @@ info "36: grant is <session>/handoff/ holding only mission.md; sidecar, manifest
 
 # The freshness gate asks whether anything other than us changed the tree since
 # the transcript. It excludes only what this code can see it wrote: copies named
-# mission.<valid-sid>.md whose line 1 carries our stamp, and the pointer when it
-# is our symlink. A name-shape glob would hide human files such as
-# tasks/mission.notes.md (`notes` is a valid sid) or a hand-written mission.md.
+# mission.<valid-sid>.md whose line 1 carries our stamp, and tasks/mission.md
+# when it is our symlink or a regular file with our stamp. A name-shape glob
+# would hide human files such as tasks/mission.notes.md (`notes` is a valid
+# sid) or a hand-written mission.md.
 if lane_full; then
 test_begin "TEST 37: R2 — only our own writes are excluded from the freshness gate"
 R2_H="$(sc_home)"
@@ -5195,8 +5195,6 @@ info "live repo tasks/ untouched by the full suite"
 TEARDOWN_STATUS="ok"
 TEARDOWN_DETAIL=""
 
-# 90s: a detached worker's sessionend budget plus kill grace, doubled for a
-# loaded machine.
 if ! spawn_wait_quiescent 90; then
   TEARDOWN_STATUS="workers-still-running"
   TEARDOWN_DETAIL="Still live after 90s — these can still write into the temp root, which is
@@ -5216,8 +5214,9 @@ $(find "$REFLECT_ROOT" "$STUB_SCRATCH" "$TEST_CWD" -mindepth 1 -printf '  %T@ %p
 processes/units still tracked (may have appeared after the quiescence check):
 $(spawn_holders)"
   fi
-  # The tracking dir goes last: TEARDOWN_DETAIL is written inside it. `if !`,
-  # because a bare failure under errexit exits 1, which means "a test failed".
+  # Only the shim bin/ goes here: the *_ERR files live in the tracking dir, which
+  # goes with the scratch parent. `if !`, because a bare failure under errexit
+  # exits 1, which means "a test failed".
   TEARDOWN_SHIM_ERR="$SPAWN_TRACK_DIR/teardown-shim-rm.err"
   if ! rm -rf "$SPAWN_SHIM_DIR" 2>"$TEARDOWN_SHIM_ERR"; then
     if [[ "$TEARDOWN_STATUS" == "ok" ]]; then

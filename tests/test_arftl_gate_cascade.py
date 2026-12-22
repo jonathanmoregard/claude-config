@@ -1,8 +1,8 @@
 """The loop-bounds gate in advice-refine-test-loop must behave as written.
 
 The gate decides whether a review loop runs another round, halts, or advances
-a phase, and it is a bash cascade inside SKILL.md. This test extracts the
-cascade from the skill and executes it, so there is no second copy to drift.
+a phase. This test extracts its bash cascade from SKILL.md and executes it, so
+there is no second copy to drift.
 """
 
 from __future__ import annotations
@@ -125,9 +125,6 @@ def test_the_pre_existing_stops_still_route():
 
 def test_cascade_is_exhaustive():
     """Every tuple classifies as exactly one known stop; nothing falls through.
-
-    The sweep runs inside one bash process: a subprocess per tuple would be
-    thousands of forks.
     """
     sweep = f"""
 for new_r in 0 1 2 3 4 5; do

@@ -411,8 +411,8 @@ fi
 [[ ! -d "$REFLECT_ROOT/sessions/$GHOST_SID/subagents/c3ed847041e8aea33" ]]; assert $? "no artifact dir minted for the unreadable agent"
 
 t_begin "A2c: the retired sibling-transcript scan is gone from the source"
-# Comment lines are stripped first: lib.sh keeps a tombstone comment about the
-# retired scan. Only live use (a definition, a call, an env read) must be gone.
+# Comment lines are stripped first: only live use (a definition, a call, an env
+# read) must be gone.
 uncommented() { grep -hvE '^[[:space:]]*#' "$@"; }
 if uncommented "$LIB_SH" "$REFLECT_SH" | grep -q 'find_parent_session_id'; then
   bad "find_parent_session_id is still defined or called in lib.sh/reflect.sh"
@@ -979,14 +979,14 @@ else
   note "the two fires straddled a second boundary ($REC_P1 vs $REC_P2); the count above is a weaker check this run"
 fi
 
-# N1: a --no-session-persistence run (every agent-config-e2e session) fires
-# SessionEnd for a transcript that was never written: no model call, no artifact.
 # resume_call_config_dir — the CLAUDE_CONFIG_DIR the stub saw on the --resume call.
 resume_call_config_dir() {
   awk '/^=== call ===/ { r = / --resume / } r && /^=== env CLAUDE_CONFIG_DIR=/ {
          sub(/^=== env CLAUDE_CONFIG_DIR=/, ""); print; exit }' "$STUB_ARGV_LOG"
 }
 
+# N1: a --no-session-persistence run (every agent-config-e2e session) fires
+# SessionEnd for a never-written transcript: no model call, no final.json.
 no_transcript_case() {
   # $1=label $2=mode $3=sid $4=transcript_path $5=expected reason
   local label="$1" mode="$2" sid="$3" tp="$4" reason="$5" mpath rc

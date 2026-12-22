@@ -451,7 +451,7 @@ REFLECT_ARTIFACT_RETENTION_DAYS=14
 
 # reflect_artifact_gc — removes diagnostic files older than the bound; prints the
 # count. Detached workers only, like reap_stale_started. Regular files at depth 1
-# only, so a mis-set REFLECT_LOG_DIR cannot reach sessions/. Never fatal.
+# only. Never fatal.
 reflect_artifact_gc() {
   local mmin=$(( REFLECT_ARTIFACT_RETENTION_DAYS * 1440 ))
   local removed=0 d f
@@ -463,7 +463,7 @@ reflect_artifact_gc() {
   )
   for d in "${dirs[@]}"; do
     [[ -d "$d" ]] || continue
-    # REFLECT_LOG_DIR is operator-set: never sweep REFLECT_ROOT itself or sessions/.
+    # REFLECT_LOG_DIR is operator-set: refuse REFLECT_ROOT and sessions/ by name.
     case "$d" in
       "$REFLECT_ROOT"|"$REFLECT_ROOT/"|"$REFLECT_ROOT/sessions"|"$REFLECT_ROOT/sessions/"*)
         echo "reflect: refusing to garbage-collect '$d' — that is REFLECT_ROOT itself or inside sessions/, which holds the reflections. Check REFLECT_LOG_DIR." >&2
@@ -485,8 +485,8 @@ reflect_artifact_gc() {
 # and pointer hygiene, so a machine write never lands on a path a human owns.
 
 # Line-1 stamp on the handoff and the human copy. It marks authorship only, for
-# mission_gc and the --mission-copies allowlist; it is not a freshness signal
-# (idle-handoff.sh decides that from git). Strict, so the orchestrator's own
+# mission_gc and the --mission-copies allowlist. NOT A STALENESS SIGNAL: idle-handoff.sh
+# decides that from git. Strict, so the orchestrator's own
 # `<!-- written-against: repo=… -->` comment never matches.
 REFLECT_MISSION_STAMP_RE='^<!-- written-against: sha=([A-Za-z0-9]+|none) ts=[0-9]+ sid=([A-Za-z0-9._-]+) -->$'
 
@@ -547,9 +547,9 @@ mission_project_root() {
 # mission_resolve_handoff <project_dir> [sid] — prints the newest handoff whose cwd
 # sidecar names this project (both mapped through mission_project_root), or returns 1.
 # With <sid>, only that session's handoff is a candidate, so a newer one from another
-# session cannot shadow it. Every input is outside every repo and outside the fork's
-# write grant. Depth is pinned to <sid>/handoff/mission.md, since the fork could
-# create handoff/handoff/mission.md with a planted handoff/cwd beside it.
+# session cannot shadow it. Every input is outside every repo; the cwd sidecar is also
+# outside the fork's write grant. Depth is pinned to <sid>/handoff/mission.md, since
+# the fork could create handoff/handoff/mission.md with a planted handoff/cwd beside it.
 mission_resolve_handoff() {
   local want="${1:-}" want_sid="${2:-}"
   if [[ -z "$want" ]]; then

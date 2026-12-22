@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# session-reflect hook dispatcher: reflect.sh {precompact|sessionend|subagentstop|mission}
-# with the hook payload JSON on stdin. Modes, env and flags: reflect.sh --help.
+# Usage: reflect.sh {precompact|sessionend|subagentstop|mission}, hook payload JSON
+# on stdin. Session-reflect hook dispatcher; modes and env: reflect.sh --help.
 # In a SubagentStop payload `session_id` is the parent session; the subagent is
 # `agent_id`, with its transcript at `agent_transcript_path`.
 
@@ -27,7 +27,7 @@ ARG3="${3:-}"
 # The reflection's own `claude -p` fires the same global hooks, so its SessionEnd
 # would dispatch again, forever. The worker sets REFLECT_SUBPROCESS=1 on that child,
 # and here it only leaves a marker and exits 0, before the mode check so even a bad
-# mode no-ops. _REFLECT_INTERNAL does not reach the child; it only gates --worker.
+# mode no-ops. _REFLECT_INTERNAL is a different sentinel: it only gates --worker.
 if reflect_truthy "${REFLECT_SUBPROCESS:-}"; then
   # Best effort: stdin may be missing or invalid, and nothing here may fail.
   : "${REFLECT_ROOT:=$HOME/.claude/reflections}"
@@ -531,8 +531,8 @@ if [[ "$MODE" != "precompact" ]] && is_already_complete "$manifest_path" "$MODE"
   exit 0
 fi
 
-# Per mode: same-mode fires serialize here and different modes run concurrently;
-# write_manifest's own lock keeps their manifest updates from clobbering each other.
+# Per mode: a second fire of the same mode is dropped as skipped_concurrent, and different
+# modes run concurrently; write_manifest's own lock keeps their manifest updates apart.
 LOCKFILE="${manifest_path}.lock.${MODE}"
 mkdir -p "$(dirname -- "$LOCKFILE")"
 # The lockfile stays: unlinking it would race another dispatcher taking the same lock.
@@ -896,13 +896,12 @@ run_worker() {
   fi
 
   # subagentstop inlines the agent's transcript, since an agent has no session id to
-  # resume. Untrusted text, prompt content for a `--tools ""` subprocess;
-  # reflect_jsonl_to_text has already dropped thinking blocks and tool inputs.
+  # resume. Untrusted text, prompt content for a `--tools ""` subprocess.
   if [[ "$MODE" == "subagentstop" ]]; then
     local agent_block agent_type_label
     agent_block="$(reflect_transcript_extract \
       "$TRANSCRIPT_PATH" "$REFLECT_AGENT_TRANSCRIPT_CAP_BYTES" tail)"
-    # Pure tool traffic extracts to nothing, and an empty block would read as an empty run.
+    # An empty block would read as an empty run.
     if [[ -z "$agent_block" ]]; then
       agent_block="(this agent transcript held no legible message content)"
     fi
@@ -922,8 +921,8 @@ run_worker() {
   local budget
   budget="$(reflect_budget_for "$MODE")"
 
-  # What the attempt strategy did, merged into every terminal manifest write by
-  # _worker_extra, so complete and error manifests carry the same keys.
+  # What the attempt strategy did, merged into manifest writes by _worker_extra so
+  # complete and error manifests carry the same keys. Mission mode's writes skip it.
   local attempt_extra='{}'
 
   # _worker_extra [own-json] — the standing manifest fields + the attempt

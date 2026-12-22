@@ -245,7 +245,7 @@ with Sandbox() as sb:
 
 section("Target discovery — marketplace clones find themselves")
 
-# Discovered from ~/.claude/plugins/marketplaces/*, so a new marketplace is
+# Discovered from the pullers' state directories, so a new marketplace is
 # covered without editing the hook.
 with Sandbox() as sb:
     claude_home = sb.repo("dot-claude")

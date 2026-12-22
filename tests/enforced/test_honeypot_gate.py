@@ -1,8 +1,7 @@
 """The CI gate refuses in every fail-closed direction.
 
-`cmd_run` records a worker exception as INCONCLUSIVE in memory without writing
-a `verdict.json`, so the gate checks an expected set rather than globbing for
-verdict files.
+A run can leave no `verdict.json` (cmd_run's write of a worker fault can fail),
+so the gate checks an expected set rather than globbing for verdict files.
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def test_an_unmeasured_run_blocks(tmp_path):
 
 
 def test_a_run_that_wrote_no_verdict_blocks(tmp_path):
-    # Run 2 left nothing on disk, as a swallowed worker exception does.
+    # Run 2 left nothing on disk, as a failed fault-verdict write in cmd_run does.
     verdict(tmp_path, "candidate", 1, "PASS")
     code, out = gate(tmp_path)
     assert code == 1, out

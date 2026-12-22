@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Continuous delivery for a checkout the harness reads: fast-forward it to
-# whatever has landed on origin. One systemd user unit per repo, selected with
-# CLAUDE_PULL_REPO; output goes to the journal (journalctl --user -u claude-pull).
+# whatever has landed on origin. Run from a systemd unit, which selects the repo
+# with CLAUDE_PULL_REPO; output goes to that unit's journal.
 #
 # Fast-forward only: sessions write to these trees, so a hard reset would destroy
 # in-flight work. Anything that cannot fast-forward fails loudly.

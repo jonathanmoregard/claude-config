@@ -4,8 +4,8 @@
 The recurring bug is an ignore rule pinned to the one filename a writer emitted
 the day the rule was written, while the writer emits another. So instead of "the
 tree is clean now" (true on any morning nothing ran), every known writer's output
-must be accounted for: an own writer writes under ``~/.local/state/<thing>/``, and
-the ``claude`` binary's files are gitignored from its own state registry.
+must be accounted for, either outside the repo or under an ignore rule; the
+``claude`` binary's files are gitignored from its own state registry.
 """
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ GETTER_NAME = re.compile(rb'([A-Za-z_$][\w$]*)$')
 IDENT_BYTE = re.compile(rb'[\w$]')
 
 # Writers we own that must write outside the repo. Each row: (source file, a
-# fragment marking the lines doing the writing, the state-dir root those lines
-# must name, substrings they must not contain).
+# fragment marking the lines doing the writing, the state-dir root the file must
+# name, substrings those lines must not contain).
 RELOCATED_WRITERS = [
     (
         "scripts/proposal-intake-gate.py",

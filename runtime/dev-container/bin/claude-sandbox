@@ -219,7 +219,8 @@ set -euo pipefail
 # missing/empty instead of emitting an empty password and 401'ing silently.
 git config --global credential.helper '!f() { t=/run/gh-token/token; [ -s "$t" ] || { echo "claude-sandbox: $t missing or empty (gh-token.timer dead? token dir cleaned up?)" >&2; exit 1; }; printf "username=x-access-token\npassword=%s\n" "$(cat "$t")"; }; f'
 
-# Egress firewall; re-running flushes and re-applies it.
+# Egress firewall (Layer 2). Idempotent-ish: drops everything else, allows
+# only github + configured registries. Re-running flushes and re-applies.
 if [ -x /workspace/.devcontainer/claude-sandbox-firewall.sh ]; then
     sudo /workspace/.devcontainer/claude-sandbox-firewall.sh || true
 fi
@@ -235,18 +236,23 @@ chmod +x "$POST_SCRIPT"
 FIREWALL_SCRIPT="$REPO_PATH/.devcontainer/claude-sandbox-firewall.sh"
 cat > "$FIREWALL_SCRIPT" <<'EOS'
 #!/usr/bin/env bash
-# Per-container egress lockdown: all outbound HTTP(S) must go through the
-# host's hostname-allowlisted proxy at 172.17.0.1:8888 (claude-sandbox-proxy).
-# DNS is allowed so apps can resolve the destination before CONNECT.
+# Per-container egress lockdown. Everything direct is blocked; all outbound
+# HTTP(S) must go through the host-side hostname-allowlisted proxy at
+# 172.17.0.1:8888 (claude-sandbox-proxy). DNS is allowed so container apps can
+# resolve the destination before CONNECT; that lookup does not itself egress
+# anything useful.
 set -euo pipefail
 
 iptables -F OUTPUT
 iptables -P OUTPUT DROP
 
+# Loopback.
 iptables -A OUTPUT -o lo -j ACCEPT
 
-# DNS only to the configured IPv4 nameservers: a hostname or IPv6 entry would
-# error iptables or pin a resolved address. IPv6 DNS falls under the v6 DROP.
+# DNS: restrict to the nameservers actually configured in the container.
+# Only accept numeric (IPv4) nameserver literals — skip hostnames, IPv6
+# link-local, and anything else that would either error iptables or silently
+# pin a resolved address. IPv6 DNS is blocked by the v6 default-DROP below.
 while read -r _ ns _; do
     case "$ns" in
         ''|'#'*) continue ;;
@@ -262,8 +268,9 @@ iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 # The egress proxy on the docker bridge. All HTTP(S) egress funnels here.
 iptables -A OUTPUT -d 172.17.0.1 -p tcp --dport 8888 -j ACCEPT
 
-# IPv6: DROP everything. The proxy listens on v4 only, and a v6 ACCEPT would
-# bypass the v4 allowlist.
+# IPv6: default-DROP everything. The proxy only listens on v4, and no
+# allowlisted destination needs IPv6 from inside the container. Leaving v6
+# default-ACCEPT would silently bypass the v4 allowlist.
 if command -v ip6tables >/dev/null 2>&1; then
     ip6tables -F OUTPUT 2>/dev/null || true
     ip6tables -P OUTPUT DROP 2>/dev/null || true

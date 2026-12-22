@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-# Not imported from `conftest`: two directories in this tree hold one, and in a
-# whole-tree run the import resolves to tests/ai-router/conftest.py.
+# Not imported from `conftest`: several directories in this tree hold one, and
+# in a whole-tree run the import resolves to whichever was imported last.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 RUNTIME = Path(REPO_ROOT) / "runtime" if (Path(REPO_ROOT) / "runtime").is_dir() else Path(REPO_ROOT)
@@ -201,8 +201,7 @@ def test_hook_is_stdlib_only_and_never_runs_the_aggregator_cli():
     source = HOOK.read_text(encoding="utf-8")
     assert "import aggregator" not in source and "from aggregator" not in source
     for forbidden in ("aggregator status", "aggregator ingest", "aggregator query"):
-        # The docstring names these in prose; only a quoted subprocess
-        # argument counts.
+        # Only a quoted subprocess argument counts, not a mention in prose.
         assert f'"{forbidden}"' not in source and f"'{forbidden}'" not in source, (
             f"the hook appears to invoke `{forbidden}`, which migrates the cache"
         )
@@ -260,12 +259,12 @@ def _locate_real_probe() -> Path | None:
     return None
 
 
-# Probe selection: the hook prefers the ``aggregator-schema-probe`` console
-# script beside the ``aggregator-mcp`` binary ~/.claude.json names. A
-# ``~/Repos/aggregator`` checkout may be on another branch than the reader
-# Claude Code runs.
+# Probe selection: below the override and a named tree, the hook prefers the
+# ``aggregator-schema-probe`` console script beside the ``aggregator-mcp``
+# binary ~/.claude.json names to the ``~/Repos/aggregator`` guess, which may be
+# on another branch than the reader Claude Code runs.
 #
-# Every test below sets ``HOME`` before importing the hook, because
+# Set ``HOME`` before importing the hook when a test depends on the guess:
 # ``DEFAULT_READER_DIR`` is computed at import time.
 
 PROBE_STUB_SH = """\
@@ -909,8 +908,8 @@ def test_the_override_can_point_at_the_packaged_probe(tmp_path):
 
 
 def test_a_python_override_is_still_run_through_this_interpreter(tmp_path):
-    """A .py probe has no shebang and no exec bit. Every stub here is one, and
-    the systemd sibling runs the source probe the same way."""
+    """A .py probe has no shebang and no exec bit. Every ``_write_probe`` stub is
+    one, and the systemd sibling runs the source probe the same way."""
     probe = _write_probe(tmp_path, _payload("dead", "down", "cache 5, reader 6"), 20)
     os.chmod(probe, 0o644)
     home = _fake_home(tmp_path, {})
@@ -1338,8 +1337,7 @@ def test_a_command_naming_an_unknown_user_falls_through_instead_of_crashing(
 
 
 # `os.stat` raises ValueError, not OSError, on a path with a NUL byte or a lone
-# surrogate, and both are legal in JSON strings. Such a path disqualifies the
-# tier that reads it and nothing more.
+# surrogate, and both are legal in JSON strings.
 
 NUL = "\x00"
 

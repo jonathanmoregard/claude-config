@@ -6,7 +6,8 @@
 # matching attack. So the job takes no secrets, declares read-only
 # permissions, and never fetches the vendored submodules.
 #
-# This is the enforcement point; a client-side hook is skipped by `--no-verify`.
+# This is the enforcement point; a client-side hook is skipped by `--no-verify`,
+# and `core.hooksPath` is local config.
 # It binds only because `checks` is a required status check on master, a
 # repository setting outside this file. Every step discovers its own work, and
 # what it excludes is named with the reason.
@@ -50,11 +51,12 @@ jobs:
       - name: No declared entrypoint names a dev-only tree
         run: python3 runtime/scripts/lint-runtime-entrypoints.py
 
-      # `shfmt` is the backcheck's shell parser. Without it every `classify()`
-      # answers `unknown:shfmt-unavailable`, which looks like a broken suite, so
-      # it gets its own step and a version print. `go install ...@version` is
-      # verified against the Go checksum database, so only the version needs
-      # bumping, and the module proxy does not depend on Ubuntu's mirrors.
+      # `shfmt` is the backcheck's shell parser (tests/agent-e2e/_lib/denied.py).
+      # Without it that parser raises Unreadable, which looks like a broken suite,
+      # so the tool is provisioned rather than the test degraded, in its own step
+      # with a version print. `go install ...@version` is verified against the Go
+      # checksum database, so only the version needs bumping, and the module proxy
+      # does not depend on Ubuntu's mirrors.
       - name: The shell parser the backcheck depends on is present
         run: |
           if ! .github/scripts/go-install.sh mvdan.cc/sh/v3/cmd/shfmt@v3.12.0; then
@@ -107,13 +109,7 @@ jobs:
       # The whole tree, never a list: a suite added later is enforced without
       # editing this file. Self-running script suites skip themselves under pytest
       # with `script suite:`, and tests/conftest.py (pytest_pycollect_makemodule)
-      # runs each as one subprocess test. Modules marked `live suite:` make paid
-      # `claude -p` calls at import time and are skipped; run them as
-      # `python3 tests/<module>.py`.
-      #
-      # Exclusions follow. `--deselect` rather than `--ignore` wherever the rest
-      # of the file passes, so its passing cases stay in the gate. Nothing is
-      # excluded for flaking; a flaky suite is hardened instead.
+      # runs each as one subprocess test.
       #
       # The `live suite:` gate is the counterpart: two modules drive a real paid
       # `claude -p` AT IMPORT TIME, so merely collecting them starts billable

@@ -78,8 +78,8 @@ def test_round_trip_matrix_checks_clean_and_rerenders_as_no_op() -> None:
             assert not changed, f"{label}: unchanged inputs rewrote {changed}"
 
 
-# What /etc/nixos/home/ai-client-config-sync.nix carries from the live home
-# into the staged home it renders into; everything else renders from scratch.
+# What /etc/nixos/home/ai-client-config-codex-sync.sh carries from the live
+# home into the staged home it renders into; the rest renders from scratch.
 STAGED_MERGE_INPUTS = (
     ".codex/config.toml",
     ".codex/rules/default.rules",
@@ -248,8 +248,8 @@ def test_sync_repairs_a_damaged_wrapper_it_published() -> None:
         assert not skill.parent.exists()
 
 
-# managed_paths in /etc/nixos/home/ai-client-config-sync.nix, relative to HOME.
-# Its rsync --delete-after prunes anything else under them.
+# managed_paths in /etc/nixos/home/ai-client-config-codex-sync.sh, relative to
+# HOME. Its rsync --delete-after prunes anything else under them.
 PUBLISH_MANAGED_PATHS = tuple(
     Path(path)
     for path in (

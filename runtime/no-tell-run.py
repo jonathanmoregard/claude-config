@@ -13,7 +13,7 @@ import sys
 
 DCG_PATH = os.path.expanduser("~/.local/bin/dcg")
 
-# Message must mention running/executing for any flag to fire.
+# An inline command counts only after a run/execute word on its line.
 RUN_WORD_RE = re.compile(
     r'\b(?:run|running|execute|executing|try\s+running)\b',
     re.IGNORECASE,

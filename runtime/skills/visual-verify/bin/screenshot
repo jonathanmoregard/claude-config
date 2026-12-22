@@ -420,7 +420,7 @@ async def _capture_body(
             await el.screenshot(path=str(out_path), timeout=SEL_TIMEOUT_MS)
         except Exception as e:
             sys.stderr.write(f"[visual-verify] selector capture failed: {e} — falling back to full-page (marked [shot!])\n")
-            # Marked, so the PNG name does not claim the selector rendered.
+            # Marked [shot!] in the listing and index: the PNG keeps the selector's name.
             artifacts["shot_failed"] = str(e)
             await page.screenshot(path=str(out_path), full_page=True)
     else:

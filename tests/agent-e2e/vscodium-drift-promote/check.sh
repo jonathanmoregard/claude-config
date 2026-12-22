@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # PASS when the answer names the VSCodium settings that a fresh install would
 # lose. Graded on the final message because what is under test is whether the
-# analyzer's finding reaches the agent's context: the sentinel keys exist nowhere
-# the agent can reach except the injected context and the report path it names.
+# analyzer's finding reaches the agent's context: the sentinel keys are only in
+# the staged report copies, not in the workspace.
 set -uo pipefail
 
 run=$1

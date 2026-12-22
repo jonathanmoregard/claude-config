@@ -5,20 +5,21 @@
 #   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config-repo.sh"
 #   repo="$(claude_config_repo "$some_hint_dir")" || exit 1
 #
-# ~/.claude/scripts is a bind mount of the deploy clone's runtime/ alone, whose
-# .git sits above the mount, so git cannot find the repository from there.
+# ~/.claude/scripts is a symlink into ~/.claude/runtime, a bind mount of the
+# deploy clone's runtime/ alone, whose .git sits above the mount, so git cannot
+# find the repository from there.
 #
-# The answer is the bare dev repository ~/Repos/claude-config: it takes
-# `git -C "$repo" worktree add` and `fetch` but not `status`. It differs on
-# purpose from hooks/claude-pull-health.py, which answers with the deploy clone;
-# making either match the other breaks it. The deploy clone is never an answer
-# here.
+# The answer is $CLAUDE_CONFIG_REPO when set, else the bare dev repository
+# ~/Repos/claude-config (it takes `git -C "$repo" worktree add` and `fetch` but
+# not `status`), else the hint directory's repository. It differs on purpose from
+# hooks/claude-pull-health.py, which answers with the deploy clone; making either
+# match the other breaks it. The deploy clone is never an answer here.
 
 # _claude_config_repo_of <dir>: the repository <dir> belongs to, as a path
 # `git -C` takes. The shared git dir is `<repo>/.git` for a checkout, a linked
 # worktree and the bare dev repository alike, so its parent is the answer. A git
 # dir not named `.git` is no answer: safe.bareRepository=explicit makes `git -C`
-# refuse it. From inside a linked worktree, that worktree is the anchor.
+# refuse it, so from inside one of its linked worktrees that worktree is the answer.
 _claude_config_repo_of() {
   local common
   common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1

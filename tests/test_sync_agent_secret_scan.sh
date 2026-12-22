@@ -4,8 +4,8 @@
 # what the agent writes, so the agent only commits and the wrapper scans the
 # outgoing commits, pushing only when they are clean.
 #
-# Offline: a stub `claude` plays the agent and pushes only when its argv grants
-# `Bash(git push:*)`. Bare origin and clone live under a temp dir.
+# Offline: a stub `claude` plays the agent and pushes as AGENT_PUSH says. Bare
+# origin and clone live under a temp dir.
 #
 # Run:  tests/test_sync_agent_secret_scan.sh
 set -uo pipefail

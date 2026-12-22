@@ -84,7 +84,7 @@ def state_dir(tmp_path):
     return str(d)
 
 
-# Script suites run their checks at import time and exit 0 on success. Each
+# Script suites check when run as a file and exit 0 on success. Each
 # skips itself under pytest with `pytest.skip("script suite: ...",
 # allow_module_level=True)`; this hook runs such a file in a subprocess as one
 # test. A `live suite:` gate drives a paid CLI and is not matched.

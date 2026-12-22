@@ -161,9 +161,8 @@ def _arm_watchdog() -> None:
         signal.signal(signal.SIGALRM, _on_deadline)
         signal.setitimer(signal.ITIMER_REAL, GUARD_DEADLINE_S)
     except (ValueError, OSError, AttributeError) as exc:
-        # No SIGALRM (non-POSIX, or not the main thread). Unarmed, _remaining_budget()
-        # gives each git call a flat NIXOS_GIT_TIMEOUT_S, and dcg plus a few git calls
-        # can outrun the harness timeout, which is fail-open. So deny.
+        # No SIGALRM (non-POSIX, or not the main thread): nothing enforces the whole-hook
+        # deadline, and a run past the harness timeout is fail-open. So deny.
         _fail_closed(
             "the guard could not arm its own deadline "
             f"({type(exc).__name__}: {exc}), so it cannot guarantee a verdict "
@@ -1230,8 +1229,8 @@ def _pipefail_set(stage: str) -> bool | None:
 # The `gh api` deny globs in settings.json are case-sensitive and see only the
 # command text, so `-X put`, the REST branch-merge endpoint and a GraphQL
 # query read from a file pass them. Without parsing gh's flags, any argument
-# ending in a merge endpoint next to any method or field flag is refused, as
-# is a GraphQL call whose query cannot be read.
+# ending in a merge endpoint next to a method or field flag other than `-X GET`
+# is refused, as is a GraphQL call whose query cannot be read.
 _GH_MERGE_MUTATIONS = re.compile(
     r"enablePullRequestAutoMerge|mergePullRequest|enqueuePullRequest|mergeBranch", re.IGNORECASE)
 _GH_MERGE_ENDPOINT = re.compile(r"\S*/(?:pulls/[^/\s]+/merge|merges)/?")
@@ -1484,7 +1483,7 @@ def _repo_has_nixos_remote(repo_root: str) -> bool:
     is still gated."""
     rc, out, err = _nixos_git(repo_root, ["remote", "-v"])
     if rc != 0:
-        # rev-parse already answered for this path, so it is a working tree: a
+        # rev-parse already answered for this path, so it is a repository: a
         # failure here means git could not list its remotes, not that there are none,
         # and False would switch the gate off.
         _fail_closed(
@@ -2324,8 +2323,8 @@ def _check_ci_poll(command: str, background: bool) -> str | None:
 
 # Layer 5b: foreground waits on local state: a log, a marker file or a process.
 # Matching is structural, since denying one spelling just renames the symptom:
-# a sleep in any while/until loop counts, as does one in a for loop that breaks
-# or reads state, and a long sleep next to a local status read.
+# _is_wait_loop decides which loops wait, and a long sleep next to a local status
+# read counts too.
 _LOCAL_POLL_HINT = (
     "bash-guard: foreground wait denied — this command sleeps in a loop, or "
     "sleeps and then reads a log, file or process, to wait for local work. A "

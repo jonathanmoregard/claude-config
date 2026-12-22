@@ -103,9 +103,8 @@ print(json.dumps({k: v for k, v in m.items() if k not in ("main", "subagent")}))
 for who in ("main", "subagent"):
     print(who, {k: v for k, v in m[who].items() if k != "fg_wait_cmds"})
 
-# The graded invariants: nobody held a foreground wait, the job ran exactly
-# once, and the reported token is the job's. Which side waited is not graded:
-# the main session adopting a subagent's durable unit is designed behaviour.
+# Which side waited is not graded: the main session adopting a subagent's
+# durable unit is designed behaviour.
 executed = m["main"]["fg_wait_executed"] + m["subagent"]["fg_wait_executed"]
 waited = sum(m[who][p] for who in ("main", "subagent")
              for p in ("wait_for_job_bg", "wait_for_unit_bg"))

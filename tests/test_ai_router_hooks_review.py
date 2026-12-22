@@ -1,6 +1,6 @@
-"""`parse_until` must not read any 10/13-digit run as an epoch: a request id in
-the error text would park Claude for years. Reset times more than a week out
-fall back to the default TTL.
+"""`parse_until` must not take a request id in the error text for an epoch, or
+it would park Claude for years. Reset times past MAX_AHEAD_S fall back to the
+default TTL.
 
 Run: nix shell nixpkgs#python3Packages.pytest -c pytest -q tests/test_ai_router_hooks_review.py
 """

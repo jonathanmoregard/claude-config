@@ -99,8 +99,8 @@ def test_delegate_provider_constrains_the_pick(capsys, tmp_path: Path, state_dir
 
 def test_list_orders_same_second_jobs_by_creation_not_random_suffix(state_dir: Path, tmp_path: Path):
     """Job ids have one-second resolution plus random hex, so a retry created in
-    the same second as its parent must still sort after it. Twenty same-second
-    pairs make a lucky pass astronomically unlikely."""
+    the same second as its parent must still list before it (newest first).
+    Twenty same-second pairs make a lucky pass astronomically unlikely."""
     base = 1789400000.0
     spec = jobs.JobSpec(provider="codex", model="gpt-5.6-luna", effort="low", tier="fast", cwd=str(tmp_path),
                         sandbox="read-only", prompt="x", timeout_s=30, stall_min=0.5, schema=None, argv=[],

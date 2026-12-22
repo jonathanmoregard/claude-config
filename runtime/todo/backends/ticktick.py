@@ -1,8 +1,9 @@
 """TickTick Open API backend.
 
 The Open API issues no refresh tokens, so refreshing means re-authorizing in the
-browser: when the token is within EXPIRY_MARGIN_SECONDS of expiry, or once after a
-401. Where that needs a browser and none can open (cron, no TTY), it raises
+browser when the token is within EXPIRY_MARGIN_SECONDS of expiry. A 401 retries
+once: with the env file's token when it holds one, else after re-authorizing.
+Where that needs a browser and none can open (cron, no TTY), it raises
 ``LoginRequired``. New tokens are written back to ``~/.config/todo/env``.
 """
 from __future__ import annotations

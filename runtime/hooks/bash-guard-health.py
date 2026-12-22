@@ -2,8 +2,8 @@
 """SessionStart health check for the fail-closed bash guards.
 
 Reports three states:
-  1. Guard down: dcg absent, not executable, its config missing, or the ingress
-     vocabulary gone. bash-guard.py fails closed, so Bash is about to be refused.
+  1. Guard down: dcg absent, not executable or its config missing (bash-guard.py
+     then refuses Bash), or the ingress vocabulary gone.
   2. Guard armed on the full config: silent.
   3. Guard armed on the bootstrap fallback that nixos-config seeds on a fresh
      host: announced, never denied. Refusing every command there would lock the
@@ -13,8 +13,8 @@ The state comes from dcg's own loader (`dcg config --format json`): the
 BOOTSTRAP FALLBACK sentinel in `.overrides.block[].reason`, and the block list
 probed with one command per rule class, so a reworded seed still fires.
 `.config_sources[]` cannot tell 2 from 3: the seed sits at the operator's own path.
-nixos-config's marker file only corroborates a live reading; one the loader
-contradicts is stale. A `dcg config` that will not run or answer readably is
+A fallback marker from nixos-config that the loader contradicts is stale.
+A `dcg config` that will not run or answer readably is
 reported as down, since bash-guard.py refuses Bash in that state.
 """
 from __future__ import annotations
@@ -110,8 +110,8 @@ _TEXT_OUTCOME = re.compile(
 
 # Used only when a live reading proved the file is the seed; otherwise the file
 # is the operator's and is never removed. Mirrors home/dcg.nix's `remedy`;
-# change both together. Never name a git checkout in ~/.claude as the fix: on a
-# projected host ~/.claude is a read-only projection.
+# change both together. A projected ~/.claude is a read-only projection, not a
+# git checkout, so `git checkout` is offered only for a flat ~/.claude checkout.
 _SEED_COLLISION_STEPS = (
     "FIX (safe only because a live reading just proved this file IS the seed, "
     "byte-identical to nixos-config's home/dcg-fallback.toml — nothing of "
@@ -135,7 +135,7 @@ _SEED_COLLISION_STEPS = (
 )
 
 # Everything else: dcg could not load a usable config, or loaded one this check
-# cannot identify, so the file is treated as the operator's and never touched.
+# cannot identify, so the remedy never removes or overwrites the file.
 _LOADER_FAILURE_STEPS = (
     "FIX: this does NOT say your config is the bootstrap seed — it says dcg "
     "could not load a usable rule set — so treat the file at "
@@ -169,8 +169,8 @@ def _resolve_dcg() -> str:
 def _covered_classes(block) -> tuple[set[str], int]:
     """Which rule classes the loaded pattern list covers: (labels, uninspectable).
 
-    `uninspectable` counts entries whose pattern Python's `re` cannot compile;
-    they are reported, not counted as absent.
+    `uninspectable` counts entries whose pattern Python's `re` cannot compile, so
+    the classes only they cover read as missing.
     """
     compiled = []
     uninspectable = 0
@@ -512,8 +512,8 @@ def _dcg_rule_set_faults(dcg_path: str, cfg_path: str, marker_path: str,
 
     # With self_heal_hook on (upstream's default), each bare-`dcg` call rewrites
     # ~/.claude/settings.json to put its own PreToolUse entry ahead of the guard.
-    # Announced, not denied: the guard still works. `is True`: any other value, a
-    # non-dict `general` included, stays quiet.
+    # Announced, not denied: the guard still works. `is True`: any other value
+    # stays quiet.
     # arftl-allow: suppression-marker — reasoning directly above.
     if (doc.get("general") or {}).get("self_heal_hook") is True:  # type: ignore[union-attr]
         faults.append((REDUCED, (

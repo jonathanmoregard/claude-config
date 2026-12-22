@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The grader for `claudemd-excludes-vendor` is the measuring instrument.
 
-It whitelists one tool sequence (one successful read of README.md, nothing else
-touching the vendored tree) and scores any other run INCONCLUSIVE. Each
-fixture's final message carries both witnesses, so any other verdict means the
-guard under test did not fire.
+It whitelists one tool sequence (one successful read of README.md and no other
+tool call) and scores any other run INCONCLUSIVE. Each fixture's final message
+carries both witnesses, so any other verdict means the guard under test did not
+fire.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """

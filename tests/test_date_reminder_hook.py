@@ -13,8 +13,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-# A script suite: every check runs at import, so under pytest the module skips
-# here. tests/conftest.py turns the skip into one test that runs the file.
+# A script suite, run as a file: under pytest the module skips here, and
+# tests/conftest.py turns the skip into one test that runs the file.
 if __name__ != "__main__":
     import pytest
 

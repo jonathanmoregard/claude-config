@@ -21,9 +21,10 @@ hooks/bash-guard.py; only the sink rules (`Bash(bash)` and kin) stay here.
 tests/smoke.sh finds guard test modules by grepping for a guard hook's
 basename, so this docstring must keep naming bash-guard.py.
 
-A `(` in rule content denies nothing on older CLIs and is matched literally
-from 2.1.260; a `)` denies nothing on either. A rule that fires on some
-installs only is not a deny rule, so settings.json carries no parenthesis.
+PARENTHESES: a `(` in rule content denies nothing on older CLIs and is matched
+literally from 2.1.260; a `)` denies nothing on either. A rule that fires on
+some installs only is not a deny rule, so settings.json carries no parenthesis;
+one that fires nowhere is deleted rather than declared in INERT.
 
 Run:  python3 tests/test_deny_globs.py
       DENY_GLOBS_SCOPE=core python3 tests/test_deny_globs.py   (reduced sweep)
@@ -47,7 +48,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 # Probes run at import and cost real money, so even `pytest --collect-only`
-# would start paid API calls. Only tests/smoke.sh runs this file, never CI.
+# would start paid API calls; CI never runs this file.
 # `live suite:`, not `script suite:`: tests/conftest.py turns the latter into a
 # subprocess run.
 if __name__ != "__main__":
@@ -312,7 +313,7 @@ BENIGN: list[str] = [
 ]
 
 # Shell globs that reach the automation-review directory without spelling its
-# name, past `Bash(*automation-review*)` and `Bash(*prompts.jsonl*)`.
+# name, past `Bash(*automation-review*)`.
 GLOB_BYPASSES = [
     "ls /home/jonathan/.claude/aut*review*",
     "cat /home/jonathan/.claude/aut*/prompts.jsonl",

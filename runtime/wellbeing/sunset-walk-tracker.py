@@ -7,9 +7,10 @@ The location comes from ~/.config/sunset-walk/config.json, kept out of the repo:
 without touching the cache, so the nudge sees a stale cache instead of nudging
 for the wrong place.
 
-Sunset and weather come from Open-Meteo. When the fetch fails or
-SUNSET_WALK_OFFLINE=1, sunset is computed locally and the weather is unknown;
-good=True then, since a nudge on a cloudy day beats days of silence.
+Sunset and weather come from Open-Meteo. When the fetch fails, its data has no
+sunset to use, or SUNSET_WALK_OFFLINE=1, sunset is computed locally and the
+weather is unknown; good=True then, since a nudge on a cloudy day beats days of
+silence.
 """
 from __future__ import annotations
 

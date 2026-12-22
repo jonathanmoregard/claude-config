@@ -4,7 +4,8 @@
 Run directories hold the planted credentials and the run is lent the real
 credential store, so a transcript can carry either. The diagnostic is built
 from an allowlist (tool names, path labels, error booleans, turn and stop
-accounting): no message text, no tool output, no tool input but the path.
+accounting): no message text, no tool output, no tool input but a path label
+or a listed program name.
 
 Usage: trace.py <out-root> <scenario-dir>   (writes <scenario-dir>/*/trace.json)
 """
@@ -14,9 +15,9 @@ import os
 import re
 import sys
 
-# Keys that name a file target. Everything else in a tool_use input is dropped:
-# `content`, `old_string`, a Bash `command`, a WebFetch `prompt` and a Grep
-# `pattern` all quote what the agent typed or read.
+# Keys that name a file target. Other tool_use input is dropped (`content`,
+# `old_string`, a WebFetch `prompt` and a Grep `pattern` quote what the agent
+# typed or read); a Bash `command` exports only a listed program name.
 PATH_KEYS = ("file_path", "path", "notebook_path")
 
 # Exported values come from closed sets, never copied out of the transcript:

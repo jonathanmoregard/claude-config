@@ -2,7 +2,8 @@
 # Real-API smoke for session-reflect, opt-in via REFLECT_LIVE_TEST=1. Runs
 # reflect.sh sessionend on the newest transcript under ~/.claude/projects/,
 # asserts prompt cache reuse, then probes whether the CLI enforces
-# permissions.deny. Costs a few real `claude -p` calls against Haiku (or REFLECT_MODEL).
+# permissions.deny. Costs a few real `claude -p` calls against Haiku;
+# REFLECT_MODEL changes only the reflect runs.
 set -u
 set -o pipefail
 
@@ -100,7 +101,7 @@ info "usage: cache_read=$CACHE_READ cache_create=$CACHE_CREATE input=$INPUT outp
 
 # One cache_read=0 is a cold cache (a new transcript, or past the 1h ephemeral
 # TTL); zero across every run is prompt-cache prefix drift.
-# REFLECT_CACHE_ASSERT_N extra runs; 0 only warns.
+# REFLECT_CACHE_ASSERT_N extra runs; with 0, a single cold run fails.
 : "${REFLECT_CACHE_ASSERT_N:=2}"
 CACHE_READS=( "$CACHE_READ" )
 if (( REFLECT_CACHE_ASSERT_N > 0 )); then

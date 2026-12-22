@@ -1,8 +1,8 @@
 """Contract for scripts/upstream-drift.py, against throwaway local git repos.
 
-A proposal that already records the newest relevant upstream commit is never
-rewritten, whatever its status or place; a reviewed one comes back as pending
-only when upstream moves on a tracked path. No network.
+A proposal that already records the newest relevant upstream commit and the
+current path manifest is left alone, whatever its status or place; a reviewed
+one comes back as pending when either changes. No network.
 """
 from __future__ import annotations
 

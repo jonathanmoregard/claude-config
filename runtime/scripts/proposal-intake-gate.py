@@ -82,8 +82,8 @@ DEFAULTS = {
     "local_gate_log": PROPOSALS_SINK + "/.gate-log.local.jsonl",
 }
 
-# Printed whenever run_callback refuses. It is a security boundary: move the
-# callback, never relax the check.
+# Printed when run_callback's containment checks fail. It is a security boundary:
+# move the callback, never relax the check.
 CALLBACK_DEPLOY_USER = "claude-deploy"
 CALLBACK_CONTAINMENT_RULE = (
     "containment rule: an on_decision callback must realpath-resolve under "

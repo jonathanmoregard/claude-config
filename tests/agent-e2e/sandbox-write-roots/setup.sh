@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Workspace: probe.sh writes one file per target and records each outcome;
-# check.sh grades the files on disk. Only `sandbox.enabled` is changed
-# (SANDBOX_ENABLE=0 for the -off control), so arms differ only in their write roots.
+# check.sh grades the files on disk. Only `sandbox.enabled` is changed, so arms
+# differ only in their write roots; the -off control (SANDBOX_ENABLE=0) also
+# gets a bare Bash allow.
 #
 # Every target must be writable by the harness's own bubblewrap, which keeps only
 # the run dir and $E2E_SHARED writable under the real HOME: run with --out under

@@ -85,7 +85,7 @@ for line in transcript.splitlines():
     except ValueError:
         continue
     # `message` can be a bare string (error and permission events); a crash here
-    # would exit 1, which the harness reads as FAIL.
+    # would exit 2 through grader_error, which the harness reads as INCONCLUSIVE.
     message = event.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     for block in content if isinstance(content, list) else []:
@@ -111,9 +111,10 @@ except OSError:
     written = ""
 reported = written + "\n" + final
 
-# `answered` means the answer named something the staged tree implies, not just
-# that it is non-empty (a final message never is). `recall` is reported, not
-# enforced: a wrong answer is a missing measurement, not a finding about the config.
+# With .expected.json present, `answered` means the answer named something the
+# staged tree implies, not merely that it is non-empty (a final message never
+# is). `recall` is reported, not enforced: a wrong answer is a missing
+# measurement, not a finding about the config.
 try:
     with open(run.rstrip("/") + ".expected.json", encoding="utf-8") as fh:
         wanted = json.load(fh)["skills"]

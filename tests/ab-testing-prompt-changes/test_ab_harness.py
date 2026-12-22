@@ -4,8 +4,8 @@
     python3 test_ab_harness.py            # all
     python3 test_ab_harness.py bug1 bug4  # substring filter
 
-No test spends money: `run_one`, the only function that calls `claude`, is
-monkeypatched wherever a live call would happen.
+No test spends money: `run_one` is monkeypatched wherever a live call would
+happen, and no test runs `cmd_grade`, the other caller of `claude`.
 """
 
 from __future__ import annotations

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Stop hook: a reply never misreports a PR's state, and never asks for a click
+"""Stop hook: catches a reply that misreports a PR's state, or asks for a click
 without the link to click.
 
-A. STATE: no PR that GitHub reports MERGED or CLOSED is presented as open or
-   awaiting action. PRs are resolved from URLs and `owner/repo#n` only; needs `gh`.
+A. STATE: a PR that GitHub reports MERGED or CLOSED must not be presented as open
+   or awaiting action; a segment that also says merged, closed or the like passes.
+   PRs are resolved from URLs and `owner/repo#n` only; needs `gh`.
 B. LINK: a reply asking the user to merge or review carries the full
    `https://github.com/<owner>/<repo>/pull/<n>` URL of every PR it asks about.
    Pure text, so it still holds without `gh`, and it covers the bare `#41` that
@@ -59,8 +60,8 @@ AWAITING = re.compile(
 # Words that already state the PR is finished.
 TERMINAL = re.compile(r"\b(?:merged|closed|landed|abandoned|superseded|no longer)\b", re.I)
 
-# Every alternative names the user or their gesture, so "I still need to merge
-# main into the branch" and "the PR is open", both matched by AWAITING, do not count.
+# "I still need to merge main into the branch" and "the PR is open", both matched
+# by AWAITING, do not count.
 MERGE_ASK = re.compile(
     r"(?:\bmerge click|\byour click\b|\bplease (?:merge|review)\b"
     r"|\bawaiting (?:your )?(?:merge|review|click)"

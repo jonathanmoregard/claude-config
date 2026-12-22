@@ -2,8 +2,8 @@
 """PreToolUse guard: block raw transcript reads, redirect to the aggregator.
 
 A deny cancels the call and hands permissionDecisionReason to the model, so it
-learns which tool to use. Only Read/Grep aimed at ~/.claude/projects/**/*.jsonl
-is blocked; the memory directory, other project state and all of Bash pass.
+learns which tool to use. Blocked: a Read of ~/.claude/projects/**/*.jsonl and any
+Grep under ~/.claude/projects. Other Reads there, memory included, and Bash pass.
 
 AGGREGATOR_GUARD_OFF=1 disables it, e.g. to debug the aggregator's session
 parser on the raw bytes.

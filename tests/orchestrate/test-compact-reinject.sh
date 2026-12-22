@@ -39,8 +39,6 @@ OUT=$(run)
 [[ -z "$OUT" ]] || { echo "FAIL: leftover ralph state produced output; got: $OUT"; exit 1; }
 
 # Case 2: fresh mission beside the leftover state → the mission reminder only.
-# A repo-local tasks/ (in practice a symlink to the notes dir) wins over the
-# userspace notes dir.
 mkdir -p tasks
 : > tasks/mission.md
 OUT=$(run)

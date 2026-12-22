@@ -1,5 +1,5 @@
-"""Quota probes, parsers, cache and rejection markers. The fixtures under
-fixtures/ are verbatim captured app-server responses."""
+"""Quota probes, parsers, cache and rejection markers. The codex-app-server-*
+fixtures are verbatim captured app-server responses."""
 
 from __future__ import annotations
 

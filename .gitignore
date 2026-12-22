@@ -140,8 +140,8 @@ stats-cache.json
 # config dir (`new Set([".claude.json", ...])`, next to the
 # `.host-config-snapshot-` prefix); tests/test_harness_runtime_dirs_ignored.py
 # re-reads the set from the installed bundle. Anchored to the root, since names
-# like `state/` are ordinary in a subdirectory. Left out: `logs` (logs/ holds
-# tracked files), and `memory/` and `agent-memory/`, which are user content.
+# like `state/` are ordinary in a subdirectory. Left out: `logs`, which has rules
+# of its own, and `memory/` and `agent-memory/`, which are user content.
 /.claude.json
 /.session_ingress_token
 /antproto.json
@@ -193,8 +193,7 @@ scheduled_tasks.lock
 # runtime/skills/nixos-* unaddable (tests/enforced/test_runtime_layout.py).
 
 # home-manager's `home.file` targets for four skills, since `skills/` is a
-# read-only projection. runtime/skills/<name> links into it (ALLOWED_ABSOLUTE in
-# runtime/scripts/runtime-layout.py).
+# read-only projection.
 /skills-hm/
 
 # CI-stability monitoring runtime (per-PR logs + state)

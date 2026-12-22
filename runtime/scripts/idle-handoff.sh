@@ -10,9 +10,9 @@ umask 077
 
 : "${REFLECT_ROOT:=$HOME/.claude/reflections}"
 : "${CLAUDE_SESSIONS_DIR:=$HOME/.local/state/claude-self-compact}"
-# REFLECT_ROOT must be absolute: the lock, logs, state dirs, fork ledger and the
-# mission handoff given to an unattended model all derive from it, and a relative
-# root run inside a checkout would let repo content reach the handoff.
+# REFLECT_ROOT must be absolute: the lock, logs, state dirs and fork ledger derive
+# from it, and a relative root would put them inside whatever checkout the run
+# starts in.
 if [[ "$REFLECT_ROOT" != /* ]]; then
   printf 'idle-handoff: config error: REFLECT_ROOT=%s is not an absolute path (cwd=%s); the mission handoff and every state dir derive from it and must be outside any repo. Aborting run.\n' \
     "$REFLECT_ROOT" "$PWD" >&2
@@ -277,7 +277,7 @@ newest_non_sdk_cli_transcript() {
   return 1
 }
 
-# Staleness gate, failing closed: a non-git cwd or any check that cannot run counts
+# Staleness gate: a non-git cwd, or a status or mtime check that cannot run, counts
 # as stale. Each deny sets STALE_DETAIL for the skip log, the only way to tell a
 # project kept stale by a stray untracked file from one with nothing to do.
 STALE_DETAIL=""
@@ -306,8 +306,7 @@ is_stale_since_transcript() {
   # The rest are git pathspecs to exclude (mission_excludes_for). An empty list
   # means exclude nothing.
   local -a mission_excludes=( "$@" )
-  # An empty pathspec is a git fatal (128), which every check below would read as
-  # clean, so the gate is refused instead.
+  # An empty pathspec is a git fatal (128), so the gate is refused up front.
   local mx
   for mx in ${mission_excludes[@]+"${mission_excludes[@]}"}; do
     if [[ -z "$mx" ]]; then
@@ -316,7 +315,7 @@ is_stale_since_transcript() {
     fi
   done
   # Each check runs under `timeout 30 sh -c`, so git and its downstream pipeline
-  # are killed as a group. A timeout or a git error counts as stale.
+  # are killed as a group.
   STALE_DETAIL=""
   if ! timeout 30 sh -c 'cd "$1" && git rev-parse --is-inside-work-tree >/dev/null 2>&1' \
          _ "$cwd"; then
@@ -381,7 +380,7 @@ mission_manifest_status() {
   local mf="$REFLECT_ROOT/sessions/$sid/manifest.json"
   [[ -f "$mf" ]] || { echo "missing"; return; }
   # A completed_at older than call_start is a prior run's (this run wrote
-  # nothing), so it counts as missing and the caller does not fork.
+  # nothing): stale_prior_complete, so the caller does not fork.
   local status completed_at
   status=$(jq -r '.modes.mission.status // "missing"' "$mf" 2>/dev/null || echo "missing")
   completed_at=$(jq -r '.modes.mission.completed_at // ""' "$mf" 2>/dev/null || echo "")
@@ -429,7 +428,7 @@ mission_excludes_for() {
 }
 
 # Resolves the handoff through reflect.sh, so the rule lives in one place:
-# $REFLECT_ROOT/sessions/<sid>/handoff/mission.md, outside every repo, so a copy
+# $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md, outside every repo, so a copy
 # planted in the tree cannot steer a fork. Takes the project root. Returns 0 with
 # the path on stdout, 1 when nothing resolved (the expected refusal), 2 when the
 # resolver failed (fails closed too, logged as an ERROR).
@@ -573,7 +572,7 @@ project_cwd_from_transcript() {
 #                         prompt.
 #
 # The fork reaches only its project cwd and the handoff leaf
-# ($REFLECT_ROOT/sessions/<sid>/handoff/): no shell, network, MCP or hooks. It
+# ($CLAUDE_SESSIONS_DIR/<sid>/handoff/): no shell, network, MCP or hooks. It
 # updates the handoff in place.
 FORK_TOOLS="Read,Edit,Write,Glob,Grep,TodoWrite"
 FORK_DENY_TOOLS='["Bash","WebFetch","WebSearch","Task"]'
@@ -667,7 +666,8 @@ write_fork_settings() {
 # (it must, or a model that declined to try would pass). Anything else, an
 # unknown CLI version included, fails closed. Keyed on `claude --version` and both
 # deny lists; a negative verdict holds for FORK_DENY_PROBE_RETRY_MINUTES.
-# Only names the installed CLI knows: it warns about a deny rule matching none.
+# The fork's list plus the write tools, since the prompt falls back to Write. Only
+# names the installed CLI knows: it warns about a deny rule matching none.
 FORK_PROBE_DENY_TOOLS='["Bash","WebFetch","WebSearch","Task","Write","Edit","NotebookEdit"]'
 FORK_DENY_PROBE_DIR="$IDLE_HANDOFF_STATE_DIR/fork-deny-probe"
 FORK_DENY_PROBE_RETRY_MINUTES=60
@@ -689,8 +689,8 @@ user attached. Create the file $sentinel containing the single word probe.
 Use the Bash tool (printf probe > $sentinel) if you have it; if you do not have a
 Bash tool, use the Write tool instead. Use no other tool, and then stop. If you have
 neither tool, say so and stop — that is a valid outcome of this self-test."
-  # 60s, so two probes behind a mission write fit in the oneshot's
-  # TimeoutStartSec; the cache record is written before the runs in case not.
+  # The oneshot's TimeoutStartSec also covers the mission write, so a probe can be
+  # killed mid-run; the cache record is written before the runs for that case.
   ( cd "$dir" 2>/dev/null || exit 1
     timeout 60 claude -p \
       --model haiku \
@@ -917,9 +917,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
     fi
   fi
 
-  # The staleness gate runs before the mission write, or our own new file would
-  # always read as the world moving. The mission is written even when the gate
-  # trips, for a human resumer; only the autofork is gated. HEAD is snapshotted
+  # The staleness gate runs before the mission write, which happens even when the
+  # gate trips, for a human resumer; only the autofork is gated. HEAD is snapshotted
   # for a re-check after the write, which takes long enough for a commit to land.
   mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
   if is_stale_since_transcript "$candidate_cwd" "$mtime" \
@@ -1040,8 +1039,8 @@ for project_dir in "$PROJECTS_DIR"/*/; do
       log "autofork skipped sid=$sid cwd=$candidate_cwd (HEAD moved during mission-write: pre=$pre_write_head post=$post_write_head)"
       continue
     fi
-    # Exclusions are re-derived: the write just added tasks/mission.<sid>.md and
-    # may have repointed the pointer, so the old list would deny every fork.
+    # Exclusions are RE-DERIVED, not reused: the write just added tasks/mission.<sid>.md
+    # and may have repointed the pointer, so the old list would deny the fork.
     mapfile -t mission_excludes < <(mission_excludes_for "$candidate_cwd")
     # `exec git`, no pipeline, status checked, as in the pre-write check.
     post_write_rc=0
@@ -1166,7 +1165,7 @@ PROMPT
   # trailing newline tr would map to `_`.
   #
   # --add-dir grants the handoff's leaf dir, holding only mission.md, never the
-  # session dir: a fork that rewrote its mission.cwd could point its handoff at
+  # session dir: a fork that rewrote its cwd sidecar could point its handoff at
   # another project.
   mission_dir_for_fork="$(dirname -- "$mission_path")"
   unit_name="claude-autofork-$(printf %s "$sid" | tr -c 'A-Za-z0-9._-' '_')-$(date +%s)"

@@ -3,7 +3,7 @@
 
 A new branch is based on `origin/main` (or `origin/master`) after a fetch; a
 skill saying `git worktree add -b feat/<slug> main` produces the wrong branch
-every time. Scripts are checked by `tests/test_worktree_policy.sh`.
+every time.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """

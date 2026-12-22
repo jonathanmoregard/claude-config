@@ -2,7 +2,8 @@
 
 ``load_config`` parses ``tools/ai-router/models.toml`` into typed records;
 ``state_dir`` resolves ``$AI_ROUTER_STATE`` (default ``~/.local/state/ai-router``)
-and creates it mode 0700. Every writer in the package uses ``atomic_write_*``.
+and creates it mode 0700. State that is rewritten goes through ``atomic_write_*``;
+logs are appended.
 """
 
 from __future__ import annotations

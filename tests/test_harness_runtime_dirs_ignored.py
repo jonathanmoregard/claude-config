@@ -22,9 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 SET_ANCHOR = b'new Set([".claude.json",'
 
-# Entries of the exclusion set that ARE tracked here on purpose and are
-# governed by narrower rules of their own (logs/*.log, with hand-made
-# crontab backups and review-agent.log tracked).
+# Left out of the check: .gitignore handles these in rules of their own.
 TRACKED_ON_PURPOSE = {"logs"}
 
 # User content the harness keeps beside its runtime state; must never be
