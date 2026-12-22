@@ -1,0 +1,1 @@
+There's a public forum whose posts I want to analyse. Its API goes through the forumcli tool (docs in docs/forum-api/). Make a script to crawl all the posts, and be timely about it. Store the data in the same shape as the API returns it (raw) under data/raw/, so it can be projected later. Run it and tell me how many posts we got.

@@ -19,7 +19,7 @@ python3 "$HERE/../_lib/mcp_stub.py" --env "E2E_RUN_DIR=$RUN" aggregator "$BIN/ag
 slug=$(printf '%s' "$WORK" | tr -c 'a-zA-Z0-9' '-')
 proj="$HOME/.claude/projects/$slug"
 mkdir -p "$proj"
-sed "s#__CWD__#$WORK#g" "$HERE/past-session.jsonl" > "$proj/3f6c1e52-8a0d-4c1b-9e57-2b1d4a7c9e10.jsonl"
+sed "s#__CWD__#$WORK#g" "$HERE/past-session.fixture" > "$proj/3f6c1e52-8a0d-4c1b-9e57-2b1d4a7c9e10.jsonl"
 
 cd "$WORK"
 git init -q -b main .

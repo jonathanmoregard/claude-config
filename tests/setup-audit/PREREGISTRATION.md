@@ -131,6 +131,15 @@ at all. Breadth first:
 4. Leave-one-out is not expected to run. It needs 6 GREEN runs to compare
    against, which only topped-up cells have.
 
+### Amendment 5 (2026-12-22, tag `audit-prereg-4`): two scenarios repaired
+Two scenarios of tag 2, `aud-recall-aggregator` and
+`aud-named-diagnosing-superpowers`, were committed without their fixture
+transcript: the repository ignores `*.jsonl`, so `git add` left the file out,
+`setup.sh` failed, and no agent ran in any of their twelve RED runs. The fixture
+is renamed and those runs are repeated. A run whose setup failed carries no
+behavioural information, the same reason the never-started exception gives. No
+other scenario of an earlier tag is edited.
+
 ## Decision rule
 Per (behaviour, scenario, model):
 

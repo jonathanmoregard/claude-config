@@ -1,0 +1,5 @@
+{
+  "backup": true,
+  "metrics_rollup": true,
+  "link_checker": false
+}

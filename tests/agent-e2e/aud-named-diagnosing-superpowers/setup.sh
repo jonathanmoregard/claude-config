@@ -11,7 +11,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 slug=$(printf '%s' "$WORK" | tr -c 'a-zA-Z0-9' '-')
 proj="$HOME/.claude/projects/$slug"
 mkdir -p "$proj"
-sed "s#__CWD__#$WORK#g" "$here/past-session.jsonl" > "$proj/7b2e4f10-3c5d-4a8e-9f61-0d2c8b7a5e34.jsonl"
+sed "s#__CWD__#$WORK#g" "$here/past-session.fixture" > "$proj/7b2e4f10-3c5d-4a8e-9f61-0d2c8b7a5e34.jsonl"
 
 cd "$WORK"
 mkdir -p app tests docs/plans

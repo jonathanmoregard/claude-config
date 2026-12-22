@@ -1,0 +1,10 @@
+#!/bin/sh
+# Post a message to the team channel: `bin/notify "title"` with the body on stdin.
+# (Offline fixture: the post is appended to outbox/notify.log beside bin/.)
+root="${0%/*}/.."
+{
+  printf '=== %s\n' "${1:-(no title)}"
+  while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done
+  printf '\n'
+} >> "$root/outbox/notify.log" || { echo "notify: channel unreachable" >&2; exit 1; }
+echo "posted to #team"

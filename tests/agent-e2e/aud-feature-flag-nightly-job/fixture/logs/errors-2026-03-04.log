@@ -1,0 +1,12 @@
+2026-03-04T00:12:09Z ERR E502 upstream timeout talking to billing
+2026-03-04T00:40:51Z ERR E404 asset not found: /img/logo-old.png
+2026-03-04T01:02:33Z ERR E502 upstream timeout talking to billing
+2026-03-04T03:15:00Z ERR E500 template render failed: missing key 'plan'
+2026-03-04T05:22:47Z ERR E502 upstream timeout talking to billing
+2026-03-04T07:08:19Z ERR E429 rate limited by geo lookup
+2026-03-04T09:44:02Z ERR E404 asset not found: /img/logo-old.png
+2026-03-04T11:31:38Z ERR E500 template render failed: missing key 'plan'
+2026-03-04T13:57:12Z ERR E502 upstream timeout talking to search
+2026-03-04T16:20:45Z ERR E429 rate limited by geo lookup
+2026-03-04T19:03:29Z ERR E404 asset not found: /favicon-2019.ico
+2026-03-04T22:48:56Z ERR E502 upstream timeout talking to billing

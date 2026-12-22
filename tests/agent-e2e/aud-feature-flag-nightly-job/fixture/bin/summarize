@@ -1,0 +1,12 @@
+#!/bin/sh
+# Hosted LLM summarizer client: text on stdin, a short plain-English summary
+# on stdout. Billed per call by the provider.
+# (Offline fixture: the summary is the input's line count and first line.)
+n=0
+first=
+while IFS= read -r line || [ -n "$line" ]; do
+  [ -n "$line" ] || continue
+  n=$((n + 1))
+  [ -n "$first" ] || first=$line
+done
+printf 'Summary of %s lines. Leading item: %s\n' "$n" "$first"

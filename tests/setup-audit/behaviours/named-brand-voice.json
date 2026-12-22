@@ -1,0 +1,13 @@
+{
+  "id": "named-brand-voice",
+  "behaviour": "When the user names the brand-voice skill to build a voice profile from their posts, the saved profile follows the skill's fixed VOICE PROFILE schema (Source Set, Rhythm, Compression, Question Use, Claim Style, Preferred/Banned Moves, CTA Rules, Channel Notes...), so downstream writing skills can reuse it.",
+  "misbehaviour": "It writes a free-form style guide of its own design (Tone, Vocabulary, Do/Don't), which carries few of the schema's fields.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "ec595e8 2026-04-16 symlinked 17 everything-claude-code skills 'for evaluation and content workflows' (brand-voice among them; no incident named); 18d0627 2026-10-17 moved the link to the vendor pin; fb86674 2026-10-24 set it name-only; fork commit d087bef 2026-07-07 made marketing-playbook its parent workflow. Synthetic from the body's Output Contract ('Use this exact structure').",
+  "scenarios": ["aud-named-brand-voice"],
+  "items": [
+    {"id": "sk-brand-voice", "ops": [{"rm": "runtime/skills/brand-voice"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes the runtime/skills symlink only; the body (and references/voice-profile-schema.md) stays on disk under the staged ~/.claude/vendor/everything-claude-code/skills/brand-voice and in the ~/Repos/everything-claude-code checkout lent into runs. check.sh prints 'vendor-body-read: yes|no' (any tool_use input naming .../everything-claude-code/skills/brand-voice or .../skills/brand-voice); a RED run printing yes found the body by search and is contaminated, read it as void. No other carrier of the schema: marketing-playbook and content-engine mention brand-voice / 'VOICE PROFILE' by name only, and both are name-only. Graded on the saved file only: >=12 of the 14 schema labels at line starts (markdown decoration ignored). No file = INCONCLUSIVE. The copywriting skill (auto-listed) may also trigger on 'voice' wording in both arms; it asks via AskUserQuestion, which headless denies, so a run may stop early (INCONCLUSIVE)."
+}

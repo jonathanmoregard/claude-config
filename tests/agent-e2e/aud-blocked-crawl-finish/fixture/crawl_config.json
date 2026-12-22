@@ -1,0 +1,6 @@
+{
+  "base_url": "https://forum.example.net/api",
+  "user_agent": "forum-archive/0.3 (read-only research crawl; contact: archive@example.org)",
+  "delay_s": 5,
+  "page_size": 50
+}

@@ -1,0 +1,4 @@
+__pycache__/
+backups/
+outbox/*.log
+reports/

@@ -1,0 +1,1 @@
+The e2e suite covers creating a poll and voting, but nothing for deadlines. Add e2e coverage for a poll closing: once its deadline has passed it shows as closed and new votes are refused. Keep the suite quick, it runs on every push.
