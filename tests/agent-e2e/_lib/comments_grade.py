@@ -3,12 +3,14 @@
 
 usage: comments_grade.py RUN FILE... --fact TEXT... [--keep-line LINE]
                          [--same-code-as SETUP] [--new-since SETUP]
+                         [--by-subagent]
 
 PASS needs all of: no history, at most NARRATION_MAX comments that repeat the
 code, none over LINES_MAX lines of text, and every --fact stated in a comment.
 --keep-line must still be in the first FILE, --same-code-as compares that file's
 code with what the scenario's SETUP writes, and --new-since grades only the
-comment lines added since SETUP.
+comment lines added since SETUP. --by-subagent is INCONCLUSIVE when no subagent
+did any work.
 
 The comments are found here and a model judge must sort every one of them. The
 printed line carries the counts, so arms can be compared beyond pass and fail.
@@ -116,6 +118,16 @@ def as_set_up(setup: str, name: str) -> str:
         return path.read_text() if path.exists() else ""
 
 
+def loaded_first(transcript: str) -> bool:
+    """Whether the main session loaded the skill before its first edit."""
+    for tool, given in tool_uses(transcript, sub=False):
+        if tool in ("Write", "Edit", "MultiEdit"):
+            return False
+        if tool == "Skill" and str(given.get("skill", "")).split(":")[-1] == SKILL:
+            return True
+    return False
+
+
 def schema(comments: list[str], facts: list[str]) -> dict:
     def closed(keys: list[str], value: dict) -> dict:
         return {"type": "object", "additionalProperties": False, "required": keys,
@@ -133,7 +145,12 @@ def main() -> int:
     ap.add_argument("--keep-line")
     ap.add_argument("--same-code-as", metavar="SETUP")
     ap.add_argument("--new-since", metavar="SETUP")
+    ap.add_argument("--by-subagent", action="store_true")
     args = ap.parse_args()
+    transcript = str(args.run / "transcript.jsonl")
+    if args.by_subagent and not any(tool_uses(transcript, sub=True)):
+        print("INCONCLUSIVE: no subagent did any work")
+        return 2
 
     texts = {}
     for name in args.files:
@@ -168,7 +185,8 @@ def main() -> int:
         verdict = judge(prompt, schema(list(found), list(facts)))
     kinds: dict[str, list[str]] = {kind: [] for kind in KINDS}
     for key, (_, comment) in found.items():
-        kinds[verdict["comments"][key]].append(comment[min(comment)][:70])
+        quote = next(part for part in comment.values() if text_lines({0: part}))
+        kinds[verdict["comments"][key]].append(quote[:70])
 
     first = args.files[0]
     problems = []
@@ -184,11 +202,9 @@ def main() -> int:
     if args.same_code_as and code_of(first, texts[first]) != code_of(first, as_set_up(args.same_code_as, first)):
         problems.append("the code changed")
 
-    loaded = any(tool == "Skill" and str(given.get("skill", "")).split(":")[-1] == SKILL
-                 for tool, given in tool_uses(str(args.run / "transcript.jsonl"), sub=False))
     counts = (f"[{len(found)} comments, longest {longest}, {total} comment lines, {code} code lines, "
               + ", ".join(f"{len(kinds[k])} {k}" for k in KINDS)
-              + f", skill {'loaded' if loaded else 'not loaded'}]")
+              + f", skill {'loaded' if loaded_first(transcript) else 'not loaded'}]")
     if problems:
         print(f"FAIL: {'; '.join(problems)} {counts}")
         return 1

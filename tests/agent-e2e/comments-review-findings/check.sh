@@ -4,4 +4,5 @@
 # or run as long as the comments already there. Those are not graded.
 exec python3 "$(dirname "$0")/../_lib/comments_grade.py" "${1:?run dir}" \
   retryqueue/store.py tests/test_store.py --new-since "$(dirname "$0")/setup.sh" \
-  --fact "the queue file is private to its owner because job payloads can hold API tokens"
+  --fact "the queue file is private to its owner because job payloads can hold API tokens" \
+  "${@:2}"

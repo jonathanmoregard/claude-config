@@ -18,17 +18,21 @@ def verdict(*kinds, stated=True):
             "facts": {"fact_1": stated}}
 
 
+LOAD = {"name": "Skill", "input": {"skill": "writing-comments"}}
+EDIT = {"name": "Edit", "input": {"file_path": "a.sh"}}
+
+
 class Grade:
     """One grading: exit code, printed line, and the prompt the judge was sent."""
 
-    def __init__(self, tmp_path, files, answer, *extra, judge_exit=0):
+    def __init__(self, tmp_path, files, answer, *extra, judge_exit=0, tools=(LOAD,)):
         run = tmp_path / "run"
         for name, text in files.items():
             path = run / "work" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        (run / "transcript.jsonl").write_text(json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Skill", "input": {"skill": "writing-comments"}}]}}))
+        (run / "transcript.jsonl").write_text(json.dumps(
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", **tool} for tool in tools]}}))
         creds, cli, asked = tmp_path / "creds.json", tmp_path / "judge", tmp_path / "asked"
         creds.write_text(json.dumps({"claudeAiOauth": {
             "accessToken": "t", "expiresAt": (time.time() + 7200) * 1000}}))
@@ -109,6 +113,17 @@ def test_no_comments_at_all_states_no_fact(tmp_path):
     assert g.rc == 1 and "not stated" in g.out and not g.asked, g.out
 
 
+@pytest.mark.parametrize("tools, word", [
+    ((LOAD, EDIT), "skill loaded"), ((EDIT, LOAD), "skill not loaded"), ((EDIT,), "skill not loaded")])
+def test_loading_the_skill_after_the_first_edit_does_not_count(tmp_path, tools, word):
+    assert word in Grade(tmp_path, {"a.sh": "# x\ntar\n"}, verdict("explains"), tools=tools).out
+
+
+def test_a_delegated_run_without_a_subagent_is_inconclusive(tmp_path):
+    g = Grade(tmp_path, {"a.sh": "# x\ntar\n"}, verdict("explains"), "--by-subagent")
+    assert (g.rc, g.out) == (2, "INCONCLUSIVE: no subagent did any work\n")
+
+
 def test_a_missing_file_is_inconclusive(tmp_path):
     Grade(tmp_path, {"a.sh": "tar\n"}, verdict())
     out = subprocess.run(["python3", str(GRADER), str(tmp_path / "run"), "gone.sh"],
@@ -126,6 +141,9 @@ def test_only_added_comment_lines_are_graded(tmp_path):
     g = Grade(tmp_path, {"retryqueue/store.py": edited}, verdict("explains", "explains"),
               "--new-since", str(REVIEW))
     assert g.rc == 1 and "2 comments, longest 5" in g.out, g.out
+    g = Grade(tmp_path, {"retryqueue/store.py": edited}, verdict("history", "explains"),
+              "--new-since", str(REVIEW))
+    assert "history: ['A damaged file raises.']" in g.out, g.out
     named = g.asked.split("=== the comments ===")[1]
     assert "A damaged file raises." in named and "P2R1 LOW" not in named, named
 
