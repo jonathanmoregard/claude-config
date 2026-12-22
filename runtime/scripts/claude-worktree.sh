@@ -4,9 +4,8 @@
 #
 #   scripts/claude-worktree.sh <slug>   →  ~/worktrees/claude-<slug>, feat/<slug>
 #
-# The dev repository (~/Repos/claude-config) is bare: no working tree, only the
-# objects, refs and the registry of linked worktrees, so every change is made in
-# a worktree like the one this creates.
+# The dev repository (~/Repos/claude-config) is bare, so every change is made in
+# a worktree like this one.
 
 set -euo pipefail
 
@@ -24,39 +23,31 @@ esac
 
 branch="feat/$slug"
 
-# The charset check above is necessary but not sufficient: git also rejects
-# '..' anywhere, a trailing '.', a '.lock' suffix, and a few other patterns
-# no simple charset check can see (git-check-ref-format(1)). Validate the
-# exact ref this script is about to create, before fetching anything, so a
-# bad slug fails immediately instead of mid-flow at `worktree add` with a
-# raw git error.
+# git also rejects '..', a trailing '.', a '.lock' suffix and more
+# (git-check-ref-format(1)). The exact ref is checked before any fetch, so a bad
+# slug fails at once.
 git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 \
   || die "invalid slug '$slug' — branch '$branch' is not a valid git ref name (git check-ref-format rejected it; common causes: '..', a trailing '.', or a '.lock' suffix — see git-check-ref-format(1))"
 
-# This script runs from the runtime projection, which lies inside no checkout,
-# so the repository is found by rule, not by asking git about this file's
-# location. scripts/config-repo.sh owns that rule and explains it. This is the
-# mandated entry point for every change to the repository, including the ones
-# that would fix it, so it has to keep working whatever shape the repo is in.
+# The runtime projection lies inside no checkout, so the repository is found by
+# the rule in config-repo.sh. This is the entry point for every change, fixes to
+# itself included, so it must work whatever shape the repo is in.
 script_dir="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 source "$script_dir/config-repo.sh"
 repo="$(claude_config_repo "$script_dir")" \
   || die "could not locate the claude-config repository (diagnostic above)"
 
-# The fetch and the worktree below act on the remote named `origin`, so that
-# exact remote has to be this repository's: a clone of something else at the
-# default path, or a mistaken CLAUDE_CONFIG_REPO, is refused before anything
-# is fetched or created there. The refusal names the command that shows the
-# URL rather than the URL itself: an HTTPS origin can carry a credential.
+# The fetch and the worktree act on `origin`, so it must be this repository's.
+# The refusal names the command that shows the URL, not the URL: an HTTPS origin
+# can carry a credential.
 origin_url="$(git -C "$repo" config --local --get remote.origin.url 2>/dev/null || true)"
 [[ "$origin_url" =~ [:/]jonathanmoregard/(\.claude|claude-config)(\.git)?/?$ ]] \
   || die "refusing: origin of $repo does not point at jonathanmoregard/claude-config (see: git -C $repo remote get-url origin); set CLAUDE_CONFIG_REPO to the dev repository"
 
 dest="$WORKTREE_ROOT/claude-$slug"
 
-# Refuse rather than clobber: an existing path or branch means somebody else's
-# work, possibly a live session's — never hand out a ready-made removal
-# command for a path that may not be the caller's to remove.
+# Refuse rather than clobber: an existing path or branch may be somebody else's
+# work, possibly a live session's.
 if [ -e "$dest" ]; then
   die "already exists: $dest — pick another slug. If it's your own abandoned worktree, remove it yourself first: 'git -C $repo worktree remove $dest'"
 fi
@@ -70,12 +61,11 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
   # FETCH_HEAD in the git dir of the worktree it ran in, so every worktree's
   # record counts, the repository's own included.
   common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
-  # A fresh FETCH_HEAD only proves some fetch ran; it must have fetched master,
-  # at the SHA origin/master now points to. A record reads
+  # A fresh FETCH_HEAD only proves some fetch ran; it must record master at the
+  # SHA origin/master points to. A record reads
   # `<sha>\t[not-for-merge]\tbranch 'master' of <url>`. The URL is not compared:
-  # git records it anonymised and rewritten (user part dropped, insteadOf
-  # applied, `.git` trimmed), so matching it is fragile and a miss would refuse
-  # every sandbox worktree, against a same-SHA master fetched from a second remote.
+  # git stores it rewritten (user part dropped, insteadOf applied), so matching
+  # it would be fragile.
   master_sha=$(git -C "$repo" rev-parse --verify -q origin/master || true)
   now=$(date +%s)
   fresh=""
@@ -89,11 +79,9 @@ if [ "${SANDBOX_RUNTIME:-}" = 1 ]; then
     fi
   done
   if [ -z "$fresh" ]; then
-    # Name a path the broker accepts: a live linked worktree of this repository
-    # under $WORKTREE_ROOT, where this helper puts them and the broker addresses
-    # them. The registry alone will not do: it keeps entries for removed
-    # directories, a registered path can be reoccupied by another repository,
-    # and a worktree elsewhere lies outside the broker's roots.
+    # Name a path the broker accepts: a live linked worktree under
+    # $WORKTREE_ROOT. The registry alone will not do: it keeps removed
+    # directories, and a registered path can be reoccupied by another repository.
     example=""
     while IFS= read -r candidate; do
       case "$candidate" in "$WORKTREE_ROOT"/*) ;; *) continue ;; esac

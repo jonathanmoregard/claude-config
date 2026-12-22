@@ -2,28 +2,13 @@
 """Stdio MCP server: the global egress gate.
 
 Every outbound request against a rate-sensitive resource takes a slot here
-first. The gate lives in MCP server code and not in a PreToolUse hook on
-purpose: hooks do not reliably propagate to subagents, and a gate that must
-hold cannot be advisory. Hooks may observe and report the running total; they
-may not be the thing that says no.
+first. It is an MCP server, not a PreToolUse hook, because hooks do not reliably
+reach subagents and a gate that must hold cannot be advisory.
 
-Tools:
-  `mcp__egress-guard__acquire(resource, cost?, min_interval_s?)`
-  `mcp__egress-guard__declare(resource, min_interval_s, expected_requests?,
-      expected_cost?, ceiling_requests?, pushback?, description?)`
-  `mcp__egress-guard__record_preflight(resource, checks, sample_requests?)`
-  `mcp__egress-guard__status(resource)`
-  `mcp__egress-guard__record_block(resource, reason, cooldown_s?)`
-
-The enforced cadence is a FLOOR: the strictest interval any participant has
-declared, never the caller's own. A fast client cannot speed the shared
-schedule up. Budgets are cost-weighted and raise on exhaustion; they never
-sleep and never degrade to a warning. Cooldowns refuse with time remaining.
-
-There is no override argument on any tool. Widening a limit means editing
-`egress-policy.json` next to this file.
-
-Protocol: MCP 2024-11-05 over stdio, JSON-RPC 2.0 line-delimited.
+The enforced cadence is a floor: the strictest interval any participant has
+declared, so a fast client cannot speed the shared schedule up. Budgets are
+cost-weighted and refuse on exhaustion, never sleep or warn. No tool has an
+override argument; limits widen only in `egress-policy.json` next to this file.
 """
 from __future__ import annotations
 
@@ -52,14 +37,10 @@ POLICY_PATH = os.environ.get(
 class _InFlight:
     """Per-request state for the threaded dispatcher.
 
-    `cancelled` flips to True when `notifications/cancelled` arrives for this
-    id. The check and the response write happen under the same locks in
-    `_send_response`, so a cancel landing just before the write is observed.
-
-    An in-flight `acquire` may be parked in `time.sleep` waiting for its slot.
-    We deliberately do NOT interrupt that sleep on cancel: the slot is already
-    reserved and the schedule is shared, so tearing the wait down early would
-    only desynchronise other participants. We suppress the response instead.
+    `cancelled` is checked under the same locks as the response write in
+    `_send_response`. A cancelled `acquire` parked in `time.sleep` is not woken: its
+    slot is already reserved on the shared schedule, so only the response is
+    suppressed.
     """
 
     __slots__ = ("cancelled",)
@@ -68,8 +49,8 @@ class _InFlight:
         self.cancelled = False
 
 
-# Stdout writes from the main thread and N workers MUST be serialized, else
-# JSON-RPC frames interleave mid-line and corrupt the protocol.
+# The main thread and every worker write stdout; unserialized, JSON-RPC frames
+# interleave mid-line.
 _write_lock = threading.Lock()
 _in_flight_lock = threading.Lock()
 _in_flight: dict[Any, _InFlight] = {}
@@ -100,12 +81,6 @@ def _optional_number(args: dict, key: str) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"argument `{key}` must be a number if given.")
     return float(value)
-
-
-# ----------------------------------------------------------------------
-# Tool bodies
-# ----------------------------------------------------------------------
-
 
 def _tool_acquire(args: dict) -> str:
     resource = _require_resource(args)
@@ -196,8 +171,7 @@ def _tool_record_preflight(args: dict) -> str:
             "name the invariants you actually proved on the bounded sample."
         )
     for check in checks:
-        # Strict boolean at the boundary too: a truthy string like "false" would
-        # otherwise record a failing check as a pass and unlock the wide run.
+        # Strict boolean: the string "false" is truthy and would record a pass.
         if not isinstance(check, dict) or not isinstance(check.get("passed"), bool):
             raise ValueError(
                 "each check needs `passed` as a real boolean (true/false), not a "
@@ -445,12 +419,10 @@ def _respond(msg_id, result=None, error=None) -> None:
 
 
 def _send_response(msg_id, result=None, error=None) -> None:
-    """Response for an in-flight tools/call, or a silent drop if cancelled.
+    """Response for an in-flight tools/call, or nothing if it was cancelled.
 
-    Per MCP cancellation spec: a receiver SHOULD NOT send a response for a
-    cancelled request. The flag check and the write are held under the same
-    locks so a cancel cannot slip in between them. Writing inline rather than
-    via `_write_msg` is deliberate — `_write_lock` is not reentrant.
+    The flag check and the write hold the same locks, so a cancel cannot slip in
+    between them. Writes inline because `_write_lock` is not reentrant.
     """
     with _write_lock:
         with _in_flight_lock:
@@ -474,11 +446,7 @@ def _on_cancelled(req_id) -> None:
 
 
 def _refusal(text: str) -> dict:
-    """A refusal is an error result, never a plain-text note.
-
-    A gate whose "no" looks like ordinary output invites the model to read
-    past it. isError makes the refusal structurally distinct from a grant.
-    """
+    """An error result (isError), so the model cannot read a refusal as output."""
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
@@ -545,9 +513,8 @@ def _handle(msg: dict) -> None:
                 error={"code": -32600, "message": f"Request id {msg_id} already in flight"},
             )
             return
-        # Dispatch to a worker so the read loop stays responsive while an
-        # `acquire` is parked waiting for its slot — otherwise we could not
-        # receive the cancellation for the very request we are waiting on.
+        # A worker thread, so the read loop can still receive the cancel for an
+        # `acquire` parked waiting for its slot.
         rec = _InFlight()
         with _in_flight_lock:
             _in_flight[msg_id] = rec
@@ -586,11 +553,9 @@ def _drain_timeout() -> float:
 def _drain_in_flight(timeout_s: Optional[float] = None) -> None:
     """Wait out parked calls on shutdown.
 
-    Workers are daemon threads, so exiting immediately on EOF would strand a
-    caller that writes `init + tools/call` and closes stdin. The cap must also
-    exceed any legitimate `max_wait_s`: a parked acquire has already debited
-    its slot and its budget event, so killing it at EOF spends the budget on a
-    request that never goes out.
+    Workers are daemon threads, so exiting at EOF would strand a caller that writes
+    `init + tools/call` and closes stdin. The cap exceeds any `max_wait_s`, because
+    a parked acquire has already spent its slot and budget.
     """
     import time as _time
 

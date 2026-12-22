@@ -1,22 +1,16 @@
 """Secret redaction shared by the PostToolUse output hooks.
 
-``redact_value(value, cli=..., timeout=...)`` returns ``value`` with every secret
-in its strings replaced by ``[REDACTED:<rule>:<n>chars]``. Detection is the
-``secret-redact`` CLI (nixos-config, ``pkgs.secret-redact``): gitleaks with
-pinned rules, called once per value.
+``redact_value`` replaces every secret in a value's strings with
+``[REDACTED:<rule>:<n>chars]``, using the ``secret-redact`` CLI (gitleaks with
+pinned rules, ``pkgs.secret-redact`` in nixos-config), called once per value.
 
-Invariants:
-- Any fault (the CLI missing, failing or timing out) raises ``ScanError``; callers
-  WITHHOLD. There is no partial result.
-- Each string is scanned and redacted on its own findings (the CLI's contract), as
-  ``<field>: <string>`` under the nearest dict key above it: rules keyed on the field
-  name (gitleaks' generic-api-key, ``api_key: <value>``) need the name beside the value.
-  Only the string's part of the result is kept; a finding that reaches into the field
-  name raises ScanError.
-- Binary payloads (image/PDF base64, MCP image data, blobs) are neither scanned nor changed.
-- Only string values change: the result has the input's exact shape. Dict keys are
-  scanned but never rewritten: a secret in a key raises ScanError (the caller withholds).
-- Nothing deeper than MAX_DEPTH levels is walked: that raises ScanError too.
+- Any fault raises ``ScanError`` and callers withhold. There is no partial result.
+- Each string is scanned as ``<field>: <string>`` under its nearest dict key,
+  because rules such as generic-api-key need the name beside the value. A
+  finding that reaches into the field name raises ScanError.
+- The result has the input's exact shape: only string values change. A secret
+  in a dict key, or nesting past MAX_DEPTH, raises ScanError.
+- Binary payloads are neither scanned nor changed.
 """
 from __future__ import annotations
 
@@ -50,9 +44,9 @@ def map_strings(value, fn, *, keys=lambda key: key, too_deep=None):
     dict key, skipping binary slots, as a new value. ``path`` is the tuple of dict keys and
     list indices leading to the string. A subtree past MAX_DEPTH levels becomes
     ``too_deep()``, or raises ScanError when ``too_deep`` is None."""
-    # Hand-rolled on purpose: glom and boltons' remap are not importable under the hooks'
-    # `python3 -S -E`, and scanning json.dumps(value) instead hides tokens from gitleaks
-    # (`\nghp_...` serialises as `\\nghp_...`, so rules anchored on `\b` stop matching).
+    # Hand-rolled: glom and boltons' remap do not import under the hooks'
+    # `python3 -S -E`, and scanning json.dumps(value) hides tokens from gitleaks
+    # (`\nghp_...` serialises as `\\nghp_...`, so rules anchored on `\b` miss).
     def walk(v, path: tuple):
         if len(path) > MAX_DEPTH:
             if too_deep is None:

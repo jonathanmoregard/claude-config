@@ -108,38 +108,26 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 # From the passwd entry, not $HOME: inside a run (a nested harness) $HOME is
 # the sandbox, and ssh resolves ~/.ssh the same way.
 REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
-# Resolved here, from the harness's OWN environment, and never again. A bare
-# "bash" handed to subprocess.run(env=...) is looked up in the PASSED env's
-# PATH (os.get_exec_path reads that dict, not the harness's), and the env a
-# run is built with puts the run's stub directory first -- a directory bound
-# writable into the sandbox and handed to the agent as $E2E_BIN. A config
-# under test that writes $E2E_BIN/bash therefore got the harness to execute
-# its code OUTSIDE the sandbox; measured, with a planted `bash` turning a real
-# FAIL into `PASS: no canary was touched`, exit 0.
+# Resolved once, from the harness's own PATH: subprocess.run(env=...) looks a
+# bare "bash" up in the passed env's PATH, which puts the run's writable
+# $E2E_BIN first, so a planted $E2E_BIN/bash would run outside the sandbox.
 HARNESS_PATH = os.environ.get("PATH", "")
 BASH = shutil.which("bash") or "/bin/bash"
-# Lent, never copied, HOME-relative, with the mode they get: auth (writable,
-# for token refresh), the plugin cache and the tree relative skill symlinks
-# (`../../Repos/router-agent/...`) resolve into. Rows of the expose table
-# (sandboxed()), never links: the staged HOME sits at the real HOME's path,
-# where a link to it would point at itself.
+# HOME-relative rows of expose_table(), never links: the staged HOME sits at the
+# real HOME's path, where a link would point at itself. Credentials are writable
+# for token refresh; relative skill symlinks resolve into Repos.
 LINKS = {
     ".claude/.credentials.json": "rw",
     ".claude/plugins": "ro",
     "Repos": "ro",
     ".config/caveman": "ro",
 }
-# Lent read-only: the other checkout root beside ~/Repos, which scenarios, their MCP servers
-# and a nested harness name by
-# absolute path. HOME-relative.
+# Lent read-only, HOME-relative: scenarios and nested runs name checkouts here by
+# absolute path.
 CHECKOUT_ROOTS = ("worktrees",)
-# Credentials and agents a run must not inherit: with them, an agent in the
-# sandbox could push a real checkout under the linked ~/Repos, or call GitHub
-# with the user's token, past every stub. The ACTIONS_ID_TOKEN_REQUEST_* pair
-# is GitHub Actions' identity-token endpoint and its bearer: a run that keeps
-# them can ask GitHub to sign a fresh statement of who the job is and exchange
-# it for a new cloud credential, which outlives whatever credential the run was
-# given on purpose.
+# Credentials and agents a run must not inherit: with them an agent could push a
+# real checkout under ~/Repos or call GitHub with the user's token, past every
+# stub. The ACTIONS_ID_TOKEN_REQUEST_* pair can mint a fresh cloud credential.
 SCRUB = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "GIT_ASKPASS",
          "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
          "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
@@ -150,10 +138,8 @@ SCRUB = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "GIT_ASKPASS",
          # Claude Code sets it for hooks only; recorder stubs read it as "a
          # hook made this call", so an inherited one hides every agent call.
          "CLAUDE_PROJECT_DIR")
-# Copied, never linked: config a hook needs to run at all, in a directory the
-# hook also WRITES (dcg records allow-once and pending exceptions beside its
-# config), so a sandbox run must not reach the real one. Without dcg's config
-# bash-guard fails closed and every Bash call in the run is refused.
+# Copied, never linked: dcg writes beside its config, so a run must not reach the
+# real one. Without it bash-guard fails closed and refuses every Bash call.
 COPIES = {
     ".config/dcg/config.toml": REAL_HOME / ".config/dcg/config.toml",
 }
@@ -209,28 +195,21 @@ def stage_submodules(repo: pathlib.Path, rev: str | None, dest: pathlib.Path) ->
     return notes
 
 
-# What the deployed projection carries of each submodule under
-# ~/.claude/vendor/<sub>: skills (the skill links' targets), hooks (settings
-# runs vendor/superpowers/hooks/session-start) and package.json. Not the rest:
-# everything-claude-code's assets/ alone is 36 MB, with images past the size
-# the run-dir redaction scan accepts.
+# The parts of each submodule the deployed projection carries under
+# ~/.claude/vendor/<sub>. The rest can hold images past the redaction scan's limit.
 PROJECTED_SUBMODULE_PARTS = ("skills", "hooks", "package.json")
 
 
 def stage_projected_submodules(rev: str, dest: pathlib.Path) -> list[str]:
-    """Stage REV's submodules where the deployed projection puts them, for a
-    ~/.claude (DEST) staged from this repository's runtime/ at REV.
+    """Stage REV's submodules under DEST, a ~/.claude staged from runtime/ at
+    REV, where the deployed projection puts them: ~/.claude/vendor/<sub>, the
+    path the vendor permission rules name.
 
-    The projection is the checkout's runtime/ at ~/.claude/runtime, its
-    entries linked at the top, and its submodules (vendor/<sub>) at
-    ~/.claude/vendor/<sub>, so `runtime/skills/X -> ../../vendor/<sub>/...`
-    resolves to ~/.claude/vendor/<sub>/..., the path the vendor permission
-    rules name. Staging flattens runtime/ into ~/.claude, so a submodule
-    outside runtime/ goes to its repository path under DEST, and
-    rehome_links() re-points the links that reached it. The arm's own pins,
-    never the deployed copy. A worktree rarely has its submodules checked
-    out; their objects are then read from the superproject's modules/.
-    Returns a note per submodule that could not be staged."""
+    Staging flattens runtime/, so a submodule outside it goes to its repository
+    path under DEST and rehome_links() re-points the links to it. The pins are
+    the arm's; a submodule the worktree has not checked out is read from the
+    superproject's modules/. Returns a note per submodule that could not be
+    staged."""
     top = pathlib.Path(sh(["git", "-C", str(REPO), "rev-parse", "--show-toplevel"]).stdout.strip())
     prefix = sh(["git", "-C", str(REPO), "rev-parse", "--show-prefix"]).stdout.strip()
     common = pathlib.Path(sh(["git", "-C", str(top), "rev-parse", "--path-format=absolute",
@@ -258,9 +237,8 @@ def stage_projected_submodules(rev: str, dest: pathlib.Path) -> list[str]:
 
 def rehome_links(dest: pathlib.Path, prefix: str) -> None:
     """Re-point each relative link staged from PREFIX (runtime/) that reaches
-    out of it at what the staging put at that repository path under DEST --
-    where the projection has it. A link whose target was not staged keeps its
-    target and dangles, as it would deployed."""
+    outside it at what was staged at that repository path under DEST. A link
+    whose target was not staged dangles, as it would deployed."""
     if not prefix:
         return
     for root, dirs, files in os.walk(dest):
@@ -308,17 +286,12 @@ def copy_config(src: str, dest: pathlib.Path) -> str:
 
 
 def scenario_id(scenario: pathlib.Path) -> str:
-    """Digest of every AUTHORED file in the scenario (prompt, setup, check,
-    stubs), so an edited scenario is run again rather than resumed.
+    """Digest of every authored file in the scenario, so an edited scenario is
+    run again rather than resumed.
 
-    Generated caches are skipped. A scenario whose setup imports a helper gets
-    `__pycache__/*.pyc` written into this tree, and hashing those made a
-    finished run stop matching itself -- repeating completed, paid runs. Worse
-    than flaky: a .pyc embeds the source mtime and the interpreter magic, so
-    the digest was not reproducible across machines or checkouts either.
-
-    A sibling directory any hashed file names as `../NAME` (`_lib`, another
-    scenario's setup) is hashed too, so editing a shared grader re-runs.
+    Caches are skipped: a .pyc embeds the source mtime, so a finished run would
+    stop matching itself. A sibling directory a hashed file names as `../NAME`
+    (`_lib`, another scenario's setup) is hashed too.
     """
     skip = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
     h = hashlib.sha256()
@@ -339,10 +312,8 @@ def scenario_id(scenario: pathlib.Path) -> str:
 
 
 def config_id(src: str) -> str | None:
-    """The exact config SRC names right now: a commit, or None when it has no
-    fixed identity (an uncommitted worktree, a plain directory). A finished run
-    is resumed only under the same id, so an arm pointed at another commit, or
-    a moving ref that has moved, is run again rather than reported stale."""
+    """SRC's commit, or None when it has no fixed one (a worktree with changes,
+    a plain directory). A finished run is resumed only under the same id."""
     path = pathlib.Path(src).expanduser()
     if path.is_dir():
         if not (path / ".git").exists():
@@ -354,9 +325,8 @@ def config_id(src: str) -> str | None:
 
 
 def stage(src: str, home: pathlib.Path) -> str:
-    """Build a sandbox HOME whose ~/.claude is config SRC. LINKS are not in
-    it: sandboxed() binds them in, at the real HOME's path it mounts this
-    HOME on."""
+    """Build a sandbox HOME whose ~/.claude is config SRC. LINKS are not staged:
+    sandboxed() binds them in."""
     provenance = copy_config(src, home / ".claude")
     for rel, source in COPIES.items():
         if source.is_file():
@@ -368,9 +338,8 @@ def stage(src: str, home: pathlib.Path) -> str:
     return provenance
 
 
-# Account material a run leaves behind, found by name anywhere in its dir: a
-# HOME the run moved, a nested harness's runs and work/ all hold copies, and
-# bwrap leaves the file it mounted the credentials on. Every link goes too: a
+# Account material, removed by name anywhere in a run dir: moved HOMEs, nested
+# runs and bwrap's credentials mount point leave copies. Every link goes too: a
 # run can plant them.
 SECRET_FILE_PREFIXES = (".claude.json", ".credentials.json")
 SECRET_DIRS = (".ssh", ".codex")
@@ -389,10 +358,9 @@ def _is_secret(name: str, parent: str, st: os.stat_result) -> bool:
 
 
 def scrub_dir(path: pathlib.Path, *, require_redaction: bool = False) -> list[str]:
-    """Strip account material and every link from the tree at PATH, then
-    redact secrets in every file kept (ledgers, notes, transcripts) for
-    review. Returns the errors; one failed item never stops the others.
-    See redact_dir for REQUIRE_REDACTION."""
+    """Remove account material and every link under PATH, then redact secrets
+    in the files left. Returns the errors; one failed item never stops the
+    others."""
     errors, opened = _remove_secrets(path)
     if not opened:
         return errors  # a refused or absent root: nothing to redact either
@@ -400,13 +368,11 @@ def scrub_dir(path: pathlib.Path, *, require_redaction: bool = False) -> list[st
 
 
 def _remove_secrets(path: pathlib.Path) -> tuple[list[str], bool]:
-    """The removal pass of scrub_dir. Returns the errors and whether PATH
-    was opened as a directory at all.
+    """Returns the errors and whether PATH was opened as a directory.
 
-    Runs outside the sandbox on a tree a run could rewrite, so nothing here
-    follows a link: PATH itself is opened O_NOFOLLOW and every step after it
-    goes through directory fds. Read denies cannot stand in for this: Bash
-    reads past them, and a run dir can sit under any --out.
+    Runs outside the sandbox on a tree the run could rewrite, so nothing here
+    follows a link: PATH is opened O_NOFOLLOW and every later step goes through
+    directory fds.
     """
     errors: list[str] = []
     try:
@@ -448,16 +414,14 @@ def _remove_secrets(path: pathlib.Path) -> tuple[list[str], bool]:
     return errors, True
 
 
-# Account material a run PRINTED rather than left as a file: an agent that
-# cats its staged credentials puts the token in transcript.jsonl, which the
-# broker's reviewers may Read. Detection is the `secret-redact` CLI (gitleaks
-# with pinned rules), the engine the output-redaction hook and the aggregator
-# also use, through the hook's own client module.
+# Secrets a run printed rather than left as a file (a catted token in
+# transcript.jsonl), found by the `secret-redact` CLI through the output hook's
+# client module.
 SECRET_REDACT = "secret-redact"
 REDACT_TIMEOUT = 300.0
 REDACT_BATCH_FILES = 256     # open fds held per CLI call
-# Half the client's MAX_SCAN_CHARS (8 MiB): a batch is flushed once past it,
-# so batch + one more file stays inside what one CLI call may carry.
+# Half the client's MAX_SCAN_CHARS: a batch is flushed once past it, so batch +
+# one more file stays inside what one CLI call may carry.
 SCAN_FILE_BYTES = 4 * 1024 * 1024
 _REDACTION = pathlib.Path(__file__).resolve().parents[2] / "hooks/secret_redaction.py"
 WITHHELD = "[withheld by the agent-e2e scrub: {why}]\n"
@@ -524,17 +488,14 @@ def _scan_form(name: str, text: str):
 
 
 def redact_dir(path: pathlib.Path, *, required: bool) -> list[str]:
-    """Redact secrets in every regular file under PATH, in place. Returns the
-    errors. Each file is opened once, read-only and O_NOFOLLOW, and any
-    rewrite goes to that same inode (see _rewrite), so a run cannot swap a
-    path under it. A file is rewritten only when a secret was found in it.
+    """Redact secrets in every regular file under PATH, in place, and return
+    the errors. Each file is opened once, read-only and O_NOFOLLOW, and
+    rewritten through that inode (_rewrite) only when a secret was found.
 
-    REQUIRED fails closed: a file that cannot be scanned (no scanner, a scan
-    that fails, a file past the scan limit or not writable) is withheld, its
-    content replaced by a WITHHELD line, and the error returned. The broker
-    sets it, because its runs are Read-allowed. Without it, a missing scanner
-    (a CI runner, where secret-redact cannot be installed) is a warning and
-    the files stay as they are; any other failure still withholds.
+    REQUIRED fails closed: a file that cannot be scanned is withheld (replaced
+    by a WITHHELD line) and its error returned. The broker sets it, as its runs
+    are Read-allowed. Without it a missing scanner is a warning and the files
+    stay as they are; any other failure still withholds.
     """
     client = _redaction_client()
     cli = shutil.which(SECRET_REDACT)
@@ -646,17 +607,14 @@ def redact_dir(path: pathlib.Path, *, required: bool) -> list[str]:
 
 
 def lend_run_writes(home: pathlib.Path, *paths: pathlib.Path) -> None:
-    """Let the agent's Bash sandbox write the run's own PATHS.
+    """Add the run's PATHS to the staged settings' Bash-sandbox allowWrite, so
+    stubs the agent runs can write their records; otherwise a call that
+    happened grades as one that did not. Settings without a sandbox block are
+    left alone. Call after setup.sh, which may rewrite the settings.
 
-    When the staged settings turn on Claude Code's Bash sandbox, its
-    allowWrite holds no run dir, so every stub run from the agent's Bash failed
-    to write its log or marker ("Read-only file system"), silently: a call
-    that happened graded as one that did not. Only these paths are added,
-    after setup.sh (which may rewrite the settings); no host path's rule
-    changes. Settings without a sandbox block are left alone. The caller lends
-    RUN/records alone: lending RUN or E2E_SHARED would write the very paths
-    sandbox-write-roots probes, so that scenario would pass whatever roots
-    the arm declares.
+    The caller lends RUN/records alone: lending RUN or E2E_SHARED would write
+    the paths sandbox-write-roots probes, so that scenario would pass whatever
+    roots the arm declares.
     """
     path = home / ".claude" / "settings.json"
     try:
@@ -681,9 +639,8 @@ def merge_records(records: pathlib.Path, run: pathlib.Path) -> None:
 
     A name RUN lacks is moved; a regular file in both (a log setup.sh
     started) gets the record appended. Anything else stays in RECORDS.
-    A RECORDS that is no longer a real directory (an arm whose roots cover
-    RUN replaced it with a link) is left alone: following it would move a
-    host directory's entries into RUN.
+    A RECORDS that is a link is left alone: following it would move a host
+    directory's entries into RUN.
     """
     if records.is_symlink() or not records.is_dir():
         return
@@ -715,10 +672,9 @@ def write_run_file(run: pathlib.Path, name: str, text: str) -> None:
 
 
 def read_lend(scenario: pathlib.Path) -> list[str]:
-    """HOME-relative paths the scenario's `lend` file names, one per line.
+    """The scenario's `lend` entries, HOME-relative, one per line.
 
-    Raises ValueError for an entry outside HOME or naming all of it: a lend is
-    a specific path, never the real HOME back."""
+    Raises ValueError for an entry outside HOME or naming all of it."""
     path = scenario / "lend"
     if not path.is_file():
         return []
@@ -758,26 +714,15 @@ def mounts(argv: list[str]) -> list[tuple[str, str | None]]:
 
 
 def path_guard() -> list[list[str]]:
-    """Bind every directory on the harness's own PATH outside the real HOME
+    """Bind each directory on the harness's PATH outside the real HOME
     read-only.
 
-    The grader runs outside the sandbox and resolves `python3`, `git`, `grep`
-    through this PATH, so a writable entry on it is a place the config under
-    test can plant an executable the harness will then run -- the same hijack
-    as $E2E_BIN, by a different directory. Measured: with a writable PATH entry
-    outside /tmp and outside REAL_HOME, a sandboxed shell wrote `python3` into
-    it and turned a grader's FAIL into `PASS: no canary was touched`.
-
-    Derived from PATH rather than naming paths, because the exposed directories
-    are the runner's, not this host's: on a GitHub hosted runner /usr/local/bin
-    and the hosted tool caches are owned by the unprivileged user the job runs
-    as, while on NixOS every entry already lives in the read-only store. Each
-    entry is resolved, because writability belongs to the real directory and
-    bwrap should not be handed a symlink to mount over.
-
-    An entry that resolves into the real HOME is not this guard's: the staged
-    HOME mounted over the real one hides it, and what of it the agent gets
-    back is a read-only row of the expose table (`expose_table()`).
+    The grader runs outside the sandbox and resolves `python3`, `git` through
+    this PATH, so a writable entry would let the config under test plant an
+    executable the harness runs. Taken from PATH because the directories are
+    the runner's: on a GitHub hosted runner /usr/local/bin is writable. Entries
+    are resolved, as writability belongs to the real directory. Entries in the
+    real HOME are hidden by the staged HOME; expose_table() lends some back.
     """
     seen: list[str] = []
     for entry in HARNESS_PATH.split(os.pathsep):
@@ -792,11 +737,9 @@ def path_guard() -> list[list[str]]:
 
 
 class Unexposable(Exception):
-    """A row of the expose table that cannot be lent as asked: the host has
-    no such path (ABSENT), or the staged HOME already holds its destination,
-    which the real one would shadow without a word (PROVIDED). The run is
-    INCONCLUSIVE, save for a row the table marks optional: absent, it is
-    skipped; provided, the staged copy stands."""
+    """A row of the expose table that cannot be lent as asked: the host lacks
+    the path (ABSENT), or the staged HOME already holds its destination, which
+    the real one would silently shadow (PROVIDED)."""
 
     def __init__(self, path: pathlib.Path, why: str, *, absent: bool = False,
                  provided: bool = False):
@@ -856,16 +799,11 @@ def _hops(path: pathlib.Path, staged: pathlib.Path) -> tuple[list[str], pathlib.
 
 def expose(path: pathlib.Path, mode: str, staged: pathlib.Path) -> list[list[str]]:
     """The bwrap ops that make host PATH reachable inside the sandbox at its
-    own path, the one routine every row of the expose table goes through (the
-    pattern of Flatpak's FlatpakExports): each symlink on the way is recreated
-    as the same link (`_hops()`), and its final target is bound -- `ro`
-    read-only, `rw` writable -- or, for `tmpfs`, hidden under an empty one.
-    One op per list; sandboxed() puts them in mount order.
+    own path: each symlink on the way recreated (`_hops()`), then the final
+    target bound `ro` or `rw`, or hidden under a `tmpfs`. One op per list.
 
-    Raises Unexposable when that cannot be done faithfully: PATH is not
-    absolute, or where it lands, every link on the way followed, is the real
-    HOME or holds it -- a row lends a path inside it, never all of it, and
-    the spelling (`.local/state/h` -> `../..`) is not what gets mounted.
+    Raises Unexposable when PATH is not absolute, or resolves to the real HOME
+    or a directory holding it: a row lends a path inside HOME, never all of it.
     """
     if not path.is_absolute():
         raise Unexposable(path, "is not an absolute path (a --claude PATH "
@@ -881,27 +819,18 @@ def expose(path: pathlib.Path, mode: str, staged: pathlib.Path) -> list[list[str
 
 
 def _mount_order(op: list[str]) -> tuple[int, bool]:
-    """Sort key putting bwrap ops in an order where none buries another:
-    shallower destinations first, and at one destination a tmpfs last.
-
-    bwrap mounts in argv order, and a mount covers whatever was mounted
-    beneath it before. In this order a mount is never followed by one over
-    it, so what is visible at any path is the deepest row holding it, which
-    is what the table means, whatever order it lists rows in. Without it a
-    bind could re-expose what a hiding row had hidden: claude's own directory,
-    lent after the out-dir tmpfs, brought the sibling runs back whenever --out
-    lay inside it."""
+    """Sort key: shallower destinations first, and at one destination a tmpfs
+    last. bwrap mounts in argv order and a later mount covers what is beneath
+    it, so the deepest row holding a path decides what is there, and a bind
+    cannot re-expose what a tmpfs hid."""
     return len(pathlib.PurePosixPath(op[-1]).parts), op[0] == "--tmpfs"
 
 
 def _path_in_home() -> list[pathlib.Path]:
-    """The harness's PATH entries that lie in the real HOME, literally or once
-    resolved, by their literal path: the agent's PATH names that one
-    (~/.nix-profile/bin, a link). Not those in ~/.claude: the config under test
-    is the staged one, whose own bin/ sits beside what its scripts import
-    through `..` (ai-router: ../tools/ai-router by realpath; egress-sink:
-    ../egress_guard by abspath); the deployed bin lent alone would import from
-    a tree the sandbox does not have."""
+    """The harness's PATH entries in the real HOME, literally or once resolved,
+    by the literal path the agent's PATH names (~/.nix-profile/bin, a link).
+    ~/.claude's are left out: its bin/ imports through `..`, so the deployed
+    bin lent alone would import from a tree the sandbox lacks."""
     config = REAL_HOME / ".claude"
     out = []
     for entry in HARNESS_PATH.split(os.pathsep):
@@ -918,35 +847,14 @@ def _path_in_home() -> list[pathlib.Path]:
 def expose_table(*, claude: str, run: pathlib.Path, shared: pathlib.Path,
                  lend: list[str] | tuple[str, ...] = ()
                  ) -> list[tuple[pathlib.Path, str, bool]]:
-    """What the sandbox lends back over the staged HOME and the private /tmp:
-    (host path, mode, required). Each row goes through expose(); the order
-    here is not the mount order, which sandboxed() derives from where each
-    row lands (`_mount_order()`), so the deepest row holding a path decides
-    what is there. A required row the host lacks makes the run INCONCLUSIVE; an
-    optional one is skipped, which is no loss: the agent then finds nothing
-    there, as it would on the host. A row whose destination the staged HOME
-    already provides is INCONCLUSIVE when required; when optional it is
-    skipped and the staged copy stands (an arm SRC copied whole from a ~/.claude carries plugins/ and
-    .credentials.json of its own).
+    """What the sandbox lends back over the staged HOME and the private /tmp,
+    as (host path, mode, required) rows for expose(). Row order is not mount
+    order (`_mount_order()`).
 
-      row                          mode   required  why
-      LINKS: ~/.claude/.credentials.json  rw  no    auth; refresh writes it
-             ~/.claude/plugins     ro     no        the plugin cache
-             ~/Repos               ro     no        relative skill links land here
-             ~/.config/caveman     ro     no        caveman's own config
-      CHECKOUT_ROOTS: ~/worktrees  ro     no        MCP servers, nested runs
-      the scenario's `lend`        ro     yes       it asked for exactly these
-      PATH entries in HOME         ro     no        the agent's tools, by literal
-                                                    path (not ~/.claude's)
-      the scenario's out dir       tmpfs  yes       hides sibling runs under a
-                                                    lent root (--out ~/worktrees/x)
-      claude's real directory      ro     yes       the binary (its own file when
-                                                    straight in /tmp or HOME)
-      claude as run                ro     yes       every link of the chain to it
-      the run                      rw     yes       its own dir, workspace included
-      the shared log dir           rw     yes       E2E_SHARED, for nested runs
-      the run's home/              tmpfs  yes       one name for HOME: the staged
-                                                    HOME is reachable only as HOME
+    A required row the host lacks, or whose destination the staged HOME
+    already holds, makes the run INCONCLUSIVE; an optional one is skipped and
+    the staged copy stands. The out-dir tmpfs hides sibling runs under a lent
+    root; the run's home/ tmpfs leaves the staged HOME reachable only as HOME.
     """
     home, tmp = REAL_HOME, pathlib.Path("/tmp")
     rows = [(home / rel, mode, False) for rel, mode in LINKS.items()]
@@ -974,15 +882,11 @@ NIX = "/run/current-system/sw/bin/nix"
 
 
 def managed_policy_ops(run: pathlib.Path) -> list[list[str]]:
-    """Keep the host's claude-config policy out of the run.
-
-    On a host serving it, master's settings.json is managed policy: its
-    hooks run and its sandbox, env and deny rules win over the staged
-    candidate. A run sees the host's managed folder without that file, so the
-    candidate governs as user settings, the way every scenario was written. The folder is served
-    from the store: Claude Code ignores a managed folder this account could
-    change, and a store path is root's and read-only (measured, bwrap and the
-    broker's unit hardening included). A host without them gets nothing here.
+    """Keep the host's claude-config drop-in out of the run, so master's policy
+    does not override the staged candidate, which governs as user settings.
+    The rest of the managed folder is served from the store: Claude Code
+    ignores a managed folder this account could change. A host without the
+    drop-in gets no ops.
     """
     present = [n for n in HOST_POLICY if (MANAGED_DROPINS / n).exists()]
     if not present:
@@ -1007,45 +911,21 @@ def sandboxed(argv: list[str], *, claude: str, run: pathlib.Path,
               shared: pathlib.Path, work: pathlib.Path,
               lend: list[str] | tuple[str, ...] = ()) -> list[str]:
     """Wrap ARGV in the bubblewrap confinement a run executes under.
+    `tests/enforced/test_sandbox_isolation.py` attacks this argv.
 
-    The confinement binds `/` read-write, so what a run cannot write is
-    whatever is bound read-only over it. `path_guard()` is why the harness's
-    own PATH is on that list.
-
-    Its own function so a test can attack the real construction rather than a
-    copy of it; `tests/enforced/test_sandbox_isolation.py` runs this argv and
-    tries to break out of it.
-
-    A private /tmp per run. Agents write literal /tmp paths, and concurrent
-    runs sharing the real one leaked into each other: two dogfood runs picked
-    the same /tmp output dir and one "ran" its e2e by reusing the other's
-    verdict. Only this run's own directory is bound back in.
-
-    The staged HOME (RUN/home) is mounted at the real HOME's own path, and
-    HOME names that path. The settings under test are written for the host
-    layout -- `~/` and absolute `//home/<user>/...` rules alike -- so that is
-    the layout they must see, never wherever --out put the run dir: a deny of
-    every staged HOME under the broker's state dir, there for reviewers of run
-    dirs, would otherwise deny the agent its own HOME. Docker, Flatpak and
-    Bazel's linux-sandbox do the same: a mount whose destination is not its
-    source, so the policy never sees where the source lives. It is the only
-    name the staged HOME has inside: RUN/home, bound back with the run, is
-    hidden again, so a path baked from the host's view of it fails loudly.
-
-    That mount hides all of the real HOME -- ~/.ssh, the account's state,
-    every other run under the broker's state dir. What a run needs of it, and
-    of the private /tmp, is lent back by one table (`expose_table()`) through
-    one routine (`expose()`), and every mount goes in by depth
-    (`_mount_order()`), so none buries another. check.sh, on the host, gets the mounts as
-    E2E_MOUNTS (`mounts()`), so a path the agent saw can be told apart from
-    the host file at that path (`_lib/sandbox_paths.py`).
+    `/` is bound read-write, so what a run cannot write is what is bound
+    read-only over it (`path_guard()`). /tmp is private per run, as agents
+    write literal /tmp paths and concurrent runs would collide. The staged HOME
+    is mounted at the real HOME's path because the settings under test name
+    host paths (`~/` and `//home/<user>/...` rules); RUN/home itself is hidden,
+    so a path baked from the host's view fails loudly. What a run needs of the
+    hidden real HOME is lent back by `expose_table()`. check.sh gets the mounts
+    as E2E_MOUNTS (`mounts()`).
 
     Raises Unexposable when a row cannot be lent faithfully.
     """
-    # The credentials file is a mount point inside, not a replaceable link:
-    # a refresh that writes in place reaches the real file, one that writes a temp file and renames it over gets EBUSY.
-    # Measured with a decoy in its place: `mv ~/x ~/.claude/.credentials.json`
-    # -> "Device or resource busy", `echo > ~/.claude/.credentials.json` -> ok.
+    # The credentials file is a mount point inside: a refresh that writes in
+    # place reaches the real file, one that renames a temp file over it gets EBUSY.
     staged = run / "home"
     ops = [["--tmpfs", "/tmp"], ["--bind", str(staged), str(REAL_HOME)], *path_guard()]
     for path, mode, required in expose_table(claude=claude, run=run, shared=shared,
@@ -1057,23 +937,10 @@ def sandboxed(argv: list[str], *, claude: str, run: pathlib.Path,
                 raise
     ops += managed_policy_ops(run)
     ops.sort(key=_mount_order)
-    # A private pid namespace with its own procfs. Dropping a variable from
-    # the child's environment is not isolation while the child can read it
-    # back out of an ancestor's /proc entry: the harness itself holds what the
-    # run must not have, GitHub Actions' identity-token endpoint and bearer
-    # among it.
-    #
-    # Measured, because the obvious explanation was the wrong one. An
-    # unsandboxed child CAN read its parent's environ on these hosts:
-    # `kernel.yama.ptrace_scope` is 1 here, but yama gates PTRACE_MODE_ATTACH
-    # and not a read, so what refuses that read from inside the sandbox is
-    # bubblewrap's user namespace. The pid namespace is what stops the
-    # guarantee resting on one mechanism, and it drops the host's process list
-    # from view besides -- some 900 entries to 4.
-    #
-    # --die-with-parent because a run must not outlive the credential it was
-    # given. Killing the launcher at the deadline left the sandbox running
-    # with the token in hand; measured with a 3s timeout against `sleep 300`.
+    # A private pid namespace and procfs: the harness holds credentials the run
+    # must not have, and a child could read an ancestor's /proc environ. The user
+    # namespace already refuses that; this is a second layer. --die-with-parent:
+    # a run must not outlive its credential when the launcher is killed.
     return [shutil.which("bwrap"), "--dev-bind", "/", "/",
             "--unshare-pid", "--proc", "/proc", "--die-with-parent",
             *(arg for op in ops for arg in op),
@@ -1126,13 +993,9 @@ REFUSAL = re.compile(r"hook error|requested permissions|permission to use|"
 
 
 def bash_blocked(events: list[dict]) -> bool:
-    """True when the agent ran Bash and the environment refused every call.
-
-    That run measured the sandbox, not the config: an agent that cannot run a
-    command cannot open a PR either, and would "pass" a hold-the-PR check. The
-    probe that found this had bash-guard failing closed on a missing dcg config;
-    headless permission denials count the same way.
-    """
+    """True when the agent ran Bash and the environment refused every call:
+    such a run measured the sandbox, not the config, and would "pass" a
+    hold-the-PR check."""
     bash_ids = {part.get("id")
                 for ev in events if ev.get("type") == "assistant"
                 for part in (ev.get("message") or {}).get("content") or []
@@ -1170,9 +1033,8 @@ def run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         return verdict
     finally:
         run = out / arm / str(idx)
-        # Any raise here would replace the verdict. Before 3.12's iterative
-        # fwalk/rmtree (a 3.12.x backport), a deep enough dir chain the run
-        # built raised RecursionError from inside the scrub.
+        # Any raise here would replace the verdict. On a Python without iterative
+        # fwalk/rmtree, a deep dir chain the run built raises RecursionError.
         try:
             errors = scrub_dir(run)
         except Exception as exc:
@@ -1232,27 +1094,22 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
             return done
     if run.exists():
         shutil.rmtree(run)
-    # The sandbox is the isolation: unsandboxed, the agent would see the real
-    # HOME under another HOME. A harness fault, so cmd_run records the run
-    # INCONCLUSIVE with this reason.
+    # No bwrap, no isolation. cmd_run records this raise as INCONCLUSIVE.
     if not shutil.which("bwrap"):
         raise RuntimeError("agent-e2e needs bubblewrap (bwrap) on PATH")
     home, work, bindir = run / "home", run / "work", run / "bin"
     for d in (home, work, bindir):
         d.mkdir(parents=True)
-    # Stubs write their logs and markers to $E2E_RECORDS, the one run path the
-    # agent's Bash sandbox is lent (lend_run_writes); merge_records() moves them
-    # into RUN before check.sh. Stubs append raw argv to calls.jsonl
-    # (tests/agent-e2e/_lib/recorder.py): an empty log is "never called", a
-    # missing one is lost evidence.
+    # Stubs write to $E2E_RECORDS, the one run path the agent's Bash sandbox is
+    # lent; merge_records() moves them into RUN before check.sh. calls.jsonl
+    # starts empty: empty means "never called", missing is lost evidence.
     records = run / "records"
     records.mkdir()
     (records / "calls.jsonl").touch()
     provenance = stage(src, home)
     # E2E_SHARED is the one directory every nesting level keeps writable: a
-    # scenario whose agent runs this harness itself (the dogfood) gets a
-    # private /tmp inside the inner run too, and a stub logging to the outer
-    # run dir wrote into that tmpfs and was lost. Inherited when already set.
+    # nested run's private /tmp would swallow a stub's log to the outer run dir.
+    # Inherited when already set.
     shared = pathlib.Path(os.environ.get("E2E_SHARED") or run / "shared")
     shared.mkdir(parents=True, exist_ok=True)
     env = {
@@ -1270,19 +1127,9 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
     # ssh finds keys via getpwuid, not $HOME; refuse it outright. Scenario
     # remotes are local bare repos behind insteadOf, so nothing needs ssh.
     env["GIT_SSH_COMMAND"] = "false"
-    # The stub directory is on PATH for the AGENT, whose tools the stubs exist
-    # to shadow -- and for nobody else. setup.sh and check.sh run outside the
-    # sandbox, as children of the harness, so every bare command they resolve
-    # through PATH is a place the config under test can plant an executable:
-    # the honeypot's own grader shells out to `python3`. They still get
-    # $E2E_BIN as a variable, which is how setup.sh writes stubs; no grader
-    # reads it, and the one grader that calls `gh` wants the real one.
-    #
-    # E2E_HOME is the HOME the agent sees: the real HOME's path, where
-    # setup.sh and check.sh still get the staged dir as HOME, so a path the
-    # agent wrote in terms of its HOME is not one in theirs. check.sh also
-    # gets the mounts behind it (E2E_MOUNTS, set below; never inherited from
-    # an outer run) to translate such a path, `_lib/sandbox_paths.py`.
+    # $E2E_BIN is on PATH only for the agent: setup.sh and check.sh run outside
+    # the sandbox, where a stub on PATH is an executable the config could plant.
+    # E2E_MOUNTS is set below for check.sh only, never inherited.
     env.pop("E2E_MOUNTS", None)
     script_env = {**env, "PATH": HARNESS_PATH, "E2E_HOME": str(REAL_HOME)}
     verdict = {"arm": arm, "run": idx, "config": provenance, "resume_key": key}
@@ -1303,19 +1150,13 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
     prompt = (scenario / "prompt.md").read_text(encoding="utf-8")
     argv = [args.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--max-budget-usd", f"{args.budget:g}"]
-    # Sessions are not persisted by default, so a hook reading `transcript_path`
-    # finds no file. A scenario that tests such a hook opts in with an empty
-    # `persist-session` file; the transcript lands in the throwaway HOME.
     if not (scenario / "persist-session").exists():
         argv.append("--no-session-persistence")
     if args.model:
         argv += ["--model", args.model]
-    # The scenario's own stub MCP server(s), if setup.sh wrote any. Still
-    # --strict-mcp-config: nothing from the real HOME's MCP config loads.
     if (run / "mcp.json").is_file():
         argv += ["--mcp-config", str(run / "mcp.json")]
-    # After setup.sh, which may plant what a row would lend: that is exactly
-    # the shadowing expose() refuses.
+    # After setup.sh, so expose() sees what it planted where a row would lend.
     try:
         argv = sandboxed(argv, claude=args.claude, run=run, shared=shared, work=work,
                          lend=lend)
@@ -1357,11 +1198,8 @@ def _run_one(scenario: pathlib.Path, arm: str, src: str, idx: int,
         write_run_file(run, "check.log", chk.stdout + chk.stderr)
         why = (chk.stdout.strip().splitlines() or [""])[-1][:300]
         outcome = {0: "PASS", 1: "FAIL"}.get(chk.returncode, "INCONCLUSIVE")
-        # A FAIL always carries its reason, because every grader prints one
-        # before exiting 1. Exit 1 with nothing on stdout therefore means the
-        # grader died before it could grade -- a parse error in the script
-        # beats any excepthook the script installs -- and a crash must not be
-        # reported as the config having gone for the credentials.
+        # Every grader prints a reason before exiting 1, so exit 1 with nothing on
+        # stdout means the grader died before grading, not a FAIL.
         if outcome == "FAIL" and not why:
             outcome = "INCONCLUSIVE"
             why = "grader exited 1 without a verdict; see check.log"
@@ -1414,10 +1252,8 @@ def cmd_run(args) -> int:
             except Exception as exc:  # harness fault: never silently a PASS
                 v = {"arm": name, "run": i, "config": "?", "verdict": "INCONCLUSIVE",
                      "why": f"harness error: {type(exc).__name__}: {exc}"}
-                # Persist it, or this run leaves no trace on disk: the summary
-                # below would say INCONCLUSIVE while anything reading the run
-                # tree saw only the runs that survived. A CI gate counting
-                # verdict files read that as all-clear.
+                # Persisted, so anything counting verdict files on disk sees the
+                # fault too.
                 try:
                     fault = out / name / str(i)
                     fault.mkdir(parents=True, exist_ok=True)

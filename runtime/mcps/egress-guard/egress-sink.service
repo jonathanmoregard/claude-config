@@ -1,8 +1,6 @@
 [Unit]
-# The debounce proxy must be up whenever anything might make a request. A proxy
-# that is down is the most likely bypass in this whole design: the agent finds
-# connection-refused, calls the upstream "just for now", and the guarantee is
-# gone. Restart=always exists to remove that moment.
+# A down proxy is the likeliest bypass: the agent gets connection-refused and
+# calls the upstream directly. Restart=always removes that moment.
 Description=Local egress debounce proxy (egress-sink)
 After=network.target
 

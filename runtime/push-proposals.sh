@@ -1,23 +1,15 @@
 #!/usr/bin/env bash
-# Gate the proposals spine, then commit it — IN THE SINK REPO.
-#
-# Until 2026-08-31 the spine lived inside ~/.claude and this script staged
-# `recursive-self-improvement/proposals/` and `proposals/` there. It cannot any
-# more, and not merely as a matter of taste: both of those names are now
-# symlinks into the sink, and `git add -- <path>` on anything beyond a symbolic
-# link is a hard failure ("beyond a symbolic link"). The spine moved to a git
-# repo of its own so that a rejected proposal stays findable with `git log -S`
-# without every nightly run dirtying the live config checkout the harness
-# reads. So this script's job moved with it: gate the sink, commit the sink.
+# Gate the proposals spine, then commit it, in the sink: a git repo of its own
+# outside ~/.claude. The ~/.claude names are symlinks into the sink, and git
+# cannot stage through a symlink, so every git call runs with -C "$SINK".
 set -euo pipefail
 
 CLAUDE_HOME="$HOME/.claude"
 RSI_CONFIG="$CLAUDE_HOME/recursive-self-improvement/config/config.json"
 SINK_DEFAULT="$HOME/.local/state/claude-proposals"
 
-# Single source of truth for the sink path: config.json -> proposals.folder,
-# falling back to the canonical literal. Resolved DIRECTLY — never by walking
-# the ~/.claude compatibility symlinks, which exist for readers only.
+# The sink path is config.json -> proposals.folder, else SINK_DEFAULT. Resolved
+# directly, never through the ~/.claude compatibility symlinks.
 resolve_sink() {
   python3 -S -E - "$RSI_CONFIG" "$SINK_DEFAULT" <<'PY' 2>/dev/null || printf '%s\n' "$SINK_DEFAULT"
 import json
@@ -36,13 +28,8 @@ PY
 }
 SINK="$(resolve_sink)"
 
-# ------------------------------------------------------------- layout guard --
-# The old guard checked that proposals/rsi was a symlink resolving back INTO
-# ~/.claude, and told a failing operator to "re-run install.sh". After the
-# relocation that advice sends them chasing the wrong thing entirely, so the
-# guard now validates the layout that actually has to hold and names the real
-# cause when it does not. Fail closed BEFORE the gate runs: a wrong spine means
-# the gate scores one tree while the commit ships another.
+# Fail closed before the gate runs: with the wrong layout the gate scores one
+# tree while the commit ships another.
 if [[ ! -d "$SINK" ]]; then
   echo "error: the proposals sink $SINK does not exist." >&2
   echo "Cause: the spine moved out of ~/.claude on 2026-08-31 and this is where it lives now (recursive-self-improvement/config/config.json -> proposals.folder)." >&2
@@ -60,17 +47,8 @@ if [[ ! -d "$SINK/rsi" ]]; then
   exit 1
 fi
 
-# The two legacy names are a compatibility shim for READERS. They are allowed
-# to be absent (pre-cutover, or a machine that never had them) — but anything
-# else is a second tree, and silently gating one tree while committing another
-# is exactly what this guard exists to stop.
-#
-# A real directory here used to print a note and continue "regardless". It was
-# not gating and committing the same thing: the gate reads gate-config.json
-# from inside the sink, and pre-cutover that file still described
-# ~/.claude/proposals — so the gate scored the live tree, found nothing wrong
-# with the sink because it never looked at it, and the sink shipped ungated.
-# The cutover is a precondition, not a suggestion, so it is enforced here.
+# The legacy names are a compatibility shim for readers: absent is fine, a
+# symlink must resolve to the sink, and a real directory is a second tree.
 check_shim() {  # <path> <expected target>
   local link="$1" want="$2"
   [[ -e "$link" || -L "$link" ]] || return 0
@@ -94,11 +72,9 @@ check_shim() {  # <path> <expected target>
 check_shim "$CLAUDE_HOME/proposals" "$SINK" || exit 1
 check_shim "$CLAUDE_HOME/recursive-self-improvement/proposals" "$SINK/rsi" || exit 1
 
-# ------------------------------------------------------------------- gate ----
-# Intake gate first: every ungated pending proposal gets an independent
-# scorer verdict (sharp|duplicate|rot + cited evidence) annotated into its
-# frontmatter before anything ships for human review. Nonzero gate exit
-# means the batch is in an unknown state — do not commit it half-gated.
+# Every ungated pending proposal gets a scorer verdict in its frontmatter before
+# anything ships. A non-zero gate exit leaves the batch in an unknown state, so
+# nothing is committed.
 GATE="$CLAUDE_HOME/scripts/proposal-intake-gate.py"
 if [[ ! -f "$GATE" ]]; then
   if [[ "${PROPOSAL_GATE_ALLOW_MISSING:-}" == "1" ]]; then
@@ -125,11 +101,8 @@ else
   fi
 fi
 
-# ------------------------------------------------------- stage, commit, push --
-# The whole sink is the spine: it is a proposals repo, not a config repo that
-# happens to hold proposals, so everything in it is content. Its own .gitignore
-# keeps the runtime lock out. `git add -A` from the sink root stages additions,
-# edits (gate annotations, drained `status:` flips) and removals alike.
+# Everything in the sink is content; its .gitignore keeps the runtime lock out.
+# `add -A` stages additions, edits and removals alike.
 git -C "$SINK" add -A
 if git -C "$SINK" diff --cached --quiet; then
   echo "No proposal changes to commit"
@@ -138,28 +111,10 @@ else
   echo "committed proposal changes in $SINK"
 fi
 
-# ---------------------------------------------------------------- the push ---
-# This script no longer pushes. It gates and commits; pushing is delegated to
-# scripts/claude-proposals-push.sh, which is also what the claude-proposals-push
-# systemd timer runs.
-#
-# WHY, given that `git -C "$SINK" push` worked fine. Because on 2026-09-03 the
-# sink acquired a private GitHub remote, and from that moment two independent
-# paths were uploading it: this one, and the timer. Two pushers means two places
-# a secret can escape, and this one had no leak scan — a proposal is generated
-# by a model reading session transcripts, so it can quote a credential that was
-# on screen. One pusher, one mandatory gitleaks gate, no way round it.
-#
-# It also fixes a blind spot this script had on its own: it used to RETURN on
-# "no proposal changes to commit" and never reach a push, so a commit made by
-# hand — or by a run whose push failed — sat unpushed indefinitely. The
-# delegation is therefore unconditional: it runs whether or not this run
-# committed anything, because the question "is the sink backed up?" is not the
-# same question as "did this run produce a proposal?".
-#
-# Failure is reported and propagated, but the gating work above is already
-# committed and therefore not lost. The delegate refusing (a leak, a diverged
-# remote, no scanner) is a state a human has to see, so it is not swallowed.
+# Pushing is left to claude-proposals-push.sh, the sink's only pusher, whose
+# leak scan is mandatory: a proposal can quote a credential seen in a transcript.
+# It runs even when nothing was committed here, so an earlier unpushed commit
+# still goes out. Its refusal is propagated; the commit above is kept.
 PUSHER="$CLAUDE_HOME/scripts/claude-proposals-push.sh"
 if [[ ! -x "$PUSHER" ]]; then
   echo "error: $PUSHER is missing or not executable — the proposal changes are COMMITTED in $SINK but nothing was pushed." >&2

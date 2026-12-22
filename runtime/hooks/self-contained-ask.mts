@@ -1,46 +1,17 @@
 // Stop hook: a reply that asks the user something can be answered from that
-// reply alone.
+// reply alone, without scrolling up to an earlier question.
 //
-// The lapse (user, 2026-12-05): a question is asked in full, other work
-// happens, and the reminder comes back as "The review-tally question (A/B/C)
-// is still open." The user has to scroll up or ask for it again. CLAUDE.md
-// (Collaboration) asks for a self-contained ask; this is its backstop.
+// A model judges every reply; no pattern match decides or pre-filters, because
+// regexes both missed phrasings and blocked by mistake. A command hook, not a
+// `type: "prompt"` hook: that one sends the judge the whole conversation, so its
+// cost grows with the session and a judge that has read the earlier question
+// finds the shorthand re-ask clear. The judge is `claude -p` with no tools, MCP
+// or hooks, given only the final message, answering through a JSON schema.
 //
-// A model judges every reply; no pattern match decides or pre-filters (user,
-// 2026-12-05: "need llm check, cant regex agent output"). Three review rounds
-// of a regex each found phrasings it missed or blocked by mistake.
-//
-// Why a command hook and not Claude Code's `type: "prompt"` Stop hook: the
-// prompt hook (2.1.311) sends the evaluator the whole conversation, up to half
-// its context window, on every stop. Cost then grows with the session, and a
-// judge that has read the earlier question finds the shorthand re-ask
-// perfectly clear, which is the lapse itself. Its built-in instructions also
-// return "not met" whenever evidence is unclear, it has no deterministic
-// stop_hook_active guard, and it cannot emit a notice. So, as in
-// night-proceed.py: `claude -p --model haiku`, no tools, no MCP, hooks off, no
-// saved session, given only the final message, answering through a JSON
-// schema (an enum-like boolean pair, never free text to parse).
-//
-// Outcomes:
-//   - the reply asks something it does not spell out, first stop of a chain
-//     -> {"decision": "block"} quoting the ask and naming what to restate;
-//   - the same after a Stop hook already blocked (stop_hook_active)
-//     -> {"systemMessage"} telling the user, never a second block;
-//   - self-contained, no ask, judge failed or timed out, bad input
-//     -> no output, exit 0 (fails open).
-//
-// Scope: interactive sessions. Headless SDK runs (`claude -p`, entrypoint
-// sdk-*) have no reader and their scripts expect today's output, so they are
-// left alone unless CLAUDE_SELF_CONTAINED_ASK=1. CLAUDE_SELF_CONTAINED_ASK=0
-// turns the hook off.
-//
-// Measured 2026-12-05 on the final reply of real turns from 30 days of
-// transcripts, judge `haiku` (claude-haiku-5-5): about 3 s per reply (p50
-// 3.2 s, p90 4.7 s, run one at a time) and $0.0003 at list price. Of 150
-// random replies it sent back 13; hand-read, 11-12 re-ask in shorthand ("Your
-// A or B on per-lamp dimming.") and 1-2 are arguable. Of 30 replies the old
-// regex flagged, it sent back 25, and the 5 it passed restate the options or
-// ask nothing. A Sonnet judge did no better at 15 times the cost.
+// Blocks once per Stop chain; with stop_hook_active set it only sends a
+// systemMessage. A failed judge or bad input gives no output (fails open).
+// Headless SDK runs are skipped unless CLAUDE_SELF_CONTAINED_ASK=1; =0 turns
+// the hook off.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";

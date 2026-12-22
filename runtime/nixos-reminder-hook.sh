@@ -8,7 +8,7 @@ host=$(hostname 2>/dev/null || echo unknown)
 cwd=$(jq -r '.cwd // empty' 2>/dev/null)
 
 # Full briefing only where NixOS config work happens; elsewhere one line, so
-# the ~1k-token pipeline text is not paid by every unrelated session.
+# unrelated sessions do not pay for the long pipeline text.
 case "$cwd" in
   /etc/nixos | /etc/nixos/* | "$HOME"/Repos/nixos-config*) ;;
   *)

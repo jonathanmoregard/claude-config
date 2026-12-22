@@ -1,27 +1,14 @@
 #!/usr/bin/env bash
-# statusline-quota-tee.sh — build contract §Hooks 1 (ai-router, 2026-09-14).
+# Statusline wrapper: tees the `rate_limits` key of Claude Code's statusline JSON
+# into $AI_ROUTER_STATE/quota/claude.json, the raw snapshot the router's Claude
+# quota probe reads, then renders the statusline. AI_ROUTER_STATUSLINE_CMD, if
+# set, renders instead from the same stdin bytes; its output and exit code pass
+# through.
 #
-# Claude Code feeds the statusline command a JSON document on stdin; since
-# v2.1.80 it carries `rate_limits` (five_hour / seven_day … with
-# used_percentage + resets_at) once the first API response has arrived. This
-# wrapper tees that key into $AI_ROUTER_STATE/quota/claude.json — the RAW
-# snapshot the router's Claude quota probe reads — and renders a small local
-# statusline. Tests can supply AI_ROUTER_STATUSLINE_CMD; that command receives
-# the same stdin bytes and its stdout, stderr and exit code are preserved.
-#
-# Invariants:
-#   * the tee half can never break the statusline (`|| true`, no `set -e`);
-#   * the file is written only when `.rate_limits` is non-null; otherwise the
-#     existing snapshot is left untouched;
-#   * writes are atomic (mktemp in the target dir, then mv) and the state dir
-#     is created 0700;
-#   * added latency stays well under the 50 ms budget: jq is ~3 ms per call
-#     (measured 2026-09-14); the python3 -S -E fallback (~35 ms) is used only
-#     when jq is absent from PATH.
-#
-# Env:
-#   AI_ROUTER_STATE           state dir (default ~/.local/state/ai-router)
-#   AI_ROUTER_STATUSLINE_CMD  optional statusline command line (tests/custom)
+# The tee half can never break the statusline (`|| true`, no `set -e`). The file
+# is replaced atomically, and only when `.rate_limits` is non-null. jq keeps the
+# wrapper inside the 50 ms statusline budget; the slower python3 fallback runs
+# only without jq.
 set -u
 
 # Capture stdin once; if that is impossible, run the statusline untouched.
