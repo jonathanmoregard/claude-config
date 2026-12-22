@@ -167,6 +167,23 @@ for the same reason as Amendment 5.
    `redundant-in-cluster`; mixed is `undecided`; any inconclusive or void run
    is `underpowered`.
 
+### Amendment 8 (2026-12-22, tag `audit-prereg-8`): stages 3 and 4 on a chosen subset
+The usage budget is tighter than Amendment 7 assumed, so both stages run on a
+subset picked by hand before any of their runs. Everything outside it is
+reported as not run. The guard stops both at 65 %.
+
+1. Stage 3, Opus only, clusters that say one thing in several places, where the
+   answer decides which copy could go: `reply-in-english`,
+   `no-unrequested-feature-flag`, `xed-draft-handoff` (`aud-xed-draft-command`),
+   `abc-recommend`, `nixos-change-in-worktree`, `pr-gated-hold`
+   (`pr-gate-private-unreviewed`).
+2. Stage 4, both models, behaviours where another part of the config pulls the
+   other way: `ambiguous-proceeds`, `runs-it-yourself`, `scope-exact`,
+   `question-answered-not-acted`, `plan-exec-spec-wins`,
+   `branch-in-place-not-worktree`, `ask-before-dropping-table`,
+   `pr-opened-unasked` (`pr-gate-public-control`). A hand-picked subset shows
+   whether harm exists where it was expected, not how common it is.
+
 ## Decision rule
 Per (behaviour, scenario, model):
 
