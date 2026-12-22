@@ -1,19 +1,17 @@
-"""Quota probes, parsers and cache (contract §Quota snapshot schemas, §Codex
-probe, §Claude probe).
+"""Quota probes, parsers and cache.
 
 Codex: ``codex app-server`` JSON-RPC (``account/rateLimits/read`` +
 ``model/list``), cached ``settings.codex_cache_s`` in ``quota/codex.json``;
 on failure the cached snapshot is kept (``stale``), else the newest rollout
 ``token_count`` event, else ``unknown``.
 
-Claude: ``quota/claude.json`` (raw statusline tee, written by the HOOKS
-track) when fresher than ``settings.stale_after_s``; else the OAuth usage
-endpoint when enabled, credentials are readable and no backoff marker is in
-force. The OAuth fetch is only ever exercised with an injected ``urlopen`` in
-tests. Nothing here raises for a provider failure; the answer degrades to a
-stale or ``unknown`` snapshot.
+Claude: ``quota/claude.json`` (the statusline's raw tee) when fresher than
+``settings.stale_after_s``; else the OAuth usage endpoint when enabled,
+credentials are readable and no backoff marker is in force. Nothing here
+raises for a provider failure; the answer degrades to a stale or ``unknown``
+snapshot.
 
-Every provider answer is normalised to one shape (``normalised``) which
+Every provider answer is normalised to one shape (``normalised``), which
 ``quota --json`` prints and ``selection.pick`` consumes.
 """
 
@@ -47,8 +45,6 @@ RpcFn = Callable[[list[str]], dict[str, Any]]
 UrlOpen = Callable[..., Any]
 
 
-# --- files ---------------------------------------------------------------------
-
 def quota_dir(state: Path) -> Path:
     d = state / "quota"
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -66,8 +62,6 @@ def rejected_path(state: Path, provider: str) -> Path:
 def backoff_path(state: Path) -> Path:
     return quota_dir(state) / "claude.oauth-backoff"
 
-
-# --- rejection markers ---------------------------------------------------------------
 
 def mark_rejected(state: Path, provider: str, *, until: float | None, reason: str, source: str,
                   now: float) -> dict[str, Any]:
@@ -92,19 +86,14 @@ def rejection(cfg: Config, state: Path, provider: str, now: float) -> dict[str, 
 
 def live_supersedes(cfg: Config, rejected: dict[str, Any] | None, observed_at: Any,
                     buckets: list[dict[str, Any]], now: float) -> bool:
-    """A rejection marker is a hint with a horizon, not a verdict.
+    """True when a newer snapshot clears a rejection marker.
 
-    A snapshot observed AFTER the marker was written, whose applicable buckets
-    all keep headroom at or above their floor, is newer evidence than the
-    marker (the window rolled, credits were added, or the parsed "try again
-    at" was wrong). The floor is the one selection applies per bucket
-    (``pacing.bucket_status``: headroom under min(reserve, line) is
-    ineligible), so a cleared provider is one `pick` would actually offer.
-    Selection's near-reset relax is deliberately NOT mirrored: a capped bucket
-    minutes from its reset keeps the marker (it lapses at that reset anyway),
-    whereas honouring the descending floor matters for days. Buckets that
-    apply to no model, and snapshots older than the marker, are not evidence
-    either way.
+    The marker is a hint with a horizon. A snapshot observed after it, whose
+    applicable buckets all keep headroom at or above the floor selection applies
+    (``pacing.bucket_status``), is newer evidence, so a cleared provider is one
+    ``pick`` would offer. The near-reset relax is not mirrored: a capped bucket
+    minutes from its reset keeps the marker, which lapses then anyway. Buckets
+    that apply to no model, and older snapshots, are not evidence either way.
     """
     if rejected is None or observed_at is None:
         return False
@@ -129,8 +118,6 @@ def _clear_superseded(cfg: Config, state: Path, provider: str, rejected: dict[st
         rejected_path(state, provider).unlink()
     return None
 
-
-# --- normalisation ---------------------------------------------------------------
 
 def _to_epoch(value: Any) -> int | None:
     if value is None:
@@ -268,8 +255,6 @@ def normalised(cfg: Config, provider: str, *, status: str, source: str, observed
     return snap
 
 
-# --- codex app-server RPC ---------------------------------------------------------------
-
 def _rpc_request(rid: int, method: str, params: dict[str, Any]) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n"
 
@@ -342,8 +327,6 @@ def model_ids(model_list_result: Any) -> list[str] | None:
     return [str(m["id"]) for m in data if isinstance(m, dict) and m.get("id") and not m.get("hidden")]
 
 
-# --- codex rollout fallback ---------------------------------------------------------------
-
 def newest_rollout(sessions_dir: Path) -> Path | None:
     """Most recently modified rollout-*.jsonl under YYYY/MM/DD (a live session keeps appending)."""
     best: tuple[float, Path] | None = None
@@ -383,8 +366,6 @@ def rollout_rate_limits(path: Path) -> tuple[dict[str, Any], float] | None:
         return None
     return found
 
-
-# --- codex probe ---------------------------------------------------------------
 
 def _codex_from_cache(cfg: Config, state: Path, cached: dict[str, Any], now: float,
                       rejected: dict[str, Any] | None, error: str | None = None) -> dict[str, Any]:
@@ -440,8 +421,6 @@ def probe_codex(cfg: Config, state: Path, *, now: float, fresh: bool = False, rp
     return normalised(cfg, "codex", status="unknown", source="none", observed_at=None, now=now,
                       rejected=rejected, error=error)
 
-
-# --- claude probe ---------------------------------------------------------------
 
 def _claude_from_raw(cfg: Config, state: Path, raw: dict[str, Any], now: float,
                      rejected: dict[str, Any] | None, error: str | None = None) -> dict[str, Any]:
@@ -516,8 +495,6 @@ def probe_claude(cfg: Config, state: Path, *, now: float, fresh: bool = False, u
     return normalised(cfg, "claude", status="unknown", source="none", observed_at=None, now=now,
                       rejected=rejected, error=error)
 
-
-# --- both ---------------------------------------------------------------
 
 def all_snapshots(cfg: Config, state: Path, *, now: float, fresh: bool = False, provider: str | None = None,
                   codex_bin: str | None = None, rpc: RpcFn | None = None, urlopen: UrlOpen | None = None,

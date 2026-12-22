@@ -1,4 +1,4 @@
-"""Job directories, state files, launch and inspection (contract §Jobs, §CLI).
+"""Job directories, state files, launch and inspection.
 
 A job is ``jobs/<job_id>/`` in the state dir: ``meta.json``, ``prompt.md``,
 ``events.jsonl``, ``stderr.log``, ``status``, ``exit_code``, ``result.txt``
@@ -62,8 +62,6 @@ class JobSpec:
     retry_of: str | None = None
     parent_job: str | None = None
 
-
-# --- paths and files ---------------------------------------------------------------
 
 def jobs_root(state: Path) -> Path:
     d = state / "jobs"
@@ -152,8 +150,6 @@ def status_of(d: Path, meta: dict[str, Any] | None = None, now: float | None = N
     return s
 
 
-# --- create / launch ---------------------------------------------------------------
-
 def create_job(state: Path, spec: JobSpec, *, now: float) -> tuple[str, Path]:
     job_id = new_job_id(now)
     d = jobs_root(state) / job_id
@@ -161,9 +157,8 @@ def create_job(state: Path, spec: JobSpec, *, now: float) -> tuple[str, Path]:
     atomic_write_text(d / "prompt.md", spec.prompt)
     meta: dict[str, Any] = {k: None for k in META_KEYS}
     meta.update({
-        # Sub-second: job ids carry one-second resolution plus random hex, so a
-        # retry created in the same second as its parent would otherwise sort
-        # randomly against it (seen as an intermittent test failure, 2026-09-14).
+        # Sub-second: job ids have one-second resolution plus random hex, so a
+        # retry made in the same second as its parent would sort randomly against it.
         "job_id": job_id, "name": spec.name, "created_at": round(float(now), 6), "provider": spec.provider,
         "model": spec.model, "effort": spec.effort, "tier": spec.tier, "host": spec.host, "cwd": spec.cwd,
         "sandbox": spec.sandbox, "schema": spec.schema, "timeout_s": spec.timeout_s, "stall_min": spec.stall_min,
@@ -219,8 +214,6 @@ def wait_runner_pid(d: Path, timeout_s: float = 3.0, sleep: Callable[[float], No
             return pid
         sleep(0.05)
 
-
-# --- wait / status / list ---------------------------------------------------------------
 
 def follow(state: Path, job_id: str) -> str:
     """Newest job in the retry chain starting at job_id."""
@@ -287,8 +280,6 @@ def list_jobs(state: Path, *, all_jobs: bool = False, now: float | None = None) 
             continue
     return out
 
-
-# --- inspection ---------------------------------------------------------------
 
 def peek(d: Path) -> str | None:
     meta = read_meta(d)

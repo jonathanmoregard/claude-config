@@ -1,19 +1,11 @@
 #!/usr/bin/env -S uv run --script
-# visual-verify screenshot wrapper.
-# Shebang uses `uv run --script` so PEP-723 deps below auto-install on first run.
-# Fallback: any python3 works, but PyYAML + playwright must be provided by env.
-#
-# DPR=2, boundary widths, fresh browser context per state, document.fonts.ready,
-# readiness selectors (not networkidle). Batch mode builds an index.html contact
-# sheet. Exits non-zero on HTTP errors / unresolved auth walls so callers see it.
-#
-# Per shot it also emits sidecars: <shot>.aria.yaml (a11y tree),
-# <shot>.dom.json (box model, drives element pinning in screenshot-review), and
-# <shot>.source.{html,css,js} (generated source — post-render DOM, applied CSS,
-# shipped JS — so review feedback maps onto real markup).
-#
-# Requires: playwright installed (pip / uv / nix devshell).
-# PEP-723 inline deps — run with `uv run` for zero-install:
+# visual-verify screenshot wrapper. `uv run --script` installs the deps below; plain
+# python3 works when playwright and PyYAML are installed.
+# Shoots at DPR 2 and boundary widths with a fresh context per state, waiting on
+# document.fonts.ready and a ready selector rather than networkidle. Writes sidecars
+# per shot (<shot>.aria.yaml, <shot>.dom.json for screenshot-review's element pinning,
+# <shot>.source.{html,css,js}) and an index.html contact sheet. Exits non-zero on
+# HTTP errors and unresolved auth walls.
 #
 # /// script
 # requires-python = ">=3.10"
@@ -91,9 +83,8 @@ def _config_defaults(cfg: dict) -> dict:
 DEFAULT_WIDTHS = [390, 767, 768, 1280]  # boundary widths, not representatives
 
 
-# Script that runs in-page to dump the box model + role + name + label of every
-# interactive/landmark/heading element in view. Feeds the DOM-observability
-# emission that grounds VLM critiques in real geometry (not hallucinated pixels).
+# Runs in the page: box model, role, name and label of every interactive, landmark
+# and heading element in view, so critiques rest on real geometry.
 _DOM_DUMP_JS = r"""
 (sel) => {
   const root = sel ? document.querySelector(sel) : document.body;
@@ -222,11 +213,9 @@ _DOM_DUMP_JS = r"""
 """
 
 
-# Script that runs in-page to snapshot the GENERATED source of the surface:
-# post-render serialized DOM, the CSS that actually applied, and the JS that
-# actually shipped. Review feedback ("this button is too tight") is then
-# mappable to real markup by the agent without guessing which template made it.
-# Same-origin dev servers let us read cssRules / fetch script bodies directly.
+# Runs in the page: the rendered DOM, the CSS that applied and the JS that shipped,
+# so review feedback maps onto real markup. Same-origin dev servers allow reading
+# cssRules and fetching script bodies.
 _SOURCE_DUMP_JS = r"""
 async (sel) => {
   const out = { url: location.href, title: document.title, css: [], js: [] };
@@ -280,10 +269,9 @@ async (sel) => {
 
 
 def _write_source_snapshot(out_path: pathlib.Path, src: dict, url: str, width: int) -> dict:
-    """Write <base>.source.{html,css,js}. Returns the artifact-name mapping.
+    """Write <base>.source.{html,css,js} and return the artifact-name mapping.
 
-    Three plain files rather than one bundle: each stays grep-clean for an agent
-    mapping review feedback onto real markup, with no escaping layer in the way.
+    Three plain files rather than one bundle, so each stays greppable.
     """
     written = {}
     banner_html = (
@@ -342,7 +330,7 @@ async def _capture_one(
     emit_dom: bool,
     emit_source: bool,
 ) -> tuple[int, dict]:
-    """Return (HTTP status, artifact_paths). status 0 = ok, non-zero = http error / auth wall."""
+    """Return (HTTP status, artifact_paths); 401 for an auth wall, 0 with no response."""
     ctx = await browser.new_context(
         viewport={"width": width, "height": height},
         device_scale_factor=2,
@@ -354,8 +342,7 @@ async def _capture_one(
             emit_aria, emit_dom, emit_source, width,
         )
     finally:
-        # R3 fix ([both] HIGH): context MUST close even on exception, else
-        # per-width leaks accumulate until browser tear-down.
+        # Must close even on an exception, or every width leaks a context.
         await ctx.close()
 
 
@@ -375,9 +362,8 @@ async def _capture_body(
 ) -> tuple[int, dict]:
     """Actual capture logic; caller owns ctx lifecycle."""
     if dev_auth_cookie:
-        # Cookie form: `name=value` or `name=value; domain=host`. When no
-        # `domain=` part, use the target URL — Playwright requires either
-        # `url` or `domain` (advisor caught: `domain=None` crashes add_cookies).
+        # `name=value` or `name=value; domain=host`. Without a domain, use the target URL:
+        # add_cookies needs `url` or `domain`.
         cookie_str, _, domain_part = dev_auth_cookie.partition(";")
         name, _, value = cookie_str.partition("=")
         domain = None
@@ -397,16 +383,9 @@ async def _capture_body(
     status = resp.status if resp else 0
     if status >= 400:
         sys.stderr.write(f"[visual-verify] HTTP {status} for {url}\n")
-    # Detect auth wall — check path AND fragment AND query for login-ish routes
-    # (hash-router redirects `/#/login` and query-only `/?next=login` were both
-    # advisor-flagged R3 as blind spots). R4 (Codex): switched from `(^|/)...
-    # (/|$|=)` to word-boundary `\b...\b` — old regex missed `next=login` (login
-    # preceded by `=`, not `/` or start). `\b` treats any word-boundary as
-    # anchor, catches all query/fragment/path forms without false positives on
-    # `/logout` or `/loginhistory` (verified locally).
-    # `oauth\d*` catches `/oauth2/authorize` (R7 Codex catch); `sign[-_]?in`
-    # catches `/sign-in` and `/sign_in` variants (R8 Codex catch); `\b`
-    # boundary still safely skips `/logout` etc.
+    # Auth wall: a login-ish word in the path, the fragment (`/#/login`) or the query
+    # (`?next=login`). `\b` also matches after `=`, and still skips `/logout` and
+    # `/loginhistory`.
     auth_paths_re = re.compile(r"\b(login|sign[-_]?in|oauth\d*|magic)\b")
     _pu = urlparse(page.url)
     for source in (_pu.path, _pu.fragment, _pu.query):
@@ -414,9 +393,8 @@ async def _capture_body(
             sys.stderr.write(f"[visual-verify] auth wall — landed on {page.url}\n")
             status = 401
             break
-    # Readiness — replace 'main' with your app's ready selector for accuracy.
-    # R3 sentinel: if the ready selector never appears, mark ready_failed so the
-    # caller sees `[ready!]` and --strict-artifacts exits non-zero (was silent).
+    # A ready selector that never appears sets ready_failed: the caller sees `[ready!]`
+    # and the run exits non-zero.
     ready_failed: Optional[str] = None
     try:
         await page.wait_for_selector(ready_selector, state="visible", timeout=8000)
@@ -428,33 +406,26 @@ async def _capture_body(
     artifacts = {}
     if ready_failed:
         artifacts["ready_failed"] = ready_failed
-    # Short selector timeout — advisor flagged 30s default hang on bad selectors
-    # (multiplied by widths = minutes of silent wait).
+    # Playwright's 30s default, once per width, would mean minutes of silent waiting
+    # on a bad selector.
     SEL_TIMEOUT_MS = 2000
 
     if selector:
         try:
             el = page.locator(selector).first
-            # R6: count() short-circuit before screenshot — Playwright's
-            # actionability wait ignores the `timeout` kwarg on missing
-            # elements (waits full 30s regardless). Same fix R1 applied to
-            # aria_snapshot. Discovered when repro of R5's shot_failed took
-            # 30s per width instead of 2s.
+            # count() first: on a missing element Playwright's actionability wait ignores
+            # `timeout` and waits the full 30s.
             if await el.count() == 0:
                 raise RuntimeError(f"selector {selector!r} matches nothing")
             await el.screenshot(path=str(out_path), timeout=SEL_TIMEOUT_MS)
         except Exception as e:
             sys.stderr.write(f"[visual-verify] selector capture failed: {e} — falling back to full-page (marked [shot!])\n")
-            # R3 sentinel: silent fallback to full-page misled callers into
-            # thinking the intended selector rendered. Mark shot_failed so the
-            # PNG filename doesn't lie about what's inside.
+            # Marked, so the PNG name does not claim the selector rendered.
             artifacts["shot_failed"] = str(e)
             await page.screenshot(path=str(out_path), full_page=True)
     else:
         await page.screenshot(path=str(out_path), full_page=True)
 
-    # ARIA snapshot — accessibility tree, the primary agent-readable signal per
-    # 2026 SOTA (Playwright first-party). Text-YAML from Playwright's own dump.
     if emit_aria:
         try:
             if selector:
@@ -469,26 +440,18 @@ async def _capture_body(
             artifacts["aria"] = aria_path.name
         except Exception as e:
             sys.stderr.write(f"[visual-verify] aria snapshot failed: {e}\n")
-            # Sentinel — CLI prints [aria!] so silent failure isn't invisible
             artifacts["aria_failed"] = str(e)
 
-    # DOM box-model dump — grounds VLM critiques in real geometry (spacing,
-    # alignment, contrast, hierarchy). Suppresses hallucinated findings that
-    # advisor research flagged as a critic failure mode (docs/reviews/sota-
-    # ai-power-users-cohort-2026-07-30.md).
     if emit_dom:
         try:
             dom = await page.evaluate(_DOM_DUMP_JS, selector or None)
-            # Selector-scoped dump returns {error, selector} when root is
-            # missing — both advisors ([opus]+[gpt5.5]) flagged as response-shape
-            # inconsistency (downstream critics expect a list). Promote to failure.
+            # A missing selector root comes back as {error, selector}, but consumers expect a
+            # list: treat it as a failure.
             if isinstance(dom, dict) and "error" in dom:
                 raise RuntimeError(f"dom root not found: {dom.get('error')} (selector={dom.get('selector')!r})")
             dom_path = out_path.with_suffix(".dom.json")
-            # errors='replace' is a safety net; the JS side already uses
-            # Array.from().slice().join() to avoid mid-surrogate truncation,
-            # but any lone surrogate that slips through gets replaced with '?'
-            # instead of crashing utf-8 encode (both advisors flagged this).
+            # errors='replace': a lone surrogate the JS-side slicing still lets through becomes
+            # '?' instead of failing the encode.
             dom_path.write_text(
                 json.dumps(dom, indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -499,10 +462,6 @@ async def _capture_body(
             sys.stderr.write(f"[visual-verify] dom dump failed: {e}\n")
             artifacts["dom_failed"] = str(e)
 
-    # Generated-source snapshot — post-render HTML + applied CSS + shipped JS,
-    # one file each next to the PNG. Lets a review agent map per-page feedback
-    # onto the actual markup instead of inferring which template produced it
-    # (dom.json carries geometry only, which is not enough to locate source).
     if emit_source:
         try:
             src = await page.evaluate(_SOURCE_DUMP_JS, selector or None)
@@ -570,8 +529,7 @@ async def run(args):
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         for width in widths:
-            # R3 fix (Codex HIGH): selectors like `a[href="/login"]` had quotes
-            # and slashes that became a bogus nested path. Aggressive sanitize.
+            # Selectors like `a[href="/login"]` contain quotes and slashes; keep word characters.
             safe_sel = re.sub(r"[^\w-]", "_", args.selector or "fullpage").strip("_") or "fullpage"
             filename = f"{safe_sel}-{width}.png"
             out_path = out_dir / filename
@@ -602,8 +560,6 @@ async def run(args):
                 "ready_failed": artifacts.get("ready_failed"),
                 "shot_failed": artifacts.get("shot_failed"),
             })
-            # R5 (Codex HIGH): ready_failed + shot_failed ALWAYS exit non-zero
-            # (agents / CI must see them). ARIA/DOM stay opt-in via --strict.
             if artifacts.get("ready_failed") or artifacts.get("shot_failed"):
                 exit_code = 1
             if args.strict_artifacts and (
@@ -615,7 +571,6 @@ async def run(args):
                 exit_code = 1
         await browser.close()
 
-    # Contact sheet
     if not args.no_index and shots:
         _write_index(out_dir, shots)
         print(f"contact sheet: file://{out_dir}/index.html")

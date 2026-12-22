@@ -1,4 +1,4 @@
-"""The ``ai-router`` command line (contract §CLI).
+"""The ``ai-router`` command line.
 
 ``main(argv) -> int``. Every subcommand accepts ``--json`` (one object on
 stdout) and otherwise prints a short human line. Errors are
@@ -63,8 +63,6 @@ class Out:
             sys.stderr.write(f"ai-router: {err.message}\n")
         return code
 
-
-# --- parser ---------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-router", description="Cross-provider subagent routing (Claude ⇄ Codex).")
@@ -139,8 +137,6 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("version", "print version")
     return p
 
-
-# --- helpers ---------------------------------------------------------------
 
 class Ctx:
     def __init__(self, cfg: Config, state: Path, env: dict[str, str], now: float) -> None:
@@ -266,8 +262,6 @@ def _human_result(res: dict[str, Any]) -> str:
     body = res.get("result_text") or ""
     return head + ("\n" + body if body else "")
 
-
-# --- commands ---------------------------------------------------------------
 
 def cmd_quota(ctx: Ctx, args: argparse.Namespace, out: Out) -> int:
     snaps = ctx.snapshots(args.fresh, args.provider)
@@ -442,8 +436,6 @@ def cmd_list(ctx: Ctx, args: argparse.Namespace, out: Out) -> int:
                        + (f" {r['name']}" if r.get("name") else "") for r in rows) or "(no jobs)")
     return 0
 
-
-# --- entry ---------------------------------------------------------------
 
 def main(argv: list[str] | None = None, *, config_path: Path | None = None, env: dict[str, str] | None = None,
          now: float | None = None, launcher: str = "auto") -> int:

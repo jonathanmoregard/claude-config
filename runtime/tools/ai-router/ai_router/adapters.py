@@ -1,10 +1,9 @@
-"""Provider adapters (contract §Jobs: adapters.py).
+"""Provider adapters.
 
-One place knows how to talk to each headless CLI: how to find the binary,
-build its argv, read its event stream, extract the final message / usage /
-conversation id, and classify a failed run. The prompt never enters argv
-here; ``PROMPT_PLACEHOLDER`` stands in until the runner ``materialize``s it,
-so ``meta.json`` can record the argv without the prompt text.
+How to find each headless CLI, build its argv, read its event stream, extract
+the final message, usage and conversation id, and classify a failed run. The
+prompt never enters argv here: ``PROMPT_PLACEHOLDER`` stands in until
+``materialize``, so ``meta.json`` records the argv without the prompt text.
 """
 
 from __future__ import annotations
@@ -50,8 +49,6 @@ class MissingBinary(FileNotFoundError):
     """The provider CLI could not be found."""
 
 
-# --- binaries -----------------------------------------------------------------
-
 def resolve_binary(provider: str, env: dict[str, str] | None = None) -> str | None:
     """Absolute path of the provider CLI or None.
 
@@ -73,8 +70,6 @@ def resolve_binary(provider: str, env: dict[str, str] | None = None) -> str | No
     return os.path.abspath(found) if found else None
 
 
-# --- argv -----------------------------------------------------------------------
-
 def refuse_dangerous(argv: list[str]) -> None:
     for a in argv[1:]:
         if a == "--":
@@ -95,9 +90,8 @@ def _claude_common(model: str, effort: str | None, sandbox: str, schema: str | N
     if schema:
         argv += ["--json-schema", Path(schema).read_text(encoding="utf-8").strip()]
     if bare:
-        # `--bare` never reads OAuth credentials (claude --help, 2.1.270) and this
-        # machine authenticates via Max OAuth, so "bare" is spelled as: no
-        # settings files (→ no hooks, no user permission rules) and no MCP.
+        # `--bare` never reads OAuth credentials, and this machine uses OAuth, so bare is
+        # spelled as: no settings files (no hooks, no user permission rules) and no MCP.
         argv += ["--setting-sources", "", "--strict-mcp-config"]
     return argv
 
@@ -105,7 +99,7 @@ def _claude_common(model: str, effort: str | None, sandbox: str, schema: str | N
 def build_argv(provider: str, binary: str, *, model: str, effort: str | None, sandbox: str, cwd: str,
                schema: str | None, bare: bool, job_dir: Path, writable_roots: tuple[str, ...] = (),
                network_access: bool = False) -> list[str]:
-    """argv for a fresh job; the prompt is PROMPT_PLACEHOLDER (contract §Jobs)."""
+    """argv for a fresh job; the prompt is PROMPT_PLACEHOLDER."""
     if provider == "codex":
         argv = [binary, "exec", "--json", "-m", model, "-c", f"model_reasoning_effort={effort or 'medium'}",
                 "--sandbox", sandbox, "-C", cwd, "--skip-git-repo-check", "-o", str(job_dir / "last_message.md")]
@@ -114,15 +108,13 @@ def build_argv(provider: str, binary: str, *, model: str, effort: str | None, sa
             argv += ["--add-dir", root]
         if schema:
             argv += ["--output-schema", schema]
-        # `--` is load-bearing: codex's variadic options otherwise swallow the
-        # positional prompt (see codex-advise.sh, measured 2026-08-27).
+        # `--`: codex's variadic options would otherwise swallow the positional prompt.
         argv += ["--", PROMPT_PLACEHOLDER]
     else:
         argv = [binary] + _claude_common(model, effort, sandbox, schema, bare)
-        # `--` ends option parsing: a prompt whose first character is `-` (a
-        # markdown bullet, say) is otherwise reported as "unknown option" by
-        # the CLI's parser and never reaches the model (measured 2026-09-14 on
-        # 2.1.270). --max-turns precedes it so no variadic option can eat it.
+        # `--` ends option parsing, so a prompt starting with `-` (a markdown bullet) is
+        # not rejected as an unknown option. --max-turns goes first so no variadic option
+        # can eat it.
         argv += ["--max-turns", CLAUDE_MAX_TURNS, "--", PROMPT_PLACEHOLDER]
     refuse_dangerous(argv)
     return argv
@@ -145,8 +137,6 @@ def materialize(argv: list[str], prompt: str) -> list[str]:
     """Replace PROMPT_PLACEHOLDER with the prompt text (new list)."""
     return [prompt if a == PROMPT_PLACEHOLDER else a for a in argv]
 
-
-# --- events -------------------------------------------------------------------
 
 def parse_event_line(line: str) -> dict[str, Any] | None:
     line = line.strip()
@@ -277,8 +267,6 @@ def summarize_event(provider: str, e: dict[str, Any]) -> str:
     return t
 
 
-# --- classification ---------------------------------------------------------------
-
 def _diagnostics(provider: str, events: list[dict[str, Any]], stderr: str) -> str:
     parts = [stderr]
     for e in events:
@@ -303,11 +291,9 @@ def classify(provider: str, exit_code: int, events: list[dict[str, Any]], stderr
     """done | quota | rejected | overloaded | unparseable | error (contract §Jobs)."""
     diag = _diagnostics(provider, events, stderr)
     quota_re = CODEX_QUOTA if provider == "codex" else CLAUDE_QUOTA
-    # A run that exited 0 AND finished with a result is done, whatever its
-    # non-fatal event stream said on the way ("Reconnecting… 429" is emitted
-    # by codex as a recoverable `error` event). Deciding quota from the regex
-    # first turned such a success into failed:quota, parked the provider
-    # until its weekly reset and ran the job twice.
+    # Exit 0 with a result is done, whatever the event stream said on the way: codex
+    # emits recoverable `error` events such as "Reconnecting… 429", and reading those
+    # as quota would park the provider and run the job twice.
     claude_error = provider == "claude" and any(e.get("type") == "result" and e.get("is_error") for e in events)
     if exit_code == 0 and not claude_error and _finished_ok(provider, events) \
             and final_message(provider, events, last_message_path) is not None:

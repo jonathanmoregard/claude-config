@@ -1,14 +1,9 @@
-"""TickTick Open API backend with automatic token refresh.
+"""TickTick Open API backend.
 
-TickTick's Open API does not issue refresh tokens, so when the access token
-expires the user must re-authorize in the browser. This backend:
-
-* Proactively refreshes when the stored token is within a week of expiry.
-* Reactively refreshes once on a 401 response and retries the request.
-* In non-interactive contexts (cron, no TTY), raises ``LoginRequired`` with
-  a clear message instead of trying to open a browser.
-
-The refreshed token is persisted back to ``~/.config/todo/env`` atomically.
+The Open API issues no refresh tokens, so refreshing means re-authorizing in the
+browser: when the token is within EXPIRY_MARGIN_SECONDS of expiry, or once after a
+401. Where that needs a browser and none can open (cron, no TTY), it raises
+``LoginRequired``. New tokens are written back to ``~/.config/todo/env``.
 """
 from __future__ import annotations
 
@@ -58,8 +53,6 @@ class TickTickBackend:
             timezone=os.environ.get("TICKTICK_TIMEZONE", "Europe/Stockholm"),
         )
 
-    # --- Habit API ----------------------------------------------------------
-
     def list_habits(self) -> list[dict]:
         """Return all habits (OpenHabit objects)."""
         resp = self._request("GET", "/habit")
@@ -71,15 +64,11 @@ class TickTickBackend:
         from_date: Union[str, date],
         to_date: Union[str, date],
     ) -> list[dict]:
-        """Return check-in documents for habits in [from_date, to_date].
+        """Check-in documents for habits in [from_date, to_date], inclusive.
 
-        Dates accepted as ``date`` or ``YYYYMMDD`` string (TickTick's format).
-        Returns the raw OpenHabitCheckin list — each item has ``habitId`` and
-        a ``checkins`` array.
-
-        TickTick's API treats ``to`` as exclusive, so we shift it by one day
-        to honor the inclusive range promised here (verified empirically:
-        from=to=today returns nothing, while to=tomorrow includes today).
+        Dates as ``date`` or ``YYYYMMDD`` strings. Returns the raw OpenHabitCheckin list
+        (``habitId`` plus a ``checkins`` array). The API's ``to`` is exclusive, so it is
+        sent one day later.
         """
         if not habit_ids:
             return []
@@ -91,8 +80,6 @@ class TickTickBackend:
         resp = self._request("GET", path)
         return resp if isinstance(resp, list) else []
 
-    # --- Auth / refresh -----------------------------------------------------
-
     def force_login(self) -> None:
         """Explicit re-auth, even if the stored token still looks fresh."""
         self._refresh(force=True)
@@ -100,9 +87,8 @@ class TickTickBackend:
     def _ensure_fresh_token(self) -> None:
         if self.access_token and self.expires_at and time.time() < self.expires_at - EXPIRY_MARGIN_SECONDS:
             return  # plenty of headroom
-        # Token missing or near-expiry — another process (e.g. ticktick-login)
-        # may have refreshed it since this instance was created. Re-read env
-        # file before falling back to interactive refresh.
+        # Another process (ticktick-login) may have refreshed the token since this
+        # instance was created.
         if self._reload_token_from_envfile() and time.time() < self.expires_at - EXPIRY_MARGIN_SECONDS:
             return
         # Inside the refresh margin but not yet expired: a non-interactive
@@ -181,8 +167,6 @@ class TickTickBackend:
             flush=True,
         )
 
-    # --- Helpers ------------------------------------------------------------
-
     def _request(
         self,
         method: str,
@@ -202,9 +186,8 @@ class TickTickBackend:
                 raw = r.read().decode()
         except urllib.error.HTTPError as e:
             if e.code == 401 and not _retried:
-                # Token might have been revoked earlier than advertised.
-                # First try reloading from env file (another process may have
-                # refreshed it); fall back to interactive refresh if still stale.
+                # Revoked early, or refreshed by another process: reload from the env file,
+                # else re-authorize.
                 self.expires_at = 0
                 if not self._reload_token_from_envfile():
                     self._refresh()
