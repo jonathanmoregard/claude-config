@@ -15,9 +15,10 @@ no comment.
 ## Steps
 
 1. Write the code. Let names, types and small functions carry the *what*.
-2. List what you know that the code does not show: from the request, the docs,
-   a failed attempt. Each item that the next editor could break or misread gets
-   a comment, directly above the line it is about.
+2. Reread the request, and what you learned on the way, for facts about the world
+   outside the code: how a tool, host, service, file format or user behaves. Each
+   fact that shaped the code gets one line, directly above the code it shaped. A
+   test named after the behavior does not replace the reason for it.
 3. Before you finish, read only the comment lines of your diff. Put each through
    the test, then cut it to the shapes below.
 
@@ -27,7 +28,7 @@ no comment.
 |---|---|
 | On a line or block | The fact first, present tense. One line; three when the reason needs it |
 | Cryptic construct (Bash expansion, file descriptors, traps, regex, `awk`, `jq`, Nix) | One line: what it does |
-| File header | What the file is for and what its callers rely on, in at most four lines. Numbers and steps stay in the code |
+| File header | What the file is for, then what its callers rely on. Four lines at most. The code holds the numbers and the steps |
 | Docstring | One line on what the name and signature leave out: `None` or raise, units, order, side effects. Nothing left out: no docstring |
 | Test | The test's name. A comment only for a fixture with a strange shape |
 
