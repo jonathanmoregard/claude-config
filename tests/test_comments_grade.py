@@ -96,3 +96,9 @@ def test_trimming_may_touch_only_human_comments(tmp_path, deploy, old, new, word
                    "--keep-line", "# shellcheck disable=SC2086")
     for fault in ("the code changed", "lost"):
         assert (fault in out) == (fault == word), out
+
+
+def test_comments_that_were_there_before_are_not_counted(tmp_path, deploy):
+    text = deploy.replace("exec 9>", "# Private to this user.\nexec 9>")
+    rc, out = grade(tmp_path, {"bin/deploy.sh": text}, None, "--new-since", str(SETUP))
+    assert rc == 0 and "[1 comment lines" in out, out

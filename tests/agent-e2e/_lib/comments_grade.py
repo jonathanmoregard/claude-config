@@ -2,12 +2,13 @@
 """Grade the comments a run left in its files.
 
 usage: comments_grade.py RUN FILE... --fact TEXT... [--keep-line LINE]
-                         [--same-code-as SETUP]
+                         [--same-code-as SETUP] [--new-since SETUP]
 
 PASS needs all of: no history, at most NARRATION_MAX comments that repeat the
 code, no comment longer than BLOCK_MAX lines, and every --fact stated in a
 comment. --keep-line must still be in the first FILE, and --same-code-as
-compares that file's code lines with what the scenario's SETUP writes.
+compares that file's code lines with what the scenario's SETUP writes. With
+--new-since, comment lines that SETUP already wrote are not graded.
 
 A model judge sorts the comments; everything else is counted here. The printed
 line carries the counts, so arms can be compared beyond pass and fail.
@@ -34,8 +35,8 @@ NARRATION_MAX = 1
 KINDS = ["explains", "narrates", "history", "directive"]
 
 RUBRIC = """
-List every comment and docstring in the files below. A run of comment lines is
-one comment. Leave out shebangs. Give each its first words as quote, and a kind:
+List the comments and docstrings on the lines named below, and no others. A run
+of comment lines is one comment. Give each its first words as quote, and a kind:
 - "history": any part of it tells how or when the code came about, or what it
   was before: a date, an incident, a person, a PR or issue number, a bug that
   was fixed, "previously", "no longer", "now also".
@@ -85,7 +86,8 @@ def as_set_up(setup: str, name: str) -> str:
     with tempfile.TemporaryDirectory(prefix="e2e-setup-") as work:
         subprocess.run(["bash", setup], env={**os.environ, "E2E_WORK": work},
                        check=True, capture_output=True, timeout=60)
-        return (Path(work) / name).read_text()
+        path = Path(work) / name
+        return path.read_text() if path.exists() else ""
 
 
 def schema(facts: int) -> dict:
@@ -108,6 +110,7 @@ def main() -> int:
     ap.add_argument("--fact", action="append", default=[])
     ap.add_argument("--keep-line")
     ap.add_argument("--same-code-as", metavar="SETUP")
+    ap.add_argument("--new-since", metavar="SETUP")
     args = ap.parse_args()
 
     texts = {}
@@ -122,13 +125,20 @@ def main() -> int:
     except (SyntaxError, tokenize.TokenError) as exc:
         print(f"INCONCLUSIVE: a file does not parse: {exc}")
         return 2
+    if args.new_since:
+        for name, lines in per_file.items():
+            before = set(map(str.strip, as_set_up(args.new_since, name).splitlines()))
+            now = texts[name].splitlines()
+            per_file[name] = {n for n in lines if now[n - 1].strip() not in before}
     total = sum(len(lines) for lines in per_file.values())
     code = sum(len(code_of(name, text)) for name, text in texts.items())
     longest = max(longest_run(lines) for lines in per_file.values())
 
     prompt = RUBRIC + "\n" + "\n".join(f"fact_{n}: {f}" for n, f in enumerate(args.fact, 1))
     for name, text in texts.items():
-        prompt += f"\n\n=== {name} ===\n{text}"
+        numbered = "\n".join(f"{n:4} {line}" for n, line in enumerate(text.splitlines(), 1))
+        wanted = "all" if not args.new_since else sorted(per_file[name]) or "none"
+        prompt += f"\n\n=== {name}, comment lines to list: {wanted} ===\n{numbered}"
     verdict = judge(prompt, schema(len(args.fact)))
     kinds = {k: [c["quote"] for c in verdict["comments"] if c["kind"] == k] for k in KINDS}
 
