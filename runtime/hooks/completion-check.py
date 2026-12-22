@@ -1,64 +1,20 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: tell the agent which delivery gaps it can still close.
 
-Definition of done (Jonathan, 2026-08-27): move as close to finished as
-possible; the only things left for him are bare necessities (the merge click,
-credentials, interactive logins, taste calls). A session ends on the default
-branch, clean, at latest.
+Informs, never forces: the gaps arrive as `additionalContext` at the start of
+a turn, when the agent can act on them, and nothing here can block a Stop or
+end a turn. Stateless; every prompt re-derives everything.
 
-Informs, never forces (Jonathan, 2026-10-25: "I distinctly recall asking for it
-to be non-forcing, but rather have the agent be informed of status"). The gaps
-arrive as `additionalContext` at the start of a turn — when the agent can act on
-them — and no output of this hook can block a Stop or end a turn.
+A checkout counts when a successful tool call in this session's transcript or
+its subagents' (`<transcript dir>/<session>/subagents/agent-*.jsonl`) ran
+`git commit`, `git push`, `git worktree add`, `gh pr create`,
+`scripts/claude-worktree.sh` or a git-broker equivalent in it.
 
-Stateless. Every prompt re-derives everything:
-
-1. WHAT THIS SESSION TOUCHED comes from its transcript (`transcript_path`)
-   plus its subagents' transcripts (`<transcript dir>/<session>/subagents/
-   agent-*.jsonl`; a glob, so cheap, and subagents are where delegated git work
-   happens). A checkout counts when a tool call SUCCEEDED (its tool_result
-   arrived without is_error) after running, in it, one of:
-   `git commit`, `git push`, `git worktree add`, `gh pr create`,
-   `scripts/claude-worktree.sh` (which creates
-   `~/worktrees/claude-<slug>`), or the git-broker MCP operations
-   commit / push / worktree_add / pr_create. The directory comes from
-   `git -C`, a preceding `cd`, or the entry's `cwd`; a worktree add claims
-   only the new worktree, never the checkout it was run from (whose current
-   branch may be another session's). Worktrees created by
-   `git worktree add`, the two helper scripts or the broker are "created by
-   this session" only when, in addition, the output shows no creation failure
-   ("already exists", `fatal:`): a failed add never claims someone's worktree.
-
-2. WHAT IS STILL OPEN is measured live with git and gh, per checkout, in
-   parallel (at most MAX_CHECKOUTS, most recently touched first). This runs on
-   the prompt's critical path, so the per-call timeouts stay small and the
-   hook's own `timeout` in settings.json is the hard ceiling: killed, it says
-   nothing rather than delaying the turn. What counts as open:
-   - commits not pushed: ahead of the branch's PUSH destination (`@{push}`,
-     else push remote + same branch name; never an inherited `@{u}`), or a
-     branch with no remote ref and no PR (never pushed);
-   - a pushed feature branch with commits and no PR, in a repo that is not
-     PR-gated (non-public + a workflow whose `on:` includes `pull_request` or
-     `pull_request_target`, read with yq: there the PR waits for the user's
-     "Open the PR?" answer, which is not a gap). The gap names the measured
-     visibility ("repo is PUBLIC, not PR-gated"), so the agent reads the fact
-     instead of guessing it;
-   - an open PR with a failed check;
-   - a merged PR whose clean PRIMARY checkout still sits on the branch, or a
-     clean primary checkout on the default branch that is behind origin
-     (`git ls-remote`, no fetch); linked worktrees may stay until cleanup;
-   - uncommitted changes in a worktree this session created.
-
-Never a gap: an open, green PR awaiting the merge click, whatever CodeRabbit
-has or has not said on it (it reviews only on request, decision 2026-12-16); checks still pending;
-a PR-gated repo with no PR; a closed PR; a repo with no `origin` remote
-(scratch); the `~/.claude` primary checkout (pinned live config; its dirty
-`settings.json` is the user's); a dirty primary checkout.
-
-Output: one `additionalContext` naming each gap with the command that closes it,
-and naming any checkout git or gh could not measure (so an unmeasured checkout
-does not read as "all clear"). Nothing to say, or unparseable input -> silent
-exit 0. There is no blocking path: no `decision`, no `continue: false`.
+Gaps are measured live with git and gh, without fetching. Never a
+gap: an open green PR awaiting the merge click, pending checks, a closed PR, a
+repo without `origin`, the `~/.claude` primary checkout, a dirty primary
+checkout, a PR not yet opened in a PR-gated repo. A checkout that could not
+be measured is named, so it does not read as all clear.
 """
 from __future__ import annotations
 
@@ -101,8 +57,6 @@ class Touched(NamedTuple):
 class Unverified(Exception):
     pass
 
-
-# ---------------------------------------------------------------- transcript
 
 def _resolve(path: str, base: str, home: str) -> str:
     path = path.replace("${HOME}", home).replace("$HOME", home)
@@ -308,8 +262,6 @@ def _loads(line: str) -> dict | None:
     return entry if isinstance(entry, dict) else None
 
 
-# ---------------------------------------------------------------- live state
-
 def run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
     left = BUDGET_S - (time.monotonic() - _START)
     if left < 0.5:
@@ -350,10 +302,9 @@ def toplevel(d: str) -> str | None:
 def workflow_events(yq: str | None, path: pathlib.Path) -> set[str]:
     """Event names under a workflow's `on:` (scalar, list or mapping, any quoting).
 
-    Parsed by yq-go (declared system-wide in nixos-config, YAML 1.2, so `on` is
-    a plain key, not the YAML 1.1 boolean). A hand-rolled matcher missed quoted
-    and flow forms; the stdlib has no YAML parser. Raises Unverified when yq is
-    missing or the file does not parse.
+    Parsed by yq-go (YAML 1.2, so `on` is a plain key, not the YAML 1.1 boolean);
+    the stdlib has no YAML parser. Raises Unverified when yq is missing or the
+    file does not parse.
     """
     if not yq:
         raise Unverified("yq is not on PATH; cannot tell whether the repo is PR-gated")
@@ -376,9 +327,8 @@ def workflow_events(yq: str | None, path: pathlib.Path) -> set[str]:
 def pr_gated(top: str, gh: str, nwo: str, yq: str | None) -> tuple[bool, str]:
     """CLAUDE.md: non-public repo whose workflows run on pull_request.
 
-    Returns (gated, measured visibility). The visibility goes into the gap
-    text: an agent that only read "pushed but has no PR" still called a
-    public repo private and asked permission to open the PR (2026-10-27).
+    Returns (gated, measured visibility). The visibility goes into the gap text
+    so the agent reads the fact instead of guessing it.
     """
     vis = gh_json(gh, "repo", "view", nwo, "--json", "visibility").get("visibility") or "UNKNOWN"
     if vis == "PUBLIC":
@@ -518,8 +468,6 @@ def _inspect(top: str, created: bool, gh: str | None, yq: str | None,
                      f"git -C {q} switch {shlex.quote(default)} && git -C {q} pull --ff-only"))
     return gaps
 
-
-# ---------------------------------------------------------------- decision
 
 def checkouts(t: Touched, home: str) -> list[str]:
     """Distinct toplevels, most recently touched first, ~/.claude primary excluded."""

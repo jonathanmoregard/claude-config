@@ -1,43 +1,15 @@
 #!/usr/bin/env python3
 """SessionStart check: tell the session about imperative-install drift.
 
-WHY
+Something installed with a stateful command instead of a nix declaration (a
+hand-written user unit, a copy into ~/.local/bin) stops silently on the next
+`nixos-rebuild switch`. nixos-config's ``nixos-drift-analyzer`` finds these
+hourly but writes a report nobody opens, so this states them in the session.
 
-Four times in four months something scheduled on this host was installed
-with a stateful command instead of a nix declaration — `crontab -e` (the
-host has no crontab since; scheduled jobs are declared user timers), a
-hand-written unit under ~/.config/systemd/user, a copy into ~/.local/bin —
-and stopped silently on the next `nixos-rebuild switch`. The RSI daily
-reviewer was dead for four months that way.
-
-nixos-config's ``nixos-drift-analyzer`` (home/drift-analyzer.nix) already
-detects these classes hourly and deterministically, but publishes them to a
-markdown file nobody opens, and its failure path is a desktop toast. The
-agent that installed the thing — or the next one — is the party that can
-declare it, so this hook states the fact at SessionStart, in the session's
-own context. Same shape as claude-pull-health.py.
-
-SCOPE
-
-Only the headings listed in ``CLASSES`` and ``FAILURES`` below speak, and both
-dicts are allowlists — an analyzer heading absent from them never reaches a
-session. The analyzer reports other invariants too (e.g. several worktrees
-attached to nixos-config's ``main``); those stay in the report file. A check
-that speaks every session about something no session is going to fix is one
-nobody reads.
-
-``CLASSES`` is state that a rebuild loses or cannot reproduce; the fix is a
-declaration. ``FAILURES`` is the VSCodium merge machinery reporting that it
-broke, where nothing drifted but the declaration may not have been applied.
-
-SILENCE IS THE BUDGET, BUT ONLY WHEN EARNED
-
-Silent when the latest successful run found nothing in scope. On a host that
-runs the analyzer (its state dir exists), a missing, unparseable or stale
-heartbeat speaks as UNVERIFIED — silence must mean "checked and clean".
-A host without the analyzer at all stays silent (non-NixOS dotfiles reuse).
-
-Every path exits 0: a broken health check must not break startup.
+Only headings in the ``CLASSES`` and ``FAILURES`` allowlists speak. Silent
+when the latest successful run found nothing in scope, or on a host without
+the analyzer; with the analyzer present, a missing, unparseable or stale
+heartbeat speaks as UNVERIFIED. Every path exits 0.
 """
 from __future__ import annotations
 
@@ -48,9 +20,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# Hourly timer, Persistent=true, on a laptop that suspends overnight. Twelve
-# hours keeps a normal night's sleep from crying wolf on the first session
-# after wake (same reasoning as claude-pull-health.py).
+# Persistent=true on a laptop that suspends: a threshold under a night's sleep
+# would fire on the first session after every wake.
 STALE_S = 12 * 3600
 MAX_ITEMS = 8
 
@@ -98,15 +69,10 @@ CLASSES: dict[str, str] = {
         "home/claude-codium/CLAUDE.md",
 }
 
-# Headings that mean the VSCodium settings machinery itself failed. Kept apart
-# from CLASSES because the sentence is a different one: nothing drifted, and
-# the declared settings may not have been applied at all. home/vscodium.nix
-# raises a desktop toast on the activation failure, but a toast is gone by the
-# next session — which is the reason this hook exists at all.
-#
-# Their report bodies are multi-line key/value blocks ending in a prose
-# paragraph, so no item list is echoed: the heading and hint carry the whole
-# message and the report path follows it.
+# Headings meaning the VSCodium settings machinery itself failed: nothing
+# drifted, and the declared settings may not have been applied. Their bodies are
+# multi-line key/value blocks, so no item list is echoed; the heading and hint
+# carry the message.
 FAILURES: dict[str, str] = {
     "VSCodium settings merge failed at activation":
         "declared settings were NOT applied and the live file was left as it "

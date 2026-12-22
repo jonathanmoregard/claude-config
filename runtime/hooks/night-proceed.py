@@ -1,40 +1,25 @@
 #!/usr/bin/env python3
 """At night, with the screen locked, a session does not wait until morning on a question.
 
-Two events, one rule. When all of these hold:
-  1. local time is inside the night window (night-proceed-config.json,
-     default 22:00-09:00, wrapping midnight);
-  2. the Cinnamon lock screen is active (org.cinnamon.ScreenSaver.GetActive
-     on the session bus);
-  3. the turn ends on a question to the user: on Stop, a Sonnet classifier
-     reads the final message and says it waits on the user to answer, choose
-     or approve; on PreToolUse, the session calls AskUserQuestion;
-the hook answers once with PROMPT: on Stop it blocks the stop, on
-AskUserQuestion it denies the call. The session goes ahead on its own
-recommendation, except for costly or hard-to-undo steps, which it leaves open.
+When local time is inside the night window (night-proceed-config.json, which
+may wrap midnight), the Cinnamon lock screen is active, and the turn ends on a
+question to the user (on Stop, a Sonnet classifier says the final message
+waits on the user; on PreToolUse, the session calls AskUserQuestion), the hook
+answers once with PROMPT: it blocks the stop or denies the call. The session
+goes ahead on its own recommendation, except for costly or hard-to-undo steps.
 
-Why a classifier: three review rounds of a regex over the final message each
-found new endings it missed or reports it took for questions (2026-11-23
-decision). It runs last, after the free checks, so it costs a call only at
-night with the screen locked: `claude -p --model sonnet`, no tools, no MCP,
-hooks disabled, no saved session, about 2 s.
+A classifier, not a regex over the final message, because prose endings never
+converge on a pattern.
 
-Loop guard, at most one reply per question:
-  - `stop_hook_active` (a stop that follows any hook's block) stands down;
-  - a hash of every question answered this session: the same question asked
-    again is let through and the session stops as it does today;
-  - one reply per user turn (`prompt_id`), across both events: once PROMPT
-    reached the session this turn, a later AskUserQuestion (reworded or not)
-    or a stop on the same question is let through.
+At most one reply per question: `stop_hook_active` stands down; a question
+answered before (by hash) is let through; once PROMPT reached the session in
+a user turn (`prompt_id`), later questions in that turn are let through.
 
-Fails open: any error, an unreadable lock state (no session bus), a missing
-config, a classifier that fails, times out or answers anything but QUESTION
-means "do nothing", and the session stops and waits.
-
-Off switch per session: CLAUDE_NIGHT_PROCEED=0.
-Test seams, test only: CLAUDE_NIGHT_PROCEED_TEST_LOCK=locked|unlocked|unreadable
-replaces the desktop query; CLAUDE_NIGHT_PROCEED_TEST_NOW=HH:MM replaces the
-clock. The classifier is the real one; tests put a fake `claude` on PATH.
+Fails open: any error, an unreadable lock state, a missing config, or a
+classifier that fails or answers anything but QUESTION means the session stops
+and waits. Off per session with CLAUDE_NIGHT_PROCEED=0. Test seams:
+CLAUDE_NIGHT_PROCEED_TEST_LOCK=locked|unlocked|unreadable and
+CLAUDE_NIGHT_PROCEED_TEST_NOW=HH:MM; tests put a fake `claude` on PATH.
 """
 from __future__ import annotations
 

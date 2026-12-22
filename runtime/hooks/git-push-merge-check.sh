@@ -1,36 +1,9 @@
 #!/usr/bin/env bash
-# PreToolUse hook — strong-recommendation check for `git push`.
-# If the current branch is behind origin/<default-branch>, surface a
-# systemMessage telling Claude to merge first. Exit 0 always so the
-# push is never forced — the recommendation just gives Claude the
-# info to decide.
-#
-# Triggered on Bash tool calls. Filters to git-push commands in-script
-# (the matcher only screens by tool name). The matcher and this case arm
-# used to accept the safe-bash MCP's exec tool as well; that MCP is being
-# retired, so its tool name can never arrive again and keeping it would only
-# mislead the next reader into thinking there are two live shells.
-#
-# WHY THIS STILL EXISTS ALONGSIDE hooks/bash-guard.py's nixos push gate
-# -------------------------------------------------------------------
-# Both fire on PreToolUse for `git push`, and neither subsumes the other:
-#
-#   this script          hooks/bash-guard.py, layer 3
-#   -----------          ----------------------------
-#   advisory; always     hard DENY
-#   exits 0
-#   EVERY repo           only remotes matching jonathanmoregard/nixos-config
-#   asks "is the branch  asks "does the HEAD commit carry a filled
-#   behind the default   `Pre-push checklist:`, and do its claims survive a
-#   branch, so the PR    cross-check against the real diff" (written after
-#   would land needing   PR #57 and PR #61 shipped broken deploys)
-#   an Update-branch
-#   click"
-#
-# They graze each other only at `Rebased on origin/main`, and even there the
-# gate checks it solely when the checklist CLAIMS `yes`, while this script
-# nudges unconditionally — and in repos the gate never looks at. Deleting
-# either one loses coverage the other never had.
+# PreToolUse hook: if the branch being pushed is behind origin/<default>, tell
+# Claude to merge first. Advisory: always exits 0. The matcher screens only by
+# tool name, so git-push commands are filtered here.
+# Not redundant with bash-guard.py's nixos push gate, which hard-denies only on
+# nixos-config remotes; this runs in every repo.
 set -euo pipefail
 
 input=$(cat)
@@ -44,9 +17,8 @@ esac
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
 [ -n "$cmd" ] || exit 0
 
-# Recognize `git push`, `git -C path push`, `git -c foo=bar push`, etc.
-# Don't recommend merge before a force push — the user is intentionally
-# rewriting history.
+# Recognize `git push`, `git -C path push`, `git -c foo=bar push`, etc. A force
+# push rewrites history on purpose, so it gets no merge advice.
 if ! grep -qE '(^|[[:space:];&|])git([[:space:]]+-[A-Za-z]+([[:space:]]+[^[:space:];&|]+)?)*[[:space:]]+push([[:space:]]|$)' <<<"$cmd"; then
   exit 0
 fi
@@ -54,8 +26,6 @@ if grep -qE '(^|[[:space:]])(--force([=[:space:]]|$)|-f([[:space:]]|$)|--force-w
   exit 0
 fi
 
-# Working directory: prefer `git -C <path>` from the command, fall back
-# to the hook's session cwd.
 hook_cwd=$(jq -r '.cwd // empty' <<<"$input")
 work_cwd="$hook_cwd"
 if [[ "$cmd" =~ git[[:space:]]+-C[[:space:]]+([^[:space:];&|]+) ]]; then
@@ -63,7 +33,6 @@ if [[ "$cmd" =~ git[[:space:]]+-C[[:space:]]+([^[:space:];&|]+) ]]; then
 fi
 [ -n "$work_cwd" ] && [ -d "$work_cwd" ] || exit 0
 
-# Skip if not a git repo.
 git -C "$work_cwd" rev-parse --git-dir >/dev/null 2>&1 || exit 0
 
 # Default branch via origin/HEAD. If unset (e.g. fresh clone without
@@ -81,12 +50,10 @@ fi
 
 current_branch=$(git -C "$work_cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 [ -n "$current_branch" ] && [ "$current_branch" != "HEAD" ] || exit 0
-# On the default branch itself — nothing to merge in.
 [ "$current_branch" = "$default_branch" ] && exit 0
 
-# Refresh remote ref so the count is accurate. Short timeout — if the
-# network is slow or down, fall through to whatever local origin/<def>
-# has rather than blocking the push.
+# Short timeout: on a slow network, count against the local origin/<default>
+# rather than block the push.
 timeout 8 git -C "$work_cwd" fetch --quiet --no-tags origin "$default_branch" 2>/dev/null || true
 
 behind=$(git -C "$work_cwd" rev-list --count "HEAD..origin/$default_branch" 2>/dev/null || echo 0)
