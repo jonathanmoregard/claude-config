@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Weekly date-checker.
-# Agent access: NONE. The agent gets every input inline (state, ideas, weather,
-# calendar) and answers with one STATE_JSON line; the shell does all reads and
-# writes. Calendar titles are attacker-reachable text (anyone can send an
-# invite), so the agent runs with no tools and no MCP servers at all.
-# Schedule: nixos-config scheduledJobs.claude-date-check, a user timer (Mondays 09:00 Europe/Stockholm).
+# Weekly date-checker, run by nixos-config scheduledJobs.claude-date-check.
+# The agent gets every input inline (state, ideas, weather, calendar) and
+# answers with one STATE_JSON line; the shell does all reads and writes.
+# Calendar titles are attacker-reachable text (anyone can send an invite), so
+# the agent runs with no tools and no MCP servers at all.
 
 set -euo pipefail
 
@@ -23,7 +22,6 @@ mkdir -p "$(dirname "$LOG_FILE")" "$(dirname "$STATE_FILE")"
 exec >> "$LOG_FILE" 2>&1
 echo "--- $(date '+%Y-%m-%d %H:%M:%S') ---"
 
-# Load config in one python invocation.
 eval "$(CONFIG_FILE="$CONFIG_FILE" python3 <<'PYEOF'
 import json, os, shlex
 d = json.load(open(os.environ["CONFIG_FILE"]))
@@ -36,7 +34,7 @@ CITY="$CITY"
 LAT="$CITY_LAT"
 LON="$CITY_LON"
 
-# Fetch 14-day weather forecast from Open-Meteo (no API key required)
+# Open-Meteo needs no API key.
 WEATHER_RAW=$(curl -sf \
   "https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=Europe%2FStockholm&forecast_days=14" \
   || echo "{}")
@@ -82,9 +80,8 @@ m = date.today().month
 print('Winter' if m in (12,1,2) else 'Spring' if m in (3,4,5) else 'Summer' if m in (6,7,8) else 'Fall')
 ")
 
-# ── Check Google Calendar (shell-side, no MCP needed) ────────────────────────
-# The iCal parsing libraries come from the system-pinned nixpkgs; the bare
-# python3 on PATH does not have them. Absolute nix path: the timer's PATH is minimal.
+# The iCal libraries come from the system nixpkgs; the python3 on PATH lacks
+# them. Absolute nix path: the timer's PATH is minimal.
 GCAL_PYTHON='let p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}; in p.python3.withPackages (ps: [ ps.icalendar ps.recurring-ical-events ])'
 GCAL_RESULT=$(/run/current-system/sw/bin/nix shell --impure --expr "$GCAL_PYTHON" \
   -c python3 "$HOME/.claude/gcal-check.py" --partner "$PARTNER" --days 31 2>/dev/null \
@@ -114,7 +111,6 @@ PYEOF
   exit 0
 fi
 
-# ── Run the agent (no tools: every input is inlined) ─────────────────────────
 # Bounded reads: the prompt carries these files verbatim, so a runaway file
 # cannot balloon the call. Calendar lines are capped too: each title is
 # attacker-reachable text.
@@ -185,17 +181,13 @@ Do NOT touch the todo_created flag.
 "
 
 # `--tools ""` offers no built-in tool, and `--strict-mcp-config` with no
-# --mcp-config loads no MCP server (claude.ai connectors included). Measured
-# arftl-allow: permission-widened (describes the removed bypass shape)
-# 2026-10-03 on 2.1.288 from the init event: the previous bypassPermissions
-# shape was offered Bash, Write, Edit and 161 MCP tools (Gmail, Drive,
-# Calendar...); this shape is offered none.
+# --mcp-config loads no MCP server (claude.ai connectors included).
+# A permission mode alone would still offer Bash, Write, Edit and every MCP tool.
 AGENT_OUTPUT=$("$CLAUDE" --print --tools "" --strict-mcp-config \
   -p "$PROMPT")
 
 echo "$AGENT_OUTPUT"
 
-# Extract and write the state JSON (shell owns all writes)
 STATE_LINE=$(echo "$AGENT_OUTPUT" | grep '^STATE_JSON:')
 if [[ -n "$STATE_LINE" ]]; then
   NEW_STATE="${STATE_LINE#STATE_JSON:}"

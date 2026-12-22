@@ -2,11 +2,10 @@
 """After a background Agent dispatch, tell the parent to arm the idle alarm.
 
 PostToolUse on Agent fires at LAUNCH for a background dispatch, with
-``tool_response = {"status": "async_launched", "agentId": ...}`` (measured on
-Claude Code 2.1.322). This hook adds one line of context naming the
-``wait-for agent <id>`` call to run in the background. That call exits 0 when
-the agent finishes, and 5 when the agent's transcript has been quiet for the
-idle limit, which wakes the parent.
+``tool_response = {"status": "async_launched", "agentId": ...}``. This hook
+adds one line of context naming the ``wait-for agent <id>`` call to run in the
+background. That call exits 0 when the agent finishes, and 5 when the agent's
+transcript has been quiet for the idle limit, which wakes the parent.
 
 Main session only: a subagent's background Bash is not promised to wake it.
 Prints nothing for any other call, and fails open on every error.

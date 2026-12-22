@@ -6,25 +6,10 @@
 # matching attack. So the job takes no secrets, declares read-only
 # permissions, and never fetches the vendored submodules.
 #
-# This is the enforcement point on purpose. A client-side git hook is not one:
-# `git push --no-verify` skips it, and `core.hooksPath` is local config any
-# worktree can change. Making `checks` a required status check on master is a
-# repository setting, and the only step here that is not in the diff.
-#
-# WHAT THIS JOB RUNS, and why it is not a list. For a long time this job ran
-# `tests/enforced/` and two named scripts, while the rest of the corpus -- 51
-# top-level `tests/*.py`, 43 more in subdirectories, 23 shell suites -- ran
-# nowhere at all. The cost of that was measured before this file was widened:
-# on master, the unrun corpus stood at 905 passing, 254 FAILING and 15
-# collection errors, nearly all of it one root cause. The `runtime/` cutover
-# moved `hooks/`, `scripts/`, `skills/` and `settings.json` one level down, the
-# tests kept building paths from the repository root, and nothing anywhere
-# noticed for however many commits, because no gate read those files. A suite
-# CI does not run is not a guard; it is a file that resembles one.
-#
-# So every step below discovers its own work. The three exclusions that remain
-# are named, with their reason, because a suite that cannot run here must be
-# visibly excluded rather than quietly skipped.
+# This is the enforcement point; a client-side hook is skipped by `--no-verify`.
+# It binds only because `checks` is a required status check on master, a
+# repository setting outside this file. Every step discovers its own work, and
+# what it excludes is named with the reason.
 name: checks
 
 on:
@@ -44,87 +29,32 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    # Without a ceiling a hung step -- a test waiting on a lock, a scanner on a
-    # pathological file -- burns up to GitHub's six-hour default before anyone
-    # finds out, on a public repository's shared minutes.
-    #
-    # Sized from measured local runs, not a guess, and the spread is the point:
-    # the pytest step is 344s on an idle machine and 832s on the same tree with
-    # other work competing for the cores -- a factor of 2.4 from contention
-    # alone, which is exactly what a shared runner serves up. The shell suites
-    # and the four provisioning steps add a few minutes. So 40 is built on the
-    # CONTENDED figure rather than the fast one, and still catches a true hang
-    # well inside the hour.
-    #
-    # `SCRIPT_SUITE_TIMEOUT_S` in tests/conftest.py is 900s, deliberately
-    # inside this ceiling, so one hung script suite is reported as a failed
-    # test rather than as a killed job.
+    # Without a ceiling a hung step runs to GitHub's six-hour default. Sized for
+    # a contended runner, where pytest takes over twice its idle time.
+    # SCRIPT_SUITE_TIMEOUT_S in tests/conftest.py stays below this, so a hung
+    # script suite fails as a test rather than killing the job.
     timeout-minutes: 40
     steps:
-      # Pinned to the commit, not the tag: `v4` is a moving ref that the
-      # upstream owner can repoint at any time, and this job's verdict is
-      # exactly what an attacker would want to control -- a compromised
-      # checkout could hand the rest of the steps a tampered tree and let a
-      # bad commit report green. Upstream is on v7 now; this deliberately does
-      # not bump a major version, which is a change with its own behaviour
-      # risk and belongs in its own diff.
-      #
-      # persist-credentials: false because the default leaves a credential for
-      # GITHUB_TOKEN in `.git/config` for the life of the job, and the steps
-      # below run several hundred test subprocesses, many of which shell out to
-      # `git` inside throwaway repositories. The job needs the token for
-      # nothing after the clone.
+      # Pinned to a commit: a tag can be repointed, and a tampered checkout
+      # could make a bad commit report green. persist-credentials: false because
+      # the tests run git in many subprocesses and nothing after the clone needs
+      # the token.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # The default shallow clone has HEAD and nothing behind it, and the
-          # agent-e2e harness stages a config by `git archive`-ing a revision:
-          # test_resume_reuses_a_verdict_only_for_the_same_config points an arm
-          # at HEAD~1 on purpose, to prove a moved arm is re-run rather than
-          # resumed from the old verdict. At depth 1 that object is absent,
-          # `rev-parse HEAD~1` reports "Needed a single revision", and the case
-          # fails having never exercised what it names -- measured. Two is what
-          # it needs; 0 would fetch the whole history for nothing.
+          # Depth 2: an agent-e2e test archives HEAD~1, absent at depth 1.
           fetch-depth: 2
 
-      # Stdlib only, and deliberately before any install step: nothing fetched
-      # from a package index can change this step's verdict.
-      # `runtime/scripts/`, not `scripts/`: the runtime subset moved one level
-      # down. The lint now locates the declared-entrypoint files in either
-      # place and refuses to report clean when it finds neither, because this
-      # step previously kept passing against a tree it could no longer read.
+      # Stdlib only, and before any install step, so nothing fetched from a
+      # package index can change this verdict.
       - name: No declared entrypoint names a dev-only tree
         run: python3 runtime/scripts/lint-runtime-entrypoints.py
 
-      # `shfmt` is mvdan/sh's CLI, and the backcheck's shell parser. Without it
-      # every `classify()` answers `unknown:shfmt-unavailable` -- correct, by
-      # design, and indistinguishable from the suite being broken. The parser
-      # is provisioned rather than the test degraded: a classifier that decides
-      # sandbox policy is exactly the thing whose guard must not be allowed to
-      # pass on a machine that cannot run it.
-      #
-      # `go install ...@version`, for the same reason the gitleaks step below
-      # gives: the toolchain verifies it against the Go checksum database, so
-      # this file does not grow a checksum someone has to remember to bump,
-      # and the only thing to bump is the version. Its own step, and a version
-      # print, so "the parser is absent" fails here and reads as itself
-      # instead of as a hundred unrelated-looking assertion failures in the
-      # step below. Not `shellcheck` -- a different project and a different
-      # binary, which does not bring `shfmt` with it.
-      #
-      # Was Ubuntu's archive until 2026-11-11, when apt's mirrors went
-      # unreachable for half an hour -- `Temporary failure resolving
-      # 'archive.ubuntu.com'`, apt exit 100 -- failing this step on `master`
-      # at 31912c7 and on three pushes to feat/artl-gate. Retrying was tried
-      # first and was the wrong shape: a 15s/30s backoff cannot outlast a
-      # 30-minute outage, and the retry still failed at 539e926. The module
-      # proxy is a different network path from Ubuntu's mirrors and was up
-      # throughout, so this removes the dependency rather than waiting on it.
-      # The error names which half broke: a parser that could not be installed
-      # is not a formatting failure, and reading it as one sent a reviewer
-      # hunting a code regression that did not exist. go-install.sh retries
-      # only a network non-answer (a blip, not an outage): sum.golang.org
-      # dropped one stream on 2026-12-11.
+      # `shfmt` is the backcheck's shell parser. Without it every `classify()`
+      # answers `unknown:shfmt-unavailable`, which looks like a broken suite, so
+      # it gets its own step and a version print. `go install ...@version` is
+      # verified against the Go checksum database, so only the version needs
+      # bumping, and the module proxy does not depend on Ubuntu's mirrors.
       - name: The shell parser the backcheck depends on is present
         run: |
           if ! .github/scripts/go-install.sh mvdan.cc/sh/v3/cmd/shfmt@v3.12.0; then
@@ -134,23 +64,10 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/shfmt" --version
 
-      # `gitleaks` serves two steps below: the behavioural half of the
-      # proposals-sink config test, and the whole-tree secret scan. A config
-      # missing `[extend] useDefault = true` is a valid file that scans for
-      # nothing, and the static TOML check cannot see the effect. Same
-      # reasoning as `shfmt` above: the scanner is provisioned rather than the
-      # test degraded, and the test fails, not skips, when it is absent -- a
-      # secret-scanner guard must not pass on a machine that cannot run one.
-      #
-      # Not Ubuntu's archive, unlike `shfmt`: noble ships gitleaks 8.16.0,
-      # which predates the `git`/`dir` subcommands and `useDefault` that the
-      # pusher and this config rely on, so it would test a different scanner
-      # than production runs. Not a pinned release tarball either: that needs
-      # a checksum someone has to remember to bump. `go install ...@version`
-      # is verified against the Go checksum database by the toolchain itself,
-      # so the only thing to bump is the version, which should track the one
-      # in nixos-config. Its own step, and a version print, for the same
-      # reason as above.
+      # `gitleaks` serves the proposals-sink config test, which fails rather
+      # than skips without it, and the secret scan below. Not Ubuntu's package:
+      # noble's 8.16.0 lacks the `git`/`dir` subcommands and `useDefault`. Keep
+      # the version in step with nixos-config.
       - name: The secret scanner the proposals-sink guard depends on is present
         run: |
           .github/scripts/go-install.sh github.com/zricethezav/gitleaks/v8@v8.30.1
@@ -187,19 +104,16 @@ jobs:
           npm ci --ignore-scripts
           npx tsc -p tsconfig.json
 
-      # The whole tree, never a list of files. A suite that guards one of this
-      # repository's own guards is itself a measuring instrument, and an
-      # instrument CI does not run is not protected by requiring this job --
-      # which is exactly what an enumerated list produces, silently, the first
-      # time someone adds a suite and forgets this file.
+      # The whole tree, never a list: a suite added later is enforced without
+      # editing this file. Self-running script suites skip themselves under pytest
+      # with `script suite:`, and tests/conftest.py (pytest_pycollect_makemodule)
+      # runs each as one subprocess test. Modules marked `live suite:` make paid
+      # `claude -p` calls at import time and are skipped; run them as
+      # `python3 tests/<module>.py`.
       #
-      # This one command covers BOTH kinds of python suite in the tree. The
-      # self-running scripts -- the ones whose checks execute at import time and
-      # whose exit status is the verdict -- stop themselves under pytest with a
-      # `script suite:` skip, and `tests/conftest.py` turns that marker back
-      # into one real test that runs the file as a script in a subprocess. So
-      # there is no second step here and no list of script files anywhere; see
-      # the comment above `pytest_pycollect_makemodule` in that file.
+      # Exclusions follow. `--deselect` rather than `--ignore` wherever the rest
+      # of the file passes, so its passing cases stay in the gate. Nothing is
+      # excluded for flaking; a flaky suite is hardened instead.
       #
       # The `live suite:` gate is the counterpart: two modules drive a real paid
       # `claude -p` AT IMPORT TIME, so merely collecting them starts billable
@@ -356,51 +270,20 @@ jobs:
             --deselect 'tests/test_harness_runtime_dirs_ignored.py::HarnessRuntimeIsIgnored::test_every_exclusion_is_ignored' \
             --deselect 'tests/ai-router/test_jobs.py::test_quota_failure_writes_rejected_and_retries_once'
 
-      # Shell suites, by the naming convention already in the tree rather than
-      # by a list. Shell has no collection phase and no skip mechanism, and
-      # some scripts under `tests/` are emphatically not CI work: `smoke.sh`
-      # spends real API money, `live.sh` needs a real API key,
-      # `live-kitty*.sh` need a real terminal emulator,
-      # `mount-geometry-probe.sh` needs the host's bind mounts.
-      #
-      # Those divide cleanly from the hermetic suites by name, and the tree
-      # already observes it: a scenario harness is `test_*.sh` or `*.test.sh`,
-      # while an opt-in live harness is `live*.sh`, `smoke.sh` or `*-probe.sh`.
-      # Globbing the first two patterns therefore picks up exactly the suites
-      # that run against throwaway repositories and temp dirs, and cannot pick
-      # up a live one. Land a suite under either name and it is enforced from
-      # that commit.
-      #
-      # Not `tests/enforced/*.sh`, which was the obvious move and is wrong:
-      # every one of these resolves the repository root as `$0/..`, so
-      # relocating them one directory deeper breaks all eight at once.
-      #
-      # This step previously ran ONE named script. The other seven -- 346
-      # assertions between them, every one against throwaway repositories --
-      # ran nowhere, and five of the seven were broken by the `runtime/`
-      # cutover with nobody to notice. `test_mint_gh_token.sh` additionally
-      # needs `openssl`, which the runner image provides; absent, it exits 2
-      # with a clear message rather than passing vacuously.
+      # Shell suites by naming convention: `test_*.sh` and `*.test.sh` are
+      # hermetic, while opt-in live harnesses (`live*.sh`, `smoke.sh`,
+      # `*-probe.sh`) need a paid API, a terminal emulator or host mounts and
+      # must not match. The suites resolve the repository root as `$0/..`, so
+      # they cannot move into a subdirectory.
       - name: The enforced shell suites still pass
         run: |
           shopt -s nullglob
-          # The third pattern is one named exception to the depth rule.
-          # `tests/advice-refine-test-loop/` holds three hermetic suites under a
-          # third naming convention -- `*-test.sh` -- which the two patterns
-          # above miss on the name AND on the depth, so all three ran nowhere.
-          # That is how compact-skill-test.sh's orchestrate assertion stayed red
-          # for two months, and deterministic-gate.sh still has no other CI
-          # coverage at all.
-          #
-          # Named explicitly rather than made recursive: `tests/**/*.sh` would
-          # collect the ~170 `setup.sh`/`check.sh` files under
-          # `tests/agent-e2e/`, which are not suites. They read $E2E_WORK and
-          # $E2E_RUN and take a run directory as $1, so running them bare does
-          # something rather than reporting something. Depth stays load-bearing.
+          # The third pattern covers hermetic `*-test.sh` suites one level down.
+          # Not recursive: `tests/**/*.sh` would also pick up the agent-e2e
+          # `setup.sh` and `check.sh` files, which act on a run directory rather
+          # than test anything.
           suites=(tests/test_*.sh tests/*.test.sh tests/advice-refine-test-loop/*-test.sh)
-          # Same refusal as the python partition: an empty glob must not read
-          # as success. This is the exact failure the convention is meant to
-          # remove, so it is checked rather than assumed.
+          # An empty glob must fail, not read as success.
           if [ ${#suites[@]} -eq 0 ]; then
             echo "no shell suites matched tests/test_*.sh, tests/*.test.sh or" \
                  "tests/advice-refine-test-loop/*-test.sh -- expected several;" \

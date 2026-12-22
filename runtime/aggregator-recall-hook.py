@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: route recall questions to the aggregator MCP.
 
-Why this exists
----------------
-The aggregator indexes every past Claude Code session, subagent run, PR,
-research report and chat export. It still lost every "do you remember…"
-question to two weaker paths: the built-in auto-memory directory (which the
-client describes in its own system prompt) and raw grep over
-~/.claude/projects/*.jsonl.
-
-Server-side fixes (MCP ``instructions``, a tool named ``…_search_memory``,
-richer descriptions) are advisory — the model can still ignore them. Hook
-injection is deterministic: the client wraps this hook's ``additionalContext``
-in a system-reminder and inserts it at the point the hook fired. So the
-reliable layer lives here, and the persuasive layer lives in the server.
-
-Scope discipline
-----------------
-Fires ONLY on recall-shaped prompts. The injected text persists in
-conversation history as a system-reminder block, so an always-on version
-would compound context cost on every single turn for no benefit.
+Recall questions otherwise go to the auto-memory directory or to grep over
+~/.claude/projects/*.jsonl. Server instructions are advisory, while a hook's
+additionalContext is injected every time. Fires only on recall-shaped
+prompts, because the injected text stays in the conversation history.
 """
 from __future__ import annotations
 
@@ -30,9 +15,8 @@ import sys
 
 TOOL = "mcp__aggregator__aggregator_search_memory"
 
-# Recall intent. Deliberately conservative: a false positive costs context on
-# an unrelated turn, so these all require past-tense/retrospective shape
-# rather than merely mentioning memory.
+# Conservative: a false positive costs context on an unrelated turn, so each
+# pattern needs a retrospective shape, not just a mention of memory.
 RECALL_PATTERNS = [
     r"\bdo you (?:remember|recall)\b",
     r"\b(?:do|did) (?:we|you|i) (?:ever )?(?:discuss|decide|talk about|cover|try|look at)\b",
@@ -61,8 +45,7 @@ NEGATIVE_PATTERNS = [
 RECALL_RE = re.compile("|".join(RECALL_PATTERNS), re.IGNORECASE)
 NEGATIVE_RE = re.compile("|".join(NEGATIVE_PATTERNS), re.IGNORECASE)
 
-# Already naming the aggregator (or actively working on it) means the steer
-# is redundant — injecting it would just burn context.
+# A prompt that already names the aggregator needs no steer.
 ALREADY_ON_TARGET_RE = re.compile(r"aggregator", re.IGNORECASE)
 
 CONTEXT = f"""Recall-shaped question detected.

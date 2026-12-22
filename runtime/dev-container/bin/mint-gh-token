@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
 # Mint GitHub App installation tokens.
 #
-# Per-sandbox mode: walks TOKEN_ROOT/<sandbox-id>/repo_id, mints a token scoped
-# to that one repo, atomically replaces TOKEN_ROOT/<sandbox-id>/token.
+# Per sandbox: for each TOKEN_ROOT/<sandbox-id>/repo_id, a token scoped to that
+# repo, atomically replacing TOKEN_ROOT/<sandbox-id>/token.
 #
-# Host mode: when TOKEN_ROOT/host/scope exists and reads `installation`, mints a
-# token for the whole installation (no repository_ids) into
-# TOKEN_ROOT/host/token (0600). The host `gh` wrapper and git credential helper
-# (nixos-config, home/gh-host-token.nix) read it, so agents on the laptop reach
-# GitHub as the App, never as the founder. `host` is reserved: it is never
-# treated as a sandbox dir, even if a repo_id appears in it.
+# Host: when TOKEN_ROOT/host/scope reads `installation`, a whole-installation
+# token in TOKEN_ROOT/host/token (0600), read by the host `gh` wrapper and git
+# credential helper (nixos-config home/gh-host-token.nix) so agents on the
+# laptop reach GitHub as the App. `host` is never treated as a sandbox dir.
 #
-# Multi-owner: one App installation covers one owner. INSTALLATION_ID is the
-# personal installation (host/token). ORG_INSTALLATIONS in the config is a
-# space-separated list of `owner=installation-id` pairs; each gets its own
-# whole-installation token in TOKEN_ROOT/host/<owner>/token (dir 0700, file
-# 0600, owner lowercased), minted on every run alongside the personal one. The
-# wrapper and helper pick host/<owner>/token for repos under that owner and
-# fall back to host/token otherwise. Unset ORG_INSTALLATIONS = personal only.
+# ORG_INSTALLATIONS (config): space-separated `owner=installation-id` pairs,
+# since one installation covers one owner. Each gets TOKEN_ROOT/host/<owner>/token
+# (dir 0700, file 0600, owner lowercased); the wrapper and helper use it for
+# that owner's repos and fall back to host/token.
 
 set -euo pipefail
 

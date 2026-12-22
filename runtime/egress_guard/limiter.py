@@ -1,53 +1,16 @@
 #!/usr/bin/env python3
 """Cross-process floor-cadence limiter with cooldowns and a cost-weighted budget.
 
-Why this exists
----------------
-Per-client throttling is not a rate limit. The prototype this replaces held a
-`flock` around a shared timestamp file, but each caller waited its OWN declared
-delay since that timestamp and then re-stamped. A client constructed at
-`delay=0.4` therefore reset the schedule for a client running at `delay=5.0`,
-and the observed aggregate collapsed to roughly one request per second.
+A resource's cadence is the strictest interval any participant has declared,
+so a participant can only make the shared schedule slower. A slot is
+`max(now, last_slot + floor)`, reserved under a flock held for microseconds
+and released before the sleep, so a slow or crashed participant cannot wedge
+the others.
 
-The invariant here is a FLOOR: the effective cadence for a resource is the
-strictest interval any participant has declared, never the caller's own. A
-participant can only ever make the shared schedule slower.
-
-Model
------
-Every acquisition takes a SLOT. Under an exclusive lock the guard computes
-`slot = max(now, last_slot + floor)`, records it, releases the lock, and only
-then sleeps until the slot. The lock is held for microseconds, so a slow or
-crashed participant cannot wedge the others, and concurrent processes queue
-into distinct slots spaced by exactly the floor.
-
-Three ways a call is refused rather than delayed:
-
-* `CooldownActive` — the resource has an unblock-at timestamp in the future.
-  Recovery is a scheduled retry, not an escalating ladder; the guard reports
-  time remaining and refuses. It never waits one out.
-* `BudgetExhausted` — the rolling window's request or cost ceiling is spent.
-  Exhaustion raises. It never sleeps, and never degrades to a warning.
-* `WaitTooLong` — the queue is deeper than `max_wait_s`. No slot is reserved,
-  so refusing here can only ever delay traffic, never release it early.
-
-There is no override flag and no force parameter. Widening a limit means
-editing the policy file.
-
-`EGRESS_GUARD_POLICY` and `EGRESS_GUARD_STATE` select WHICH policy and state
-the guard uses; they cannot widen a limit by themselves. They are not a bypass
-in the sense that matters, because setting them requires the same access as
-editing the policy file itself — but they are the closest thing to one here, so
-the shipped server is registered with an empty `env` and a test enforces that.
-Pointing a live server at a permissive policy is a deliberate act, not a flag
-an impatient caller can reach for mid-run.
-
-State
------
-One JSON file per resource under the state dir, guarded by a sibling `.lock`
-via `fcntl.flock`. The kernel releases `flock` when a holder dies, so a killed
-process cannot wedge the limiter. Unreadable state is treated as "a request
-just went out" (wait a full floor) rather than "no history" (go now).
+Widening a limit means editing the policy file; nothing takes an override.
+`EGRESS_GUARD_POLICY` and `EGRESS_GUARD_STATE` select policy and state, so the
+shipped server is registered with an empty `env` (a test enforces it).
+Unreadable state is treated as "a request just went out", not as "no history".
 """
 from __future__ import annotations
 
@@ -77,9 +40,8 @@ __all__ = [
 ]
 
 
-# Conservative built-ins, used when no policy file exists. Deliberately
-# slower and smaller than any host would require: an unknown resource is
-# something we have not measured, so it gets the cautious treatment.
+# Conservative built-ins, used when no policy file exists: an unmeasured
+# resource gets the cautious treatment.
 DEFAULT_POLICY: dict[str, Any] = {
     "defaults": {
         "min_interval_s": 5.0,
@@ -91,16 +53,14 @@ DEFAULT_POLICY: dict[str, Any] = {
         # Blast radius must be declared before first contact.
         "require_declaration": False,
         # Beyond this many grants in a window, a resource needs a recorded
-        # preflight. A correctness bug that goes unnoticed on a bounded sample
-        # is what turns one run into a repair pass at full scale.
+        # preflight, so a bug shows on a bounded sample before a full-scale run.
         "preflight_after_requests": 0,
     },
     "resources": {},
 }
 
-# A reservation further ahead than this is not a queue, it is corruption or a
-# clock jump. Treat it as "a request just went out" instead of blocking for
-# years. Generous enough that a legitimately deep queue is never discarded.
+# A reservation further ahead than this is corruption or a clock jump, not a
+# queue: treated as "a request just went out" instead of blocking for years.
 SANITY_HORIZON_S = 86400.0
 
 # How long an unreadable cooldown holds the resource closed. Matches the
@@ -166,7 +126,6 @@ class PolicyError(EgressGuardError):
 
 
 class CooldownActive(EgressGuardError):
-    """The resource is in cooldown. Refused, with time remaining."""
 
     def __init__(self, resource: str, remaining_s: float, until: float, reason: str):
         self.resource = resource
@@ -277,11 +236,7 @@ class Grant:
 
 
 class EgressGuard:
-    """The single chokepoint. One instance per process; state is shared on disk.
-
-    Widening any limit is an edit to the policy file. Nothing on this class
-    takes a force, override or bypass argument, by construction.
-    """
+    """The single chokepoint. One instance per process; state is shared on disk."""
 
     def __init__(
         self,
@@ -294,8 +249,6 @@ class EgressGuard:
         self.policy_path = policy_path or _default_policy_path()
         self._time = time_fn or time.time
         self._sleep = sleep_fn or time.sleep
-
-    # -- policy ----------------------------------------------------------
 
     def load_policy(self) -> dict[str, Any]:
         """Read the policy file fresh, so an edit takes effect without a restart.
@@ -344,9 +297,8 @@ class EgressGuard:
                     f"(got {value!r})."
                 )
             if math.isnan(value) or math.isinf(value):
-                # `json.load` happily parses the bare tokens NaN and Infinity,
-                # and every comparison against NaN is False — a NaN limit is an
-                # absent limit that still looks configured.
+                # json.load accepts NaN and Infinity, and every comparison with NaN is
+                # False, so a NaN limit is no limit.
                 raise PolicyError(
                     f"egress policy: {resource!r}.{field} must be finite "
                     f"(got {value!r})."
@@ -384,8 +336,6 @@ class EgressGuard:
         merged["preflight_after_requests"] = int(merged["preflight_after_requests"])
         return merged
 
-    # -- paths and locking ------------------------------------------------
-
     def _slug(self, resource: str) -> str:
         cleaned = _SLUG_RE.sub("_", resource).strip("_") or "resource"
         digest = hashlib.sha256(resource.encode("utf-8")).hexdigest()[:10]
@@ -404,11 +354,8 @@ class EgressGuard:
         return os.path.join(self.state_dir, self._slug(resource) + ".block")
 
     def _sidecar_cooldown(self, resource: str) -> tuple[float, str]:
-        """A recorded block, kept apart from the mutable state file.
-
-        Same reasoning as the floor sidecar: losing history must never make us
-        less careful. A corrupt state file would otherwise turn a recorded
-        24h block into a single floor wait.
+        """A recorded block, kept apart from the mutable state file, so a
+        corrupt state file cannot turn a recorded block into a single floor wait.
         """
         try:
             with open(self.block_path(resource), "r", encoding="utf-8") as fh:
@@ -430,11 +377,8 @@ class EgressGuard:
         os.replace(tmp, path)
 
     def _sidecar_floor(self, resource: str) -> float:
-        """The ratchet, kept apart from the mutable state file.
-
-        Losing history must never make us FASTER. The state file carries
-        counters that are legitimately reset when corrupt; the floor is not one
-        of them, so it lives in its own write-once-per-raise file.
+        """The ratchet, kept apart from the mutable state file: the state's
+        counters are reset when corrupt, the floor never is.
         """
         try:
             with open(self.floor_path(resource), "r", encoding="utf-8") as fh:
@@ -447,10 +391,8 @@ class EgressGuard:
             return
         path = self.floor_path(resource)
         tmp = f"{path}.tmp.{os.getpid()}"
-        # Deliberately NOT swallowed: if the ratchet backup cannot be written,
-        # a later state corruption drops the floor to the policy minimum — the
-        # exact regression the sidecar exists to prevent. Failing loudly here
-        # beats discovering it as unexplained speed.
+        # Not swallowed: without this backup, a later state corruption drops the
+        # floor to the policy minimum.
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"floor_s": floor}, fh)
             fh.flush()
@@ -461,8 +403,7 @@ class EgressGuard:
     def locked(self, resource: str) -> Iterator[Any]:
         """Exclusive cross-process lock for one resource.
 
-        `flock` and not a pid file: the kernel drops it when the holder dies,
-        so a crashed or SIGKILLed participant cannot wedge every other process.
+        `flock`, not a pid file: the kernel drops it when the holder dies.
         """
         os.makedirs(self.state_dir, exist_ok=True)
         fh = open(self.lock_path(resource), "a+", encoding="utf-8")
@@ -475,8 +416,6 @@ class EgressGuard:
         finally:
             fh.close()
 
-    # -- state ------------------------------------------------------------
-
     def _fresh_state(self, resource: str) -> dict[str, Any]:
         return {
             "resource": resource,
@@ -488,12 +427,9 @@ class EgressGuard:
         }
 
     def _read_state(self, resource: str, now: float) -> dict[str, Any]:
-        """Load state. Unreadable state fails SAFE, not open.
-
-        A missing file means we have never touched this resource: no wait. A
-        present-but-corrupt file means we lost the history of a resource we
-        HAVE touched, so we assume a request just went out and make the next
-        caller wait a full floor.
+        """Load state. A missing file means no history: no wait. A corrupt file
+        means lost history, so assume a request just went out and wait a full
+        floor.
         """
         path = self.state_path(resource)
         try:
@@ -521,9 +457,8 @@ class EgressGuard:
         elif _is_finite_number(cooldown_raw):
             state["cooldown_until"] = float(cooldown_raw)
         else:  # noqa: PLR5501 - the held-closed branch below is the point
-            # A cooldown we cannot read is not an absent cooldown. Falling back
-            # to 0.0 would forget a recorded block and grant; we cannot prove it
-            # expired, so stay closed for the standard retry-tomorrow window.
+            # An unreadable cooldown cannot be proven expired, so stay closed
+            # for the standard retry window.
             state["cooldown_until"] = now + CORRUPT_COOLDOWN_S
             state["cooldown_reason"] = (
                 str(raw.get("cooldown_reason") or "unspecified")
@@ -533,9 +468,8 @@ class EgressGuard:
         last_slot = raw.get("last_slot")
         if _is_finite_number(last_slot):
             last_slot = float(last_slot)
-            # A reservation past the horizon is corruption or a clock jump.
-            # Collapse it to "now" — conservative (one more floor of wait)
-            # without wedging the resource for years.
+            # Past the horizon: corruption or a clock jump. Collapse it to now,
+            # one more floor of wait instead of years.
             state["last_slot"] = now if last_slot > now + SANITY_HORIZON_S else last_slot
         elif last_slot is None:
             state["last_slot"] = None
@@ -570,11 +504,8 @@ class EgressGuard:
         return self._merge_sidecars(resource, state)
 
     def _merge_sidecars(self, resource: str, state: dict[str, Any]) -> dict[str, Any]:
-        """Fold in the records that must outlive the state file.
-
-        Both sidecars only ever make the guard MORE careful: the strictest floor
-        and the latest cooldown win. Whole-file corruption therefore cannot turn
-        a recorded block into a single floor wait, nor undo a ratchet.
+        """Fold in the sidecar records. Both only make the guard more careful: the
+        strictest floor and the latest cooldown win.
         """
         state["floor_s"] = max(_as_float(state.get("floor_s"), 0.0),
                                self._sidecar_floor(resource))
@@ -593,8 +524,6 @@ class EgressGuard:
             os.fsync(fh.fileno())
         os.replace(tmp, path)
 
-    # -- floor ------------------------------------------------------------
-
     def _effective_floor(
         self,
         state: dict[str, Any],
@@ -610,8 +539,6 @@ class EgressGuard:
             candidates.append(float(declared))
         return max(candidates)
 
-    # -- public API -------------------------------------------------------
-
     def declare(
         self,
         resource: str,
@@ -624,13 +551,9 @@ class EgressGuard:
     ) -> float:
         """Register `resource` and ratchet its floor up to `min_interval_s`.
 
-        Returns the effective floor, which may be stricter than what was
-        declared — a slower participant, or the policy file, always wins.
-
-        The optional arguments record the blast radius: how much traffic this
-        is expected to be, what it may not exceed, and what pushback from this
-        resource looks like. Estimating those before first contact is what
-        makes "this is more than I said" observable rather than discovered.
+        Returns the effective floor, which may be stricter than declared. The
+        optional arguments record the blast radius: expected traffic, its ceiling,
+        and what pushback from this resource looks like.
         """
         min_interval_s = _finite(min_interval_s, "min_interval_s")
         if min_interval_s < 0:
@@ -651,8 +574,7 @@ class EgressGuard:
                 ("ceiling_requests", ceiling_requests),
             ):
                 if value is not None:
-                    # Advisory today, but a NaN here would poison any future
-                    # comparison against it, which is how this class starts.
+                    # Advisory, but a NaN would poison any later comparison.
                     declaration[key] = _finite(value, key)
             for key, value in (("pushback", pushback), ("description", description)):
                 if value is not None:
@@ -664,10 +586,8 @@ class EgressGuard:
     def record_extra_cost(self, resource: str, cost: float) -> float:
         """Charge additional cost to the most recent grant, taking no new slot.
 
-        A proxy only learns a response's size after the request is made, and the
-        cost budget exists precisely for the expensive calls. Charging it to the
-        latest event keeps the request COUNT honest while letting the weight
-        catch up.
+        A proxy learns a response's size only after the request, so the request
+        count stays exact while the cost catches up.
         """
         cost = _finite(cost, "cost")
         if cost < 0:
@@ -690,8 +610,7 @@ class EgressGuard:
         """Record that bounded-sample invariant checks PASSED for `resource`.
 
         `checks` is a list of {"name": str, "passed": bool}. A failing check is
-        refused rather than stored: recording a red preflight would turn the
-        gate into paperwork.
+        refused rather than stored.
         """
         if not checks:
             raise ValueError(
@@ -700,9 +619,8 @@ class EgressGuard:
         for c in checks:
             if not isinstance(c, dict):
                 raise ValueError("each check must be an object with name and passed")
-            # STRICT bool. `not c["passed"]` treats any truthy value as a pass,
-            # so the string "false" records a red preflight as green and unlocks
-            # the wide run. A gate that accepts a near-miss type is not a gate.
+            # Strictly bool: the string "false" is truthy and would record a red
+            # preflight as green.
             if not isinstance(c.get("passed"), bool):
                 raise ValueError(
                     f"check {c.get('name', '?')!r}: `passed` must be a boolean, got "
@@ -741,9 +659,8 @@ class EgressGuard:
         cannot shorten an earlier, longer one.
         """
         if cooldown_s is None:
-            # Only consult the policy when we actually need its default: a
-            # malformed policy must not stop us RECORDING pushback we were
-            # explicitly told about.
+            # The policy is read only for the default, so a malformed policy
+            # cannot stop pushback from being recorded.
             cooldown_s = float(self.resource_policy(resource)["block_cooldown_s"])
         cooldown_s = _finite(cooldown_s, "cooldown_s")
         if cooldown_s <= 0:
@@ -899,10 +816,9 @@ class EgressGuard:
 
         if wait > 0:
             self._sleep_until(slot)
-            # Pushback can land while this call is parked. Without this
-            # re-check the already-reserved slot still fires, so exactly one
-            # request goes out AFTER the resource told us to stop — the
-            # "just one more" class of incident, and silent.
+            # Pushback can land while this call is parked; without this re-check
+            # the reserved slot would still send one request after the resource
+            # said stop.
             with self.locked(resource):
                 state = self._read_state(resource, self._time())
                 cooldown_until = _as_float(state.get("cooldown_until"), 0.0)
@@ -929,8 +845,6 @@ class EgressGuard:
             max_cost=max_cost,
         )
 
-    # -- helpers ----------------------------------------------------------
-
     def _sleep_until(self, target: float, max_iterations: int = 1000) -> None:
         """Sleep until wall time reaches `target`, tolerating short sleeps."""
         for _ in range(max_iterations):
@@ -941,12 +855,8 @@ class EgressGuard:
 
 
 def _finite(value: Any, name: str) -> float:
-    """Reject NaN and infinity at the door.
-
-    Every comparison against NaN is False, so a NaN slips past `cost > max_cost`,
-    past `wait > max_wait` and into persisted state, where it poisons the running
-    total and disables that ceiling permanently. A limit that silently stops
-    applying is worse than no limit, because nothing reports it.
+    """Reject NaN and infinity: every comparison against NaN is False, so a NaN
+    would pass every ceiling and poison persisted state.
     """
     try:
         out = float(value)
@@ -968,12 +878,9 @@ def _is_finite_number(value: Any) -> bool:
 
 
 def _as_float(value: Any, fallback: float) -> float:
-    """Coerce a value read from STATE, which is untrusted input.
-
-    State is shared across processes, survives crashes, and may have been
-    written by an older version. A NaN reaching a comparison disables that
-    comparison silently — `NaN > limit` is False — so non-finite values fall
-    back rather than propagate.
+    """Coerce a value read from state, which is untrusted: shared, crash-surviving,
+    possibly written by an older version. Non-finite values fall back rather than
+    silently disable a comparison.
     """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         out = float(value)

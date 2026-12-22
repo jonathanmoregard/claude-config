@@ -219,16 +219,13 @@ def entry_state(path: Path) -> Any:
 
 
 def replace_entry(dst: Path, build: Callable[[Path], object]) -> bool:
-    """Put the entry build makes at dst, never removing dst first, and
-    leave dst untouched when it already holds exactly that. Returns whether
-    dst changed.
+    """Put the entry build makes at dst, never removing dst first, and leave dst
+    untouched when it already holds exactly that. Returns whether dst changed.
 
-    build makes the entry at the path it is given, beside dst, which is then
-    renamed over dst: atomic for a file or a link over a file or a link. A
-    directory on either side cannot be renamed over, so what stands at dst
-    moves aside first; dst is missing only between those two renames. An
-    error or interrupt (Ctrl-C) between them moves it back before the
-    holder is removed; only a kill there leaves it aside, in the holder.
+    build makes the entry beside dst, which is then renamed over it: atomic for
+    a file or a link. A directory on either side cannot be renamed over, so dst
+    moves aside first and is missing only between the two renames. An error or
+    Ctrl-C moves it back; only a kill leaves it aside, in the holder.
     """
     dst = located(dst)
     assert_not_claude_write(dst)

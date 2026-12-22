@@ -1,15 +1,13 @@
-# Credentials & secrets
 .credentials.json
 
-# Honeypot harvest dirs — must never be tracked. Substring match so
-# `quarantine`, `quarantine-old`, `container-staging/.../quarantine`,
-# etc. are all covered.
+# Honeypot harvest dirs, never tracked. A substring match, so any name
+# containing `quarantine` is covered.
 **/*quarantine*
 
 # Ephemeral state
 history.jsonl
 mcp-needs-auth-cache.json
-# Personal data moved out of the repo (now ~/.config/claude-dates,
+# Personal data kept outside the repo (~/.config/claude-dates,
 # ~/.local/share/continue-nudge, notes archive); never re-track it here.
 dates/
 continue-nudge/
@@ -24,15 +22,9 @@ plugins/
 # Skill content lives in ~/Repos/everything-claude-code/.claude/homunculus
 homunculus/
 
-# Scratch/tmp folder
 tmp/
 
 # Dev-container staging tree, written by the claude-cl-sync systemd unit.
-# That unit declares three ReadWritePaths under ~/.claude — homunculus/,
-# container-staging/ and dev-container/.venv/ — and only two of them had a
-# rule. This one stayed invisible purely by luck: everything staged so far
-# happens to be named `homunculus/` or `*quarantine*`, which other rules
-# catch. The first differently-named artefact would have dirtied the tree.
 container-staging/
 
 # Step-back detector runtime state (per-session flags + classifier log)
@@ -52,13 +44,11 @@ sessions/
 powerline/usage/today.json
 powerline/usage/pricing.json
 
-# Project-specific data (per-project, not global)
 projects/
 
-# Tasks & plans (session-specific) — anchored to root so dev-container/plans/ tracks
-# `/tasks` carries no trailing slash on purpose: `tasks` here is a SYMLINK into
-# ~/.local/state/claude-tasks/, and a trailing slash matches directories only, so
-# `/tasks/` left the symlink unignored and `git status` reported it as `?? tasks`.
+# Tasks & plans, anchored to root so dev-container/plans/ tracks. `/tasks` has
+# no trailing slash: it is a symlink, and a trailing slash matches only
+# directories.
 /tasks
 /plans/
 **/__pycache__/
@@ -73,13 +63,11 @@ dev-container/proxy-allow.txt
 # Powerline / per-session usage telemetry
 usage-data/
 
-# Cron-driven log output. All runtime-emitted logs are ignored;
-# hand-curated ones (review-agent.log) are negated back in.
+# Cron-driven log output.
 logs/*.log
 !logs/review-agent.log
 
-# Externally cloned skill repos (each has its own .git; track upstream
-# as submodules later if pinning becomes useful)
+# Externally cloned skill repos, each with its own .git.
 skills/caveman/
 skills/planning-with-files/
 
@@ -110,65 +98,27 @@ workers/*/scratch/
 # Local-only permissions (CC writes dynamically)
 .claude/settings.local.json
 
-# Credential backups (.credentials.json itself already ignored above; .bak-* variants too)
 .credentials.json.bak-*
 
 # Timestamped backups tooling drops next to the file it rewrites
-# (settings.json.bak-*, mission.md.bak-*). Ephemeral by construction, and
-# nothing ever cleans them up — so left untracked they made every autosync
-# run report a dirty worktree forever.
+# (settings.json.bak-*, mission.md.bak-*); nothing cleans them up.
 *.bak-*
 
-# Background-worker daemon runtime: supervisor log, per-job scratch, and
-# daemon/control.key — a live credential that must never be auto-committed.
-# Patterned rather than listed: the daemon keeps growing new status/cooldown
-# stamps beside its log (daemon.status.json, daemon-auth-status.json,
-# daemon-auth-cooldown all appeared after the literal entries below), each
-# holding PIDs and timestamps that churn on every write. repo-autosync commits
-# whatever is untracked here, so an unignored stamp becomes a churn commit
-# rather than merely showing up in git status. Nothing named daemon* has ever
-# been tracked; add deliberately with `git add -f` if that changes.
+# Background-worker daemon runtime, including daemon/control.key, a live
+# credential. Globs, because the daemon keeps adding status stamps beside its
+# log and repo-autosync commits anything untracked. Track one with `git add -f`.
 daemon.log
 daemon.*
 daemon-*
 daemon/
 jobs/
 
-# ---------------------------------------------------------------------
-# Claude Code harness state files — the complete registry, not a sample
-# ---------------------------------------------------------------------
-# These are written by the `claude` binary itself into its config home, so
-# there is no writer of ours to relocate: gitignore is the only lever. The
-# list below is not guesswork and not "what happened to show up in git
-# status" — it is the harness's own state-name registry, read out of the
-# ELF at ~/.local/share/claude/versions/2.1.251:
-#
-#   L = new Map([["daemon-status","daemon.status.json"],
-#                ["active-time-ledger","active-time.json"], ...])
-#
-# Every id in that map resolves to a file directly in ~/.claude. Ignoring
-# only the ones currently on disk is how we got here: `daemon.log` and
-# `daemon/` were ignored while `daemon.status.json`, `daemon-auth-status.json`
-# and `daemon-auth-cooldown` — same subsystem, same directory — were not, and
-# they dirtied the checkout the moment a background worker ran and the login
-# expired. Enumerate the registry once so the NEXT one is covered before it
-# appears.
-#
-# Two registry entries are DELIBERATELY absent: `keybindings.json` and
-# `CLAUDE.md` are real user config that belongs in this repo.
-#
-# From 2.1.285 the Map is gone: each path is built inline as
-# `join(<configHome>(), "<name>")`, and tests/test_tree_stays_clean.py now
-# collects the file names joined onto that getter instead. That surfaced
-# `.config.json`, the legacy in-config-home location of the global
-# `.claude.json` (account and per-project state) -- harness-owned, never config.
-#
-# The registry's five daemon* names (daemon.json, daemon.status.json,
-# daemon.scheduled.status.json, daemon-auth-status.json, daemon-auth-cooldown)
-# are NOT relisted here: the `daemon.*` / `daemon-*` globs above already cover
-# them. Two rules for one file means two comments that can disagree, and the
-# next reader cannot tell which is authoritative. The globs own the daemon
-# subsystem; this block owns the rest of the registry, which no glob catches.
+# Claude Code harness state files: the harness's own state-name registry
+# Written by the `claude` binary into its config home, so gitignore is the only
+# lever. The names are the files the bundle joins onto its config-home getter;
+# tests/test_tree_stays_clean.py collects them from the installed binary.
+# `keybindings.json` and `CLAUDE.md` are in the registry but are user config.
+# The daemon* names are covered by the daemon globs.
 active-time.json
 .config.json
 .deep-link-register-failed
@@ -185,25 +135,13 @@ server-sessions.json
 stats-cache.json
 .version-cleanup
 
-# ---------------------------------------------------------------------
-# Claude Code harness runtime DIRECTORIES — from the binary's own list
-# ---------------------------------------------------------------------
-# The bundle carries a literal set of config-home entries it treats as runtime
-# when snapshotting a host config dir (next to the `.host-config-snapshot-`
-# prefix): `new Set([".claude.json", ".claude.json.backup", ...])`. Read out
-# of ~/.local/share/claude/versions/2.1.288 on 2026-10-02; these are the
-# entries no rule above covered (`chrome/` was sitting untracked that day).
-# tests/test_harness_runtime_dirs_ignored.py re-reads the set from the
-# installed bundle, so the next new entry fails a test instead of dirtying
-# the checkout.
-#
-# Anchored to the repo root: `state/`, `scratch/`, `remote/`, `local/` are
-# ordinary names a skill may legitimately use in a subdirectory.
-#
-# Deliberately NOT here: `logs` (in the set, but logs/ holds tracked files
-# and has narrower rules above). `memory/` and `agent-memory/` are not in
-# the set — the binary keeps them because they are user content — and must
-# stay trackable.
+# Claude Code harness runtime directories: from the binary's own list
+# The config-home entries the bundle treats as runtime when it snapshots a host
+# config dir (`new Set([".claude.json", ...])`, next to the
+# `.host-config-snapshot-` prefix); tests/test_harness_runtime_dirs_ignored.py
+# re-reads the set from the installed bundle. Anchored to the root, since names
+# like `state/` are ordinary in a subdirectory. Left out: `logs` (logs/ holds
+# tracked files), and `memory/` and `agent-memory/`, which are user content.
 /.claude.json
 /.session_ingress_token
 /antproto.json
@@ -236,10 +174,8 @@ stats-cache.json
 /traces/
 /uploads/
 
-# Session-reflection hook output: per-session stdout/stderr logs, skipped-
-# recursion records, idle-handoff logs and counters. Pure runtime — 1496 files
-# of it were auto-committed once, and handoff.log mutates on every session, so
-# left tracked it turns each autosync run into a churn commit.
+# Session-reflection hook output: per-session logs and counters, rewritten on
+# every session.
 reflections/
 
 # Repo-autosync runtime state (per-repo cache, security alerts, logs)
@@ -248,53 +184,28 @@ repo-autosync-data/
 # Scheduled-task lockfile (ephemeral)
 scheduled_tasks.lock
 
-# Cleanup timestamp (runtime)
 .last-cleanup
 
 # Auto-updater outcome stamp (runtime)
 .last-update-result.json
 
-# Removed: five `skills/nixos-*` rules that hid home-manager's /nix/store
-# symlinks back when nixos-config owned those skills and wrote them into the
-# flat `~/.claude/skills/`. This repository owns them outright now, as real
-# files under `runtime/skills/`, and nothing writes `skills/` at the repository
-# root any more.
-#
-# The shape of those rules still matters, which is why
-# tests/enforced/test_runtime_layout.py keeps asking git whether anything
-# ignores `runtime/skills/nixos-*`: a pattern with a slash anywhere but the end
-# is relative to the .gitignore's own directory (gitignore(5)), so
-# `skills/nixos-config-dev` never reached them -- but a bare
-# `nixos-config-dev` or `**/nixos-config-dev` would, and would silently make
-# the skills unaddable.
+# No bare or `**/` pattern may match `nixos-*`: it would make
+# runtime/skills/nixos-* unaddable (tests/enforced/test_runtime_layout.py).
 
-# The same four skills' new home, and the one rule this change actually needed.
-# home-manager moved its `home.file` targets from .claude/skills/<name> to
-# .claude/skills-hm/<name> because `skills/` is a read-only projection after the
-# runtime-layout cutover and a write inside it fails the next
-# `nixos-rebuild switch`. While ~/.claude is still this checkout, that directory
-# is untracked content in the repo root, and repo-autosync commits whatever is
-# untracked -- so ignore it rather than leave it merely unstaged.
-# runtime/skills/<name> links into it; see ALLOWED_ABSOLUTE in
-# runtime/scripts/runtime-layout.py.
+# home-manager's `home.file` targets for four skills, since `skills/` is a
+# read-only projection. runtime/skills/<name> links into it (ALLOWED_ABSOLUTE in
+# runtime/scripts/runtime-layout.py).
 /skills-hm/
 
 # CI-stability monitoring runtime (per-PR logs + state)
 loops/
 
-# Prompt-log JSONL (populated by hooks/prompt-log.py) — high-churn,
-# session-local. Skill /prompt-review-weekly clusters into backlog.
+# Prompt-log JSONL written by hooks/prompt-log.py; high-churn, session-local.
 automation-review/
 
-# ---------------------------------------------------------------------
 # Bulk data / pre-redaction artefacts — never commit
-# ---------------------------------------------------------------------
-# Everything below is pattern-based on purpose: the goal is to block the
-# NEXT file of this shape, not just the one that prompted the rule. Once
-# bulk or unscrubbed data is pushed, removing it needs a history rewrite.
-#
-# Live backups now sit outside the repo entirely:
-#   ~/.local/share/claude-transcript-backups/
+# Patterns, to block the next file of each shape: once pushed, bulk or
+# unscrubbed data takes a history rewrite to remove.
 
 # Pre-redaction / pre-migration copies. `.orig` also catches merge-conflict
 # leftovers; `.pre-*` catches any "snapshot before I mutate this" file.
@@ -314,10 +225,8 @@ automation-review/
 *.sqlite
 *.sqlite3
 
-# JSONL is the house format for transcripts, observation logs, harvested
-# datasets and label files — all runtime or bulk, none of it source. No
-# .jsonl file has ever been tracked here. If one genuinely belongs in the
-# repo, add it deliberately: git add -f <path>
+# JSONL is the house format for transcripts, logs and datasets, never source.
+# Add one deliberately with `git add -f <path>`.
 *.jsonl
 *.jsonl.gz
 *.ndjson
@@ -328,10 +237,8 @@ automation-review/
 *.tgz
 *.zip
 
-# Runtime lockfiles are per-run state. Generalises the one-off .settings.lock
-# and scheduled_tasks.lock entries above. Dependency lockfiles are genuine
-# source and negated back in — flake.lock is already tracked under
-# skills/visual-verify/.
+# Runtime lockfiles are per-run state; dependency lockfiles are source and
+# negated back in.
 *.lock
 !flake.lock
 !Cargo.lock
@@ -344,46 +251,25 @@ automation-review/
 # Auto-sync runtime log (see sync-agent.sh)
 sync.log
 
-# runtime log, rewritten each run (repo-autosync, 2026-08-16)
+# Rewritten each run, so ignored despite the `!logs/review-agent.log` negation.
 logs/review-agent.log
 
-# experiment run output (transcripts, final outputs, state) (repo-autosync, 2026-08-17)
+# Experiment run output (transcripts, final outputs, state)
 experiments/*/runs/
 experiments/*/runs-pilot-discarded/
 
-# Tombstone. self-compact's runtime state (UUID session dirs + logs) moved to
-# ~/.local/state/claude-self-compact/ on 2026-08-20, so nothing should write
-# here any more. Kept anyway: the old ~/.claude/self-compact/ tree survives on
-# disk until the migration is verified, and repo-autosync auto-commits whatever
-# is untracked in this repo — an unignored leftover gets committed, not merely
-# shown in git status. Now anchored to the repo root, which the unanchored form
-# was not: it also matched skills/self-compact/, so every file added to that
-# skill after 2026-08-18 would have been silently ignored (SKILL.md survived
-# only because it was already tracked).
+# self-compact's old runtime tree; its state lives in
+# ~/.local/state/claude-self-compact/. Anchored, so skills/self-compact/ tracks.
 /self-compact/
 
 # Working notes symlink -> ~/.local/state/claude-tasks/ (userspace, never committed)
 tasks
 
-# The proposals spine. Moved out of this repo on 2026-08-31 to
-# ~/.local/state/claude-proposals/, which is a git repo of its own so a
-# rejected proposal stays findable with `git log -S` — see
-# recursive-self-improvement/config/config.json -> proposals.folder, the single
-# source of truth. Both names below survive as ABSOLUTE symlinks into that sink
-# (the 2026-08-31 cutover created them), kept as a compatibility shim for
-# readers; every writer resolves the sink directly.
-#
-# These rules have to live here, at the repo root, and not in
-# proposals/.gitignore where the permissions/ precedent lives: once `proposals`
-# is a symlink, git sees one untracked symlink OBJECT and never descends into
-# it, so no .gitignore inside can ignore it. Both are written unanchored-to-a-
-# trailing-slash on purpose — the path is a real directory before the cutover
-# and a symlink after, and one rule has to cover both. Anchored with a leading
-# slash so `/proposals` cannot also swallow an unrelated nested directory of
-# that name (the /self-compact/ entry above records the same lesson).
-#
-# Why ignored rather than merely untracked: repo-autosync auto-commits whatever
-# is untracked here, so an unignored spine would be committed straight back in.
+# Symlinks into the proposals sink ~/.local/state/claude-proposals/, a git repo
+# of its own (recursive-self-improvement/config/config.json ->
+# proposals.folder). Ruled here, not in proposals/.gitignore, because git never
+# descends into a symlink. No trailing slash, so a directory or a symlink
+# matches; the leading slash keeps it to the root.
 /proposals
 /recursive-self-improvement/proposals
 
