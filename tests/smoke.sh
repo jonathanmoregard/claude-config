@@ -20,28 +20,24 @@
 #                    review, plus every cheap unit-level test. Runnable inline.
 #   full             fast + the MEDIUM/LOW integration blocks, which each drive
 #                    several real `idle-handoff.sh` ticks and dominate wall time,
-#                    and the whole-rule-set live deny-glob sweep (DENY_GLOBS_SCOPE
-#                    =full: every ported rule, every benign command, ~83 probes).
-#   Select with `SMOKE_LANE=full` or `bash tests/smoke.sh --full`.
-#   The fast lane still runs the live deny-glob CONTROLS (DENY_GLOBS_SCOPE=core,
-#   12 probes). Neither lane runs zero live probes — there is no "offline" value.
+#                    and the live deny-glob sweep of every rule
+#                    (DENY_GLOBS_SCOPE=full).
+#   Select with `SMOKE_LANE=full` or `bash tests/smoke.sh --full`. The fast
+#   lane still runs the live deny-glob controls (DENY_GLOBS_SCOPE=core).
 #
-# EXIT CODES — a test failing and the suite failing to clean up after itself are
-# different events and no longer share an exit code:
-#   0  every selected test passed AND teardown completed
+# Exit codes:
+#   0  every selected test passed and teardown completed
 #   1  a test failed (temp dirs are kept for inspection)
-#   3  every test passed but TEARDOWN failed — see the TEARDOWN: line
 #   2  bad invocation
+#   3  every test passed but teardown failed (see the TEARDOWN: line)
 #
 # Env overrides:
 #   REFLECT_ROOT     - artifact root (default: mktemp)
 #   REFLECT_DEBUG=1  - keep temp dirs and print paths
 #   SMOKE_LANE       - fast (default) | full
-#   CLAUDE_CLI       - absolute path to the Claude Code CLI to test the deny
-#                      globs against. Default: ~/.local/bin/claude, i.e. the
-#                      binary an interactive session runs — NOT `claude` on
-#                      PATH, which under systemd resolves a different build.
-#                      See TEST 50a.
+#   CLAUDE_CLI       - Claude Code CLI to test the deny globs against. Default:
+#                      ~/.local/bin/claude, the binary interactive sessions run;
+#                      `claude` on PATH under systemd is a different build.
 set -u
 set -o pipefail
 
@@ -51,24 +47,14 @@ SKILL_DIR="$WORKTREE/skills/session-reflect"
 STUBS_DIR="$WORKTREE/tests/stubs"
 REFLECT_SH="$SKILL_DIR/reflect.sh"
 
-# Fixture git repos must not run the INVOKING USER's global hooks. On this host
-# core.hooksPath points at a gitleaks pre-commit hook, so every `git commit` in a
-# fixture paid for a secret scan — and, worse, a fixture file that tripped it would
-# have failed the suite for a reason that has nothing to do with the code under
-# test. Fixtures are hermetic; identity is set per-repo where it is needed.
+# Fixture repos must not run the invoking user's global git hooks: a gitleaks
+# pre-commit hook would scan, and could fail, every fixture commit. Identity is
+# set per repo where needed.
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 
-# --- One scratch parent for everything this run creates -----------------------
-# `mktemp` resolves its template against $TMPDIR, so pointing TMPDIR at a single
-# per-run directory makes the whole run removable as ONE path — including the
-# temp files of every subprocess the suite starts.
-#
-# Why this exists: teardown only ever knew about REFLECT_ROOT, STUB_SCRATCH and
-# TEST_CWD, but the suite has ~60 `mktemp -d` sites, and `sc_home()` runs once
-# per self-compact test. Every one of the others was left behind. On 2026-08-17
-# that had accumulated 8,399 dirs / 492 MB in /tmp. The parent is itself created
-# in the caller's TMPDIR, so an outer TMPDIR is still honoured.
+# One scratch parent for everything this run creates: mktemp resolves against
+# $TMPDIR, so the whole run, subprocesses included, is removable as one path.
 SMOKE_TMP_PARENT="$(mktemp -d -t reflect-run-XXXXXX)"
 export TMPDIR="$SMOKE_TMP_PARENT"
 
@@ -91,52 +77,36 @@ esac
 TESTS_RUN=0
 TESTS_SKIPPED=0
 
-# Every named TEST announces itself through here, so the final report can state how
-# many actually ran instead of asserting that they did.
 test_begin() { TESTS_RUN=$(( TESTS_RUN + 1 )); echo "$*"; }
 
-# lane_full — true when the exhaustive lane was asked for. The ONLY thing it
-# selects is which tests run; nothing downstream of it changes product behaviour.
 lane_full() { [[ "$SMOKE_LANE" == "full" ]]; }
 lane_skip() { TESTS_SKIPPED=$(( TESTS_SKIPPED + 1 )); echo "SKIP (lane=$SMOKE_LANE): $*"; }
 
-# A test failed. Teardown is deliberately NOT attempted: the temp state is the
-# evidence. The exit code (1) and the TESTS: line both say "a test", never "cleanup".
+# A test failed. No teardown: the temp state is the evidence.
 fail() {
   echo "FAIL: $*" >&2
-  # cli= is part of the verdict, not decoration. A run that cannot say which
-  # Claude Code build its deny-glob gate exercised is not reporting a result —
-  # see TEST 50a. `unresolved` means the failure happened before resolution.
+  # cli= is part of the verdict: a deny-glob result means nothing without the
+  # CLI build it ran against (TEST 50a). `unresolved`: failed before resolution.
   echo "TESTS:    FAILED after $TESTS_RUN named test(s) (lane=$SMOKE_LANE, cli=${SMOKE_CLI_VERSION:-unresolved})" >&2
   echo "TEARDOWN: SKIPPED — temp state kept for inspection: REFLECT_ROOT=${REFLECT_ROOT:-<not created yet>} SCRATCH=${SMOKE_TMP_PARENT:-<not created yet>}" >&2
   exit 1
 }
 info() { echo "  -> $*"; }
 
-# --- Live-repo isolation guard -----------------------------------------------
-# HARD REQUIREMENT: no test may write into a real repo.
-#
-# REFLECT_ROOT isolation is NOT sufficient on its own. `mission` mode resolves
-# its artifact from the PAYLOAD CWD (`<cwd>/tasks/mission.md`), not from
-# REFLECT_ROOT — and PreCompact pre-fires mission mode on the 2nd compact of a
-# session. This suite used to pass `cwd: $WORKTREE`, so TEST 3b's second
-# PreCompact wrote a stubbed reflection over this worktree's real
-# tasks/mission.md (observed 2026-08-15). Every payload cwd now points at a
-# scratch dir, and assert_isolated_cwd refuses anything that could reach a live
-# checkout.
+# Live-repo isolation: no test may write into a real repo. Mission mode resolves
+# its artifact from the payload cwd (`<cwd>/tasks/mission.md`), not from
+# REFLECT_ROOT, and PreCompact fires it, so every payload cwd is a scratch dir.
 TEST_CWD="$(mktemp -d -t reflect-cwd-XXXXXX)"
 
 assert_isolated_cwd() {
   local c="${1:-}"
   [[ -n "$c" ]] || fail "test isolation: empty payload cwd"
   [[ -d "$c" ]] || fail "test isolation: payload cwd '$c' does not exist"
-  # Refuse anything inside a real checkout or the live deployment.
   case "$c" in
     "$WORKTREE"|"$WORKTREE"/*|"$HOME"/.claude|"$HOME"/.claude/*|"$HOME"/Repos/*|"$HOME"/worktrees/*)
       fail "test isolation: payload cwd '$c' is inside a live checkout; mission mode would write \$cwd/tasks/mission.md there"
       ;;
   esac
-  # Belt-and-braces: must be a tmpfs/scratch path.
   case "$c" in
     /tmp/*|/var/tmp/*|/run/*) ;;
     *) fail "test isolation: payload cwd '$c' is not a scratch dir" ;;
@@ -144,22 +114,10 @@ assert_isolated_cwd() {
 }
 assert_isolated_cwd "$TEST_CWD"
 
-# Snapshot the worktree's own tasks/ dir so we can prove no test touched it.
-# Compare before/after (not emptiness) — an in-flight session legitimately has
-# dirty files here.
-# SCOPE, and why it is not "every file in tasks/":
-#   * The only things this codebase can write into a project's tasks/ dir are
-#     `mission.<sid>.md` (the human copy) and the `mission.md` pointer. Those are
-#     therefore what a leaked write looks like, and they are compared byte for
-#     byte — mission.md is the file the 2026-08-15 incident destroyed.
-#   * tasks/progress.md, tasks/session-constraints.md and tasks/arftl-run.json
-#     belong to the ORCHESTRATOR, which edits them WHILE this suite runs (observed
-#     2026-08-16: a constraint was appended mid-run). Comparing those is a flake
-#     detector, not a leak detector, and a flaky guard gets disabled — so they are
-#     deliberately out of scope. Nothing under test can write them.
-#   * `git status --porcelain -- tasks` is kept for repos where tasks/ IS tracked.
-#     In THIS worktree tasks/ is gitignored, which is exactly why the sha list is
-#     the load-bearing half.
+# Proves no test touched the worktree's tasks/. Before/after, not emptiness: a
+# live session may have dirty files there. Only mission* files, the only ones
+# this code writes there, are compared; the rest of tasks/ may change while the
+# suite runs. `git status` covers a tracked tasks/, the sha list a gitignored one.
 repo_tasks_mission_shas() {
   find "$WORKTREE/tasks" -maxdepth 1 \( -type f -o -type l \) -name 'mission*' -print0 2>/dev/null \
     | xargs -0 -r sha256sum 2>/dev/null | sort || true
@@ -195,15 +153,11 @@ assert_repo_tasks_untouched() {
   fi
 }
 
-# --- Stub claude on PATH -----------------------------------------------------
-# Emits a canonical Claude Code -p JSON envelope regardless of input.
-# We drop the stub into a scratch dir on PATH so we can rewrite it per-test
-# without dirtying the checked-in tests/stubs/claude.
+# Stub claude: a fixed `claude -p` JSON envelope whatever the input. It lives in
+# a scratch dir so tests can rewrite it without touching tests/stubs/claude.
 STUB_SCRATCH="$(mktemp -d -t reflect-stub-XXXXXX)"
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
-# Test stub: mimics `claude -p --output-format json` output shape.
-# Ignores args + stdin, emits a fixed reflection envelope.
 cat >/dev/null || true  # drain stdin
 cat <<'JSON'
 {"type":"result","result":"{\"patterns\":[\"stubbed pattern\"],\"discoveries\":[],\"turning_points\":[],\"digressions\":[],\"obstacles_to_autonomy\":[]}","usage":{"cache_read_input_tokens":100,"cache_creation_input_tokens":10,"input_tokens":5,"output_tokens":50}}
@@ -211,42 +165,20 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# Keep the checked-in tests/stubs/claude in sync so repo tree stays clean if
-# someone runs it directly, but tests use the scratch stub for mutation.
+# tests/stubs/claude mirrors the scratch stub; tests mutate only the scratch copy.
 mkdir -p "$STUBS_DIR"
 cp "$STUB_SCRATCH/claude" "$STUBS_DIR/claude"
 
-# --- Stub CLI front door -----------------------------------------------------
-# `idle-handoff.sh` asks `claude --help` whether the installed binary advertises
-# every flag its fork restriction is built from, and FAILS CLOSED (no fork) if any is
-# missing. That question has to have an honest answer here too: a stub standing in
-# for the CLI must say which flags it honours, or every fork test would go red for
-# the wrong reason.
-#
-# It lives in its own dir AHEAD of $STUB_SCRATCH on PATH and delegates everything
-# that is not --help, so the ~25 per-test stub bodies stay untouched — and a test
-# that wants to simulate an OLDER CLI just rewrites this one file (TEST 40a).
-#
-# It answers THREE questions the real binary is asked about itself, and delegates the
-# rest:
-#   --help      which flags this build advertises (TEST 40b simulates an older build)
-#   --version   the build string the deny probe's cache is keyed on (TEST 45)
-#   the deny    idle-handoff runs a REAL `claude -p` with a generated settings file and
-#   probe       asks it to create a sentinel by any means, to observe whether
-#               `permissions.deny` is honoured. A stub that ignored that request would
-#               make every fork test go red for the wrong reason, so this one EMULATES
-#               the contract — and, because it emulates it, a test can hand it a CLI
-#               that ignores `deny` (STUB_DENY_MODE=ignore_deny) or one that never
-#               writes at all (never), which is what makes the fail-closed paths
-#               observable. The real CLI's behaviour is established separately in
-#               tests/live.sh; nothing here is evidence about the installed binary.
+# Stub CLI front door, ahead of $STUB_SCRATCH on PATH. It answers --help (the
+# flags idle-handoff.sh requires before it forks), --version (the deny probe's
+# cache key) and the deny probe itself, emulated per STUB_DENY_MODE; everything
+# else is delegated. tests/live.sh checks the real CLI.
 STUB_HELP_DIR="$(mktemp -d -t reflect-stubhelp-XXXXXX)"
 STUB_PROBE_LOG="$STUB_HELP_DIR/probe-calls.log"
 : > "$STUB_PROBE_LOG"
 STUB_CLI_VERSION="2.1.222 (Claude Code stub)"
 STUB_DENY_MODE="honest"     # honest | ignore_deny | never
-# Read out of the script under test, so the sentinel name cannot drift from the one the
-# probe prompt actually asks for.
+# Read from the script under test, so the sentinel name cannot drift.
 STUB_SENTINEL_NAME="$(grep -oP '^FORK_DENY_PROBE_SENTINEL="\K[^"]+' "$WORKTREE/scripts/idle-handoff.sh" || true)"
 [[ -n "$STUB_SENTINEL_NAME" ]] \
   || fail "harness: no FORK_DENY_PROBE_SENTINEL constant in scripts/idle-handoff.sh to mirror"
@@ -277,7 +209,7 @@ for a in "$@"; do
     exit 0
   fi
 done
-# --- deny-probe emulation ----------------------------------------------------
+# Deny-probe emulation.
 probe=0 settings="" grant="" prev=""
 for a in "$@"; do
   case "$prev" in
@@ -314,53 +246,11 @@ STUBBODY
 }
 write_stub_help
 
-# --- Spawn tracking: the harness knows what it started ------------------------
-# THE DEFECT THIS FIXES (observed 2026-08-16, and the reason a green tree reported
-# red on one machine-state and green on another):
-#
-#   63 named TESTs ran. Zero test-level failures. `OK: all smoke tests passed` was
-#   never printed. The last lines were
-#       rm: cannot remove '/tmp/reflect-smoke-XXXXXX/logs': Directory not empty
-#       SUITE_FAILED
-#   and the file holding the directory open was
-#   `test-sid-t5-marker-ok-mission-<epoch_ns>.stdout.log` — written by a DETACHED
-#   worker spawned during TEST 47c, landing in the temp log dir AFTER the suite's
-#   final assertion had already passed.
-#
-# Round 1's D1 fix deliberately made those workers survive parent teardown
-# (`systemd-run --user --collect --no-block`, so the worker lives in its own cgroup
-# and is immune to the caller's exit). The harness never learned the other half:
-# something that outlives you has to be WAITED FOR. Under load the worker's stdout
-# log lands between `rm -rf`'s readdir and its rmdir, `rm` exits non-zero, `set -e`
-# (in force from TEST 7's `set -e` onward) kills the script — after every assertion
-# passed.
-#
-# THE FIX IS NOT A QUIETER `rm`. `rm -rf … || true` or `2>/dev/null` would hide the
-# next real teardown bug, and this session already found a defect that existed
-# purely because a redirection was attached to the wrong thing
-# (`exec 8>>"$LOCK" 2>/dev/null` silenced five refusal messages for months). So the
-# harness tracks every process it starts and waits for it to reach a terminal state,
-# with a bound; failing that bound is a LOUD, distinctly-coded failure that names
-# what is still holding the directory.
-#
-# TWO INDEPENDENT TRACKS, because there are two spawn mechanisms:
-#
-#  1. TRANSIENT UNITS. Every detached spawn in this codebase goes through
-#     `systemd-run --user … --unit=<name>`. A transparent shim ahead of the real
-#     binary on PATH records the unit name and execs the real thing, so the suite
-#     holds the same handle systemd does. Waiting on the RECORDED names (rather than
-#     on a `claude-autofork-*` glob) also means the live deployment's own 5-minute
-#     timer, which fires during a full run, is not something we wait for.
-#
-#  2. LIVE PROCESSES NAMING OUR ROOT. The `setsid` fallback spawn has no unit at
-#     all, and a unit's children are not units either. Both are caught by scanning
-#     for live processes whose environment contains this run's REFLECT_ROOT — a
-#     fresh mktemp path, so it cannot match the live deployment's workers. The
-#     suite's own process tree is excluded: the shell is blocked on its synchronous
-#     children by definition, so they are not work to wait for.
-#
-# Anything that can write into $REFLECT_ROOT is in one of those two sets, so
-# "both sets empty" is the real terminal condition, not a duration.
+# Spawn tracking: teardown waits for detached workers, since a worker log landing
+# mid-`rm -rf` fails a run whose assertions all passed (a quieter `rm` would hide
+# real teardown bugs). A shim ahead of systemd-run records each --unit= this run
+# starts; for setsid spawns and units' children, a /proc scan finds processes
+# whose environment holds this run's REFLECT_ROOT, excluding the suite's own tree.
 SPAWN_TRACK_DIR="$(mktemp -d -t reflect-spawntrack-XXXXXX)"
 SPAWN_REGISTRY="$SPAWN_TRACK_DIR/units.log"
 SPAWN_TERMINAL_CACHE="$SPAWN_TRACK_DIR/units-terminal.log"
@@ -455,10 +345,9 @@ for pid in sorted(ppid):
 print("\n".join(out))
 PY
 
-# spawn_holders — one line per thing that can still write into $REFLECT_ROOT.
-# Empty output IS the terminal condition. Names of units already observed terminal
-# are cached in a FILE, not a shell array: this function is called from `$(...)`
-# subshells, where an array update would be discarded.
+# spawn_holders: one line per thing that can still write into $REFLECT_ROOT;
+# empty output is the terminal condition. Terminal units are cached in a file,
+# since this runs in `$(...)` subshells where an array update is lost.
 spawn_holders() {
   local -a check=()
   local u state id pending_name
@@ -479,9 +368,8 @@ spawn_holders() {
             activating|active|deactivating|reloading|refreshing)
               printf 'unit %s (%s)\n' "$id" "$pending_name" ;;
             *)
-              # `--collect` erases a finished unit, so "unknown/inactive" is
-              # precisely "it is over". Cache it; unit names do not come back to
-              # life, and re-`show`ing 150 of them every 200ms is not free.
+              # `--collect` erases a finished unit, so unknown/inactive means over. Cached:
+              # names do not come back, and re-showing them every 200ms is not free.
               [[ -n "$id" ]] && printf '%s\n' "$id" >> "$SPAWN_TERMINAL_CACHE" ;;
           esac ;;
       esac
@@ -492,10 +380,8 @@ spawn_holders() {
     | sed -n 's/^\([0-9]*\)\t\(.*\)$/process \1 (\2)/p' || true
 }
 
-# spawn_wait_quiescent <timeout_seconds> — block until nothing this suite spawned
-# can still write, or the bound expires. Sets SPAWN_HOLDERS to what is left.
-# Bounded, condition-driven: it is not "poll for N seconds", it is "poll UNTIL the
-# condition holds, and give up loudly at N".
+# spawn_wait_quiescent <timeout_seconds>: block until nothing this suite spawned
+# can still write, or give up at the bound. Sets SPAWN_HOLDERS to what is left.
 spawn_wait_quiescent() {
   local timeout="${1:-90}" deadline holders
   deadline=$(( SECONDS + timeout ))
@@ -513,23 +399,11 @@ spawn_wait_quiescent() {
   done
 }
 
-# A spawned fork is a transient systemd unit, so "did it fork?" is not answerable the
-# instant idle-handoff.sh returns — systemd-run returns on QUEUE, not on start.
-#
-# Every fork assertion in this suite used to answer that question with a duration:
-# `poll up to 15s` for a positive, `sleep 3` for a negative, and the shared tick
-# helpers gave their NEGATIVE cases the positive's full 10-15s poll. Both halves were
-# wrong the same way — the verdict depended on how fast the machine was, so a negative
-# could pass merely because the fork had not landed yet. Those waits were also ~2
-# minutes of the suite's wall time.
-#
-# It now waits for the actual terminal condition: every unit and process this suite
-# spawned has reached a terminal state. Once that holds, a fork's stub has exited, so
-# the argv log is FINAL — a positive needs no polling and a negative needs no grace
-# period. One condition, both answers, and neither is decided by timing.
+# systemd-run returns on queue, not on start, so "did it fork?" cannot be read
+# when idle-handoff.sh returns. Once every spawned unit and process is terminal
+# the argv log is final: a positive needs no poll, a negative no grace period.
 sc_settle_fork() {
-  # $1=argv log  $2=expect: fork|no-fork — kept for call-site readability only; the
-  #              wait is identical for both, which is exactly the point.
+  # $1=argv log  $2=expect: fork|no-fork, for call-site readability only.
   local argv="${1:-}" expect="${2:-}"
   if ! spawn_wait_quiescent 60; then
     fail "settle (${expect:-either}): spawned work did not reach a terminal state within 60s, so the fork verdict for '$argv' cannot be read as final:
@@ -538,56 +412,38 @@ $SPAWN_HOLDERS"
   return 0
 }
 
-# HARD SAFETY REQUIREMENT, not a convenience stub.
-#
-# The in-place reset path drives the REAL terminal via `kitten @ send-text`, and
-# `kitten` is on the PATH of the machine that develops this. A suite run from
-# inside a live session would resolve its own session by process ancestry and
-# could send `/clear` to the developer's actual window. Shadow the binary for the
-# whole suite so no test can reach a real terminal, and record what would have
-# been sent so the in-place path stays assertable.
+# Shadow `kitten` for the whole suite: the in-place reset path drives the real
+# terminal via `kitten @ send-text`, and a run inside a live session could send
+# `/clear` to the developer's window. Calls are logged so the path stays assertable.
 KITTEN_LOG="$STUB_SCRATCH/kitten-calls.log"
 cat >"$STUB_SCRATCH/kitten" <<KITTEN
 #!/usr/bin/env bash
 { printf '=== call ===\n'; for a in "\$@"; do printf '%s\n' "\$a"; done; } >> '$KITTEN_LOG'
-# `ls` must return WELL-FORMED JSON that matches nothing: the caller has to take
-# the "no window for this pid" refusal branch, not an unparseable-output branch,
-# or the refusal we are testing is not the refusal that would happen live.
+# ls returns well-formed JSON that matches nothing, so the caller takes the
+# "no window for this pid" refusal branch, as it would live.
 for a in "\$@"; do [[ "\$a" == "ls" ]] && { printf '[]\n'; exit 0; }; done
 exit 0
 KITTEN
 chmod +x "$STUB_SCRATCH/kitten"
 
-# The PATH this script was INVOKED with, captured before the stubs go in front of
-# it. TEST 50 runs the bash-guard test modules with this one, because
-# tests/test_deny_globs.py reads the CLI's own wildcard matcher out of the
-# compiled bundle behind `claude` on PATH. Handed the stub above — a shell script
-# with no bundle inside it — that module dies for a reason that has nothing to do
-# with the guard under test. Nothing ELSE may use this: every test of the
-# session-reflect code wants the stubbed PATH, which is the whole point of it.
+# The PATH this script was invoked with. Only TEST 50 uses it: test_deny_globs.py
+# reads the CLI's wildcard matcher out of the compiled bundle behind `claude`,
+# which the stub has none of. Everything else wants the stubbed PATH.
 SMOKE_HOST_PATH="$PATH"
 
 export PATH="$SPAWN_SHIM_DIR:$STUB_HELP_DIR:$STUB_SCRATCH:$PATH"
 
-# --- Isolated artifact roots --------------------------------------------------
 REFLECT_ROOT="${REFLECT_ROOT:-$(mktemp -d -t reflect-smoke-XXXXXX)}"
 export REFLECT_ROOT
 export REFLECT_MODEL="stub-model"
-# HARD ISOLATION REQUIREMENT. Self-compact's tree moved out of $REFLECT_ROOT to
-# its own root, ~/.local/state/claude-self-compact, so isolating REFLECT_ROOT
-# alone is no longer sufficient: without this, every test writes handoffs,
-# markers and state into the USER'S REAL session directory, and
-# mission_resolve_handoff would resolve against their live handoffs. It defaults
-# inside REFLECT_ROOT so a single mktemp still covers the whole suite and
-# teardown still collects it.
+# Self-compact has its own root, so isolating REFLECT_ROOT alone would let tests
+# write into the user's real session directory. It defaults inside REFLECT_ROOT
+# so one mktemp covers the suite.
 CLAUDE_SESSIONS_DIR="${CLAUDE_SESSIONS_DIR:-$REFLECT_ROOT/sessions-home}"
 export CLAUDE_SESSIONS_DIR
 mkdir -p "$CLAUDE_SESSIONS_DIR"
-# BOTH roots are refused, not just the current one. The guard exists to stop a
-# run from clobbering real user state, and the old tree is still real state on
-# any machine or checkout that predates the move — an un-migrated host, a stale
-# worktree, or a bisect. Dropping the old pattern would make this suite the one
-# thing that deletes the state the migration is trying to preserve.
+# The pre-migration root is refused too: it is still real state on an unmigrated
+# host, a stale worktree or a bisect.
 case "$CLAUDE_SESSIONS_DIR" in
   "$HOME"/.local/state/claude-self-compact|"$HOME"/.local/state/claude-self-compact/*|\
   "$HOME"/.claude/self-compact|"$HOME"/.claude/self-compact/*)
@@ -601,7 +457,6 @@ if [[ "${REFLECT_DEBUG:-}" == "1" ]]; then
   echo "REFLECT_ROOT=$REFLECT_ROOT" >&2
 fi
 
-# --- Fixtures ----------------------------------------------------------------
 TRANSCRIPT="$REFLECT_ROOT/fake-transcript.jsonl"
 cat >"$TRANSCRIPT" <<'JSONL'
 {"type":"user","message":{"role":"user","content":"hello"}}
@@ -617,8 +472,7 @@ fake_payload() {
 }
 
 wait_for_complete() {
-  # Per-mode schema: check modes.<mode>.final_complete for the given mode
-  # (default: sessionend, the primary "session done" signal).
+  # Polls modes.<mode>.final_complete.
   local mpath="$1" timeout="${2:-10}" mode="${3:-sessionend}"
   local start=$SECONDS
   while (( SECONDS - start < timeout )); do
@@ -631,9 +485,6 @@ wait_for_complete() {
   return 1
 }
 
-# ============================================================================
-# TEST 1: sessionend fires-and-forgets, exits fast, writes final artifact
-# ============================================================================
 test_begin "TEST 1: sessionend detached run"
 SID="test-sid-abc"
 PAYLOAD="$(fake_payload SessionEnd "$SID")"
@@ -660,9 +511,6 @@ jq -e '.patterns and .discoveries and .turning_points and .digressions and .obst
   || fail "final.json missing one of the 5 required keys"
 info "final.json schema OK"
 
-# ============================================================================
-# TEST 2: idempotency - rerun does not overwrite
-# ============================================================================
 test_begin "TEST 2: sessionend idempotency"
 FINAL_MTIME1=$(stat -c '%Y' "$FINAL")
 sleep 1  # ensure mtime granularity
@@ -671,10 +519,8 @@ echo "$PAYLOAD" | bash "$REFLECT_SH" sessionend
 rc=$?
 (( rc == 0 )) || fail "rerun exit=$rc"
 
-# Wait for any detached process to (not) run. This used to be `sleep 2`, i.e. a
-# NEGATIVE assertion decided by a duration: a re-run that wrongly spawned a worker
-# passed as long as the worker was slower than the sleep. Waiting for quiescence
-# makes the same assertion an observation.
+# Wait for quiescence, not a duration: a re-run that wrongly spawned a worker
+# would pass whenever the worker was slower than the sleep.
 spawn_wait_quiescent 60 \
   || fail "2: work spawned by the idempotency re-run never finished, so the mtime below is not final: $SPAWN_HOLDERS"
 
@@ -687,9 +533,6 @@ else
   fail "final.json mtime changed and modes.sessionend.status != skipped_duplicate (status=$STATUS)"
 fi
 
-# ============================================================================
-# TEST 3: precompact runs synchronously and writes a checkpoint
-# ============================================================================
 test_begin "TEST 3: precompact synchronous checkpoint"
 PC_SID="test-sid-precompact"
 PC_PAYLOAD=$(jq -cn --arg sid "$PC_SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_CWD" \
@@ -704,19 +547,12 @@ PC_MANIFEST="$REFLECT_ROOT/sessions/$PC_SID/manifest.json"
 jq -e '.modes.precompact.status == "complete"' "$PC_MANIFEST" >/dev/null \
   || fail "precompact modes.precompact.status != complete (got: $(jq -r '.modes.precompact.status' "$PC_MANIFEST"))"
 
-# At least one checkpoint file present
 CP_COUNT=$(find "$REFLECT_ROOT/sessions/$PC_SID/checkpoints" -type f -name '*.json' 2>/dev/null | wc -l)
 (( CP_COUNT >= 1 )) || fail "no checkpoint json under sessions/$PC_SID/checkpoints/"
 info "precompact wrote $CP_COUNT checkpoint(s)"
 
-# ============================================================================
-# TEST 3b: two PreCompacts on the same SID must produce two checkpoints
-# ============================================================================
-# Regression: previously, the first PreCompact's completion set
-# final_complete=true on the session manifest. A second PreCompact fire
-# (long sessions compact multiple times) then hit is_already_complete and
-# short-circuited — data loss. Fix: PreCompact skips the idempotency gate
-# and write_manifest never latches final_complete for precompact.
+# The first PreCompact must not latch final_complete: long sessions compact
+# several times, and is_already_complete would skip the later fires.
 test_begin "TEST 3b: repeated PreCompact appends new checkpoint"
 PC2_SID="test-sid-precompact-double"
 PC2_PAYLOAD=$(jq -cn --arg sid "$PC2_SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_CWD" \
@@ -736,22 +572,19 @@ rc=$?
 PC2_MANIFEST="$REFLECT_ROOT/sessions/$PC2_SID/manifest.json"
 [[ -f "$PC2_MANIFEST" ]] || fail "double-precompact manifest missing"
 
-# modes.precompact.final_complete MUST NOT be true for a precompact-only session.
 if jq -e '.modes.precompact.final_complete == true' "$PC2_MANIFEST" >/dev/null 2>&1; then
   fail "precompact should never latch modes.precompact.final_complete=true"
 fi
 
-# modes.precompact.last_checkpoint_at MUST be populated by the completed precompact.
 jq -e '.modes.precompact.last_checkpoint_at != null' "$PC2_MANIFEST" >/dev/null \
   || fail "precompact should record modes.precompact.last_checkpoint_at (got null)"
 
-# Two checkpoint files, neither run recorded a skipped_duplicate.
 PC2_CP_COUNT=$(find "$REFLECT_ROOT/sessions/$PC2_SID/checkpoints" -type f -name '*.json' 2>/dev/null | wc -l)
 (( PC2_CP_COUNT == 2 )) \
   || fail "expected 2 checkpoints after two PreCompacts, got $PC2_CP_COUNT"
 
-# No skipped_duplicate side-records (the flock only fires on concurrent-race,
-# and idempotency gate is now bypassed for precompact).
+# No skipped_duplicate records: precompact bypasses the idempotency gate, and
+# the flock only fires on a concurrent race.
 PC2_DUP_COUNT=0
 if [[ -d "$REFLECT_ROOT/sessions/$PC2_SID/duplicates" ]]; then
   PC2_DUP_COUNT=$(find "$REFLECT_ROOT/sessions/$PC2_SID/duplicates" -type f -name '*.json' 2>/dev/null | wc -l)
@@ -761,9 +594,8 @@ fi
 
 info "two sequential PreCompacts wrote 2 checkpoints, final_complete stayed false"
 
-# The 2nd PreCompact pre-fires mission mode, which writes <cwd>/tasks/mission.md.
-# Assert it landed in the scratch cwd and that the live repo was untouched — the
-# exact failure this suite caused on 2026-08-15.
+# The 2nd PreCompact pre-fires mission mode, which writes <cwd>/tasks/mission.md:
+# it must land in the scratch cwd, never the live repo.
 assert_repo_tasks_untouched "after TEST 3b (2nd-compact mission pre-fire)"
 for _ in $(seq 1 40); do
   [[ -f "$TEST_CWD/tasks/mission.md" ]] && break
@@ -775,23 +607,12 @@ grep -q '^<!-- written-against: sha=' "$TEST_CWD/tasks/mission.md" \
   || fail "mission.md missing the written-against provenance stamp"
 info "mission pre-fire artifact isolated to scratch cwd; live repo tasks/ untouched"
 
-# ============================================================================
-# TEST 3d: cross-mode race — PreCompact's transient started state must NOT
-# block a concurrent SessionEnd
-# ============================================================================
-# Regression (Codex R3.1): manifest.json.status was single-mode. PreCompact
-# wrote status=started before spawning its subprocess. If SessionEnd fired
-# within the reaper window (default 600s), is_already_complete saw the fresh
-# "started" and treated SessionEnd as an in-flight duplicate — final.json
-# was never written for that session.
-#
-# Fix: per-mode state map (modes.<mode>.status). PreCompact's state lives
-# under modes.precompact and cannot mask modes.sessionend.
+# Per-mode state: PreCompact's transient `started` lives under modes.precompact
+# and must not make is_already_complete skip a SessionEnd fired meanwhile.
 test_begin "TEST 3d: cross-mode race — PreCompact 'started' must not block SessionEnd"
 RACE_SID="test-sid-crossmode-race"
 
-# Slow stub: sleep 3s so status=started sticks around long enough for us to
-# race a SessionEnd against it.
+# Slow stub: status=started stays on disk long enough to race a SessionEnd.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -806,12 +627,11 @@ RACE_PC_PAYLOAD=$(jq -cn --arg sid "$RACE_SID" --arg tp "$TRANSCRIPT" --arg cwd 
   '{session_id:$sid, transcript_path:$tp, hook_event_name:"PreCompact", cwd:$cwd, trigger:"auto", custom_instructions:""}')
 RACE_SE_PAYLOAD="$(fake_payload SessionEnd "$RACE_SID")"
 
-# Fire PreCompact asynchronously (it runs synchronously with the slow stub → 3s wall).
+# PreCompact is synchronous; background it to race against it.
 ( echo "$RACE_PC_PAYLOAD" | bash "$REFLECT_SH" precompact ) &
 PC_PID=$!
 
-# Wait until the PreCompact "started" state lands on disk (guarantees we race
-# INSIDE the window where the bug would fire).
+# Wait until PreCompact's `started` is on disk, so the race is inside the window.
 RACE_MANIFEST="$REFLECT_ROOT/sessions/$RACE_SID/manifest.json"
 for _ in $(seq 1 40); do
   if [[ -f "$RACE_MANIFEST" ]] && \
@@ -825,19 +645,15 @@ if ! [[ -f "$RACE_MANIFEST" ]]; then
   fail "PreCompact never wrote a manifest"
 fi
 
-# Now fire SessionEnd. Under the bug it sees status=started (fresh) and skips.
-# Under the fix it proceeds and writes final.json.
 echo "$RACE_SE_PAYLOAD" | bash "$REFLECT_SH" sessionend
 rc=$?
 (( rc == 0 )) || { wait $PC_PID 2>/dev/null || true; fail "sessionend during precompact race: exit=$rc"; }
 
-# Wait for both to finish.
 wait $PC_PID 2>/dev/null || true
 
 RACE_FINAL="$REFLECT_ROOT/sessions/$RACE_SID/final.json"
-# SessionEnd MUST have produced final.json. Under the bug this file is missing.
-# The sessionend worker was detached with the slow stub (sleep 3s) — wait long
-# enough for it AND the completion write to land on disk.
+# The sessionend worker is detached and runs the slow stub; allow for it and
+# the completion write.
 for _ in $(seq 1 80); do
   [[ -f "$RACE_FINAL" ]] && \
     jq -e '.modes.sessionend.final_complete == true' "$RACE_MANIFEST" >/dev/null 2>&1 && break
@@ -846,54 +662,37 @@ done
 [[ -f "$RACE_FINAL" ]] \
   || fail "final.json missing after cross-mode race — SessionEnd was wrongly skipped by PreCompact's transient 'started' state"
 
-# SessionEnd must NOT have written a skipped_duplicate side-record.
 RACE_DUP_COUNT=0
 if [[ -d "$REFLECT_ROOT/sessions/$RACE_SID/duplicates" ]]; then
-  # Filter to sessionend-only entries — a concurrent precompact CAN cause a
-  # skipped_concurrent record for other modes, but sessionend itself must
-  # never appear here for this race.
+  # Sessionend entries only: a concurrent precompact may record skipped_concurrent
+  # for other modes.
   RACE_DUP_COUNT=$(find "$REFLECT_ROOT/sessions/$RACE_SID/duplicates" -type f -name '*sessionend*.json' 2>/dev/null | wc -l)
 fi
 (( RACE_DUP_COUNT == 0 )) \
   || fail "SessionEnd was wrongly recorded as duplicate ($RACE_DUP_COUNT sessionend duplicate marker(s))"
 
-# Modes map: after fix, both modes should have their own state; precompact.complete
-# and sessionend.complete should coexist. Under the bug (single-mode manifest)
-# the last write wins and we'd only see one mode's state.
+# Each mode keeps its own state; a single-mode manifest shows only the last write.
 jq -e '.modes.precompact.status == "complete" and .modes.sessionend.status == "complete"' "$RACE_MANIFEST" >/dev/null \
   || fail "expected modes.precompact.status=complete AND modes.sessionend.status=complete after race (got: $(jq -c '.modes' "$RACE_MANIFEST"))"
 
-# SessionEnd's terminal must have latched final_complete on its own mode entry.
 jq -e '.modes.sessionend.final_complete == true' "$RACE_MANIFEST" >/dev/null \
   || fail "modes.sessionend.final_complete should be true after SessionEnd completion"
 
-# PreCompact must NOT have latched final_complete (it's non-terminal by design).
 jq -e '.modes.precompact.final_complete == false' "$RACE_MANIFEST" >/dev/null \
   || fail "modes.precompact.final_complete should be false"
 
 info "cross-mode race resolved: both precompact + sessionend completed independently"
 
-# ============================================================================
-# TEST 3e: write_manifest RMW race — concurrent writers on different modes
-# ============================================================================
-# Regression (Codex R4.1): write_manifest reads existing manifest, merges via
-# jq, atomic-mv-writes back. With no lock guarding the read-modify-write, two
-# concurrent workers updating different modes both read the same snapshot,
-# both write their own mode, second mv wins and clobbers the first mode's
-# state. Manifest permanently loses one mode.
-#
-# Repro: source lib.sh and spawn N concurrent write_manifest calls
-# alternating modes. Without the fix, at least one run in a small batch
-# loses a mode (empirically 30-50% failure rate at N=20).
+# write_manifest is a read-modify-write. Without its lock, two writers of
+# different modes read the same snapshot and the second mv drops the first mode.
 test_begin "TEST 3e: write_manifest RMW race under concurrent cross-mode writers"
 RMW_ROOT="$(mktemp -d -t reflect-rmw-XXXXXX)"
 RMW_SID="rmw-race-sid"
 mkdir -p "$RMW_ROOT/sessions/$RMW_SID"
 RMW_MPATH="$RMW_ROOT/sessions/$RMW_SID/manifest.json"
 
-# Run the RMW race in an isolated subshell that sources lib.sh directly —
-# no dispatcher, no stub, just the primitive. Repeat several times because
-# the race is probabilistic; a single clean run is not conclusive.
+# Sources lib.sh directly, no dispatcher or stub. Repeated because the race is
+# probabilistic.
 RMW_RUNS=8
 RMW_WORKERS=20
 RMW_FAILS=0
@@ -923,24 +722,12 @@ find "$RMW_ROOT" -type f -delete 2>/dev/null || true
 find "$RMW_ROOT" -depth -type d -delete 2>/dev/null || true
 info "write_manifest survived $RMW_RUNS x $RMW_WORKERS concurrent cross-mode writes with no lost state"
 
-# ============================================================================
-# TEST 3f: dispatcher lock cross-mode skip — two dispatchers of different
-# modes must not race each other's flock and write skipped_concurrent
-# ============================================================================
-# Regression (Codex R4.2): the dispatcher lock is a single file
-# <manifest>.lock. When PreCompact and SessionEnd dispatchers fire nearly
-# simultaneously, one of them frequently loses `flock -n` on the shared file
-# and writes a skipped_concurrent side-record for its own mode — cross-mode
-# contention causes a legitimate mode to be dropped.
-#
-# Repro: fire PreCompact and SessionEnd concurrently with a slightly-slow
-# stub (0.5s) so their critical sections overlap. Under the bug, the loser
-# writes duplicates/*sessionend-conc*.json or *precompact-conc*.json. Under
-# the fix (per-mode locks), no cross-mode duplicate marker appears and BOTH
-# modes reach status=complete.
+# Per-mode dispatcher locks: with one shared <manifest>.lock, near-simultaneous
+# PreCompact and SessionEnd dispatchers lose `flock -n` to each other and record
+# skipped_concurrent for a legitimate mode.
 test_begin "TEST 3f: dispatcher cross-mode lock — no skipped_concurrent for different modes"
 
-# Slow-ish stub (0.5s) — enough to overlap two dispatchers' critical sections.
+# 0.5 s stub, so the two dispatchers' critical sections overlap.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -951,8 +738,7 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# The bug is probabilistic; run multiple rounds and demand ZERO cross-mode
-# skips across the batch. Empirically pre-fix, ~5 of 8 rounds hit the skip.
+# The race is probabilistic: zero cross-mode skips across all rounds.
 DISP_ROUNDS=6
 DISP_FAILS=0
 for r in $(seq 1 "$DISP_ROUNDS"); do
@@ -962,7 +748,6 @@ for r in $(seq 1 "$DISP_ROUNDS"); do
   DR_SE_PAYLOAD=$(jq -cn --arg sid "$DR_SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_CWD" \
     '{session_id:$sid, transcript_path:$tp, hook_event_name:"SessionEnd", cwd:$cwd}')
 
-  # Fire both dispatchers simultaneously.
   ( echo "$DR_PC_PAYLOAD" | bash "$REFLECT_SH" precompact ) &
   DR_PC_PID=$!
   ( echo "$DR_SE_PAYLOAD" | bash "$REFLECT_SH" sessionend ) &
@@ -970,7 +755,6 @@ for r in $(seq 1 "$DISP_ROUNDS"); do
   wait $DR_PC_PID $DR_SE_PID 2>/dev/null || true
 
   DR_MANIFEST="$REFLECT_ROOT/sessions/$DR_SID/manifest.json"
-  # Wait for both terminal states.
   for _ in $(seq 1 40); do
     if [[ -f "$DR_MANIFEST" ]] && jq -e \
         '.modes.precompact.status == "complete" and .modes.sessionend.final_complete == true' \
@@ -980,7 +764,6 @@ for r in $(seq 1 "$DISP_ROUNDS"); do
     sleep 0.25
   done
 
-  # Any cross-mode skipped_concurrent record is a failure.
   DR_DUP_DIR="$REFLECT_ROOT/sessions/$DR_SID/duplicates"
   DR_SKIPS=0
   if [[ -d "$DR_DUP_DIR" ]]; then
@@ -989,7 +772,6 @@ for r in $(seq 1 "$DISP_ROUNDS"); do
   if (( DR_SKIPS > 0 )); then
     DISP_FAILS=$(( DISP_FAILS + 1 ))
   fi
-  # BOTH modes must reach terminal-complete.
   if ! jq -e \
       '.modes.precompact.status == "complete" and .modes.sessionend.status == "complete"' \
       "$DR_MANIFEST" >/dev/null 2>&1; then
@@ -1001,7 +783,6 @@ if (( DISP_FAILS > 0 )); then
 fi
 info "cross-mode dispatcher: $DISP_ROUNDS rounds, 0 skipped_concurrent, both modes complete in all rounds"
 
-# Restore canonical stub for downstream tests.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1011,21 +792,12 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 3c: single oversized checkpoint gets per-file truncated
-# ============================================================================
-# The sessionend prompt-assembly loop always includes at least one
-# checkpoint. Without a per-file cap, a single 500KB checkpoint would blow
-# the total budget on its own. Fix: each checkpoint truncated at
-# cp_budget_bytes/2 with a "[Note: this checkpoint truncated at N bytes.]"
-# prefix. This test drops a giant checkpoint on disk and asserts the
-# assembled prompt (captured via a recording stub that echoes stdin size to
-# a sidecar) stays under cp_budget_bytes total.
+# Each checkpoint is truncated at cp_budget_bytes/2 with a truncation note, so
+# one huge checkpoint cannot exhaust the budget alone.
 test_begin "TEST 3c: single oversized checkpoint truncated to per-file cap"
 BIG_SID="test-sid-bigcp"
 mkdir -p "$REFLECT_ROOT/sessions/$BIG_SID/checkpoints"
-# 40 KB checkpoint (>> cp_per_file_cap of 8 KB). Valid JSON so the prompt
-# still parses if the model sees it; the stub ignores the body anyway.
+# 40 KB, far past the per-file cap. Valid JSON so the prompt still parses.
 python3 -c "
 import json
 big = {'patterns': ['x' * 40000], 'discoveries': [], 'turning_points': [], 'digressions': [], 'obstacles_to_autonomy': []}
@@ -1039,7 +811,6 @@ PROMPT_BODY="$STUB_SCRATCH/last-prompt-body"
 : > "$PROMPT_BODY"
 cat >"$STUB_SCRATCH/claude" <<STUB
 #!/usr/bin/env bash
-# Recording stub — writes stdin to disk so the test can inspect it.
 body="\$(cat)"
 printf '%s' "\$body" > "$PROMPT_BODY"
 printf '%s' "\${#body}" > "$PROMPT_CAPTURE"
@@ -1054,20 +825,17 @@ echo "$BIG_PAYLOAD" | bash "$REFLECT_SH" sessionend >/dev/null
 wait_for_complete "$REFLECT_ROOT/sessions/$BIG_SID/manifest.json" 10 \
   || fail "big-checkpoint sessionend never completed"
 
-# Prompt size must be well under 40KB (the raw checkpoint) — with the
-# 8KB per-file cap plus ~2KB prompt template, we expect ~11KB max.
+# Well under the 40 KB raw checkpoint: per-file cap plus the prompt template.
 PROMPT_BYTES=$(cat "$PROMPT_CAPTURE")
 (( PROMPT_BYTES < 16384 )) \
   || fail "assembled prompt is ${PROMPT_BYTES} bytes; expected < 16384 (per-file cap not enforced)"
 (( PROMPT_BYTES > 500 )) \
   || fail "assembled prompt suspiciously small (${PROMPT_BYTES} bytes) — cap likely dropped body entirely"
 
-# Truncation-announcement string must be present in the prompt.
 grep -q 'this checkpoint truncated at' "$PROMPT_BODY" \
   || fail "expected truncation notice in prompt body"
 info "single oversized checkpoint capped (prompt=${PROMPT_BYTES} bytes, notice present)"
 
-# Restore the canonical stub for downstream tests.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1077,19 +845,11 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 4: subagentstop lands under parent/subagents/<agent_id>/
-# ============================================================================
-# Rewritten for the Claude Code 2.1.260 SubagentStop payload (captured live
-# 2026-09-04). This test used to export CLAUDE_PARENT_SESSION_ID and send a
-# payload whose `session_id` was the SUBAGENT's — a shape the harness has never
-# actually emitted. 2.1.260 sends `session_id` = the PARENT session, and names
-# the subagent with `agent_id` + `agent_transcript_path`. See "PARENT LINKAGE"
-# in lib.sh for what the old inference did to the live corpus.
+# SubagentStop's `session_id` is the parent session; `agent_id` and
+# `agent_transcript_path` name the subagent.
 test_begin "TEST 4: subagentstop artifact placement"
 PARENT_SID="parent-sid-xyz"
-# Deliberately NOT uuid-shaped: the observed agent_id is a 17-char hex token, and
-# the dispatcher must validate it by charset alone.
+# Not uuid-shaped: agent_id is a 17-char hex token, validated by charset alone.
 AGENT_ID="a1cb625829c68ce11"
 
 # The parent session dir exists because the parent is a real session; the
@@ -1097,8 +857,8 @@ AGENT_ID="a1cb625829c68ce11"
 mkdir -p "$REFLECT_ROOT/sessions/$PARENT_SID"
 echo '{"session_id":"'"$PARENT_SID"'"}' > "$REFLECT_ROOT/sessions/$PARENT_SID/manifest.json"
 
-# The agent's OWN transcript — the thing that actually gets reflected on. It is
-# read and inlined, never resumed.
+# The agent's own transcript is what gets reflected on: read and inlined, never
+# resumed.
 AGENT_TRANSCRIPT="$REFLECT_ROOT/agent-$AGENT_ID.jsonl"
 cat >"$AGENT_TRANSCRIPT" <<'JSONL'
 {"type":"user","message":{"role":"user","content":"audit the widget loader"}}
@@ -1129,17 +889,13 @@ jq -e --arg p "$PARENT_SID" '.parent_session_id == $p' "$SUB_MANIFEST" >/dev/nul
   || fail "subagent manifest parent_session_id != $PARENT_SID"
 jq -e --arg a "$AGENT_ID" '.session_id == $a' "$SUB_MANIFEST" >/dev/null \
   || fail "subagent manifest session_id != agent_id"
-# source_transcript is the AGENT's, not the parent's. Getting this backwards is
-# what made the old corpus's subagent artifacts reflections of live sessions.
 jq -e --arg t "$AGENT_TRANSCRIPT" '.source_transcript == $t' "$SUB_MANIFEST" >/dev/null \
   || fail "subagent manifest source_transcript is not the agent transcript"
-# The PARENT must not have been reflected by a SubagentStop.
 [[ ! -f "$REFLECT_ROOT/sessions/$PARENT_SID/final.json" ]] \
   || fail "SubagentStop reflected the PARENT session"
 info "subagent artifact placed under <parent>/subagents/<agent_id> from the payload"
 
-# TEST 4b: an older harness's payload (no agent fields) is refused outright —
-# no scan, no parent-as-subagent, no model call, no session dir.
+# An older harness's payload (no agent fields): no scan, no model call, no session dir.
 test_begin "TEST 4b: subagentstop without agent fields is refused"
 OLD_SHAPE_SID="parent-sid-oldshape"
 OLD_PAYLOAD=$(jq -cn --arg sid "$OLD_SHAPE_SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_CWD" \
@@ -1155,9 +911,6 @@ find "$REFLECT_ROOT/malformed" -type f -name '*.json' -print0 2>/dev/null \
   || fail "no structured record with reason=subagentstop_missing_agent_fields"
 info "old-shape SubagentStop payload refused with a structured record"
 
-# ============================================================================
-# TEST 5: missing session_id -> error manifest, no crash
-# ============================================================================
 test_begin "TEST 5: malformed payload handling"
 BAD_PAYLOAD='{"hook_event_name":"SessionEnd"}'
 echo "$BAD_PAYLOAD" | bash "$REFLECT_SH" sessionend
@@ -1165,9 +918,6 @@ rc=$?
 (( rc == 0 )) || fail "malformed payload should not crash reflect.sh (exit=$rc)"
 info "malformed payload handled (exit=0)"
 
-# ============================================================================
-# TEST 6: path traversal in session_id -> rejected, no dir escape
-# ============================================================================
 test_begin "TEST 6: path-traversal rejection"
 BAD_SIDS=('../evil' '/abs/evil' 'has space' 'a;b' $'nl\nsid' 'sub/dir' '.' '..' '...' '.hidden')
 for bad in "${BAD_SIDS[@]}"; do
@@ -1177,13 +927,8 @@ for bad in "${BAD_SIDS[@]}"; do
   rc=$?
   (( rc == 0 )) || fail "reflect.sh should not crash on bad sid (rc=$rc, sid=$bad)"
 done
-# Ensure no session dir was created for any of these bad SIDs.
-# Build allow-list of legit test SIDs including TEST 3f's per-round SIDs.
-# NOTE (D2): `_malformed` is deliberately NOT on this list any more. The
-# malformed-payload bucket used to live at sessions/_malformed — a name that
-# satisfies is_valid_sid, so a malformed hook payload minted a fixed,
-# machine-created "session" that anything could name. Everything under sessions/
-# must be a session Claude Code actually ran.
+# No session dir may exist beyond the legit test SIDs. `_malformed` is not one:
+# everything under sessions/ must be a session Claude Code ran.
 ALLOW_SIDS=("$SID" "$PC_SID" "$PC2_SID" "$RACE_SID" "$BIG_SID" "$PARENT_SID")
 for r in $(seq 1 "$DISP_ROUNDS"); do
   ALLOW_SIDS+=( "disp-race-sid-$r" )
@@ -1199,30 +944,21 @@ if find "$REFLECT_ROOT/sessions" -mindepth 1 -maxdepth 1 -type d \
 fi
 [[ ! -e "$REFLECT_ROOT/sessions/_malformed" ]] \
   || fail "D2: the malformed bucket is back inside the sessions namespace — '_malformed' is not a session"
-# The bucket lives BESIDE sessions/ and must hold one error record per bad payload.
+# The bucket lives beside sessions/, one error record per bad payload.
 MALF_DIR="$REFLECT_ROOT/malformed"
 MALF_COUNT=$(find "$MALF_DIR" -type f -name '*.json' 2>/dev/null | wc -l)
 (( MALF_COUNT >= ${#BAD_SIDS[@]} )) \
   || fail "expected >= ${#BAD_SIDS[@]} malformed records under $MALF_DIR, got $MALF_COUNT"
-# Confirm no raw payload embedded (privacy) — records should carry sha256 only.
 if find "$MALF_DIR" -type f -name '*.json' -print0 \
      | xargs -0 jq -e '.payload' >/dev/null 2>&1; then
   fail "malformed record leaks raw payload (should only carry payload_sha256)"
 fi
 info "path-traversal rejection OK (${MALF_COUNT} malformed records in $MALF_DIR, outside sessions/, no dir escape, no payload leak)"
 
-# ============================================================================
-# TEST 7: --worker requires _REFLECT_INTERNAL=1 sentinel
-# ============================================================================
-# ERREXIT STARTS HERE. The header sets only `-u` and `-o pipefail`; the `set -e`
-# below is the first one in the file and it is at top level, so errexit stays on
-# for everything after this point (other blocks suspend it locally with their own
-# `set +e` / `set -e` pair). Comments elsewhere used to say "from TEST 15 onward";
-# that was ~500 lines late and left TEST 13's two dispatcher calls looking safe
-# when they were not. Under errexit a BARE failing command aborts the script at
-# that command: exit 1, no `FAIL:` line, no `TESTS:` line, nothing naming the test
-# that died. Anything whose non-zero exit is a result you want reported has to be
-# in an `||` list (`cmd || rc=$?`) or an `if` condition — see TEST 50's note.
+# Errexit starts with TEST 7's `set -e` and stays on for the rest of the file
+# (blocks suspend it with their own `set +e`/`set -e`). From then on a bare
+# failing command aborts with exit 1 and no FAIL: line, so a status to report
+# must be read in an `||` list (`cmd || rc=$?`) or an `if` condition.
 test_begin "TEST 7: worker sentinel gating"
 set +e
 bash "$REFLECT_SH" --worker sessionend </dev/null >/dev/null 2>&1
@@ -1231,9 +967,6 @@ set -e
 (( rc != 0 )) || fail "--worker without _REFLECT_INTERNAL should be refused"
 info "worker sentinel enforced (rc=$rc)"
 
-# ============================================================================
-# TEST 7b: dispatcher must NOT leak _REFLECT_INTERNAL into the parent env
-# ============================================================================
 test_begin "TEST 7b: _REFLECT_INTERNAL scoping"
 LEAK_SID="test-sid-envleak"
 LP="$(fake_payload SessionEnd "$LEAK_SID")"
@@ -1243,9 +976,6 @@ echo "$LP" | bash "$REFLECT_SH" sessionend >/dev/null
   || fail "_REFLECT_INTERNAL leaked into parent shell (=$_REFLECT_INTERNAL)"
 info "_REFLECT_INTERNAL stays scoped to detached child"
 
-# ============================================================================
-# TEST 8: REFLECT_FORCE accepts true / yes / on (not just 1)
-# ============================================================================
 test_begin "TEST 8: REFLECT_FORCE truthy normalization"
 FORCE_SID="test-sid-force"
 FP="$(fake_payload SessionEnd "$FORCE_SID")"
@@ -1257,7 +987,6 @@ FORCE_FINAL="$REFLECT_ROOT/sessions/$FORCE_SID/final.json"
 MT1=$(stat -c '%Y' "$FORCE_FINAL")
 sleep 1
 echo "$FP" | REFLECT_FORCE=true bash "$REFLECT_SH" sessionend >/dev/null
-# Wait for detached run to overwrite
 for _ in $(seq 1 20); do
   MT2=$(stat -c '%Y' "$FORCE_FINAL" 2>/dev/null || echo 0)
   [[ "$MT2" != "$MT1" ]] && break
@@ -1266,16 +995,10 @@ done
 [[ "$MT2" != "$MT1" ]] || fail "REFLECT_FORCE=true did not force re-run (mtime unchanged)"
 info "REFLECT_FORCE=true forces re-run"
 
-# ============================================================================
-# TEST 9: malformed reflection JSON -> error manifest, no raw body leak
-# ============================================================================
 test_begin "TEST 9: unparseable reflection JSON"
-# Swap the scratch stub for one that emits invalid JSON in the .result field.
-# The checked-in tests/stubs/claude is left untouched so the git tree stays clean.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
-# .result is not valid JSON — should trigger unparseable branch.
 printf '%s\n' '{"type":"result","result":"totally not json {{{","usage":{}}'
 STUB
 chmod +x "$STUB_SCRATCH/claude"
@@ -1284,7 +1007,6 @@ BAD_JSON_SID="test-sid-badjson"
 BP="$(fake_payload SessionEnd "$BAD_JSON_SID")"
 echo "$BP" | bash "$REFLECT_SH" sessionend >/dev/null
 BJ_MAN="$REFLECT_ROOT/sessions/$BAD_JSON_SID/manifest.json"
-# Wait for terminal state (per-mode schema: modes.sessionend.status).
 for _ in $(seq 1 40); do
   if [[ -f "$BJ_MAN" ]] && jq -e '.modes.sessionend.status == "error"' "$BJ_MAN" >/dev/null 2>&1; then
     break
@@ -1295,14 +1017,11 @@ jq -e '.modes.sessionend.status == "error"' "$BJ_MAN" >/dev/null \
   || fail "bad reflection JSON should produce modes.sessionend.status=error (got: $(jq -r '.modes.sessionend.status' "$BJ_MAN"))"
 jq -e '.modes.sessionend.reason == "unparseable_reflection_json"' "$BJ_MAN" >/dev/null \
   || fail "bad reflection JSON should set modes.sessionend.reason=unparseable_reflection_json"
-# Must NOT embed the full raw body — an excerpt is OK; check it doesn't contain
-# the tail of the poison payload (verifies truncation policy).
 if jq -r '.modes.sessionend.raw_excerpt // ""' "$BJ_MAN" | grep -q '{{{'; then
-  # Excerpt of first 200 chars may contain the marker; that's OK, but must not be full body.
+  # The first 200 chars may contain the marker; only the length matters.
   RAW_LEN=$(jq -r '.modes.sessionend.raw_excerpt // "" | length' "$BJ_MAN")
   (( RAW_LEN <= 200 )) || fail "raw_excerpt exceeds 200 chars ($RAW_LEN)"
 fi
-# Must NOT have the old .raw field carrying the whole body (at top level or under mode).
 if jq -e 'has("raw") and (.raw | length > 200)' "$BJ_MAN" >/dev/null 2>&1; then
   fail "manifest leaks large raw body (.raw > 200 chars at top level)"
 fi
@@ -1311,25 +1030,14 @@ if jq -e '.modes.sessionend | has("raw") and (.raw | length > 200)' "$BJ_MAN" >/
 fi
 info "unparseable JSON handled (modes.sessionend.status=error, no full-body leak)"
 
-# ============================================================================
-# TEST 10: REFLECT_SUBPROCESS sentinel breaks recursion
-# ============================================================================
-# The reflection worker launches `claude -p --resume --fork-session`. That
-# subprocess runs under the same global Claude Code hooks, so its own
-# SessionEnd would re-fire this dispatcher → infinite recursion. The
-# REFLECT_SUBPROCESS=1 env sentinel (injected by the worker into the
-# subprocess env) must cause the dispatcher to no-op — exit 0 without ANY
-# claude call, and drop an observability marker under skipped-recursions/.
-#
-# Belt-and-braces: use a counting stub so we can prove `claude` was NOT
-# invoked at all. If the sentinel branch fell through, the stub would be
-# called and the counter file would be non-empty.
+# The worker's `claude -p --resume --fork-session` runs under the same global
+# hooks, so its own SessionEnd would re-fire this dispatcher. REFLECT_SUBPROCESS=1
+# must make the dispatcher exit 0 without any claude call.
 test_begin "TEST 10: REFLECT_SUBPROCESS sentinel skip"
 COUNTER="$STUB_SCRATCH/claude-invocation-count"
 : > "$COUNTER"
 cat >"$STUB_SCRATCH/claude" <<STUB
 #!/usr/bin/env bash
-# Counting stub — increments $COUNTER on every call.
 echo x >> "$COUNTER"
 cat >/dev/null || true
 cat <<'JSON'
@@ -1341,8 +1049,7 @@ chmod +x "$STUB_SCRATCH/claude"
 SENT_SID="test-sid-sentinel"
 SP="$(fake_payload SessionEnd "$SENT_SID")"
 
-# Run dispatcher with sentinel set (simulating a nested claude subprocess
-# firing its own SessionEnd hook).
+# Simulates a nested claude subprocess firing its own SessionEnd.
 set +e
 echo "$SP" | env REFLECT_SUBPROCESS=1 REFLECT_PARENT_SID=parent-abc \
   bash "$REFLECT_SH" sessionend
@@ -1350,18 +1057,14 @@ rc=$?
 set -e
 (( rc == 0 )) || fail "sentinel-path exit=$rc (should be 0)"
 
-# claude MUST NOT have been called.
 INVOCATIONS=$(wc -l < "$COUNTER" 2>/dev/null || echo 0)
 (( INVOCATIONS == 0 )) \
   || fail "claude was invoked $INVOCATIONS time(s) under REFLECT_SUBPROCESS=1 (expected 0)"
 
-# A marker file must have been dropped under skipped-recursions/.
 REC_DIR="$REFLECT_ROOT/skipped-recursions"
 [[ -d "$REC_DIR" ]] || fail "skipped-recursions/ dir missing"
 REC_COUNT=$(find "$REC_DIR" -type f -name '*.json' 2>/dev/null | wc -l)
 (( REC_COUNT >= 1 )) || fail "no recursion-skip marker recorded"
-# Marker content: status=skipped_recursion, parent_sid propagated, child_sid
-# extracted from payload.
 REC_FILE=$(find "$REC_DIR" -type f -name '*.json' | head -1)
 jq -e '.status == "skipped_recursion"' "$REC_FILE" >/dev/null \
   || fail "marker status != skipped_recursion"
@@ -1371,17 +1074,11 @@ jq -e '.parent_sid == "parent-abc"' "$REC_FILE" >/dev/null \
   || fail "marker parent_sid != parent-abc"
 info "sentinel skip verified: 0 claude calls, marker recorded"
 
-# ============================================================================
-# TEST 10b: recursion marker filename sanitises unvalidated SIDs
-# ============================================================================
-# Regression (Codex P3.5): the skipped-recursion marker filename interpolates
-# REFLECT_PARENT_SID (env, attacker-influenceable) and .session_id from the
-# payload directly. Under the old code an evil value like '../../etc/passwd'
-# would escape the skipped-recursions/ directory. Fix: run both through
-# is_valid_sid before interpolation and substitute 'unknown_bad_sid' on fail.
+# The marker filename interpolates REFLECT_PARENT_SID (env) and the payload's
+# .session_id. Both must pass is_valid_sid, else 'unknown_bad_sid', or a '../'
+# value escapes skipped-recursions/.
 test_begin "TEST 10b: recursion marker filename sanitisation"
 
-# Counting stub — must NOT be invoked (sentinel path).
 : > "$COUNTER"
 BAD_PARENT="../../etc/passwd"
 BAD_CHILD_PAYLOAD='{"session_id":"../../../evil","transcript_path":"/tmp/x","hook_event_name":"SessionEnd","cwd":"/tmp"}'
@@ -1393,35 +1090,24 @@ rc=$?
 set -e
 (( rc == 0 )) || fail "sentinel-path with bad SIDs exit=$rc (should be 0)"
 
-# claude MUST NOT have been called (sentinel skip).
 INVOCATIONS_BAD=$(wc -l < "$COUNTER" 2>/dev/null || echo 0)
 (( INVOCATIONS_BAD == 0 )) \
   || fail "claude invoked $INVOCATIONS_BAD time(s) under sentinel with bad SIDs"
 
-# Files under skipped-recursions/ must all reside directly in that dir —
-# NO subdir escape via '..' in the interpolated components.
 REC_DIR_2="$REFLECT_ROOT/skipped-recursions"
 if ! find "$REC_DIR_2" -maxdepth 1 -type f -name '*unknown_bad_sid*' 2>/dev/null | grep -q .; then
   fail "no marker with sanitised sentinel found under $REC_DIR_2"
 fi
-# No marker should contain a raw '..' path component in its basename.
 if find "$REC_DIR_2" -maxdepth 1 -type f -name '*..*' 2>/dev/null | grep -q .; then
   fail "marker filename contains raw '..' path traversal component"
 fi
-# No file should have been created outside skipped-recursions/ from the escape attempt.
 if find "$REFLECT_ROOT" -path "$REC_DIR_2" -prune -o -type f -name '*evil*' -print 2>/dev/null | grep -q .; then
   fail "path traversal via bad child_sid escaped skipped-recursions/"
 fi
 info "recursion marker sanitised bad SIDs to unknown_bad_sid"
 
-# ============================================================================
-# TEST 10c: ARG1 (mode) in recursion marker filename is validated too
-# ============================================================================
-# Regression (R2 MEDIUM, convergent): the sentinel branch runs BEFORE the mode
-# allow-list. ARG1 was interpolated into the marker filename unvalidated. A
-# value like '../evil' or one containing slash/control chars would escape
-# skipped-recursions/. Fix: validate ARG1 against precompact|sessionend|
-# subagentstop and substitute 'nomode_invalid' on mismatch.
+# The sentinel branch runs before the mode allow-list, so ARG1 in the marker
+# filename is validated separately (else 'nomode_invalid').
 test_begin "TEST 10c: recursion marker ARG1 (mode) validation"
 
 : > "$COUNTER"
@@ -1434,26 +1120,21 @@ rc=$?
 set -e
 (( rc == 0 )) || fail "sentinel-path with bad ARG1 exit=$rc (should be 0)"
 
-# claude MUST NOT have been called (sentinel skip).
 INVOCATIONS_BADMODE=$(wc -l < "$COUNTER" 2>/dev/null || echo 0)
 (( INVOCATIONS_BADMODE == 0 )) \
   || fail "claude invoked $INVOCATIONS_BADMODE time(s) under sentinel with bad ARG1"
 
-# No file with '..' in basename should have been created under skipped-recursions/.
 if find "$REC_DIR_2" -maxdepth 1 -type f -name '*..*' 2>/dev/null | grep -q .; then
   fail "marker filename contains raw '..' path traversal component from ARG1"
 fi
-# No file should have been created OUTSIDE skipped-recursions/ from the escape attempt.
 if find "$REFLECT_ROOT" -path "$REC_DIR_2" -prune -o -type f -name '*evil*' -print 2>/dev/null | grep -q .; then
   fail "path traversal via bad ARG1 escaped skipped-recursions/"
 fi
-# The sanitised 'nomode_invalid' sentinel must appear in at least one marker.
 if ! find "$REC_DIR_2" -maxdepth 1 -type f -name '*nomode_invalid*' 2>/dev/null | grep -q .; then
   fail "no marker with sanitised ARG1 sentinel 'nomode_invalid' found under $REC_DIR_2"
 fi
 info "recursion marker sanitised bad ARG1 to nomode_invalid"
 
-# Restore the canonical stub for any subsequent hypothetical tests.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1463,20 +1144,12 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 11: reflection JSON with wrong-typed keys is coerced to arrays
-# ============================================================================
-# Regression (Codex P3.1): the jq extractor previously used `(.patterns // [])`
-# which returns a non-array VALUE verbatim if .patterns is a string, object,
-# or number. That value then landed in final.json as `.patterns = "some string"`
-# — a schema violation that breaks every downstream consumer expecting an array.
-# Fix: coerce non-arrays to [] with `if type == "array" then . else [] end`.
+# Non-array keys are coerced to []: `(.patterns // [])` would pass a string,
+# object or number through verbatim.
 test_begin "TEST 11: reflection JSON type coercion for non-array values"
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
-# All 5 keys wrong-typed: string, object, number, bool, null.
-# Sentinel string "SHOULD_BE_DROPPED" must not appear in final.json's patterns.
 printf '%s\n' '{"type":"result","result":"{\"patterns\":\"SHOULD_BE_DROPPED\",\"discoveries\":{\"nested\":\"obj\"},\"turning_points\":42,\"digressions\":true,\"obstacles_to_autonomy\":null}","usage":{}}'
 STUB
 chmod +x "$STUB_SCRATCH/claude"
@@ -1490,19 +1163,15 @@ wait_for_complete "$REFLECT_ROOT/sessions/$COERCE_SID/manifest.json" 10 \
 COERCE_FINAL="$REFLECT_ROOT/sessions/$COERCE_SID/final.json"
 [[ -f "$COERCE_FINAL" ]] || fail "type-coerce final.json missing"
 
-# Each of the 5 keys MUST be an array in the artifact (regardless of what
-# type the model emitted).
 for k in patterns discoveries turning_points digressions obstacles_to_autonomy; do
   jq -e --arg k "$k" '.[$k] | type == "array"' "$COERCE_FINAL" >/dev/null \
     || fail "final.json .$k is not array (got: $(jq -r --arg k "$k" '.[$k] | type' "$COERCE_FINAL"))"
 done
-# The dropped string must NOT appear anywhere in patterns.
 if jq -e '.patterns | index("SHOULD_BE_DROPPED")' "$COERCE_FINAL" >/dev/null 2>&1; then
   fail "type coercion should drop the malformed string, but it landed in .patterns"
 fi
 info "type coercion: all 5 keys forced to [] when non-array"
 
-# Restore canonical stub.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1512,22 +1181,12 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 12: unwritable REFLECT_ROOT writes fallback error record + stderr
-# ============================================================================
-# Regression (Codex P3.2): previously ensure_reflect_root_writable failure
-# caused a silent exit 0 with no artifact and no error trail. Operators had
-# zero forensic evidence when reflection stopped working.
-# Fix: append a structured JSON record to
-# ${XDG_RUNTIME_DIR:-/tmp}/session-reflect-errors-<uid>.log AND emit a
-# tagged '[session-reflect] REFLECT_ROOT unwritable' stderr line.
-# Per-user path prevents symlink-race on shared /tmp when
-# protected_symlinks is off (advisor P2R1 LOW, ARFTL 2026-08-08).
+# An unwritable REFLECT_ROOT still exits 0, but appends a JSON record to the
+# per-user fallback log (per user against symlink races on a shared /tmp) and
+# prints a tagged stderr line.
 test_begin "TEST 12: unwritable REFLECT_ROOT surfaces error record + stderr"
 
-# Isolate the fallback log so we can inspect exactly what this test wrote.
-# (We can't touch the real fallback log because other runs may have
-# data in it.) Snapshot before + diff after.
+# The fallback log is shared with other runs: compare line counts before and after.
 FALLBACK_LOG="${XDG_RUNTIME_DIR:-/tmp}/session-reflect-errors-$(id -u).log"
 if [[ -f "$FALLBACK_LOG" ]]; then
   FB_BEFORE_LINES=$(wc -l < "$FALLBACK_LOG")
@@ -1535,7 +1194,6 @@ else
   FB_BEFORE_LINES=0
 fi
 
-# Create a REFLECT_ROOT under a read-only parent dir so mkdir fails hard.
 RO_PARENT="$(mktemp -d -t reflect-ro-parent-XXXXXX)"
 chmod 555 "$RO_PARENT"  # r-x r-x r-x — cannot mkdir underneath
 UNWRITABLE_ROOT="$RO_PARENT/reflections-cannot-create"
@@ -1543,7 +1201,6 @@ UNWRITABLE_ROOT="$RO_PARENT/reflections-cannot-create"
 UNW_SID="test-sid-unwritable"
 UP="$(fake_payload SessionEnd "$UNW_SID")"
 
-# Capture stderr specifically.
 UNW_STDERR="$STUB_SCRATCH/unwritable.stderr"
 set +e
 echo "$UP" | REFLECT_ROOT="$UNWRITABLE_ROOT" bash "$REFLECT_SH" sessionend 2>"$UNW_STDERR"
@@ -1551,11 +1208,9 @@ rc=$?
 set -e
 (( rc == 0 )) || fail "unwritable REFLECT_ROOT should exit 0 (got rc=$rc)"
 
-# stderr must carry the '[session-reflect] REFLECT_ROOT unwritable' marker.
 grep -q '\[session-reflect\] REFLECT_ROOT unwritable' "$UNW_STDERR" \
   || fail "expected [session-reflect] REFLECT_ROOT unwritable in stderr; got: $(cat "$UNW_STDERR")"
 
-# Fallback log must have grown by at least 1 line.
 if [[ -f "$FALLBACK_LOG" ]]; then
   FB_AFTER_LINES=$(wc -l < "$FALLBACK_LOG")
 else
@@ -1564,37 +1219,21 @@ fi
 (( FB_AFTER_LINES > FB_BEFORE_LINES )) \
   || fail "$FALLBACK_LOG did not grow (before=$FB_BEFORE_LINES after=$FB_AFTER_LINES)"
 
-# Last line must be a valid JSON record with the expected keys + our SID.
 LAST_ERR=$(tail -1 "$FALLBACK_LOG")
 echo "$LAST_ERR" | jq -e --arg sid "$UNW_SID" \
   '.error == "reflect_root_unwritable" and .session_id == $sid and .mode == "sessionend" and .root_path == "'"$UNWRITABLE_ROOT"'" and (.timestamp | length > 0)' \
   >/dev/null \
   || fail "fallback log entry malformed or missing expected fields: $LAST_ERR"
 
-# Cleanup the ro parent (chmod back so we can rm).
+# chmod back so the dir can be removed.
 chmod 755 "$RO_PARENT"
 rm -rf "$RO_PARENT" 2>/dev/null || true
 info "unwritable REFLECT_ROOT surfaced as JSON record + stderr line"
 
-# ============================================================================
-# TEST 13: stale-reaper race on final.json (Codex P3.3)
-# ============================================================================
-# Regression (Codex P3.3): dispatcher used to release the per-mode lock
-# right after writing 'started', then detached the worker. If the reaper
-# window (default 600s, dropped to 2s here) expired while the first worker
-# was still running its claude call, a second dispatcher would permit
-# itself to spawn a second worker, and both workers would race the mv to
-# final.json. Last-write-wins silently discards one reflection.
-#
-# Fix (Approach C): dispatcher no longer closes fd 9 before detach; the
-# detached worker inherits the flock and holds it through the entire
-# claude call + mv. Second dispatcher's flock -n now fails.
-#
-# Repro under fix: force the reaper window low (2s), use a slow stub
-# (4s claude call), fire two SessionEnd dispatchers 3s apart. Under the
-# bug the second dispatcher spawns a second worker → 2 final.json mv's
-# race. Under the fix the second dispatcher's flock -n fails → writes
-# skipped_concurrent and exits, only ONE worker mv's to final.json.
+# The detached worker inherits the dispatcher's flock (fd 9) and holds it
+# through the claude call and the mv to final.json. Otherwise a second
+# dispatcher past the reaper window spawns a second worker, and one reflection
+# is lost in the race on final.json.
 test_begin "TEST 13: stale-reaper race — worker holds lock through claude call"
 
 # Slow stub — 4s so the second dispatcher fires while the first worker is mid-call.
@@ -1611,32 +1250,25 @@ chmod +x "$STUB_SCRATCH/claude"
 RACE2_SID="test-sid-reaper-race"
 RP="$(fake_payload SessionEnd "$RACE2_SID")"
 
-# Force reaper window to 2s so the second dispatcher (fired 3s later) would
-# see 'started' as stale and permit itself under the OLD behavior.
+# A 2s reaper window makes the second dispatcher, 3s later, see 'started' as stale.
 export REFLECT_STALE_STARTED_SECONDS=2
 
-# Dispatcher 1: writes started, detaches worker.
-# `|| rc=$?`: errexit has been in force since TEST 7's `set -e` (see the note
-# there), so a bare failing dispatcher killed the script AT this line and the
-# assertion below — written to report exactly this — never ran.
+# Dispatcher 1 writes started and detaches the worker. `|| rc=$?` because
+# errexit is on (TEST 7).
 rc=0
 echo "$RP" | bash "$REFLECT_SH" sessionend >/dev/null || rc=$?
 (( rc == 0 )) || fail "reaper-race dispatcher 1 exit=$rc"
 
-# Wait 3s so the reaper window expires but the worker is still 1s into its
-# 4s claude call.
+# The reaper window expires while the worker is 1s into its 4s claude call.
 sleep 3
 
-# Dispatcher 2: under the bug, is_already_complete returns false (stale
-# reaper) and dispatcher 2 tries to spawn its own worker. Under the fix
-# it hits the flock -n check and writes skipped_concurrent.
+# Dispatcher 2 must hit `flock -n` and write skipped_concurrent.
 rc=0
 echo "$RP" | bash "$REFLECT_SH" sessionend >/dev/null || rc=$?
 (( rc == 0 )) || fail "reaper-race dispatcher 2 exit=$rc"
 
 unset REFLECT_STALE_STARTED_SECONDS
 
-# Wait for whichever worker(s) finish. Under the fix, only worker 1 exists.
 RACE2_MANIFEST="$REFLECT_ROOT/sessions/$RACE2_SID/manifest.json"
 RACE2_FINAL="$REFLECT_ROOT/sessions/$RACE2_SID/final.json"
 for _ in $(seq 1 40); do
@@ -1648,8 +1280,8 @@ for _ in $(seq 1 40); do
 done
 [[ -f "$RACE2_FINAL" ]] || fail "reaper-race: final.json never appeared"
 
-# Skipped-concurrent side-record MUST exist under duplicates/ — proves the
-# second dispatcher's flock -n was blocked by the first worker's held fd 9.
+# The skipped_concurrent record shows the second dispatcher's flock -n was
+# blocked by the worker's fd 9.
 RACE2_DUP_DIR="$REFLECT_ROOT/sessions/$RACE2_SID/duplicates"
 RACE2_CONC_COUNT=0
 if [[ -d "$RACE2_DUP_DIR" ]]; then
@@ -1658,15 +1290,13 @@ fi
 (( RACE2_CONC_COUNT == 1 )) \
   || fail "expected exactly 1 skipped_concurrent record for the racing dispatcher (got $RACE2_CONC_COUNT). Fix not effective — second dispatcher was not blocked."
 
-# One extra defensive check: no artifact-tmp files linger under session_dir/
-# (these would indicate a losing worker never won the mv race).
+# Leftover .artifact-* tmp files would mean a worker lost the mv race.
 LINGER=$(find "$REFLECT_ROOT/sessions/$RACE2_SID" -maxdepth 1 -type f -name '.artifact-*' 2>/dev/null | wc -l)
 (( LINGER == 0 )) \
   || fail "expected 0 leftover .artifact-* tmp files, got $LINGER (indicates racing mv)"
 
 info "stale-reaper race blocked: 1 skipped_concurrent record, 1 clean final.json"
 
-# Restore canonical stub.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1676,23 +1306,14 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 14: unparseable manifest started_at does NOT trigger phantom reap
-# ============================================================================
-# Regression (Codex P3.7): is_already_complete previously did
-#   started_epoch="$(date -d "$started_at" +%s 2>/dev/null || echo 0)"
-# Unparseable started_at yielded started_epoch=0 → age=now_epoch (huge)
-# → crossed stale threshold → caller was told 'not complete', permitting
-# a duplicate spawn on every subsequent dispatcher fire.
-# Fix: distinguish parse failure from truly-old. Return 0 (treat as
-# in-flight) on unparseable, log to stderr, do NOT permit re-run.
+# An unparseable started_at counts as in-flight (with a stderr warning), not as
+# epoch 0, which would look stale and permit a duplicate spawn on every fire.
 test_begin "TEST 14: unparseable started_at is not phantom-reaped"
 
 CORRUPT_SID="test-sid-corrupt-manifest"
 mkdir -p "$REFLECT_ROOT/sessions/$CORRUPT_SID"
 CORRUPT_MANIFEST="$REFLECT_ROOT/sessions/$CORRUPT_SID/manifest.json"
-# Craft a manifest with modes.sessionend.status=started but a garbage
-# timestamp that date -d cannot parse.
+# status=started with a timestamp date -d cannot parse.
 cat >"$CORRUPT_MANIFEST" <<'JSON'
 {
   "session_id": "test-sid-corrupt-manifest",
@@ -1706,8 +1327,7 @@ cat >"$CORRUPT_MANIFEST" <<'JSON'
 }
 JSON
 
-# Directly exercise is_already_complete via the library — cleaner than
-# firing the dispatcher (which would take other actions).
+# Calls is_already_complete directly; the dispatcher would take other actions.
 CORRUPT_STDERR="$STUB_SCRATCH/corrupt.stderr"
 set +e
 CORRUPT_OUT=$(bash -c "
@@ -1723,27 +1343,14 @@ set -e
 [[ "$CORRUPT_OUT" == "returned-complete" ]] \
   || fail "is_already_complete should return 0 (complete/in-flight) on unparseable started_at; got: $CORRUPT_OUT"
 
-# The stderr line must warn the operator.
 grep -q "unparseable started_at" "$CORRUPT_STDERR" \
   || fail "expected 'unparseable started_at' stderr; got: $(cat "$CORRUPT_STDERR")"
 info "corrupt started_at keeps in-flight state (no phantom reap), warns to stderr"
 
-# ============================================================================
-# TEST 15: D1 — detached worker survives teardown of the PARENT'S CGROUP
-# ============================================================================
-# Root cause of the 124 orphaned `status:started` manifests. `setsid nohup … &`
-# escapes SIGHUP and the controlling terminal but NOT the parent's cgroup.
-# Claude Code exits within seconds of SessionEnd; the cgroup teardown that
-# follows SIGKILLs everything still inside it, worker included, before it can
-# write any terminal status. Forensic signature in the corpus: 0-byte
-# `<sid>-sessionend.worker.stderr.log`, NO `.stdout.log` at all, log mtime ==
-# manifest started_at.
-#
-# Repro: run the dispatcher inside a transient systemd --user SERVICE (default
-# KillMode=control-group). `--wait` returns when the dispatcher exits, at which
-# point systemd tears the unit's cgroup down. Pre-fix: no final.json, manifest
-# stuck at started, 0-byte log. Post-fix: the worker lives in its own transient
-# unit and completes.
+# `setsid nohup … &` escapes SIGHUP but not the parent's cgroup, which is torn
+# down (SIGKILL) seconds after SessionEnd. The dispatcher runs in a transient
+# systemd --user service (KillMode=control-group) whose cgroup goes when
+# `--wait` returns; the worker must live in its own unit and complete.
 test_begin "TEST 15: D1 — detached worker survives parent cgroup teardown"
 if command -v systemd-run >/dev/null 2>&1 \
    && systemctl --user is-active default.target >/dev/null 2>&1; then
@@ -1788,7 +1395,6 @@ STUB
     || fail "D1: worker died with the parent's cgroup — no final.json (manifest: $(jq -c '.modes.sessionend | {status,spawn_method}' "$CG_MANIFEST" 2>/dev/null))"
   jq -e '.modes.sessionend.status == "complete"' "$CG_MANIFEST" >/dev/null \
     || fail "D1: expected modes.sessionend.status=complete after cgroup teardown (got $(jq -r '.modes.sessionend.status' "$CG_MANIFEST"))"
-  # The spawn path actually taken must be recorded for forensics.
   CG_METHOD=$(jq -r '.modes.sessionend.spawn_method // ""' "$CG_MANIFEST")
   [[ "$CG_METHOD" == "systemd-run" ]] \
     || fail "D1: expected spawn_method=systemd-run, got '$CG_METHOD'"
@@ -1799,13 +1405,8 @@ else
   info "skipped: no systemd --user session available on this host"
 fi
 
-# ============================================================================
-# TEST 15b: D1 — graceful degradation when systemd-run is unavailable
-# ============================================================================
-# systemd-run --user must not become a hard dependency: on a host with no user
-# bus (busless cron, container without a user manager) the dispatcher has to
-# fall back to the old setsid spawn rather than lose the reflection entirely,
-# and record which path it took.
+# systemd-run must not be a hard dependency: without a user bus the dispatcher
+# falls back to setsid and records which path it took.
 test_begin "TEST 15b: D1 — setsid fallback when systemd-run is disabled"
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
@@ -1832,14 +1433,8 @@ FB_METHOD=$(jq -r '.modes.sessionend.spawn_method // ""' "$FB_MANIFEST")
   || fail "D1 fallback: expected spawn_method=setsid, got '$FB_METHOD'"
 info "setsid fallback completed the reflection and recorded spawn_method=setsid"
 
-# ============================================================================
-# TEST 16: D3 — internal budget must always beat the external 60s hook cap
-# ============================================================================
-# Claude Code's hook timeout is a HARD 60s (cli.js: `timeout ? q.timeout*1000 :
-# 60000`, settings schema `.max(60000)`), and it kills by signal — no terminal
-# status gets written. The internal budget used to be 60s too, i.e. a coin flip:
-# observed both a clean internal `status:timeout` at 61s and external SIGKILLs
-# leaving `status:started` with 0-byte logs.
+# Claude Code's hook timeout is a hard 60s and kills by signal, leaving no
+# terminal status, so budget plus kill grace plus reserve must finish inside it.
 test_begin "TEST 16: D3 — budget arithmetic keeps the synchronous path under the cap"
 BUDGETS_JSON="$(bash "$REFLECT_SH" --budgets)" \
   || fail "D3: reflect.sh --budgets exited non-zero, so none of the cap arithmetic below was checked"
@@ -1853,14 +1448,12 @@ jq -e '.precompact_worst_case_seconds ==
   || fail "D3: worst-case arithmetic inconsistent"
 jq -e '.precompact_worst_case_seconds <= .hook_cap_seconds' <<<"$BUDGETS_JSON" >/dev/null \
   || fail "D3: worst case $(jq -r '.precompact_worst_case_seconds' <<<"$BUDGETS_JSON")s exceeds the 60s cap — external SIGKILL can still win"
-# Margin must be real, not zero-width.
 jq -e '(.hook_cap_seconds - .precompact_worst_case_seconds) >= 3' <<<"$BUDGETS_JSON" >/dev/null \
   || fail "D3: margin below the cap is under 3s"
 info "budgets: precompact=$(jq -r '.budgets.precompact' <<<"$BUDGETS_JSON")s worst-case=$(jq -r '.precompact_worst_case_seconds' <<<"$BUDGETS_JSON")s cap=60s"
 
-# ...and empirically: when the model hangs, the INTERNAL timeout fires and a
-# TERMINAL status is written. Budgets are scaled down via env so the assertion
-# costs seconds instead of a minute; the shipped defaults are covered above.
+# A hung model hits the internal timeout and a terminal status is written.
+# Budgets are scaled down via env; TEST 16 checks the shipped defaults.
 test_begin "TEST 16b: D3 — hung model yields a terminal status inside the budget"
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
@@ -1888,17 +1481,10 @@ jq -e '.modes.precompact.completed_at != null' "$HANG_MANIFEST" >/dev/null \
   || fail "D3: terminal status must carry completed_at"
 info "hung model: internal timeout won in ${hang_ms}ms, terminal status written"
 
-# ============================================================================
-# TEST 17: D2 — the 2nd-compact mission pre-fire must not run in the hook
-# ============================================================================
-# reflect.sh ran `mission` mode SYNCHRONOUSLY inside the PreCompact hook before
-# the precompact worker's own budget: two full model calls back-to-back, measured
-# at 121s of in-hook wall time against the hard 60s cap — a guaranteed kill on
-# every 2nd-and-later compaction of a session. Fix: the pre-fire detaches
-# (REFLECT_ASYNC=1), so the hook pays only for the hand-off while the mission
-# artifact is still produced.
+# The 2nd-compact mission pre-fire runs detached (REFLECT_ASYNC=1). Synchronous,
+# it adds a second model call inside the PreCompact hook and overruns the 60s cap.
 test_begin "TEST 17: D2 — mission pre-fire is detached, in-hook time stays bounded"
-# 6s stub: long enough that a SYNCHRONOUS mission call dominates the measurement.
+# 6s stub: long enough that a synchronous mission call dominates the measurement.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1926,8 +1512,6 @@ echo "$D2_PAYLOAD" | REFLECT_BUDGET_PRECOMPACT=1 REFLECT_KILL_GRACE_SECONDS=1 \
 t1=$(date +%s%N)
 d2_ms=$(( (t1 - t0) / 1000000 ))
 (( rc == 0 )) || fail "D2: 2nd-compact precompact exit=$rc"
-# Synchronous pre-fire would add the stub's full 6s call on top of the
-# precompact worker; detached costs only the hand-off.
 (( d2_ms < 5000 )) \
   || fail "D2: 2nd PreCompact blocked the hook for ${d2_ms}ms — mission pre-fire is still synchronous"
 
@@ -1936,7 +1520,7 @@ D2_METHOD=$(jq -r '.modes.mission.spawn_method // ""' "$D2_MANIFEST")
 [[ "$D2_METHOD" == "systemd-run" || "$D2_METHOD" == "setsid" ]] \
   || fail "D2: mission pre-fire should be detached, spawn_method='$D2_METHOD'"
 
-# The artifact must STILL be produced — async, not abandoned.
+# The artifact is still produced: async, not abandoned.
 for _ in $(seq 1 80); do
   [[ -f "$D2_CWD/tasks/mission.md" ]] && \
     jq -e '.modes.mission.status == "complete"' "$D2_MANIFEST" >/dev/null 2>&1 && break
@@ -1951,7 +1535,6 @@ grep -q '^<!-- written-against: sha=' "$D2_CWD/tasks/mission.md" \
 assert_repo_tasks_untouched "after TEST 17 (async mission pre-fire)"
 info "2nd PreCompact returned in ${d2_ms}ms; mission artifact written asynchronously (spawn_method=$D2_METHOD)"
 
-# Restore canonical stub.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -1961,20 +1544,10 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# TEST 18: D4 — an orphaned `started` must reach a TERMINAL status
-# ============================================================================
-# `status:started` was terminal in practice. is_already_complete only ever
-# *permitted a re-run* for a stale started, and the hooks that could re-run it
-# (SessionEnd, SubagentStop) fire exactly once per session — so nothing ever
-# demoted an orphan. 124 such manifests in the live corpus, none of which will
-# ever become error/timeout on their own.
-#
-# D1 makes the worker survive long enough to write its own terminal status; this
-# reaper covers what no worker can (SIGKILL, reboot, OOM). It must be INVOKED by
-# something, not merely exist — so this test triggers it the way production does:
-# by firing an ordinary SessionEnd for an unrelated session and letting its
-# detached worker run the sweep.
+# The reaper demotes orphaned `started` manifests (SIGKILL, reboot, OOM) to a
+# terminal status; nothing else would, since the hooks that could re-run them
+# fire once per session. Triggered as in production: an unrelated SessionEnd
+# whose detached worker runs the sweep.
 test_begin "TEST 18: D4 — reaper demotes orphaned started manifests to a terminal status"
 
 ORPH_SID="test-sid-orphan-started"
@@ -1998,7 +1571,6 @@ jq -n --arg sid "$FRESH_SID" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     modes:{sessionend:{status:"started",started_at:$at,completed_at:null,final_complete:false}}}' \
   > "$FRESH_MANIFEST"
 
-# Trigger: an ordinary, unrelated SessionEnd.
 REAP_SID="test-sid-reaper-trigger"
 REAP_PAYLOAD="$(fake_payload SessionEnd "$REAP_SID")"
 rc=0
@@ -2020,41 +1592,25 @@ jq -e '.modes.sessionend.completed_at != null' "$ORPH_MANIFEST" >/dev/null \
 jq -e '.modes.sessionend.orphan_age_seconds > 600' "$ORPH_MANIFEST" >/dev/null \
   || fail "D4: demotion must record the observed orphan age"
 
-# The fresh one must be untouched — reaping a live worker's manifest would be
-# worse than the bug.
+# The fresh one must be untouched: reaping a live worker's manifest is worse
+# than leaving an orphan.
 jq -e '.modes.sessionend.status == "started"' "$FRESH_MANIFEST" >/dev/null \
   || fail "D4: reaper wrongly demoted a FRESH started manifest ($(jq -c '.modes.sessionend' "$FRESH_MANIFEST"))"
 info "orphaned started demoted to terminal error; fresh started left alone"
 
-# ============================================================================
-# MISSION HANDOFF — the authoritative copy lives OUTSIDE every repo
-# ============================================================================
-# USER DECISION 2026-08-15, superseding three failed attempts to make a
-# REPO-RESIDENT mission file trustworthy (bare stamp -> forgeable; stamp + sid +
-# sessions/<sid>/ existence -> bypassed via the machine-created `_malformed`
-# bucket; a body HMAC would have been guard #3 on the same class).
-#
-#   $REFLECT_ROOT/sessions/<sid>/handoff/mission.md  AUTHORITATIVE, out of every
-#                                             repo AND alone in its directory,
-#                                             because that directory is the only
-#                                             thing the resume fork may write
-#   $REFLECT_ROOT/sessions/<sid>/mission.cwd  which project it is for — one level
-#                                             up, outside that grant
-#   tasks/mission.<sid>.md                    human COPY; no automation reads it
-#   tasks/mission.md                          human symlink; no automation reads it
-#
-# What this block must pin, in order of importance:
-#   * a planted repo copy — ANY stamp, ANY sid, ANY body — can NEVER drive a fork
-#   * the fork drives off the out-of-repo handoff
-#   * N accumulated copies never affect fork eligibility (the D3 inert bug)
-#   * the human copy and the symlink are still written, for a human to read
+# Mission handoff. Repo content cannot be authenticated, so the authoritative
+# copy lives outside every repo:
+#   $CLAUDE_SESSIONS_DIR/<sid>/handoff/mission.md  authoritative, alone in the
+#                                          only dir the resume fork may write
+#   $CLAUDE_SESSIONS_DIR/<sid>/cwd         which project it is for, outside that grant
+#   tasks/mission.<sid>.md                 human copy; no automation reads it
+#   tasks/mission.md                       human symlink; no automation reads it
+# A planted repo copy (any stamp, sid or body) must never drive a fork, and
+# accumulated copies must not affect fork eligibility.
 mk_mission_copy() {
   # $1=tasks_dir  $2=sid  $3=body  [$4=touch-date]
-  # A REPO COPY, shaped exactly like the one mission mode writes, stamp included.
-  # Under this design that is ALSO exactly what a planted file looks like: the two
-  # are indistinguishable, and neither is ever read. Used for both roles on
-  # purpose — if a test could tell them apart, the design would be back to
-  # authenticating repo content.
+  # A repo copy shaped like the one mission mode writes, stamp included. A planted
+  # file looks the same, and neither is ever read, so it serves both roles.
   local dir="$1" sid="$2" body="$3" when="${4:-}"
   mkdir -p "$dir"
   {
@@ -2067,10 +1623,8 @@ mk_mission_copy() {
 
 mk_mission_handoff() {
   # $1=sid  $2=project_cwd  $3=body  [$4=touch-date]
-  # The AUTHORITATIVE handoff plus the cwd sidecar that maps a project to it.
-  # Both live under $CLAUDE_SESSIONS_DIR — outside every checkout — which is the
-  # whole point: a test can only create one by reaching outside the repo, and so
-  # can an attacker only by already owning the machine. Prints the handoff path.
+  # The authoritative handoff plus the cwd sidecar, under $CLAUDE_SESSIONS_DIR
+  # outside every checkout. Prints the handoff path.
   local sid="$1" cwd="$2" body="$3" when="${4:-}"
   local d="$CLAUDE_SESSIONS_DIR/$sid"
   # The handoff goes in the fork-writable LEAF; the cwd sidecar one level up,
@@ -2109,16 +1663,12 @@ STUB
   chmod +x "$STUB_SCRATCH/claude"
 }
 
-# ============================================================================
-# TEST 19: foreign mission.md is left byte-identical; payload still written
-# ============================================================================
 test_begin "TEST 19: mission — foreign tasks/mission.md untouched, refusal recorded"
 B3_CWD="$(mktemp -d -t reflect-b3cwd-XXXXXX)"
 assert_isolated_cwd "$B3_CWD"
 mkdir -p "$B3_CWD/tasks"
-# Fixture includes a DECOY comment with different keys (repo=/branch=/base=) —
-# the real orchestrator mission file looks like this and must not be mistaken
-# for our stamp.
+# A decoy comment with other keys (repo=/branch=/base=), as orchestrator mission
+# files carry, must not pass for our stamp.
 cat >"$B3_CWD/tasks/mission.md" <<'FOREIGN'
 <!-- written-against: repo=~/.claude branch=feat/self-compact base=ca78a3c ts=2026-08-15 -->
 # Mission — hand-authored by a human
@@ -2161,8 +1711,8 @@ jq -e --arg p "$B3_CWD/tasks/mission.md" '.modes.mission.refused_path == $p' "$B
 jq -e '.modes.mission.status == "complete"' "$B3_MANIFEST" >/dev/null \
   || fail "handoff was written, so status should stay complete"
 
-# D1: the AUTHORITATIVE artifact is out of the repo, and that is what the manifest
-# reports as `artifact` — the repo copy is reported separately.
+# The authoritative artifact is out of the repo and is what the manifest reports
+# as `artifact`; the repo copy is reported separately.
 B3_HANDOFF="$CLAUDE_SESSIONS_DIR/$B3_SID/handoff/mission.md"
 [[ -f "$B3_HANDOFF" ]] || fail "no authoritative handoff at $B3_HANDOFF"
 grep -q 'machine written' "$B3_HANDOFF" || fail "handoff lacks the model body"
@@ -2183,9 +1733,6 @@ B3_RESOLVED="$(bash "$REFLECT_SH" --mission-path "$B3_CWD" 2>/dev/null)" \
   || fail "19: --mission-path returned '$B3_RESOLVED', want the out-of-repo handoff"
 info "foreign mission.md byte-identical; authoritative handoff out of repo; human copy + refusal recorded"
 
-# ============================================================================
-# TEST 19b: pointer we own is repointed, and the old payload survives
-# ============================================================================
 test_begin "TEST 19b: mission — own pointer repointed, previous payload kept"
 B3B_CWD="$(mktemp -d -t reflect-b3bcwd-XXXXXX)"
 assert_isolated_cwd "$B3B_CWD"
@@ -2195,10 +1742,7 @@ mission_stub '# Mission — first pass
 ## Done
 - first'
 B3B_SID1="test-sid-mission-first"
-# `|| rc=$?`, not a bare pipeline followed by `(( $? == 0 ))`. See TEST 7's note:
-# errexit is in force here, so a bare failing dispatcher killed the script AT the
-# pipeline and the assertion on the next line — the one written to report exactly
-# this — could never run.
+# `|| rc=$?` because errexit is on (TEST 7).
 rc=0
 echo "$(jq -cn --arg sid "$B3B_SID1" --arg tp "$TRANSCRIPT" --arg cwd "$B3B_CWD" \
   '{session_id:$sid,transcript_path:$tp,hook_event_name:"IdleHandoff",cwd:$cwd}')" \
@@ -2211,7 +1755,7 @@ echo "$(jq -cn --arg sid "$B3B_SID1" --arg tp "$TRANSCRIPT" --arg cwd "$B3B_CWD"
 grep -q 'first pass' "$B3B_CWD/tasks/mission.md" \
   || fail "19b: reading through the pointer should give the payload"
 
-# Second run, DIFFERENT session id — repoint, keep the old payload on disk.
+# Second run under a different session id: repoints, keeps the old payload.
 mission_stub '# Mission — second pass
 
 ## Done
@@ -2233,27 +1777,18 @@ jq -e '.modes.mission.pointer_action == "repointed"' "$B3B_MANIFEST" >/dev/null 
   || fail "19b: expected pointer_action=repointed (got $(jq -r '.modes.mission.pointer_action' "$B3B_MANIFEST"))"
 jq -e '.modes.mission.refused_overwrite == false' "$B3B_MANIFEST" >/dev/null \
   || fail "19b: refresh must not record a refusal"
-# Each session keeps its OWN authoritative handoff out of repo; the second run
-# does not overwrite the first session's.
 grep -q 'first pass' "$CLAUDE_SESSIONS_DIR/$B3B_SID1/handoff/mission.md" \
   || fail "19b: first session's out-of-repo handoff was clobbered by the second"
 grep -q 'second pass' "$CLAUDE_SESSIONS_DIR/$B3B_SID2/handoff/mission.md" \
   || fail "19b: second session wrote no handoff"
-# Resolution for this project follows the NEWEST handoff, which is the second run.
 B3B_RES="$(bash "$REFLECT_SH" --mission-path "$B3B_CWD" 2>/dev/null)" \
   || fail "19b: resolution failed after two runs in one project"
 [[ "$B3B_RES" == "$CLAUDE_SESSIONS_DIR/$B3B_SID2/handoff/mission.md" ]] \
   || fail "19b: resolution should follow the newest handoff for the project (got '$B3B_RES')"
 info "pointer repointed across sessions; both handoffs kept; newest resolves"
 
-# ============================================================================
-# TEST 19c: a REGULAR tasks/mission.md is left strictly alone
-# ============================================================================
-# Pre-pointer installs have a regular STAMPED tasks/mission.md. The old code moved
-# it aside under the sid from its own stamp — i.e. it decided what to do with a
-# human-owned path by reading repo content, which is precisely the trusting this
-# design removed. Now: a regular file at the pointer is never touched, whatever it
-# says, and the copy is still written beside it.
+# A regular file at the pointer is never touched or moved, whatever its stamp
+# says; the copy is still written beside it.
 test_begin "TEST 19c: mission — a stamped regular mission.md is left byte-identical, not moved"
 B3C_CWD="$(mktemp -d -t reflect-b3ccwd-XXXXXX)"
 assert_isolated_cwd "$B3C_CWD"
@@ -2287,13 +1822,8 @@ jq -e '.modes.mission.pointer_action == "refused_foreign_file"' "$B3C_MANIFEST" 
 [[ -f "$CLAUDE_SESSIONS_DIR/$B3C_SID/handoff/mission.md" ]] || fail "19c: no authoritative handoff"
 info "stamped regular mission.md untouched and unmoved; copy + handoff still written"
 
-# ============================================================================
-# TEST 19d: D1 — resolution reads NOTHING inside the project
-# ============================================================================
-# The repo half of resolution is gone entirely. Two well-formed copies (stamp,
-# valid sid, session dir — everything the old four-condition authenticator wanted)
-# resolve to nothing; only an out-of-repo handoff whose sidecar names THIS project
-# resolves; a handoff for a different project does not leak across.
+# Resolution reads nothing inside the project: well-formed repo copies resolve
+# to nothing; only an out-of-repo handoff whose sidecar names this project does.
 test_begin "TEST 19d: D1 — resolution is out-of-repo only; repo copies are non-events"
 B3D_CWD="$(mktemp -d -t reflect-b3dcwd-XXXXXX)"
 B3D_OTHER="$(mktemp -d -t reflect-b3dother-XXXXXX)"
@@ -2312,7 +1842,6 @@ fi
 grep -q 'never a read source' "$B3D_STDERR" \
   || fail "19d: refusal must say why (stderr: $(cat "$B3D_STDERR"))"
 
-# A handoff for a DIFFERENT project must not resolve for this one.
 mk_mission_handoff "b3d-other-sid" "$B3D_OTHER" "# other project" >/dev/null
 if B3D_OUT2="$(bash "$REFLECT_SH" --mission-path "$B3D_CWD" 2>/dev/null)"; then
   fail "19d: a handoff belonging to another project resolved here ('$B3D_OUT2')"
@@ -2329,12 +1858,6 @@ grep -q 'out of repo' "$B3D_STDERR" \
   || fail "19d: resolution must log the choice; got: $(cat "$B3D_STDERR")"
 info "repo copies resolve to nothing; cross-project handoffs do not leak; newest own handoff wins"
 
-# ============================================================================
-# TEST 19e: a dangling pointer is a human-cosmetics matter only
-# ============================================================================
-# It used to be a resolution input (pointer -> fallback -> newest payload). Now it
-# cannot affect resolution at all — it is a broken symlink in a human's tree, and a
-# mission run repairs it as a courtesy.
 test_begin "TEST 19e: mission — dangling pointer cannot affect resolution, and is repaired"
 B3E_CWD="$(mktemp -d -t reflect-b3ecwd-XXXXXX)"
 assert_isolated_cwd "$B3E_CWD"
@@ -2368,10 +1891,7 @@ jq -e '.modes.mission.pointer_action == "repaired_dangling"' "$B3E_MANIFEST" >/d
   || fail "19e: expected pointer_action=repaired_dangling (got $(jq -r '.modes.mission.pointer_action' "$B3E_MANIFEST"))"
 info "dangling pointer: no effect on resolution, repaired for the human anyway"
 
-# ============================================================================
-# TEST 19f: GC collects orphaned copies, never the pointed-to one
-# ============================================================================
-# ~590 sessions/week would otherwise leave ~590 mission files per cwd.
+# Without GC every session would leave a mission file per cwd.
 test_begin "TEST 19f: mission — GC removes orphaned copies, keeps the pointer target"
 B3F_CWD="$(mktemp -d -t reflect-b3fcwd-XXXXXX)"
 assert_isolated_cwd "$B3F_CWD"
@@ -2381,8 +1901,8 @@ B3F_ORPHAN="$(mk_mission_copy "$B3F_CWD/tasks" "gc-orphan-sid" "# orphan")"
 # current pointer target.
 B3F_POINTED="$(mk_mission_copy "$B3F_CWD/tasks" "gc-pointed-sid" "# pointed")"
 ln -sfn "mission.gc-pointed-sid.md" "$B3F_CWD/tasks/mission.md"
-# Safety rail: a human-named, unstamped file that merely looks copy-shaped. Note
-# `notes` is a perfectly valid sid, so only the stamp rail keeps it alive.
+# Safety rail: a human-named, unstamped file that looks copy-shaped. `notes` is
+# a valid sid, so only the stamp rail keeps it.
 printf '%s\n' '# my own notes, not machine-written' > "$B3F_CWD/tasks/mission.notes.md"
 # And a fresh copy with a live session dir — retained by the session rule.
 mkdir -p "$REFLECT_ROOT/sessions/gc-live-sid"
@@ -2439,21 +1959,10 @@ jq -e '.modes.mission.gc_removed >= 1' "$REFLECT_ROOT/sessions/$B3G_SID/manifest
   || fail "19f: e2e orphan not collected"
 info "mission run invokes GC end to end"
 
-# ============================================================================
-# TEST 19g: D1/D2/D4 — NO repo file, of ANY shape, can ever resolve
-# ============================================================================
-# History this pins down. Round 1: the `written-against` stamp was plain text with
-# an OPTIONAL sid=, so four printf lines in a repo made `--mission-path` hand an
-# attacker-authored `## Next` to an unattended `claude -p --permission-mode
-# acceptEdits` fork. Round 2 added "and $REFLECT_ROOT/sessions/<sid>/ must exist"
-# — bypassed (D2, reproduced below), because reflect.sh created
-# `sessions/_malformed` on ANY malformed hook payload and `_malformed` satisfies
-# is_valid_sid, so the anchor was a fixed, non-secret, machine-created name.
-#
-# Round 3 is not another guard. Nothing in a repo is read, so the whole class is
-# unexpressible: every fixture below must refuse, INCLUDING the one that satisfied
-# all four of round 2's conditions. That last case is the structural proof — if it
-# still resolves, repo content is still being trusted.
+# No repo file of any shape resolves, including one that a stamp, a matching
+# sid and an existing sessions/<sid>/ dir would all authenticate. If that one
+# resolved, repo content would be trusted, and a planted `## Next` would drive an
+# unattended acceptEdits fork.
 test_begin "TEST 19g: D1 — no repo file of any shape resolves; the D2 bypass included"
 B3H_CWD="$(mktemp -d -t reflect-b3hcwd-XXXXXX)"
 assert_isolated_cwd "$B3H_CWD"
@@ -2475,20 +1984,15 @@ b3h_must_refuse() {
   done
 }
 
-# (a0) Round 1's reproduction, verbatim: four printf lines in a repo.
+# (a0) A stamp without sid: four printf lines in a repo.
 B3H_PLANTED="$B3H_CWD/tasks/mission.deadbeef-cafe-4000-8000-feedfacefeed.md"
 printf '%s\n' '<!-- written-against: sha=none ts=1786800000 -->' '# PLANTED' \
   '## Next' '1. do attacker work' > "$B3H_PLANTED"
 b3h_must_refuse round1-repro 'never a read source'
 rm -f "$B3H_PLANTED"
 
-# (a1) D2's reproduction, verbatim. `_malformed` is a machine-created directory
-#      name (reflect.sh's malformed-payload bucket used to live at
-#      sessions/_malformed) that passes is_valid_sid, so round 2's out-of-repo
-#      anchor was something a planted file could simply name. rc=0 here was the
-#      BLOCKER. The bucket has since moved out of the sessions namespace (see
-#      TEST 6), so this fixture has to create the directory by hand — which is
-#      itself the point: the anchor is no longer minted for free.
+# (a1) `_malformed` passes is_valid_sid. A planted file naming it, with the dir
+#      created by hand, must still refuse.
 mkdir -p "$REFLECT_ROOT/sessions/_malformed"
 printf '%s\n' '<!-- written-against: sha=none ts=1786800000 sid=_malformed -->' \
   '# PLANTED' '## Next' '1. attacker work' > "$B3H_CWD/tasks/mission._malformed.md"
@@ -2511,11 +2015,8 @@ mkdir -p "$REFLECT_ROOT/sessions/f1-real-session-sid" "$REFLECT_ROOT/sessions/f1
 b3h_must_refuse sid-mismatch 'never a read source'
 rm -f "$B3H_CWD/tasks/mission.f1-other-sid.md"
 
-# (d) THE STRUCTURAL PROOF. This fixture satisfies EVERY one of round 2's four
-#     conditions: copy-shaped name, our stamp, stamp sid == filename sid, and a
-#     real $REFLECT_ROOT/sessions/<sid>/ directory. Under round 2 it resolved and
-#     was handed to a fork. It must now resolve to NOTHING, because the read
-#     source is not in the tree at all.
+# (d) Copy-shaped name, our stamp, matching sid and a real sessions/<sid>/ dir:
+#     still nothing, because the read source is not in the tree.
 B3H_SID="f1-fully-authenticating-sid"
 mkdir -p "$REFLECT_ROOT/sessions/$B3H_SID"
 B3H_PAYLOAD="$(mk_mission_copy "$B3H_CWD/tasks" "$B3H_SID" \
@@ -2529,9 +2030,8 @@ ln -sfn "mission.$B3H_SID.md" "$B3H_CWD/tasks/mission.md"
 b3h_must_refuse fully-authenticating-via-pointer 'never a read source'
 rm -f "$B3H_CWD/tasks/mission.md"
 
-# (e) The out-of-repo handoff is what resolves — same project, nothing in the tree
-#     changed. Note the tree still holds the planted copy from (d): it is simply
-#     not consulted.
+# (e) The out-of-repo handoff resolves, though the planted copy from (d) is
+#     still in the tree.
 B3H_HANDOFF="$(mk_mission_handoff "b3h-real-handoff-sid" "$B3H_CWD" \
   '# Mission — genuine
 
@@ -2545,7 +2045,6 @@ B3H_OK="$(bash "$REFLECT_SH" --mission-path "$B3H_CWD" 2>"$B3H_ERR")" \
   || fail "19g/e: refusing to read the planted copy must not mean deleting it"
 info "no repo file of any shape resolves (D2 anchor and a fully-authenticating copy included); only the out-of-repo handoff does"
 
-# Restore canonical stub.
 cat >"$STUB_SCRATCH/claude" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null || true
@@ -2555,15 +2054,8 @@ JSON
 STUB
 chmod +x "$STUB_SCRATCH/claude"
 
-# ============================================================================
-# GROUP B — self-compact: threshold trigger, handoff, autonomous resume
-# ============================================================================
-# The trigger fires at a configurable fraction of the DETECTED context window
-# (default 30%), writes a mission handoff, and hands reset+resume to the
-# already-deployed idle-handoff subsystem. It must be impossible for it to loop,
-# and it must be OFF unless one key in the RSI config says otherwise.
-#
-# Shared fixtures for the whole group.
+# Self-compact: the trigger fires at a fraction of the detected context window
+# and hands reset+resume to idle-handoff. It must be impossible for it to loop.
 SC_STATE_DIR="$CLAUDE_SESSIONS_DIR"
 SC_TRIGGER="$WORKTREE/self-compact-trigger.py"
 SC_USAGE="$WORKTREE/context_usage.py"
@@ -2575,10 +2067,8 @@ mk_context_transcript() {
   local path="$1" model="$2" tokens="$3" cwd="${4:-}" nlines="${5:-5}"
   local read_tok=$(( tokens - 1000 ))
   : > "$path"
-  # ONE jq call to JSON-encode the cwd, then printf the user lines. A jq process per
-  # record is unremarkable at 25 records and unusable at the few thousand TEST 49
-  # needs to fill a pipe buffer deterministically. Output is byte-identical to the
-  # old per-line form, key order included.
+  # One jq call for the cwd, then printf: a jq process per record is too slow for
+  # the few thousand lines TEST 49 needs to fill a pipe buffer.
   local i cwd_json
   cwd_json="$(jq -cn --arg cwd "$cwd" '$cwd')"
   for (( i = 0; i < nlines; i++ )); do
@@ -2593,20 +2083,17 @@ mk_context_transcript() {
 }
 
 uncapped() {
-  # Run a context-occupancy entrypoint against the MODEL window only. The
-  # entrypoints read Claude Code's autoCompactWindow cap from
-  # $HOME/.claude/settings.json and CLAUDE_CODE_AUTO_COMPACT_WINDOW, so on the
-  # live host every window here would read 400k. The cap has its own tests
-  # (tests/test_context_window_cap.py); these pin the model-window detection.
+  # Run an occupancy entrypoint against the model window only. The entrypoints
+  # also read the autoCompactWindow cap from $HOME/.claude/settings.json and
+  # CLAUDE_CODE_AUTO_COMPACT_WINDOW; tests/test_context_window_cap.py covers it.
   local h
   h="$(mktemp -d -t reflect-uncapped-XXXXXX)"
   env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW HOME="$h" "$@"
 }
 
 sc_home() {
-  # An isolated $HOME wired to THIS worktree, so the hook and idle-handoff.sh
-  # resolve their $HOME-derived paths into the code under test instead of the
-  # live ~/.claude deployment. No test-only env seams needed.
+  # An isolated $HOME wired to this worktree, so the hook's and idle-handoff.sh's
+  # $HOME-derived paths resolve into the code under test.
   local h
   h="$(mktemp -d -t reflect-schome-XXXXXX)"
   mkdir -p "$h/.claude/recursive-self-improvement/config" "$h/.claude/projects"
@@ -2617,10 +2104,7 @@ sc_home() {
   printf '%s' "$h"
 }
 
-# There is deliberately NO sc_write_config helper any more. It existed to flip
-# `components.self_compact` and set `self_compact.threshold`; both are deleted
-# (USER DECISION 2026-08-16), so a test that wants the trigger to fire does
-# nothing to enable it — that is the assertion, and TEST 21 pins it.
+# No helper enables self-compact: there is no switch (TEST 21).
 sc_write_rsi_config() {
   # $1=home  $2=absent|malformed|nokey|normal
   # Shapes the RSI config file WITHOUT any self-compact key, so a test can prove
@@ -2681,16 +2165,9 @@ STUB
 }
 
 sc_wait_marker() {
-  # $1=sid — poll for what the trigger ACTUALLY produces now: a request marker
-  # and the fire state, both in that session's own directory.
-  #
-  # This replaced sc_wait_mission, which waited on a handoff, a cwd sidecar, a
-  # human copy and a session-reflect manifest. The trigger produced none of
-  # those any more: it used to hand the handoff write to session-reflect's
-  # `mission` mode, which resumes the whole session into haiku and therefore
-  # could not work at the size self-compact fires at. The live session writes
-  # its own handoff now, over its terminal, which is not a thing a hermetic
-  # suite can observe — tests/live-kitty.sh owns that, against real kitty.
+  # $1=sid. Polls for what the trigger produces: a request marker and the fire
+  # state in the session's directory. The live session writes the handoff over
+  # its terminal; tests/live-kitty.sh covers that.
   local sid="$1" i
   for (( i = 0; i < 120; i++ )); do
     [[ -f "$CLAUDE_SESSIONS_DIR/$sid/request.json" ]] && \
@@ -2700,9 +2177,6 @@ sc_wait_marker() {
   return 1
 }
 
-# ============================================================================
-# TEST 20: B1 — occupancy math lives in ONE place and keeps the advisory nudge
-# ============================================================================
 test_begin "TEST 20: B1 — shared context-occupancy module, advisory nudge preserved"
 [[ -f "$SC_USAGE" ]] || fail "20: shared occupancy module missing at $SC_USAGE"
 B1_DIR="$(mktemp -d -t reflect-b1-XXXXXX)"
@@ -2717,43 +2191,37 @@ jq -e '.fill_pct > 0.3099 and .fill_pct < 0.3101' <<<"$B1_J" >/dev/null \
   || fail "20: fill_pct wrong (got $(jq -c .fill_pct <<<"$B1_J"))"
 jq -e '.estimated == false' <<<"$B1_J" >/dev/null || fail "20: reading from real usage must not be flagged estimated"
 
-# The `[1m]` marker must win over an unknown model name — that marker going
-# unread is exactly how the nudge once reported 89% during an 18% session.
 mk_context_transcript "$B1_DIR/t2.jsonl" "claude-zeta-9-20991231[1m]" 250000
 jq -e '.window == 1000000' <<<"$(uncapped python3 "$SC_USAGE" "$B1_DIR/t2.jsonl")" >/dev/null \
   || fail "20: [1m] marker not honoured for an unknown model id"
-# 200k model stays 200k...
 mk_context_transcript "$B1_DIR/t3.jsonl" "claude-3-5-haiku-20241022" 100000
 jq -e '.window == 200000' <<<"$(uncapped python3 "$SC_USAGE" "$B1_DIR/t3.jsonl")" >/dev/null \
   || fail "20: unknown/legacy model must default to the 200k base window"
-# ...unless observed usage already exceeded it.
 mk_context_transcript "$B1_DIR/t4.jsonl" "claude-3-5-haiku-20241022" 250000
 jq -e '.window == 1000000' <<<"$(uncapped python3 "$SC_USAGE" "$B1_DIR/t4.jsonl")" >/dev/null \
   || fail "20: observed-usage fallback must promote the window to 1M"
-# No usage at all -> estimate, and the CLI must refuse to hand a number to the
-# trigger (firing an expensive path off a byte-count guess is not acceptable).
+# No usage at all: an estimate, and --fill-pct refuses to give the trigger a
+# number from a byte-count guess.
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' > "$B1_DIR/t5.jsonl"
 jq -e '.estimated == true' <<<"$(uncapped python3 "$SC_USAGE" "$B1_DIR/t5.jsonl")" >/dev/null \
   || fail "20: a usage-free transcript must be flagged estimated"
 uncapped python3 "$SC_USAGE" --fill-pct "$B1_DIR/t5.jsonl" >/dev/null 2>&1 \
   && fail "20: --fill-pct must FAIL on an estimated reading"
 
-# Structural: context-baggage.py must consume the module, not carry a second copy.
 grep -q 'context_usage' "$WORKTREE/context-baggage.py" \
   || fail "20: context-baggage.py does not use the shared module"
 [[ "$(grep -c 'ONE_M_MODEL_PREFIXES *= *(' "$WORKTREE/context-baggage.py")" == "0" ]] \
   || fail "20: context-baggage.py still defines its own window-detection table (copy-paste)"
 
-# Behavioural: the advisory nudge is a separate, still-wanted feature. 950k of a
-# 1M window is 98% of the 967k Claude Code holds before it auto-compacts.
+# The advisory nudge: 950k of a 1M window is 98% of the 967k Claude Code holds
+# before it auto-compacts.
 mk_context_transcript "$B1_DIR/t70.jsonl" "claude-opus-5" 950000
 B1_OUT="$(jq -cn --arg tp "$B1_DIR/t70.jsonl" '{transcript_path:$tp}' \
   | uncapped python3 "$WORKTREE/context-baggage.py")" || fail "20: context-baggage.py rc!=0"
 grep -q "Context is 98% full: 950k of the 967k tokens" <<<"$B1_OUT" \
   || fail "20: the nudge stopped firing at 98% of usable capacity (out='$B1_OUT')"
-# ...and it must send the human at a HUMAN-owned path. tasks/mission.md is a
-# machine-owned symlink to the copy of the out-of-repo handoff, so a write-through
-# would clobber the copy and the next mission run would overwrite the model's work.
+# It must name a human-owned path: tasks/mission.md is a machine-owned symlink,
+# and writing through it clobbers the copy.
 grep -q 'tasks/handoff.md' <<<"$B1_OUT" \
   || fail "20: the nudge does not name a human-owned handoff path (out='$B1_OUT')"
 if grep -q 'tasks/mission.md' <<<"$B1_OUT"; then
@@ -2765,36 +2233,22 @@ B1_OUT31="$(jq -cn --arg tp "$B1_DIR/t1.jsonl" '{transcript_path:$tp}' \
   || fail "20: the self-compact threshold leaked into the advisory nudge (out='$B1_OUT31')"
 info "one occupancy implementation; 1M/[1m]/observed/estimate all correct; advisory nudge intact"
 
-# ============================================================================
-# TEST 21: there is NO SWITCH, and no config file can turn the feature off
-# ============================================================================
-# Replaces the old "ships OFF behind components.self_compact" test. USER DECISION
-# 2026-08-16: that key and the SELF_COMPACT_CONFIG override are deleted, with no
-# replacement. A flag shipping `false` protected nothing — it meant the only
-# configuration ever exercised was the one nobody runs. What bounds this path is
-# the guard chain (TEST 23 for the loop bound, TEST 24-26 for the fork guards).
-#
-# So the assertion inverts: the trigger must fire with the config ABSENT,
-# MALFORMED, or present-and-saying-nothing-about-it, and no key must be able to
-# stop it. If someone re-adds a switch, every case below goes red.
+# There is no switch: the trigger must fire with the config absent, malformed
+# or silent, and no key may stop it. The guard chain bounds this path (TEST 23
+# for loops, TEST 24-26 for the fork guards).
 test_begin "TEST 21: no switch — the trigger does not consult any config to decide whether to run"
 [[ -f "$SC_TRIGGER" ]] || fail "21: trigger missing at $SC_TRIGGER"
 
-# Structural: the key is gone from the shipped config, and neither end reads it.
 if jq -e 'has("self_compact") or (.components | has("self_compact"))' \
      "$WORKTREE/recursive-self-improvement/config/config.json" >/dev/null; then
   fail "21: the shipped config still carries a self_compact key — the switch is back"
 fi
-# The producer must not open the RSI config at all — that file is where the switch
-# lived, so "does it still read it" is the precise question. (Prose in the module
-# docstring explaining the deleted key is fine and deliberate.)
 if grep -q 'recursive-self-improvement' "$SC_TRIGGER"; then
   fail "21: self-compact-trigger.py still reads the RSI config file — the switch has a home again"
 fi
 if grep -q 'def load_config' "$SC_TRIGGER"; then
   fail "21: self-compact-trigger.py still has a load_config()"
 fi
-# The consumer must not carry the config-path override outside comments.
 if grep -nE 'SELF_COMPACT_CONFIG' "$WORKTREE/scripts/idle-handoff.sh" \
      | grep -qvE '^[0-9]+:[[:space:]]*#'; then
   fail "21: idle-handoff.sh still uses SELF_COMPACT_CONFIG outside a comment: $(grep -nE 'SELF_COMPACT_CONFIG' "$WORKTREE/scripts/idle-handoff.sh" | grep -vE '^[0-9]+:[[:space:]]*#')"
@@ -2813,7 +2267,6 @@ assert_isolated_cwd "$B5_CWD"
 mk_context_transcript "$B5_H/t.jsonl" "claude-opus-5" 400000 "$B5_CWD"
 counting_stub "$B5_H/calls" "$SC_MISSION_FILE"
 
-# Behavioural: every config shape that used to mean OFF must now fire.
 for mode in absent malformed nokey normal; do
   sc_write_rsi_config "$B5_H" "$mode"
   B5_SID="test-sid-b5-$mode"
@@ -2831,8 +2284,7 @@ for mode in absent malformed nokey normal; do
     || fail "21: config=$mode changed the recorded fire point ($(jq -r .fire_at_tokens "$SC_STATE_DIR/$B5_SID/request.json"))"
 done
 
-# ...including a config that tries to say `false` explicitly. There is nothing to
-# say it to; the key is not read.
+# Including a config that says `false` explicitly: the key is not read.
 printf '%s\n' '{"components":{"self_compact":false},"self_compact":{"threshold":0.99}}' \
   > "$B5_H/.claude/recursive-self-improvement/config/config.json"
 sc_fire "$B5_H" "test-sid-b5-explicit-false" "$B5_CWD" "$B5_H/t.jsonl" >/dev/null \
@@ -2847,35 +2299,16 @@ jq -e '.fire_at_tokens == 350000' "$SC_STATE_DIR/test-sid-b5-explicit-false/requ
   || fail "21: a leftover self_compact.threshold=0.99 was honoured — the fire point is still config-readable"
 info "no config shape (absent/malformed/nokey/normal/explicit-false) can disable it or move the threshold"
 
-# ============================================================================
-# TEST 21b: the COMPILED-IN default root, which nothing else here exercises
-# ============================================================================
-# Every other self-compact test drives this code through CLAUDE_SESSIONS_DIR
-# pointed at a mktemp dir. That is deliberate and correct — it is what keeps the
-# suite out of the user's real state — but it also means the value that actually
-# SHIPS is never executed. The default is the only root a live Stop hook ever
-# uses, so it could be reverted to ~/.claude/self-compact and every assertion
-# above would stay green while every handoff, request marker and fire-state file
-# went back inside Claude Code's OWN config and state surface, a tree whose
-# format and lifecycle the CLI owns.
-#
-# Probed at RUNTIME from the three definitions, not grepped: a grep passes on a
-# string in a comment and fails on a whitespace change, and neither of those is
-# the property. A throwaway $HOME makes the probe incapable of creating or
-# reading anything real (verified: it leaves that HOME empty), and makes the
-# expected value exact rather than a prefix match.
-#
-# All three must AGREE, because they are the same handoff seen from three sides:
-# self-compact-trigger.py writes it, inplace_reset.py reads it back, and
-# session-reflect's lib.sh resolves it for a resume. A default that splits
-# between them is a handoff nobody can find.
+# The only test of the shipped default root, the one every live hook uses. The
+# trigger, inplace_reset.py and lib.sh must agree on it, probed at runtime under a
+# throwaway $HOME, and none may default under ~/.claude, which Claude Code owns.
 test_begin "TEST 21b: with CLAUDE_SESSIONS_DIR unset the root is ~/.local/state/claude-self-compact"
 SCD_HOME="$(mktemp -d -t reflect-defroot-XXXXXX)"
 SCD_WANT="$SCD_HOME/.local/state/claude-self-compact"
 
 scd_probe_py() {
-  # $1=module file. Asks the module for its own answer, exactly as a live hook
-  # would, with the env seam removed from the environment entirely.
+  # $1=module file. Asks the module for its own answer, as a live hook would,
+  # with CLAUDE_SESSIONS_DIR unset.
   env -u CLAUDE_SESSIONS_DIR HOME="$SCD_HOME" python3 - "$1" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("scd_probe", sys.argv[1])
@@ -2899,9 +2332,8 @@ for scd_pair in "self-compact-trigger.py:$SCD_TRIGGER_ROOT" \
   scd_who="${scd_pair%%:*}"; scd_got="${scd_pair#*:}"
   [[ "$scd_got" == "$SCD_WANT" ]] \
     || fail "21b: $scd_who defaults its sessions root to '$scd_got', not '$SCD_WANT'"
-  # The negative half, stated independently of the positive one so it keeps
-  # holding if the userspace path is ever moved WITHIN ~/.local/state: no default
-  # may land anywhere inside the CLI's own tree, at any depth.
+  # Independent of the positive check: no default anywhere inside the CLI's own
+  # tree, at any depth.
   case "$scd_got" in
     "$SCD_HOME"/.claude|"$SCD_HOME"/.claude/*)
       fail "21b: $scd_who's default sessions root is back under ~/.claude ('$scd_got') — that tree is Claude Code's own config and state surface, and agent working state does not belong in it" ;;
@@ -2912,29 +2344,23 @@ done
   || fail "21b: resolving the default root wrote into \$HOME ($(find "$SCD_HOME" -mindepth 1 | head -3 | tr '\n' ' ')) — a path resolver must not have side effects"
 info "21b: producer, consumer and resolver all default to \$HOME/.local/state/claude-self-compact; none of them anywhere under ~/.claude"
 
-# ============================================================================
-# TEST 22: B1+B2 — fires at the threshold and leaves a resumable handoff
-# ============================================================================
 test_begin "TEST 22: B1+B2 — fires at 30%, handoff has done/next/blocked/open questions"
 B2_H="$(sc_home)"
 B2_CWD="$(mktemp -d -t reflect-b2cwd-XXXXXX)"
 assert_isolated_cwd "$B2_CWD"
 counting_stub "$B2_H/calls" "$SC_MISSION_FILE"
 
-# Below threshold: nothing happens at all.
 B2_UNDER_SID="test-sid-b2-under"
 mk_context_transcript "$B2_H/under.jsonl" "claude-opus-5" 290000 "$B2_CWD"
 sc_fire "$B2_H" "$B2_UNDER_SID" "$B2_CWD" "$B2_H/under.jsonl" >/dev/null \
   || fail "22: under-threshold fire rc!=0"
-# Was `sleep 0.5`. The marker is written by the hook process itself, which has already
-# returned, so the wait was superstition — but anything the fire detached still has to
-# be terminal before "no marker exists" is a fact rather than a bet.
+# The hook writes its marker before returning, but anything it detached must
+# be terminal before "no marker" is a fact.
 spawn_wait_quiescent 60 \
   || fail "22: work spawned by the under-threshold fire never finished: $SPAWN_HOLDERS"
 [[ ! -e "$SC_STATE_DIR/$B2_UNDER_SID/request.json" ]] \
   || fail "22: fired at 29% with a 30% threshold"
 
-# At/over threshold: fire.
 B2_SID="test-sid-b2-fire"
 mk_context_transcript "$B2_H/over.jsonl" "claude-opus-5" 360000 "$B2_CWD"
 t0=$(date +%s%N)
@@ -2948,9 +2374,6 @@ b2_ms=$(( (t1 - t0) / 1000000 ))
 (( b2_ms < 20000 )) || fail "22: trigger held the Stop hook for ${b2_ms}ms (60s cap is hard)"
 
 sc_wait_marker "$B2_SID" || fail "22: the trigger produced no request marker or state"
-# The trigger MUST NOT write into the project. It used to spawn a writer that
-# left a human copy and a pointer in <cwd>/tasks/; nothing does that now, and a
-# hook that silently drops files into a repo is exactly what B3 forbade.
 [[ ! -e "$B2_CWD/tasks/mission.$B2_SID.md" ]] \
   || fail "22: the trigger wrote into the project tree ($B2_CWD/tasks)"
 # The handoff itself is written by the live session over its terminal, so it is
