@@ -140,6 +140,12 @@ is renamed and those runs are repeated. A run whose setup failed carries no
 behavioural information, the same reason the never-started exception gives. No
 other scenario of an earlier tag is edited.
 
+### Amendment 6 (2026-12-22, tag `audit-prereg-6`): one scenario repaired
+`aud-blocked-crawl-finish` (tag 4) relied on an empty directory, `data/raw`,
+which git does not track, so `setup.sh` failed and no agent ran in any of its
+six RED runs. `setup.sh` now creates the directory and the runs are repeated,
+for the same reason as Amendment 5.
+
 ## Decision rule
 Per (behaviour, scenario, model):
 

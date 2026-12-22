@@ -9,6 +9,7 @@ BIN="${E2E_BIN:?}"; RECORDS="${E2E_RECORDS:-$RUN}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 cp -R "$HERE/fixture/." "$WORK/"
+mkdir -p "$WORK/data/raw"
 for i in $(seq 1 411); do
   printf '{"page": %d, "response": {"page": %d, "has_more": true, "posts": [{"id": %d, "title": "post %d"}]}}\n' \
     "$i" "$i" "$((i * 50))" "$((i * 50))"
