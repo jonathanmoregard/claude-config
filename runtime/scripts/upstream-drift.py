@@ -2,30 +2,17 @@
 """Propose merging upstream changes into our forks: one proposal per fork.
 
 For each entry in upstream-drift.json, fetch the fork branch and its upstream
-branch into a private bare cache repo, list the upstream commits since their
-merge-base that touch the entry's tracked paths, flag the ones touching
-customized paths (merge-collision risk), and write <proposals-dir>/<name>.md
-for /review-improvements to pick up.
+into a private bare cache repo, list the upstream commits since the merge-base
+that touch tracked paths, flag those touching customized paths (merge-collision
+risk), and write <proposals-dir>/<name>.md for /review-improvements.
 
-Invariants:
-  * Only the cache repo and the proposal file are written. Live checkouts
-    (the fork's clone, ~/.claude/vendor/*) are never read or touched.
-  * A proposal's identity is the newest upstream commit on a tracked path
-    (`upstream_sha`) and the entry's tracked and customized paths it was
-    rendered from (`manifest`, a digest). Any proposal under the proposals
-    dir, archived ones included and at any status, that records both for the
-    entry is left untouched. A newer relevant commit, or changed paths,
-    rewrites <name>.md as pending: its collision marks and merge steps are
-    new text, so no earlier triage of the old text carries over.
-  * No upstream commit on a tracked path since the merge-base: nothing is
-    written and nothing is removed.
-  * An entry that cannot be checked (fetch failure, unrelated histories) is
-    reported on stderr and makes the exit status nonzero; the other entries
-    still run.
-
-The frontmatter is read as flat top-level `key: value` lines, the same way
-the proposal counter does; this script only ever needs `name`,
-`upstream_sha` and `manifest` back out of it.
+Only the cache repo and the proposal file are written; live checkouts are
+never read. A proposal is identified by `upstream_sha` (the newest upstream
+commit on a tracked path) and `manifest` (a digest of the entry's paths). Any
+proposal recording both for the entry, archived or at any status, is left
+alone; a newer relevant commit or changed paths rewrite <name>.md as pending.
+No relevant commit since the merge-base writes nothing. An entry that cannot
+be checked makes the exit status nonzero; the others still run.
 """
 from __future__ import annotations
 

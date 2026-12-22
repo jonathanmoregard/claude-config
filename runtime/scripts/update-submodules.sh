@@ -1,28 +1,15 @@
 #!/usr/bin/env bash
 # Weekly submodule updater — checks deps.dev before pinning new commits.
 #
-# The dev repository (~/Repos/claude-config) is bare: it has no working tree
-# to commit from. So a bump is proposed the same way every other change is: in
-# a throwaway detached worktree off freshly fetched origin/master, committed
-# there, pushed straight to its own branch on origin, and opened as a PR. No
-# local branch is ever made, so none can be left behind. The repository itself
-# is only READ (origin/master's .gitmodules as a blob, and the shared object
-# store). Once the PR merges, the deploy unit's puller fast-forwards the served
-# clone and runs `git submodule update --init`, which moves the submodule
-# itself.
-#
-# Idempotent across runs: the branch name encodes the target commit, so a bump
-# that already has a branch on origin (PR open or merged) is skipped.
+# Each bump is committed in a throwaway detached worktree off freshly fetched
+# origin/master, pushed to its own branch and opened as a PR; no local branch
+# is made. Idempotent: the branch name encodes the target commit, so a bump
+# whose branch is already on origin is skipped.
 set -euo pipefail
 
-# Where the checkout is: `~/.claude` before the runtime-projection cutover, the
-# backing clone after it. scripts/config-repo.sh owns that rule and explains
-# why the script's own location stops answering. CLAUDE_SUBMODULE_REPO stays
-# the override this script has always honoured.
-#
-# This one fails QUIETLY if it gets the answer wrong, which is why it matters:
-# it runs from a user timer (Mondays 10:00), nothing watches its exit status, and its
-# only output goes to a log file nobody opens.
+# scripts/config-repo.sh decides where the checkout is; CLAUDE_SUBMODULE_REPO
+# overrides it. A wrong answer fails quietly: this runs from a timer and only
+# writes a log file nobody reads.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/config-repo.sh"
 if [ -n "${CLAUDE_SUBMODULE_REPO:-}" ]; then
@@ -31,11 +18,8 @@ else
   REPO_DIR="$(claude_config_repo "$script_dir")" || exit 1
 fi
 
-# The log stays at ~/.claude/logs, NOT $REPO_DIR/logs. Post-cutover REPO_DIR is
-# a git worktree, and `logs/` is not ignored there, so deriving the log path
-# from it would start writing an un-ignored file inside a repository that
-# automation commits from. `logs` is not part of the runtime subset, so the
-# live path stays an ordinary local directory that home-manager creates.
+# Not $REPO_DIR/logs: REPO_DIR is a worktree that automation commits from, and
+# `logs/` is not ignored there.
 LOG="${CLAUDE_SUBMODULE_LOG:-$HOME/.claude/logs/submodule-update.log}"
 WT_PARENT="${CLAUDE_SUBMODULE_WORKTREE_PARENT:-${TMPDIR:-/tmp}}"
 mkdir -p "$(dirname "$LOG")"
@@ -118,14 +102,11 @@ update_submodule() {
 
 Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.claude checkout was not touched. After merge, claude-pull.sh fast-forwards it and runs \`git submodule update --init\`."
 
-  # This function runs as `update_submodule ... || rc=1`, a context in which
-  # bash ignores `set -e`; every step below therefore checks its own status.
-  # Without that, a commit blocked by the gitleaks pre-commit would fall
-  # through to pushing an empty branch.
+  # Called as `update_submodule ... || rc=1`, where bash ignores `set -e`, so
+  # every step below checks its own status.
   if git -C "$REPO_DIR" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-    # The branch alone does not prove a PR exists: an earlier run may have
-    # pushed it and then failed at `gh pr create`. Skipping on the branch
-    # would make that bump invisible forever, so ask GitHub.
+    # A branch without a PR (a run that failed at `gh pr create`) must not be
+    # skipped, so ask GitHub.
     local prs
     prs=$(cd "$REPO_DIR" && gh pr list --head "$branch" --state all --json number --jq length 2>/dev/null)
     if ! [[ "$prs" =~ ^[0-9]+$ ]]; then
@@ -145,9 +126,8 @@ Opened by scripts/update-submodules.sh from a throwaway worktree; the live ~/.cl
     return 1
   fi
 
-  # Throwaway detached worktree off fresh origin/master. Detached, so the push
-  # below names the branch on origin only: nothing in the repository has to be
-  # deleted afterwards, whichever way the run ends.
+  # Detached, so the push names a branch on origin only and nothing local has
+  # to be deleted afterwards.
   local wt
   wt=$(mktemp -d "$WT_PARENT/claude-submodule-bump.XXXXXX") || return 1   # empty dir: worktree add accepts it
   if ! git -C "$REPO_DIR" worktree add --quiet --detach "$wt" origin/master; then

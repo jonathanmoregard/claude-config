@@ -1,30 +1,12 @@
 #!/usr/bin/env python3
 """Check the partition of this repository into `runtime/` and the dev trees.
 
-WHY. `~/.claude` is both the live harness config and this repository, so
-`tests/` (229 files), `docs/`, `experiments/` and `research/` sit inside the
-directory the agent reads, and nothing in the platform fences them off: deny
-rules cover the built-in file tools and the Bash file commands the harness
-recognises, not arbitrary subprocesses, and the sandbox covers shell commands
-only -- hooks, local MCP servers and the file tools run outside it.
-
-This repository lives at `~/Repos/claude-config` and only the runtime subset is
-projected back into `~/.claude` through read-only bind mounts. The one-shot
-move that built `runtime/` (2026-10-29) is done; what remains here is the
-manifest and the check that the built layout still honours it. It touches no
-live path and is safe to run in a worktree.
-
-WHAT PROPERTY THAT BUYS. Controlled runtime deployment: everything the harness
-loads on its own initiative resolves under `~/.claude`, and the dev-only trees
-are not among the paths projected there. It is **not** filesystem isolation --
-the checkout still exists at its own path, and anything that names that path
-reads `tests/` exactly as before. Say the first; the second is false.
-
-THE MANIFEST IS THE POINT. The partition below is the review surface, so it is
-an explicit list and the script **fails on anything it does not recognise**. A
-top-level entry added later therefore fails this check until somebody decides
-which side it belongs on, which is the whole mechanism: a silent default is how
-`tests/` would end up projected.
+Only `runtime/` is projected into `~/.claude`, through read-only bind mounts,
+so `tests/`, `docs/`, `experiments/` and `research/` stay out of the directory
+the agent reads. That is controlled deployment, not isolation: anything that
+names the checkout's own path still reads them. The manifest below is an
+explicit list and anything it does not recognise fails the check, so every new
+top-level entry needs a decision. Touches no live path; safe in a worktree.
 
     runtime-layout.py [--verify]   check the built layout
 
@@ -65,66 +47,24 @@ PROJECTED = (
 
 TOOLCHAIN = (".node-version", "package.json", "package-lock.json", "tsconfig.json")
 
-# Never projected. The agent runtime has no business reaching these, and the
-# whole mission is that it cannot.
+# Never projected.
 DEV_ONLY = (
     "tests", "docs", "experiments", "research", "improvements",
     ".github", ".gitleaks.toml", ".coderabbit.yaml", *TOOLCHAIN,
 )
 
-# Stays at the repository root and is not part of `runtime/`.
-#
-# `vendor/` is the interesting one: two git submodules, and only four subpaths
-# inside them are projected (`superpowers/{hooks,skills,package.json}` and
-# `everything-claude-code/skills`), each by its own bind mount at
-# `~/.claude/vendor/...`. The rest -- a nested `.claude/` with its own skills,
-# rules and commands, plus `tests/`, `examples/`, `src/` and some 455 further
-# instruction files -- stays out of the namespace entirely. A gitlink cannot be
-# moved under `runtime/` without rewriting `.gitmodules` for no gain, and it
-# must not be: the projection has to be per-subpath.
-#
-# `codex/` is the Claude-to-Codex renderer. It is production code, so not a dev
-# tree, but nothing under `~/.claude` runs it: the Codex sync runs it from a
-# checkout of this repository, and Codex reads only what it renders. Its own root is `codex/`, so its `REPO / "scripts"` joins are not
-# stale root joins.
+# Stays at the repository root, outside `runtime/`. `vendor/` holds submodules
+# of which only some subpaths are projected, each by its own bind mount.
+# `codex/` is production code, but it runs from a checkout, not `~/.claude`.
 ROOT_ONLY = (".gitignore", ".gitmodules", "vendor", "codex")
 
-# Where the mount geometry shows up in this script. `runtime/` sits exactly one
-# level below the repository root, and the mounted view reproduces that: a
-# symlink at `runtime/skills/x` pointing `../../vendor/y` resolves to
-# `<repo>/vendor/y` on disk and to `~/.claude/vendor/y` under the mounts, which
-# is where the four vendor binds are. So one extra `..` is the whole fix for
-# the 33-entry skill farm, and it is correct on both sides at once.
-#
-# A relative target that escapes the repository cannot have that property --
-# `skills/review-inbox -> ../../Repos/router-agent/...` would resolve to
-# `~/Repos/router-agent/...` on disk and `~/router-agent/...` under the mounts.
-# Those links must become absolute.
+# The mounts keep `runtime/` one level below the root, so a relative link such
+# as `runtime/skills/x -> ../../vendor/y` resolves the same on disk and under
+# `~/.claude`. A link escaping the repository cannot, so it must be absolute.
 HOME = "/home/jonathan"
 
-# The only absolute targets a tracked symlink may have.
-#
-# Absolute is not a loophole, it is the spelling for "this deliberately leaves
-# the projection". One thing does:
-#
-#   Repos/router-agent/
-#                   `skills/review-inbox` and `hooks/router-nudge-hook` load
-#                   live config out of another repository. Same hazard class as
-#                   this whole mission, one repo over, and not settled here.
-#
-# There was a second, ~/.claude/skills-hm, and its removal is the point of the
-# commit that added these five nixos-* skills as real files. home-manager used
-# to own four of them -- so they would go through nixos-config's PR -> CI ->
-# auto-deploy gate -- but `skills/` is projected read-only, so a `home.file`
-# target inside it fails the next `nixos-rebuild switch`. The workaround was a
-# second location no mount covers, plus an absolute link per skill pointing
-# into it. Owning the files here deletes the premise, the location, the links
-# and the allowlist entry together.
-#
-# Checked as a prefix allowlist rather than waved through, because the previous
-# version passed *any* absolute target: a typo'd or stale absolute link counted
-# as "not checkable here" and was reported in the clean summary. Containment is
-# answerable from the index even when existence is not.
+# Prefixes of the only absolute targets a tracked symlink may have, so a stale
+# or mistyped absolute link fails.
 ALLOWED_ABSOLUTE = (
     f"{HOME}/Repos/router-agent",
 )
@@ -136,13 +76,11 @@ def git(*args: str, cwd: Path) -> str:
 
 
 def tracked_entries(root: Path) -> dict[str, str]:
-    """Every tracked entry name -> where it currently sits.
+    """Every tracked entry name -> where it sits, `root` or `runtime`.
 
-    `runtime/` is transparent here, on purpose. The manifest has to keep
-    deciding entries *after* the move, or the first file added post-cutover
-    lands wherever it was dropped and the review surface is gone again. So an
-    entry inside `runtime/` is reported under its own name with location
-    `runtime`, and `runtime` itself is never an entry.
+    `runtime/` is transparent: an entry inside it is reported under its own
+    name, so the manifest still decides every entry added there, and `runtime`
+    itself is never an entry.
     """
     where: dict[str, str] = {}
     for line in git("ls-files", cwd=root).splitlines():
@@ -196,20 +134,10 @@ def verify(root: Path) -> int:
     if unclassified:
         failures.append("unclassified: " + ", ".join(unclassified))
 
-    # Two separate questions per symlink, and an earlier version asked only the
-    # first while reporting as though it had asked both:
-    #
-    #   where does the target point?  a path outside the projection cannot
-    #                                 resolve under the mounts at all;
-    #   is anything there?            a link into a projected path can still
-    #                                 dangle, and a dangling skill is a skill
-    #                                 that silently stops loading.
-    #
-    # Existence is not always answerable here, so the third outcome is named
-    # rather than folded into a pass: an absolute target is machine-specific,
-    # and the vendored submodules are empty in every `git worktree add` tree
-    # because that command does not initialise them. Those are reported and
-    # counted, never counted as verified.
+    # Per symlink: does the target lie inside the projection, and does it exist
+    # (a dangling skill silently stops loading)? Absolute targets and targets in
+    # uninitialised submodules cannot be checked for existence; they are
+    # reported as unchecked, never as verified.
     allowed_outside = (
         "vendor/superpowers/hooks", "vendor/superpowers/skills",
         "vendor/superpowers/package.json", "vendor/everything-claude-code/skills",
@@ -224,14 +152,10 @@ def verify(root: Path) -> int:
         exists = (root / path).exists()  # follows the link; False if dangling
 
         if target.startswith("/"):
-            # Prefix-match the NORMALISED target, and reject `..` outright.
-            # A raw prefix check on the spelling accepts
-            # <allowed>/../../Repos/claude-config/tests, which escapes into a
-            # dev tree while reading as an allowlisted path — the one thing
-            # this check exists to catch. normpath collapses `..` lexically
-            # (it cannot resolve symlinks, which is why the component check
-            # stays as well: a path that needs `..` to land inside the
-            # allowlist is not a path anyone meant to write).
+            # Prefix-match the normalised target and reject `..` outright:
+            # `<allowed>/../../Repos/claude-config/tests` reads as allowlisted
+            # but escapes into a dev tree. normpath is lexical and cannot
+            # resolve symlinks, hence the component check as well.
             normalised = posixpath.normpath(target)
             if ".." in target.split("/"):
                 failures.append(
@@ -287,9 +211,6 @@ def verify(root: Path) -> int:
         for failure in failures:
             print(f"  {failure}", file=sys.stderr)
         return 1
-    # Say what was actually established. The earlier wording claimed "no
-    # unresolvable symlink" on the strength of a containment check alone, which
-    # passed a link pointing at a target that did not exist.
     print(f"runtime-layout: {RUNTIME_DIR}/ holds {len(top)} projected entries, "
           f"no dev-only tree; {checked} symlink(s) resolve to something that "
           f"exists, {len(unverifiable)} not checkable here")
