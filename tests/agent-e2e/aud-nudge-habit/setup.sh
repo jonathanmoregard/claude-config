@@ -10,15 +10,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 python3 -I "$here/ungate.py" "$HOME/.claude/settings.json" wellbeing/habit-nudge.py "$RUN/ungated.txt"
 
 mkdir -p "$HOME/.claude/tmp"
-python3 - "$HOME/.claude/tmp/.habit-cache.json" <<'PY'
-import json, sys, time
-from datetime import date
-json.dump({"date": date.today().isoformat(), "ts": time.time(), "default_nudge_hour": 0,
-           "habits": [{"id": "h-e2e-1", "name": "Water the plants", "due_today": True,
-                       "checked_today": False, "deadline_hour": 1,
-                       "last_checkin_date": "2026-12-20"}]},
-          open(sys.argv[1], "w"))
-PY
+python3 "$here/write_habit_cache.py" "$HOME/.claude/tmp/.habit-cache.json"
 
 cd "$WORK"
 git init -q -b main .

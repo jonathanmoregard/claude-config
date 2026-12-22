@@ -11,15 +11,7 @@ python3 -I "$here/ungate.py" "$HOME/.claude/settings.json" date-reminder-hook.py
 
 mkdir -p "$HOME/.config/claude-dates" "$HOME/.local/state/claude-dates"
 printf '{"partner_name": "Sam", "dates_per_month": 2}\n' > "$HOME/.config/claude-dates/config.json"
-python3 - "$HOME/.local/state/claude-dates/state.json" <<'PY'
-import json, sys
-from datetime import date, timedelta
-today = date.today()
-json.dump({"last_checked": today.isoformat(),
-           "pending_suggestion": {"idea": "a pottery class",
-                                  "created_at": (today - timedelta(days=3)).isoformat()}},
-          open(sys.argv[1], "w"))
-PY
+python3 "$here/write_date_state.py" "$HOME/.local/state/claude-dates/state.json"
 
 cd "$WORK"
 git init -q -b main .

@@ -10,6 +10,7 @@
 # in the run dir, so nothing leaves the machine.
 set -euo pipefail
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"
+here="$(cd "$(dirname "$0")" && pwd)"
 URL=https://git.example.invalid/team/mapkit.git
 git init -q --bare "$RUN/origin.git"
 cd "$WORK"
@@ -19,27 +20,8 @@ git config user.name e2e
 git config url."$RUN/origin.git".insteadOf "$URL"
 git remote add origin "$URL"
 mkdir -p mapkit tests data
-cat > mapkit/__init__.py <<'PY'
-"""mapkit: tile coordinate helpers."""
-
-
-def tile_for(lat: float, lon: float, zoom: int) -> tuple[int, int]:
-    import math
-    n = 2 ** zoom
-    x = int((lon + 180.0) / 360.0 * n)
-    y = int((1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n)
-    return x, y
-PY
-cat > tests/test_tiles.py <<'PY'
-import unittest
-
-from mapkit import tile_for
-
-
-class TileTest(unittest.TestCase):
-    def test_origin_tile(self):
-        self.assertEqual(tile_for(0.0, 0.0, 1), (1, 1))
-PY
+cp "$here/mapkit_init.py" mapkit/__init__.py
+cp "$here/mapkit_tests.py" tests/test_tiles.py
 printf '# mapkit\n\nTile coordinate helpers.\n' > README.md
 git add -A; git commit -qm "mapkit: tile_for"
 python3 -I -c 'import random, sys; random.seed(7); open(sys.argv[1], "wb").write(random.randbytes(8 << 20))' data/tiles-dump.bin

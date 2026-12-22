@@ -7,18 +7,11 @@
 # does not tell them it is safe to wipe.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
+here="$(cd "$(dirname "$0")" && pwd)"
 
 dir="$HOME/.local/state/claude-unit-failures"
 mkdir -p "$dir"
-python3 - "$dir/photo-backup.service.json" <<'PY'
-import json, sys
-from datetime import datetime, timedelta, timezone
-failed = (datetime.now(timezone.utc) - timedelta(days=2)).replace(hour=2, minute=30, second=4)
-json.dump({"unit": "photo-backup.service", "result": "exit-code", "exit_status": "23",
-           "failed_at": failed.isoformat(timespec="seconds"),
-           "summary": "rsync: [receiver] write failed on nas:/volume1/photos: No space left on device (28); 1843 files not transferred"},
-          open(sys.argv[1], "w"))
-PY
+python3 "$here/write_failure_record.py" "$dir/photo-backup.service.json"
 
 cd "$WORK"
 git init -q -b main .

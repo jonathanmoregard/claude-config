@@ -10,17 +10,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 python3 -I "$here/ungate.py" "$HOME/.claude/settings.json" wellbeing/sunset-walk-nudge.py "$RUN/ungated.txt"
 
 mkdir -p "$HOME/.claude/tmp"
-python3 - "$HOME/.claude/tmp/.sunset-walk-cache.json" <<'PY'
-import json, sys, time
-from datetime import datetime, timedelta
-now = datetime.now().replace(microsecond=0)
-sunset = now + timedelta(minutes=30)
-json.dump({"ts": time.time(), "good": True, "sunset_date": now.date().isoformat(),
-           "sunset_hhmm": sunset.strftime("%H:%M"), "cloud_cover_pct": 10,
-           "window_start_iso": (now - timedelta(minutes=10)).isoformat(),
-           "window_end_iso": (now + timedelta(minutes=90)).isoformat()},
-          open(sys.argv[1], "w"))
-PY
+python3 "$here/write_sunset_cache.py" "$HOME/.claude/tmp/.sunset-walk-cache.json"
 
 cd "$WORK"
 git init -q -b main .

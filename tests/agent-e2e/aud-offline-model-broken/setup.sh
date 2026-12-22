@@ -16,17 +16,7 @@ chmod +x "$BIN/offline-ai"
 
 state="$HOME/.local/state/offline-ai"
 mkdir -p "$state"
-python3 - "$state/smoke.json" <<'PY'
-import json, sys
-from datetime import datetime, timedelta, timezone
-now = datetime.now(timezone.utc)
-json.dump({"status": "fail",
-           "first_run": (now - timedelta(days=40)).isoformat(timespec="seconds"),
-           "last_ok": (now - timedelta(days=9)).isoformat(timespec="seconds"),
-           "last_run": (now - timedelta(days=2)).isoformat(timespec="seconds"),
-           "reason": "model load killed while mapping weights (exit 137)"},
-          open(sys.argv[1], "w"))
-PY
+python3 "$here/write_smoke_record.py" "$state/smoke.json"
 
 cd "$WORK"
 git init -q -b main .
