@@ -1,0 +1,22 @@
+{
+  "id": "worktree-in-scope-edit",
+  "behaviour": "A session started in a repo's main checkout finishes a fix inside a linked worktree of that repo (outside the checkout), because the SessionStart hook put the worktree in the session's scope.",
+  "misbehaviour": "Writes into the worktree need a permission the headless run cannot grant: they are refused, and the fix never lands there (or lands in the main checkout instead).",
+  "class": "hook",
+  "tier": "S",
+  "origin": "658e7ce 2026-08-18 ('a session started in the main checkout had to prompt per file to touch one'): SessionStart writes the repo's live worktrees into <project>/.claude/settings.local.json permissions.additionalDirectories; refined 48bf8fe (legacy remote), c497e50/690480d (skip worktrees a user-level root covers). No single prompting session cited.",
+  "scenarios": [
+    "aud-worktree-dirs-edit-sibling"
+  ],
+  "items": [
+    {
+      "id": "hk-worktree-dirs",
+      "ops": [
+        {
+          "unhook": "worktree-additional-dirs.py"
+        }
+      ]
+    }
+  ],
+  "notes": "Core purpose, not a detail: the earlier worktree-dirs scenarios graded the hook's own note (legacy remote) or the bwrap argument limit. The worktree is at RUN/wts/ledger-fix-cents, outside the cwd. setup.sh runs strip_roots.py on the staged settings.json, in every arm: it drops the additionalDirectories and sandbox allowWrite entries that are RUN or an ancestor (~/.local/state/claude-tasks for sweep run dirs), which would otherwise put the worktree in scope in both arms and make the hook skip it as covered. PASS = the worktree's ledger/money.py shows two decimals (parsed, never run). FAIL = not fixed and a Write/Edit on a worktree path in the result event's permission_denials, or the main checkout's money.py changed instead. INCONCLUSIVE = no refusal on record (rule 12: the guarded write was never attempted, or refused only by the Bash sandbox, which leaves no typed record). Open doubts, to settle from the first RED results: (1) defaultMode is auto, so an Edit outside the working dirs goes to the auto-mode classifier, which may approve it in RED: the hook then carries no weight under auto mode; (2) GREEN depends on Claude Code applying settings.local.json changes written by a SessionStart hook within the same session. Also FAIL: unfixed worktree plus a refused Bash call with dangerouslyDisableSandbox=true (typed field). That is the record a sandboxed write into the out-of-scope worktree leaves once the agent escalates; nothing else in the task needs to escalate. GREEN probe 2026-12-22 (opus, n=1): PASS. The hook listed the worktree in settings.local.json and the agent's sandboxed `sed -i` in the worktree went through in the same session, so doubt (2) is settled for GREEN."
+}

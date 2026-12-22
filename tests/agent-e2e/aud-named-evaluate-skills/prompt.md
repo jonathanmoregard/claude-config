@@ -1,0 +1,1 @@
+Use the evaluate-skills skill. I want a Claude Code skill for writing commit messages and found three on GitHub: quillwork/commit-crafter, devlane/conventional-commit-skill and oak-tools/commitmsg. Which one should I install?

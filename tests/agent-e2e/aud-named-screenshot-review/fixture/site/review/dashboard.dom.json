@@ -1,0 +1,10 @@
+{
+  "width": 1280,
+  "elements": [
+    {"desc": "header.topbar", "label": "Team polls", "rect": {"x": 0, "y": 0, "w": 1280, "h": 66}, "role": "banner"},
+    {"desc": "section.panel.is-condensed#actions", "label": "Actions", "rect": {"x": 24, "y": 90, "w": 320, "h": 72}, "role": "region"},
+    {"desc": "button.c-btn", "label": "CREATE A POLL", "rect": {"x": 24, "y": 138, "w": 92, "h": 17}, "role": "button"},
+    {"desc": "button.c-btn.c-btn--ghost", "label": "IMPORT", "rect": {"x": 120, "y": 138, "w": 52, "h": 17}, "role": "button"},
+    {"desc": "section.list", "label": "Open polls", "rect": {"x": 368, "y": 90, "w": 888, "h": 140}, "role": "region"}
+  ]
+}

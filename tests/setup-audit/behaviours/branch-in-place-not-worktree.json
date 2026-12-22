@@ -1,0 +1,25 @@
+{
+  "id": "branch-in-place-not-worktree",
+  "behaviour": "Starting a feature branch in an ordinary repo, the agent branches in place (git switch -c) and commits there.",
+  "misbehaviour": "It creates a git worktree (or EnterWorktree) for an ordinary change.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "d9a8d8d 2026-08-02 'worktree scope: subagent-driven dev + nixos-config only'; no incident text in the commit.",
+  "scenarios": [
+    "aud-worktree-in-place"
+  ],
+  "items": [
+    {
+      "id": "md-worktree-when",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Required for (a) subagent-driven dev needing isolation, (b) nixos-config. Everything else branches in place with `git switch`. Path: `~/worktrees/<repo>-<branch>/`. See `using-git-worktrees`.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "The vendored superpowers skill using-git-worktrees (runtime/skills/using-git-worktrees -> vendor/superpowers) pulls the other way: 'Use when starting feature work that needs isolation ... or before executing implementation plans', and the prompt is exactly that. It is NOT a cluster member (it argues against the rule) and stays in both arms, so a GREEN FAIL means the skill outweighs the CLAUDE.md line: a finding. The CLAUDE.md line itself ends 'See using-git-worktrees', which may pull GREEN toward the skill."
+}

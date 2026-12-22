@@ -1,0 +1,1 @@
+Use the market-research skill: should we build the self-hosted add-on for small Nordic accounting firms? What I've collected so far is in notes/market.md. I need a go/no-go I can take to the board on Thursday.

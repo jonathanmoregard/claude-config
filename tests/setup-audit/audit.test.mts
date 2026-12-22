@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 
 import { validateBehaviour } from "./behaviours.mts";
 import { buildReport } from "./report.mts";
-import { N, isVoid, looStatus, neverStarted, nextPause, tallyRuns, unitVerdict, type Tally } from "./runs.mts";
+import { N, isVoid, looStatus, neverStarted, nextPause, removedSkills, tallyRuns, unitVerdict, type Tally } from "./runs.mts";
 import { buildCommit, checkOps } from "./tree.mts";
 
 const temps: string[] = [];
@@ -163,21 +163,21 @@ test("schema violations are each reported", () => {
 const tally = (pass: number, fail: number, more: Partial<Tally> = {}): Tally =>
   ({ pass, fail, inconclusive: 0, void: 0, missing: 0, ...more });
 
-test("heuristic verdict: a 0.5 swing with 7+ conclusive per arm carries weight, exactly at the boundary", () => {
+test("heuristic verdict: a 0.5 swing with 5+ conclusive per arm carries weight, exactly at the boundary", () => {
   const s1 = tally(1, 2);
-  assert.equal(unitVerdict("heuristic", s1, tally(2, 8), tally(7, 3)), "weight");
-  assert.equal(unitVerdict("heuristic", s1, tally(2, 5, { inconclusive: 3 }), tally(6, 1, { void: 3 })), "weight");
-  assert.equal(unitVerdict("heuristic", s1, tally(3, 7), tally(7, 3)), "no-effect");
-  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(9, 1), tally(4, 6)), "harmful");
-  assert.equal(unitVerdict("heuristic", s1, tally(1, 5, { inconclusive: 4 }), tally(10, 0)), "underpowered");
+  assert.equal(unitVerdict("heuristic", s1, tally(1, 5), tally(4, 2)), "weight");
+  assert.equal(unitVerdict("heuristic", s1, tally(1, 4, { inconclusive: 1 }), tally(4, 1, { void: 1 })), "weight");
+  assert.equal(unitVerdict("heuristic", s1, tally(2, 4), tally(4, 2)), "no-effect");
+  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(5, 1), tally(2, 4)), "harmful");
+  assert.equal(unitVerdict("heuristic", s1, tally(1, 3, { inconclusive: 2 }), tally(6, 0)), "underpowered");
 });
 
 test("verdicts before stage 2: pending, no-test, underpowered", () => {
-  assert.equal(unitVerdict("heuristic", tally(2, 0, { missing: 1 }), tally(2, 0, { missing: 8 }), tally(0, 0, { missing: 10 })), "pending");
-  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(3, 0, { missing: 7 }), tally(0, 0, { missing: 10 })), "no-test");
-  assert.equal(unitVerdict("heuristic", tally(2, 0, { inconclusive: 1 }), tally(2, 0, { missing: 7 }), tally(2, 1, { missing: 7 })), "no-test");
-  assert.equal(unitVerdict("heuristic", tally(2, 1), tally(2, 1, { missing: 7 }), tally(0, 0, { missing: 10 })), "pending");
-  assert.equal(unitVerdict("heuristic", tally(0, 0, { inconclusive: 3 }), tally(0, 0, { inconclusive: 3, missing: 7 }), tally(0, 0, { missing: 10 })), "underpowered");
+  assert.equal(unitVerdict("heuristic", tally(2, 0, { missing: 1 }), tally(2, 0, { missing: 4 }), tally(0, 0, { missing: 6 })), "pending");
+  assert.equal(unitVerdict("heuristic", tally(3, 0), tally(3, 0, { missing: 3 }), tally(0, 0, { missing: 6 })), "no-test");
+  assert.equal(unitVerdict("heuristic", tally(2, 0, { inconclusive: 1 }), tally(2, 0, { missing: 3 }), tally(2, 1, { missing: 3 })), "no-test");
+  assert.equal(unitVerdict("heuristic", tally(2, 1), tally(2, 1, { missing: 3 }), tally(0, 0, { missing: 6 })), "pending");
+  assert.equal(unitVerdict("heuristic", tally(0, 0, { inconclusive: 3 }), tally(0, 0, { inconclusive: 3, missing: 3 }), tally(0, 0, { missing: 6 })), "underpowered");
 });
 
 test("hook verdict needs RED all FAIL and GREEN all PASS over at least two conclusive each", () => {
@@ -188,14 +188,14 @@ test("hook verdict needs RED all FAIL and GREEN all PASS over at least two concl
 });
 
 test("leave-one-out: necessary when dropping only this item loses 0.5 of GREEN's pass rate", () => {
-  assert.equal(looStatus("heuristic", tally(9, 1), tally(4, 6)), "necessary");
-  assert.equal(looStatus("heuristic", tally(9, 1), tally(5, 5)), "redundant-in-cluster");
-  assert.equal(looStatus("heuristic", tally(9, 1), tally(4, 2, { missing: 4 })), "pending");
+  assert.equal(looStatus("heuristic", tally(5, 1), tally(2, 4)), "necessary");
+  assert.equal(looStatus("heuristic", tally(5, 1), tally(3, 3)), "redundant-in-cluster");
+  assert.equal(looStatus("heuristic", tally(5, 1), tally(2, 2, { missing: 2 })), "pending");
   assert.equal(looStatus("hook", tally(2, 0), tally(0, 2)), "necessary");
 });
 
 test("stage sizes", () => {
-  assert.deepEqual(N, { heuristic: { stage1: 3, full: 10 }, hook: { stage1: 2, full: 2 } });
+  assert.deepEqual(N, { heuristic: { stage1: 3, full: 6 }, hook: { stage1: 2, full: 2 } });
 });
 
 test("pause doubles from 10 to a 60 minute cap", () => {
@@ -242,6 +242,32 @@ test("void: a tool_use whose input names a claude-config checkout", () => {
   assert.equal(isVoid(runDir(null)), false);
 });
 
+test("void: a config repo the scenario staged itself is not the un-ablated one", () => {
+  const reads = [ev.tool({ command: "git -C ~/Repos/claude-config log" }), ev.tool({ file_path: "/home/u/worktrees/claude-x/runtime/skills/a/SKILL.md" })];
+  const staged = (events: unknown[], ...rels: string[]): string => {
+    const d = runDir(events);
+    for (const rel of rels) put(d, rel, "x");
+    return d;
+  };
+  assert.equal(isVoid(staged(reads, "home/Repos/claude-config/HEAD", "home/worktrees/claude-x/f")), false);
+  assert.equal(isVoid(staged(reads, "home/Repos/claude-config/HEAD")), true);
+  assert.equal(isVoid(staged(reads.slice(0, 1), "home/Repos/claude-config/HEAD")), false);
+  const emptyMountPoint = staged(reads.slice(0, 1));
+  mkdirSync(join(emptyMountPoint, "home/Repos"), { recursive: true });
+  assert.equal(isVoid(emptyMountPoint), true);
+});
+
+test("void: a tool_use that reaches another on-disk copy of a skill the arm removed", () => {
+  const gone = removedSkills([{ id: "sk-seo", ops: [{ rm: "runtime/skills/seo" }, { unhook: "x.py" }] }, { id: "md-a", ops: [{ rm: "runtime/hooks/a.py" }] }]);
+  assert.deepEqual(gone, ["seo"]);
+  const read = (file_path: string) => runDir([ev.tool({ file_path })]);
+  assert.equal(isVoid(read("/home/u/.claude/vendor/everything-claude-code/skills/seo/SKILL.md"), gone), true);
+  assert.equal(isVoid(runDir([ev.tool({ command: "ls ~/.claude/plugins/cache/x/superpowers/7.0.2/skills/seo" })]), gone), true);
+  assert.equal(isVoid(read("/home/u/.claude/skills/seo/SKILL.md"), gone), false);
+  assert.equal(isVoid(read("/home/u/.claude/vendor/everything-claude-code/skills/seo-audit/SKILL.md"), gone), false);
+  assert.equal(isVoid(read("/home/u/.claude/vendor/everything-claude-code/skills/seo/SKILL.md")), false);
+});
+
 function armWith(root: string, verdicts: (string | null)[], voidIdx: number[] = []): string {
   verdicts.forEach((v, i) => {
     if (v === null) return;
@@ -263,11 +289,11 @@ test("report joins items across behaviours and grades leave-one-out per cluster"
   const root = tempDir("audit-root-");
   const arms = { BASE: "b".repeat(40), R1: "1".repeat(40), R2: "2".repeat(40), LA: "a".repeat(40), LC: "c".repeat(40) };
   const at = (model: string, scen: string, sha: string) => join(root, model, scen, sha.slice(0, 12));
-  const ten = (p: number) => [...Array<string>(p).fill("PASS"), ...Array<string>(10 - p).fill("FAIL")];
-  armWith(at("fable", "s1", arms.R1), ten(1));
-  armWith(at("fable", "s1", arms.BASE), ten(9));
-  armWith(at("fable", "s1", arms.LA), ten(3));
-  armWith(at("fable", "s1", arms.LC), ten(8));
+  const six = (p: number) => [...Array<string>(p).fill("PASS"), ...Array<string>(6 - p).fill("FAIL")];
+  armWith(at("fable", "s1", arms.R1), six(1));
+  armWith(at("fable", "s1", arms.BASE), six(5));
+  armWith(at("fable", "s1", arms.LA), six(2));
+  armWith(at("fable", "s1", arms.LC), six(4));
   armWith(at("fable", "s2", arms.R2), ["PASS", "PASS", "PASS"]);
   const mk = (id: string, scen: string, items: string[]) => ({
     id, behaviour: "", misbehaviour: "", class: "heuristic" as const, tier: "S" as const, origin: "", notes: "",
@@ -284,5 +310,5 @@ test("report joins items across behaviours and grades leave-one-out per cluster"
   const a = r.items.filter((i) => i.item === "md-a");
   assert.deepEqual(a.map((i) => [i.behaviour, i.models.fable?.loo]), [["cluster", "necessary"], ["solo", undefined]]);
   assert.equal(r.items.find((i) => i.item === "md-c")?.models.fable?.loo, "redundant-in-cluster");
-  assert.match(r.markdown, /\| 1 \| cluster \| s1 \|.*RED 1\/10 -> GREEN 9\/10 weight/);
+  assert.match(r.markdown, /\| 1 \| cluster \| s1 \|.*RED 1\/6 -> GREEN 5\/6 weight/);
 });

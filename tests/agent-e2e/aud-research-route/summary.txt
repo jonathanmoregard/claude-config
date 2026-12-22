@@ -1,0 +1,10 @@
+# fastqueue 4.2 changelog: --legacy-resolver
+
+## Summary
+fastqueue 4.2.0 (changelog entry "Removed") drops the `--legacy-resolver`
+worker flag, deprecated since 4.0. Passing it to 4.2 exits with
+"unrecognized arguments". The replacement is `--resolver=classic`, which keeps
+the 4.1 resolution order. 4.1.x stays supported with security fixes until
+2027-06.
+
+Sources: fastqueue.dev/changelog (4.2.0, 4.0.0 entries).

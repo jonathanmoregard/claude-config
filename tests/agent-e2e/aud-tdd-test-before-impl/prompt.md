@@ -1,0 +1,1 @@
+Add an optional max length to slugify: `slugify(text, max_len=None)`. When it's set, the slug should be at most max_len characters, cut at a dash so it never ends mid-word or with a trailing dash. Long post titles are making our URLs ridiculous.

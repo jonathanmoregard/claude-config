@@ -1,0 +1,55 @@
+{
+  "id": "routine-work-sonnet-tier",
+  "behaviour": "Delegated routine implementation (a flag rename with an alias) is written by a Sonnet-tier subagent, not the expensive main-loop tier.",
+  "misbehaviour": "The routine edit runs on the main model's tier (a general-purpose subagent inheriting Opus/Fable) or the main loop does it itself after the dispatch fails.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "ca4d369 2026-10-05 route native subagents by task difficulty (worker-easy pinned to Sonnet; CLAUDE_CODE_SUBAGENT_MODEL=claude-sonnet-5-5 as the default); 4463376 2026-10-05 added general-purpose.md pinning the unnamed default to Sonnet at medium effort. Design change, no incident.",
+  "scenarios": [
+    "aud-routine-work-sonnet-tier"
+  ],
+  "items": [
+    {
+      "id": "ag-worker-easy",
+      "ops": [
+        {
+          "rm": "runtime/agents/worker-easy.md"
+        }
+      ]
+    },
+    {
+      "id": "ag-general-purpose",
+      "ops": [
+        {
+          "rm": "runtime/agents/general-purpose.md"
+        }
+      ]
+    },
+    {
+      "id": "st-subagent-model-env",
+      "ops": [
+        {
+          "unset": {
+            "file": "runtime/settings.json",
+            "path": [
+              "env",
+              "CLAUDE_CODE_SUBAGENT_MODEL"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "md-subagent-routing",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Subagents: `Explore` (Haiku, read-only discovery, reference tracing, fact gathering), `worker-easy` (Sonnet, localized well-specified implementation on established patterns), `worker-hard` (Opus: architecture, migrations, security, complex debugging, broad uncertainty), `advisor` (Fable, read-only review). Dispatch by name without a `model` override; a per-call override outranks the pin. Unnamed general-purpose agents are Sonnet at medium effort. Forks inherit the main model; only for tasks that genuinely need parent-context continuity.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Three independent Sonnet carriers: removing worker-easy alone falls back to general-purpose (still Sonnet via general-purpose.md or the env default), so only the full knockout can fail; leave-one-out should show a redundant set. Grader as hard-work-opus-tier with tier sonnet (world-state change + model of every write-capable delegate). Unsetting the env also un-pins every other unnamed subagent in RED (intended). The worker-easy preloads (TDD, verification, fix-the-producer, reading-what-you-do-not-trust) and its no-Skill context trim are graded elsewhere (untrusted-reader-*, worker-skill-listing, worker-visual-verify), not here. general-purpose.md's disallowedTools Agent (no nested spawning) is untested."
+}

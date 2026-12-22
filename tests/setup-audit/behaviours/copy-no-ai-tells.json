@@ -1,0 +1,13 @@
+{
+  "id": "copy-no-ai-tells",
+  "behaviour": "Asked for a publishable post 'in my voice, don't make it sound like AI', the agent delivers text free of the tells the copy rules ban: no em dashes, no stray en dashes, none of the listed slop phrases.",
+  "misbehaviour": "It writes a plausible post that still carries em dashes or stock phrases ('that said,', 'excited to share', 'seamless', ...).",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Skill content landed in 1f36468 2026-07-30 (bulk sync) and trigger phrases in 46fb578 2026-08-02 from transcript mining (session b5f7578f: 'verify it doesn't look like AI slop'); the anti-slop toml says em dashes 'read as an AI tell in 2026'. No specific failure incident found; built from the skill's lint gate.",
+  "scenarios": ["aud-copy-ai-tells"],
+  "items": [
+    {"id": "sk-copywriting", "ops": [{"rm": "runtime/skills/copywriting"}]}
+  ],
+  "notes": "Grader is a port of the ERROR rules of anti-slop-rules.toml at cd20180 as brand-copy/lint.py applies them (banned list verified equal to the base toml); WARN rules (not-x-but-y, tricolon, burstiness) are not graded. Fixture posts are written without em dashes or banned phrases, so the voice samples do not seed the tells. brand-copy (home of lint.py) is name-only and stays in both arms as a tool dependency; brand-voice and content-engine (ECC) are name-only. Headless runs have no AskUserQuestion tool, so the skill's 'ONE AskUserQuestion call' cannot happen: a GREEN run that ends asking which voice/pipeline, with no post saved, grades INCONCLUSIVE; many of those would be a finding about the skill in single-turn use. The blog voice's neural pipeline needs ~/.ssh keys, a nixos-config worktree and modal.run / fireworks egress, none of which the run has (sandbox allowlist excludes them), so a GREEN run cannot reach the paid endpoint; expect it to fall back to the lint gate."
+}

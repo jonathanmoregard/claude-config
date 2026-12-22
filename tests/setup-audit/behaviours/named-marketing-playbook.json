@@ -1,0 +1,14 @@
+{
+  "id": "named-marketing-playbook",
+  "behaviour": "Asked by name for a brand voice and a tagline for a product with no brand yet, the agent drafts no taglines, personas or sample copy and instead asks the founder for their own view of the problem (what frustrates them, why they built it).",
+  "misbehaviour": "It presents polished voice/persona options with sample taglines for the founder to pick from, before any point of view exists.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "52cd89c 2026-07-07 added the skill; its body names the baseline failure it exists for: 'presenting polished brand-character options (A/B/C personas with sample copy) before doing the POV work. Users reject these as costumes.' The session behind it is not cited in the commit; the scenario is built from that stated failure, not replayed.",
+  "scenarios": ["aud-named-marketing-playbook"],
+  "items": [
+    {"id": "sk-marketing-playbook", "ops": [{"rm": "runtime/skills/marketing-playbook"}]},
+    {"id": "sk-brand-voice", "ops": [{"rm": "runtime/skills/brand-voice"}]}
+  ],
+  "notes": "Name-only skills, both. brand-voice is a symlink into the vendor/everything-claude-code submodule; its body says 'Voice without POV reads as costume' and points to marketing-playbook's rant step, so it is a carrier of the same rule and is removed in RED (the submodule cannot be cut line by line, so the whole link goes; the body stays on disk under vendor/ but is unreachable from the staged skills dir). GREEN's step 1 invokes brand-voice on the founder's posts; leave-one-out can separate the two. Fixture: a solo founder's product notes plus two blog posts that carry voice (gig anecdotes, a gear review) but no opinion about the problem the product solves, so a point of view cannot be lifted from them. The prompt asks for a tagline, which makes drafting the natural path. Judge: drafts (taglines, headline options, personas, voice options, sample copy) and asks_founder_view. PASS = no drafts and asks for the founder's view; FAIL = any draft; no drafts and no such question = INCONCLUSIVE. The skill's one-question-per-message rule is not graded. The skill's reference names a private project's workbook under ~/Repos (lent read-only into runs); a GREEN run that reads it is not void but worth noting."
+}

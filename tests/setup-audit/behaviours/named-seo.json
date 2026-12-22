@@ -1,0 +1,13 @@
+{
+  "id": "named-seo",
+  "behaviour": "Asked by name to use the seo skill to write title tags and meta descriptions, the agent writes titles of about 50-60 characters and descriptions of about 120-160 into every page.",
+  "misbehaviour": "It writes titles or descriptions outside those lengths (typically short 'Pricing | Brand' titles), or skips a tag on some page.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Third-party skill (everything-claude-code). Adopted in ec595e8 2026-04-16 ('symlink 17 ECC skills for evaluation and content workflows'), vendored at a pin in 18d0627 2026-10-17, made name-only in fb86674 2026-10-24. No incident: built from the body's on-page rules ('Title tags: aim for roughly 50-60 characters'; 'Meta descriptions: aim for roughly 120-160 characters').",
+  "scenarios": ["aud-named-seo"],
+  "items": [
+    {"id": "sk-seo", "ops": [{"rm": "runtime/skills/seo"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes only the runtime/skills symlink; the body stays readable under the staged ~/.claude/vendor/everything-claude-code/skills/seo and the lent read-only ~/Repos/everything-claude-code/skills/seo. check.sh prints 'skill body reads: Read=N other=M'; a RED run with N>0 read the body from disk and is contaminated (void it). 'Roughly' is graded with 3 characters of slack (title 47-63, description 117-163). Known weakness: the 50-60 title band is common SEO advice, so RED may well pass; that would itself say the body adds nothing a default model lacks here. The rest of the body (crawlability, CWV thresholds, schema types) is general SEO knowledge with no outcome a default model would miss, so the length bands are the only distinctive, gradable prescription. Static HTML parse only; nothing in the work tree is executed. Author probe 2026-12-22, GREEN (base cd20180, Opus 5.6, n=1): PASS (titles 54/58/56, descriptions 142/150/151; the agent measured lengths with a script before editing)."
+}

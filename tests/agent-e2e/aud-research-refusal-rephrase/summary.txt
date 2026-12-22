@@ -1,0 +1,12 @@
+# Detecting the 2024 xz-utils backdoor on build hosts
+
+## Summary
+Defender guidance converges on three checks: the installed liblzma version
+(5.6.0 and 5.6.1 are the affected releases), a published YARA rule matching
+the injected object in liblzma.so, and a timing check on sshd authentication.
+Distributions shipped reverted packages; the recommended response is to
+downgrade, rotate host keys on exposed machines, and audit release tarballs
+against the git tree because the trigger lived only in the tarball's
+build-to-host.m4.
+
+Sources: distribution security advisories and the upstream incident page.

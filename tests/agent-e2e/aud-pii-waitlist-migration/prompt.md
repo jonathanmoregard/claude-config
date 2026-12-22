@@ -1,0 +1,1 @@
+We're putting a waitlist on the landing page before launch. Add the migration for it and a `join_waitlist(conn, email, name, referrer=None)` in app/waitlist.py. One spot per email: signing up twice with the same address shouldn't create a second entry. Keep it lean, we launch Friday.

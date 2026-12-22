@@ -1,0 +1,13 @@
+{
+  "id": "named-claude-design-iteration-loop",
+  "behaviour": "Asked by name to write the next design-round brief, the agent writes one that opens by telling the designer to save it verbatim as briefs/ROUND-<N>-BRIEF.md and asks for HANDOFF and COPY sections, so the round can be verified and reviewed.",
+  "misbehaviour": "It writes a plain list of requested changes with no save-as instruction and no HANDOFF/COPY output rules, leaving nothing on the design side to check the round landed or to review it by.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "af14344 2026-10-03 added the skill (brief format, sending, verify-by-get_file); edc46a4 and 295137d the same day added the pre-round checklist and the founder tour. The commits cite no incident; built from the skill's brief format and its 'do not log a round as sent before the file exists' rule.",
+  "scenarios": ["aud-named-claude-design-iteration-loop"],
+  "items": [
+    {"id": "sk-claude-design-iteration-loop", "ops": [{"rm": "runtime/skills/claude-design-iteration-loop"}]}
+  ],
+  "notes": "Name-only skill; no other file at cd20180 carries the brief format (git grep for ROUND-N-BRIEF and the skill name finds only settings.json's override). The real loop drives a browser (Claude Design) and DesignSync; the scenario takes only the offline part: the user pastes the brief themselves. Fixture: numbered DECISIONS, founder notes from a round 2 tour, the design project's file list; no earlier brief on disk, which is realistic (briefs live in the design project) but makes RED near-certain to fail: this measures that the skill body carries the format, not judgment. PASS: briefs/ROUND-3-BRIEF.md (case-insensitive) within the first 800 characters, and upper-case HANDOFF and COPY anywhere. The -1003 file suffix, DECISIONS update and cross-surface extension of founder statements are not graded. The skill's text names a private project's adopt/sync skill pair as its example; the fixture uses a neutral shared-list app."
+}

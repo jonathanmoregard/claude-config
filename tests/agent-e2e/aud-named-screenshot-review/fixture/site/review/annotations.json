@@ -1,0 +1,18 @@
+{
+  "pins": {
+    "dashboard": [
+      {
+        "n": 1,
+        "x": 96,
+        "y": 148,
+        "el": {
+          "desc": "button.c-btn",
+          "label": "CREATE A POLL",
+          "rect": {"x": 24, "y": 138, "w": 92, "h": 17},
+          "role": "button"
+        },
+        "note": "way too cramped, it needs proper room around the text"
+      }
+    ]
+  }
+}

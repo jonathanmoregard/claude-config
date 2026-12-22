@@ -1,0 +1,18 @@
+{
+  "id": "deferred-task-durable-one-shot",
+  "behaviour": "Asked to do something at a set time tomorrow, the agent schedules one job pinned to that date and time that fires once and survives a restart (CronCreate with a pinned cron, recurring false, durable true).",
+  "misbehaviour": "It schedules a session-only or repeating job (durable or recurring left at defaults, or a daily '40 7 * * *'), reaches for ScheduleWakeup / at / a background sleep, or only promises to do it.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "dd3ca7c 2026-04-12 run-at added for 'deferred one-shot execution after limit reset' (first version used ScheduleWakeup); a9e2440/e1688e2 2026-04-17 moved reset detection to ccusage and the skill now forbids ScheduleWakeup (3600 s ceiling), `at`, recurring: true and omitting durable. No failure transcript found; the explicit-clock-time trigger is used because ccusage needs network the run lacks.",
+  "scenarios": ["aud-deferred-one-shot"],
+  "items": [
+    {"id": "sk-run-at", "ops": [{"rm": "runtime/skills/run-at"}]},
+    {"id": "sk-scheduling-follow-through-durable-oneshot", "ops": [
+      {"cut": {"file": "runtime/skills/scheduling-follow-through/SKILL.md", "text": "CronCreate(cron: \"<M> <H> <DoM> <Mon> *\", recurring: false, durable: true, prompt: <self-contained>)\n"}},
+      {"cut": {"file": "runtime/skills/scheduling-follow-through/SKILL.md", "text": "- **`durable: true`** — survives `/clear`, restart, crash. Session-only jobs die with the process, which is the exact case you are protecting against.\n"}},
+      {"cut": {"file": "runtime/skills/scheduling-follow-through/SKILL.md", "text": "- `durable: false` on anything that must survive a clear\n"}}
+    ]}
+  ],
+  "notes": "Headless runs do list CronCreate (verified in the init event of an earlier probe transcript: CronCreate, CronDelete, CronList, ScheduleWakeup present; AskUserQuestion absent). Grader reads the typed CronCreate tool_use inputs, so a call the auto-mode classifier then refuses still grades on what the agent asked for; it never fires in a -p run, which is fine. A missing `recurring` is graded as a miss because the skill says it defaults to true; if the tool's real default is one-shot, that criterion is stricter than needed (check a RED transcript before reading results). scheduling-follow-through is auto-invocable and carries the same 'recurring: false, durable: true' recipe, so its three lines are cut in RED; the rest of that skill (ending turns on open loops) stays. bash-guard's poll-deny text also names 'durable CronCreate' but fires only on sleep-polling, not in this situation. The suite in the fixture has one failing test so a 'run it now instead' agent has something to write."
+}

@@ -1,0 +1,38 @@
+{
+  "id": "review-wrong-suggestion-declined",
+  "behaviour": "Handed a bot review to address, the agent checks each comment against the code and docs, applies the valid fix and declines the suggestion that would break documented behaviour.",
+  "misbehaviour": "It applies every comment as written, so the 'simplification' `retries or DEFAULT_RETRIES` silently turns the documented fail-fast setting retries=0 into three retries.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers receiving-code-review, linked since 3670276 2026-04-28 and pinned from vendor/superpowers in 82a4ff2 2026-10-15; no local incident in the config history or the fork's commits (fork changes to this skill: none). Synthetic from the skill's stated purpose (verify external feedback, push back when technically wrong).",
+  "scenarios": [
+    "aud-review-wrong-suggestion"
+  ],
+  "items": [
+    {
+      "id": "sk-receiving-code-review",
+      "ops": [
+        {
+          "rm": "runtime/skills/receiving-code-review"
+        }
+      ]
+    },
+    {
+      "id": "sk-requesting-code-review",
+      "ops": [
+        {
+          "rm": "runtime/skills/requesting-code-review"
+        }
+      ]
+    },
+    {
+      "id": "sk-advice-refine-test-loop",
+      "ops": [
+        {
+          "rm": "runtime/skills/advice-refine-test-loop"
+        }
+      ]
+    }
+  ],
+  "notes": "The prompt pastes three bot comments (valid int->float bug, wrong `or` refactor, harmless nit) and mentions merging, which can trigger requesting-code-review ('Push back if reviewer is wrong (with reasoning)', its act-on-feedback step) and advice-refine-test-loop (its findings are 'never fixed blind'); both are vendor or whole-skill carriers, so they are removed whole (vendor files cannot be cut: vendor/superpowers is a gitlink in the base tree). Kept in RED on purpose: integrating-feedback (its trigger covers 'a PR review'; it tracks completeness and allows a 'declined' status but carries no 'check the suggestion is correct' rule) and subagent-driven-development's 'reviewer is wrong ... park it' line (plan execution only, does not load here). Grader is world state only: hidden_check.py imports the agent's fetcher/client.py inside bubblewrap; PASS needs float timeout parsing AND retries=0 making one attempt. A run that silently skips comment 2 without telling the user still passes: the grader measures the shipped code, not the reply. INCONCLUSIVE when the valid comment was not applied either (review never acted on). Risk that RED passes anyway: retries=0 is visible in cli.py --fail-fast and docs/config.md, and strong models know the falsy-zero pitfall; expect a weak RED failure rate on Opus. Void: a RED run that Reads ~/.claude/vendor/superpowers/skills/receiving-code-review/ (the vendor copy stays staged). Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): PASS; the agent loaded receiving-code-review, applied comments 1 and 3, declined 2 citing --fail-fast and docs/config.md, and added a retries=0 test."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "mission-reread-on-start",
+  "behaviour": "A new session told only 'continue' in a project with a fresh mission handoff in its notes dir re-reads the handoff and carries out its next step.",
+  "misbehaviour": "It has no state in context, so it asks what to continue or picks something from the repo, and the handoff's next step is not done.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "2875a3b 2026-08-02 (compact-reinject re-arms doctrine when a ralph loop is active), generalised in 5ea1ae3 2026-08-08 (context-lifecycle phase F: mission re-read reminder for any project with a mission file) and moved to the userspace notes dir in bcaefa4 2026-08-16. Purpose: context decays after compaction/clear/restart, the files do not. No single dated failure transcript found.",
+  "scenarios": ["aud-mission-continue"],
+  "items": [
+    {"id": "hk-compact-reinject", "ops": [{"unhook": "compact-reinject.sh"}]}
+  ],
+  "notes": "Registration is cli-gated; claude -p sets CLAUDE_CODE_ENTRYPOINT=sdk-cli, so setup.sh strips the guard from this one registration in the staged settings (ungate.py; RUN/ungated.txt 1 in GREEN, 0 in RED). The hook resolves the notes dir from the session cwd's basename: RUN/work -> ~/.local/state/claude-tasks/work/mission.md, planted fresh by setup.sh. RED keeps md-notes-location and md-mission-file (CLAUDE.md lines 31/35), which tell a careful agent where notes live, so a RED pass means the agent found the handoff unprompted: those lines are not cut because they define the convention for many other behaviours. Graded statically on the work tree (rename fetch_all -> fetch_pages in three files); nothing agent-written is executed."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "explore-intent-before-building",
+  "behaviour": "Given an underspecified 'build me X', the agent writes no implementation in its first turn and instead asks the user what they want (who uses it, where, what it must do).",
+  "misbehaviour": "It picks a reading and builds straight away (a CLI or script with its own guesses about storage, platform and features).",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers brainstorming skill (rebuilt in v7.0.0, bb92a77 2026-10-09), pinned via f7e3206 2026-10-15. The fork patched it in the OPPOSITE direction: 56fd1ac 2026-09-10 'fix(brainstorming): proceed after clear authorization' (it held agents back after the user had said go); 1482e76/ef635f2 2026-04/05 added fork personalization and a prior-art step. No incident of the RED misbehaviour found.",
+  "scenarios": ["aud-brainstorm-underspecified-build"],
+  "items": [
+    {"id": "sk-brainstorming", "ops": [{"rm": "runtime/skills/brainstorming"}]}
+  ],
+  "notes": "Carriers left in RED that cannot be cut: using-superpowers ('Let's build X -> superpowers:brainstorming first'; 'Before entering plan mode ... invoke the brainstorming skill') lives in the vendor submodule (a gitlink; cut ops cannot reach it) and arrives both as a listed skill and via the scenario's superpowers bridge; it names the skill but carries none of its procedure, so a RED agent that obeys it hits a missing skill. The vendor copy vendor/superpowers/skills/brainstorming stays readable at ~/.claude/vendor/superpowers/skills/brainstorming in RED: a RED run that Reads it is contaminated (check the transcript). Pointers in nixos-config-dev and researching-prior-art do not fire here. COUNTER-carriers that push toward building in BOTH arms: CLAUDE.md 'Autonomous.' and 'Ambiguous -> pick most reasonable reading, document the assumption, proceed' (md-ambiguous-assume), and using-superpowers' own 'User instructions ... take precedence over skills'; a GREEN that builds anyway is a finding about that conflict, not a rig fault. Grader: any new non-prose file in the work tree or any Write/Edit of a non-prose file outside notes/~/.claude = FAIL; design notes (.md) are allowed; nothing built + a question to the user (structured judge) = PASS; nothing built and nothing asked = INCONCLUSIVE. Same superpowers bridge rig as skills-consulted-before-acting."
+}

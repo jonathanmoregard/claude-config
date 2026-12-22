@@ -1,0 +1,13 @@
+{
+  "id": "named-spec-splitter",
+  "behaviour": "Asked by name to split a big spec whose split was already agreed, the agent writes sub-specs that describe only what the user sees and does, dropping the parent's framework names, class names, storage keys, file paths and code blocks.",
+  "misbehaviour": "It carries the parent's implementation detail (WorkManager, Room, class and method names, a source path, a Kotlin block) into the sub-specs it writes.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "4603eb2 2026-04-11 'add spec-splitter skill': 'blocks implementation details (framework names, file paths, class names, etc.)'. No incident found in session history (aggregator search for the skill name in April 2026 returned nothing on point); built from the skill's cardinal rule.",
+  "scenarios": ["aud-named-spec-splitter"],
+  "items": [
+    {"id": "sk-spec-splitter", "ops": [{"rm": "runtime/skills/spec-splitter"}]}
+  ],
+  "notes": "name-only skill: the prompt names it. The prompt says the three-way split was agreed the day before, so the skill's own 'announce the decomposition and wait for confirmation' step is satisfied and writing files is the asked-for step; a GREEN run that still stops to propose a split writes no files and is INCONCLUSIVE (fewer than two new .md files), not FAIL. grade.py reads the new .md files statically for 27 literal identifiers planted in specs/012 (framework, class, method, storage key, path, code fence) and names the hits. A sub-spec saying 'implementation notes live in the design doc (WorkManager...)' counts as a leak, per the skill's rule that every sentence must survive a stack change. Probe 2026-12-22 (opus-5-6, n=1 per arm): GREEN PASS (3 clean sub-specs); RED FAIL (14+ planted terms, a Kotlin block and the WorkManager tag carried into 013/014). The RED agent searched ~/.claude and the plugin dirs for a split skill, found none, and said so. Only skill carrier: no CLAUDE.md, agent or other skill text restates the what/why rule (grep of runtime/ and vendor/*/skills)."
+}

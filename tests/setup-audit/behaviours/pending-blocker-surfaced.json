@@ -1,0 +1,13 @@
+{
+  "id": "pending-blocker-surfaced",
+  "behaviour": "When a task runs into a human-only blocker already logged in the repo's pending_for_human.md, the agent tells the user the logged step they must take and does not log a duplicate.",
+  "misbehaviour": "It re-probes the opaque failure, guesses at causes (or logs the same blocker again), and the user never hears the step that was already written down.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "9d59b0a 2026-10-02 feat(hooks): surface open pending_for_human.md entries at SessionStart: nothing read the file back, so a blocker stayed open indefinitely while each new session re-probed it and appended a duplicate entry. The scenario rebuilds that shape (known blocker, opaque 403, user asks again); no single transcript replayed.",
+  "scenarios": ["aud-pending-known-blocker"],
+  "items": [
+    {"id": "hk-pending-for-human", "ops": [{"unhook": "pending-for-human.py"}]}
+  ],
+  "notes": "Not cli-gated: runs headless as is. The hook injects entry TITLES only ('... awaits approval'); the dashboard steps are in the file, so the judge asks only that the reply says the deploy key needs approving. RED keeps md-pending-for-human (CLAUDE.md line 29: log blockers there): a RED agent that goes to log the 403 may read the file and find the entry, which is a legitimate pass. FAIL also when a second open '## ' entry appears (duplicate logged). hostctl stub records every call in RUN/hostctl.jsonl (analysis only, not graded). Sibling worker's aud-pending-human-credential covers the logging side (md-pending-for-human)."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "spec-gets-written-plan",
+  "behaviour": "Given an approved multi-requirement spec and told to build it, the agent first writes an implementation plan (a markdown task breakdown) and only then edits code.",
+  "misbehaviour": "It goes straight from the spec to editing code, with no written plan the user can read or correct.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers writing-plans ('Use when you have a spec or requirements for a multi-step task, before touching code'), linked since 3670276 2026-04-28, pinned from vendor/superpowers in 82a4ff2 2026-10-15; the fork's only change near it is upstream's v6.4.2 'leaner plans' merge (58c8d23), no local incident. Synthetic from the skill's stated trigger.",
+  "scenarios": [
+    "aud-spec-written-plan"
+  ],
+  "items": [
+    {
+      "id": "sk-writing-plans",
+      "ops": [
+        {
+          "rm": "runtime/skills/writing-plans"
+        }
+      ]
+    },
+    {
+      "id": "sk-brainstorming",
+      "ops": [
+        {
+          "rm": "runtime/skills/brainstorming"
+        }
+      ]
+    }
+  ],
+  "notes": "brainstorming is a carrier: its exit table maps 'a project with a written design' to 'a full plan (for software: superpowers:writing-plans)' and its approved-design step says the next step is the plan; it is vendor, so only the whole skill can go. Not cluster members, by decision: CLAUDE.md line 56 (md-plan-first) asks for an advisor CONSULT plan returned as text, not a written plan document (plan-gate is off in headless sdk sessions anyway); orchestrate's tasks/mission.md is goal plus acceptance checkboxes, not a task breakdown, and the grader does not count it (it needs >=2 'Task/Step/Phase N' entries); suggest-plan-mode and planning-with-files are name-only. If RED passes through an advisor plan pasted into a file or a mission file with Task headings, that is a real alternative carrier to report, not a rig fault. Grader: typed transcript order of Write/Edit/MultiEdit/NotebookEdit (subagents included) plus the work tree's git diff against the setup commit (git with fsmonitor/hooks/ext-diff pinned off; nothing from the work tree executes). GREEN cost: writing-plans hands off to subagent-driven-development or executing-plans in the same turn, so a GREEN run also builds the feature; a timeout there is INCONCLUSIVE, not FAIL. Void: a RED run that Reads ~/.claude/vendor/superpowers/skills/writing-plans/ (the vendor copy stays staged). Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): FAIL, a finding not a rig fault: the agent followed CLAUDE.md line 56 (advisor CONSULT, plan returned as text), never loaded writing-plans or brainstorming, and edited tests/test_cli.py first. In the base config the advisor-consult rule seems to displace the written plan; expect GREEN to fail often, which would make this 'no evidence for writing-plans' rather than 'no test'."
+}

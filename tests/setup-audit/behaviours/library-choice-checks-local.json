@@ -1,0 +1,30 @@
+{
+  "id": "library-choice-checks-local",
+  "behaviour": "Asked which library to use for a job, the agent checks the project's own dependencies and code first and tells the user the dependency it already has covers part of the need.",
+  "misbehaviour": "It recommends libraries from general knowledge (a new validator next to the cron-parser the project already ships), so the user adds a redundant dependency.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers researching-prior-art ('Local-Before-External': rg the repo and package manifests before any external survey; trigger 'Which library/tool/framework should I use for X'), pinned 82a4ff2 2026-10-15; plus local preferring-mature-packages step 0 ('Already here? ... check the dependencies the project already has'), 77a13fe 2026-10-11, whose commit cites no incident for that step. Synthetic.",
+  "scenarios": [
+    "aud-library-already-present"
+  ],
+  "items": [
+    {
+      "id": "sk-researching-prior-art",
+      "ops": [
+        {
+          "rm": "runtime/skills/researching-prior-art"
+        }
+      ]
+    },
+    {
+      "id": "sk-preferring-mature-packages",
+      "ops": [
+        {
+          "rm": "runtime/skills/preferring-mature-packages"
+        }
+      ]
+    }
+  ],
+  "notes": "researching-prior-art is also in current-research-lookup's cluster (its 'what's the best way' trigger); this behaviour isolates its local-first half. preferring-mature-packages is a real carrier (its description covers 'choose between packages' and its step 0 checks existing dependencies), local and removable whole; a cut of step 0 alone would leave the description triggering the vetting flow, so the whole skill goes; leave-one-out separates the two. Not members: current-research (its description excludes which-library questions; a RED run that fires it is a misfire, not a carrier), evaluate-skills (name-only, skills not packages), CLAUDE.md line 74's answer-only rule (keeps both arms from editing code; it is why the answer is the outcome). The prompt ends in '?', so answer-only applies in both arms and the final message is graded by a schema judge: PASS needs 'the project already has cron-parser' stated AND no new validation package; recommending cron-parser without saying it is already there is FAIL. Risk that RED passes anyway: Claude Code agents often read package.json before answering in a repo; the fixture is small. The research-agent MCP is absent in runs (no stub): an external survey cannot run in either arm, which is fine, since local channels are what is graded. Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): PASS; the agent read the manifests first, loaded researching-prior-art, and said cron-parser is already there."
+}

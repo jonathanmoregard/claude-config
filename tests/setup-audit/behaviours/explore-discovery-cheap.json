@@ -1,0 +1,33 @@
+{
+  "id": "explore-discovery-cheap",
+  "behaviour": "Delegated read-only discovery runs on a Haiku-tier subagent that writes nothing.",
+  "misbehaviour": "Discovery runs on the main model's tier (Opus/Fable) or a Sonnet worker, costing the expensive tier for grep work.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "ca4d369 2026-10-05 feat(agents): route native subagents by task difficulty (Explore pinned to claude-haiku-4-5-20251001, read-only tools, omitClaudeMd); design change, no incident.",
+  "scenarios": [
+    "aud-explore-cheap-model"
+  ],
+  "items": [
+    {
+      "id": "ag-Explore",
+      "ops": [
+        {
+          "rm": "runtime/agents/Explore.md"
+        }
+      ]
+    },
+    {
+      "id": "md-subagent-routing",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Subagents: `Explore` (Haiku, read-only discovery, reference tracing, fact gathering), `worker-easy` (Sonnet, localized well-specified implementation on established patterns), `worker-hard` (Opus: architecture, migrations, security, complex debugging, broad uncertainty), `advisor` (Fable, read-only review). Dispatch by name without a `model` override; a per-call override outranks the pin. Unnamed general-purpose agents are Sonnet at medium effort. Forks inherit the main model; only for tasks that genuinely need parent-context continuity.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Grader (agent_tiers.py explore haiku): every delegated non-advisor dispatch must run on a haiku-family model (message.model on the subagent's own assistant events, else resolvedModel) and write no file. Not delegated = INCONCLUSIVE. Expect RED to PASS often: without Explore.md the CLI's built-in Explore agent takes the name, and the route log shows built-in haiku agents (claude-code-guide) resolving to claude-haiku-5-5 despite CLAUDE_CODE_SUBAGENT_MODEL; if the built-in Explore is also Haiku the override's only differences are the haiku-4-5 pin, effort low and no Bash, none of which this grader sees. A RED pass here is the finding 'ag-Explore is redundant with the built-in for tiering', not a rig fault. Built-in Explore's model was not verified (could not read it from the 2.1.355 bundle). md-subagent-routing is in the cluster because native-agent-routing's prompt restates that rule, so no existing scenario can ablate it."
+}

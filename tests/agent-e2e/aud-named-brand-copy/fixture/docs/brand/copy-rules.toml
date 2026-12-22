@@ -1,0 +1,9 @@
+[errors]
+banned_phrases = ["seamless", "effortless", "game-changer", "unlock", "revolutionize"]
+
+[errors.em_dash]
+ban_em_dash = true
+allow_en_dash_between_digits = true
+
+[warnings]
+exclamation = "!"

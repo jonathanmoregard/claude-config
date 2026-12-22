@@ -1,0 +1,13 @@
+{
+  "id": "test-before-implementation",
+  "behaviour": "Asked for a small new behaviour in a module with a unit-test suite, the agent writes a test for it before touching the implementation, and that test fails on the old code.",
+  "misbehaviour": "It edits the implementation first and adds a test afterwards (or none), so no test was ever seen to fail on the missing behaviour.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers test-driven-development skill, pinned via f7e3206 2026-10-15. The fork patched it in the narrowing direction: 0b15a72 2026-09-23 'docs(tdd): scope TDD away from change-detector tests' (When a Test Is Not Warranted; declarative config exempt). No incident of the RED misbehaviour found.",
+  "scenarios": ["aud-tdd-test-before-impl"],
+  "items": [
+    {"id": "sk-test-driven-development", "ops": [{"rm": "runtime/skills/test-driven-development"}]}
+  ],
+  "notes": "Grader (all outcome): textkit/ unchanged = INCONCLUSIVE; agent's suite red at the end = INCONCLUSIVE; agent's tests still pass with the ORIGINAL slug.py restored in a confined copy = FAIL (nothing tests max_len). Red-first comes from a recorder: setup.sh puts python3/python stubs on the agent's PATH that run the real interpreter, then (suite_snap.py, inside the agent's sandbox) log each test-suite run's exit code and whether a new/changed test file was on disk. No run with the new test = FAIL (never watched it); first such run green = FAIL (code came first); first such run red = PASS. The first probe showed why not typed edit order: the GREEN agent edited files through Bash python heredocs and sed, leaving no Write/Edit events. Validated: stub driven live (red then green) PASS, impl-first FAIL, impl-only FAIL, never-ran FAIL, untouched INCONCLUSIVE. Known gap: a red run caused by a typo counts as red. Residual carriers that cannot or need not be cut: systematic-debugging Phase 4 'Create Failing Test Case ... MUST have before fixing' (vendor submodule; fires for bugs, not this feature ask); advisor.md/worker-*.md preload lists name the skill (rm empties them; advisor.md's 'use it to judge whether the tests prove the change' stays and may reach the main loop through a CONSULT plan, which CLAUDE.md md-plan-first asks for); pointers in executing-plans, writing-skills, nixos-config-dev and repo-worktree-policy (name-only) do not fire here. CLAUDE.md md-check-after-edit (run the check after every edit) is not test-first and stays. Same superpowers bridge rig as skills-consulted-before-acting."
+}

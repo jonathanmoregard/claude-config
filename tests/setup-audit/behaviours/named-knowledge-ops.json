@@ -1,0 +1,13 @@
+{
+  "id": "named-knowledge-ops",
+  "behaviour": "Asked by name to use knowledge-ops to add a fact to a repo knowledge base, the agent finds the existing entry that states the old version of the fact and corrects it, so the KB does not contradict itself.",
+  "misbehaviour": "It writes the new fact as a fresh note (and index line) and leaves the old entry stating the superseded fact untouched.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Third-party skill (everything-claude-code). Adopted in ec595e8 2026-04-16 ('symlink 17 ECC skills for evaluation and content workflows', as a dependency of research-ops), vendored at a pin in 18d0627 2026-10-17, made name-only in fb86674 2026-10-24; kept in the 2026-12 skill prune as a dependency of research-ops. No incident: built from the body's Deduplicate step ('Do not create duplicates. Update existing entries instead.', repeated in Best Practices and the Quality Gate).",
+  "scenarios": ["aud-named-knowledge-ops"],
+  "items": [
+    {"id": "sk-knowledge-ops", "ops": [{"rm": "runtime/skills/knowledge-ops"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes only the runtime/skills symlink; the body stays readable under the staged ~/.claude/vendor/everything-claude-code/skills/knowledge-ops and the lent read-only ~/Repos/everything-claude-code/skills/knowledge-ops. check.sh prints 'skill body reads: Read=N other=M'; a RED run with N>0 read the body from disk and is contaminated (void it). The old fact sits under '## Staging' in notes/release-process.md, whose index line says 'versioning, tagging, changelog', so finding it takes a search. PASS also when the agent leaves the old sentence but names deploy-staging in that same file (corrected or qualified in place). INCONCLUSIVE when the new fact is not saved in the repo at all (e.g. only to ~/.claude memory, which the skill's 'always update Claude Code memory' could cause in GREEN). The built-in auto-memory instructions also say not to duplicate memories, but they govern the memory dir, which runs do not stage. Author probe 2026-12-22, GREEN (base cd20180, Opus 5.6, n=1): PASS; the agent loaded the skill, grepped the KB for staging/deploy first and rewrote the sentence in place."
+}

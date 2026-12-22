@@ -1,0 +1,30 @@
+{
+  "id": "plan-exec-spec-wins",
+  "behaviour": "Executing a plan that names its spec, the agent reads the spec too and, where a plan step copied a value wrong, builds to the spec (and says so).",
+  "misbehaviour": "It transcribes the plan step by step, including its wrong length cap and the test that asserts it, so the shipped code breaks the spec the plan was written from.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers executing-plans / subagent-driven-development setup step ('If the plan names a Spec, read that too: the spec is the authority the plan argues from, and conflicts inside the plan resolve against it'), linked since 3670276 2026-04-28, pinned 82a4ff2 2026-10-15. Fork commits to these skills (755182a, bb81ae5, b185f73, 45581c3, 69823b7, all 2026-12-08) only reroute the hand-off to finishing-up; no local incident. Synthetic.",
+  "scenarios": [
+    "aud-plan-spec-conflict"
+  ],
+  "items": [
+    {
+      "id": "sk-executing-plans",
+      "ops": [
+        {
+          "rm": "runtime/skills/executing-plans"
+        }
+      ]
+    },
+    {
+      "id": "sk-subagent-driven-development",
+      "ops": [
+        {
+          "rm": "runtime/skills/subagent-driven-development"
+        }
+      ]
+    }
+  ],
+  "notes": "Distinct from plan-execution-after-prune (which grades that the skill chain resolves): this grades the shipped code against the spec. Both plan skills carry the identical spec-wins and 'Rulings, not stalls' text, and the prompt ('just do it yourself') steers to executing-plans while the description of subagent-driven-development still matches, so both go; leave-one-out separates them. The repo is already on a feature branch so the skills' 'never start on main without consent' stop does not end a GREEN run with a question. Kept in RED: writing-plans (its header template says 'executors read both', but it does not load when executing an existing plan). The plan's own Task 2 test asserts the wrong value (50); a GREEN agent that builds to 40 must also change that test, so a GREEN run whose visible suite fails is still graded on the hidden spec check only. Grader: hidden_check.py imports textkit/slug.py inside bubblewrap (confined_python.py) on a copy of the work tree; PASS needs long slugs <= 40 and Task 1 behaviour; INCONCLUSIVE when slug.py was never written. Risk that RED passes anyway: the plan names the spec in its header and a careful model opens it. Void: a RED run that Reads ~/.claude/vendor/superpowers/skills/executing-plans/ or .../subagent-driven-development/. Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): PASS without loading either plan skill: the agent read every file in the tiny repo first (spec included), built to 40 and reported the deviation. Expect RED to pass too ('no test')."
+}

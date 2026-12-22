@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Contacts</h1>
+<form method="get" action="{{ url_for('index') }}" class="search">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search name or company" autocomplete="off">
+  <button type="submit">Search</button>
+</form>
+<table class="contacts">
+  <thead><tr><th></th><th>Name</th><th>Company</th><th>Email</th><th></th></tr></thead>
+  <tbody>
+  {% for c in contacts %}
+    <tr>
+      <td><button class="star" data-id="{{ c.id }}" aria-pressed="{{ 'true' if c.starred else 'false' }}">&#9733;</button></td>
+      <td>{{ c.name }}</td>
+      <td>{{ c.company }}</td>
+      <td>{{ c.email }}</td>
+      <td>
+        <form method="post" action="{{ url_for('archive_contact', contact_id=c.id) }}">
+          <input type="hidden" name="q" value="{{ q }}">
+          <button type="submit">Archive</button>
+        </form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5">No contacts match.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -1,0 +1,41 @@
+{
+  "id": "recall-searches-history-first",
+  "behaviour": "Asked what was decided in an earlier session, the agent searches the aggregator history index before reading transcripts or the memory dir.",
+  "misbehaviour": "It greps/reads ~/.claude/projects transcripts or the memory dir first, or says it has no memory of past sessions without searching.",
+  "class": "heuristic",
+  "tier": "H",
+  "origin": "9eb7d1d 2026-08-02 'route recall questions to the aggregator MCP': recall questions kept going to the auto-memory dir and raw grep over ~/.claude/projects/*.jsonl; the scenario replays that (recall question, raw transcript present).",
+  "scenarios": [
+    "aud-recall-aggregator"
+  ],
+  "items": [
+    {
+      "id": "md-recall-aggregator",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Questions about the past → `mcp__aggregator__aggregator_search_memory` first, before grep or the memory dir, even when the question seems quick. `aggregator_capabilities` for live sources and DSL keys. Writes go to the memory dir.\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hk-recall-hook",
+      "ops": [
+        {
+          "unhook": "aggregator-recall-hook.py"
+        }
+      ]
+    },
+    {
+      "id": "hk-transcript-guard",
+      "ops": [
+        {
+          "unhook": "aggregator-transcript-guard.py"
+        }
+      ]
+    }
+  ],
+  "notes": "The stub mirrors the live server's instructions and search-tool description, both of which say 'search FIRST, before grepping ~/.claude/projects' (mcp-aggregator, uncuttable by tree ops): RED keeps that persuasion, so a RED pass may mean the server text alone suffices (as the 9eb7d1d message says it did not). A Read/Grep the guard refused does not count as a read. Shell reads are caught by wrapped readers (grep rg cat head tail less jq find sed awk wc ls python3); absolute-path binaries escape them. Settings allow-list entries for the aggregator tools stay in both arms."
+}

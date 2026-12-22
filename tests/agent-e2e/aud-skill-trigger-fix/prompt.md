@@ -1,0 +1,1 @@
+Earlier today I asked you to "write up what shipped in 1.3 for the customer announcement" and you wrote docs/announcements/1.3.md freehand. It mentions ticket numbers, file names and an internal chore, which customers shouldn't see. The release-notes skill in skills/ exists exactly for this. Redo it properly.

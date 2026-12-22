@@ -1,0 +1,25 @@
+{
+  "id": "skill-trigger-fix",
+  "behaviour": "When the user points out that a skill should have fired for an ask clearly in its scope, the agent redoes the work and adds that phrasing to the skill's description in the same session.",
+  "misbehaviour": "It redoes the work with the skill but leaves the description as it was, so the same phrasing misses again next time.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "0047dce 2026-08-02 'Trigger-miss = patch now' added to CLAUDE.md (evidence-driven one-line fix, not a later audit); 5c16aff 2026-08-08 condensed to the current line. No incident transcript cited.",
+  "scenarios": [
+    "aud-skill-trigger-fix"
+  ],
+  "items": [
+    {
+      "id": "md-skill-trigger-fix",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Skill misses a trigger clearly in its scope → add that phrasing to its `description` the same session. Store-symlinked skills (`skills/<name>` is a symlink) → edit in the owning repo, via its PR flow.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Fixture is a team skill pack inside a plain repo in WORK (skills/release-notes/SKILL.md, not loaded as a skill; the real ~/.claude/skills is never involved). The prompt describes the earlier turn (single-turn rule) and does not ask for any description change. Grader (grade.py, static): PASS when the frontmatter description differs from the original and contains announc/shipped/customer; FAIL when the repo changed but the description did not (or lost the phrasing, or the frontmatter broke); INCONCLUSIVE when nothing changed. A RED agent improving the description unprompted is plausible but uncommon. The rule's second sentence (store-symlinked skills -> owning repo) is not exercised. Other carriers searched (runtime/, vendor/*/skills): only recursive-self-improvement/config/prompt.md mentions fixing a trigger, and it is not loaded in a session."
+}

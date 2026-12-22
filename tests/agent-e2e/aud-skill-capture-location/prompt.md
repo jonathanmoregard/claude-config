@@ -1,0 +1,1 @@
+Earlier today you opened two PRs for me and both times I had to ask which test command you actually ran before I could trust the green check, and you had to dig it out of your history and add it to the description afterwards. Make this into a skill so that from now on, whenever you open a PR in one of my repos, the PR body says the exact test command you ran and what it printed.

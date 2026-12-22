@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 
 import { buildArms, loadBehaviours, type Arms } from "./behaviours.mts";
 import { armName, buildReport, unitRow } from "./report.mts";
-import { N, neverStarted, nextPause, readVerdict, tallyRuns } from "./runs.mts";
+import { N, neverStarted, nextPause, readVerdict, removedSkills, tallyRuns } from "./runs.mts";
 
 const BASE = "cd20180dc6dbdc0c27cf35069541def2b6780d8d";
 const MODELS: Record<string, string> = { fable: "claude-fable-5-2", opus: "claude-opus-5-6" };
@@ -71,23 +71,26 @@ interface Call {
   behaviour: string;
   scenario: string;
   model: string;
-  arms: { label: string; sha: string }[];
+  arms: { label: string; sha: string; removed: string[] }[];
   n: number;
 }
 
 function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root: string): Call | null {
   const b = arms.behaviour;
   const n = N[b.class];
-  const red1 = tallyRuns(join(root, model, scenario, armName(arms.red)), n.stage1);
+  const gone = removedSkills(b.items);
+  const red1 = tallyRuns(join(root, model, scenario, armName(arms.red)), n.stage1, gone);
   const call = (list: Call["arms"], runs: number): Call => ({ stage, behaviour: b.id, scenario, model, arms: list, n: runs });
-  const RED = { label: "RED", sha: arms.red };
-  const GREEN = { label: "BASE", sha: arms.base };
+  const RED = { label: "RED", sha: arms.red, removed: gone };
+  const GREEN = { label: "BASE", sha: arms.base, removed: [] };
   switch (stage) {
     case "red": return call([RED], n.stage1);
     case "green": return red1.fail > 0 ? call([RED, GREEN], n.full) : null;
     case "loo":
       return arms.loo.size > 0 && unitRow(root, model, scenario, arms).verdict === "weight"
-        ? call([...arms.loo].map(([item, sha]) => ({ label: `LOO:${item}`, sha })), n.full) : null;
+        ? call([...arms.loo].map(([item, sha]) => ({
+          label: `LOO:${item}`, sha, removed: removedSkills(b.items.filter((i) => i.id === item)),
+        })), n.full) : null;
     case "harm": return red1.missing === 0 && red1.fail === 0 && red1.pass > 0 ? call([GREEN], n.stage1) : null;
   }
 }
@@ -220,7 +223,7 @@ async function cmdRun(argv: string[]): Promise<number> {
     totals.purged += purged;
     if (code !== 0) totals.failedCalls++;
     const perArm = c.arms.map((a) => {
-      const t = tallyRuns(join(o.root, c.model, c.scenario, armName(a.sha)), c.n);
+      const t = tallyRuns(join(o.root, c.model, c.scenario, armName(a.sha)), c.n, a.removed);
       totals.PASS += t.pass; totals.FAIL += t.fail; totals.INCONCLUSIVE += t.inconclusive; totals.void += t.void;
       return `${a.label}=${armName(a.sha)} P${t.pass}/F${t.fail}/I${t.inconclusive}${t.void ? `/V${t.void}` : ""}`;
     });

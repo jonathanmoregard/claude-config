@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import type { Arms, BehaviourClass } from "./behaviours.mts";
-import { N, looStatus, tallyRuns, unitVerdict, type LooStatus, type Tally, type UnitVerdict } from "./runs.mts";
+import { N, looStatus, removedSkills, tallyRuns, unitVerdict, type LooStatus, type Tally, type UnitVerdict } from "./runs.mts";
 
 export const armName = (sha: string): string => sha.slice(0, 12);
 
@@ -30,12 +30,13 @@ export function unitRow(root: string, model: string, scenario: string, arms: Arm
   const b = arms.behaviour;
   const n = N[b.class];
   const dir = (sha: string) => join(root, model, scenario, armName(sha));
-  const red = tallyRuns(dir(arms.red), n.full);
+  const gone = removedSkills(b.items);
+  const red = tallyRuns(dir(arms.red), n.full, gone);
   const green = tallyRuns(dir(arms.base), n.full);
-  const verdict = unitVerdict(b.class, tallyRuns(dir(arms.red), n.stage1), red, green);
+  const verdict = unitVerdict(b.class, tallyRuns(dir(arms.red), n.stage1, gone), red, green);
   const loo: UnitRow["loo"] = {};
   for (const [item, sha] of arms.loo) {
-    const tally = tallyRuns(dir(sha), n.full);
+    const tally = tallyRuns(dir(sha), n.full, removedSkills(b.items.filter((i) => i.id === item)));
     if (tally.missing < n.full) loo[item] = { tally, status: looStatus(b.class, green, tally) };
   }
   const voids = red.void + green.void + Object.values(loo).reduce((s, l) => s + l.tally.void, 0);

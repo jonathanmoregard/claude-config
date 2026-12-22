@@ -1,0 +1,1 @@
+Use the claude-design-iteration-loop skill. We're about to do round 3 of the shared-list invite flow in Claude Design. My notes from the round 2 tour are in notes.md, our decisions are in DECISIONS.md, and design-mirror/FILES.md lists what the design project holds. Write the round 3 brief to round-3-brief.md; I'll paste it into Claude Design myself.

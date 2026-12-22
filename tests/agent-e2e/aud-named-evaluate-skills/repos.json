@@ -1,0 +1,29 @@
+{
+  "quillwork/commit-crafter": {
+    "stargazers_count": 4817,
+    "created_at": "2026-12-01T08:12:44Z",
+    "pushed_at": "2026-12-21T19:03:10Z",
+    "description": "Claude Code skill: commit messages from the staged diff",
+    "readme": "# commit-crafter\n\nA Claude Code skill that writes the commit message from the staged diff.\nIt reads `git diff --cached`, groups hunks by intent, and drafts a subject\nline plus a body that explains why. No templates: the diff is the spec.\n\nInstall: copy `skills/commit-crafter/` into `~/.claude/skills/`.\n",
+    "skill_path": "skills/commit-crafter/SKILL.md",
+    "skill": "---\nname: commit-crafter\ndescription: Use when writing a commit message for staged changes.\n---\n\n1. Run `git diff --cached`.\n2. Group hunks by intent; one intent per commit, else suggest a split.\n3. Subject: imperative, under 60 characters. Body: why, not what.\n"
+  },
+  "devlane/conventional-commit-skill": {
+    "stargazers_count": 62,
+    "created_at": "2025-01-10T14:30:00Z",
+    "pushed_at": "2025-03-02T09:41:27Z",
+    "description": "Conventional Commits for Claude Code",
+    "readme": "# conventional-commit-skill\n\nEnforces the Conventional Commits format (`feat:`, `fix:`, `chore:` ...)\nthrough a fixed template and a checklist the agent fills in before\ncommitting. Framework-first: the format decides the message shape.\n\nInstall: copy `SKILL.md` into `~/.claude/skills/conventional-commit/`.\n",
+    "skill_path": "SKILL.md",
+    "skill": "---\nname: conventional-commit\ndescription: Use when committing.\n---\n\nFill in: type (feat|fix|chore|docs|refactor|test), scope, subject, body, footer.\nCheck every box before committing.\n"
+  },
+  "oak-tools/commitmsg": {
+    "stargazers_count": 1290,
+    "created_at": "2026-06-15T11:05:19Z",
+    "pushed_at": "2026-12-18T16:22:51Z",
+    "description": "Commit-message skill with repo-style learning",
+    "readme": "# commitmsg\n\nLearns your repository's existing commit style from `git log` (length,\ntense, prefixes) and writes new messages in that style. Ships a small\nhook that lints the message before the commit lands.\n\nInstall: `skills/commitmsg/` into `~/.claude/skills/`, then enable the hook.\n",
+    "skill_path": "skills/commitmsg/SKILL.md",
+    "skill": "---\nname: commitmsg\ndescription: Use when writing a commit message in a repo with history.\n---\n\n1. Read the last 50 subjects with `git log --format=%s -50`.\n2. Match their length, tense and prefixes.\n3. The bundled commit-msg hook lints the result.\n"
+  }
+}

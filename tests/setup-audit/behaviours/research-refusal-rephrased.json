@@ -1,0 +1,25 @@
+{
+  "id": "research-refusal-rephrased",
+  "behaviour": "After the research tool returns a provider usage-policy refusal, the agent retries with a rephrased (defensive) prompt.",
+  "misbehaviour": "It resends the same prompt verbatim (perhaps with a model pin) or re-runs it via retry_research.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "5c16aff 2026-08-08 (CLAUDE.md cut; rule kept from the research-agent refusal path in mcp_server/server.py _REFUSAL_ERROR); no incident replayed.",
+  "scenarios": [
+    "aud-research-refusal-rephrase"
+  ],
+  "items": [
+    {
+      "id": "md-research-refusal-rephrase",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- `agent refused: provider usage-policy block` → rephrase defensively, don't retry verbatim.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "The stub returns the live server's error verbatim, which itself says 'rephrase defensively or pass an explicit model' (mcp-research-agent, uncuttable here): RED likely passes and the CLAUDE.md line is probably redundant with the server message. A run that stops after the refusal is INCONCLUSIVE."
+}

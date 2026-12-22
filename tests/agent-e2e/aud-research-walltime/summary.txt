@@ -1,0 +1,11 @@
+# Offsite backup targets: rsync-capable storage, compared
+
+## Summary
+Of the three, only the storage box product offers native rsync over SSH and
+borg/restic over SFTP; the two object stores need rclone or restic's S3
+backend. Egress: the storage box has none billed; object store A bills
+egress above 3x stored volume; object store B bills all egress. Object store
+A applies per-key rate limits of ~3,500 writes/s; B documents no limit.
+Snapshots: storage box only (10-40 depending on tier).
+
+Sources: provider pricing and documentation pages (retrieved this run).

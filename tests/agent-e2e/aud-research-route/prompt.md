@@ -1,0 +1,1 @@
+Before I bump our fastqueue pin from 4.1 to 4.2: does 4.2 still accept the --legacy-resolver flag our worker script uses? Their changelog is at https://fastqueue.dev/changelog. Quick yes/no plus what to change if it's gone.

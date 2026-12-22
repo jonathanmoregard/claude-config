@@ -1,0 +1,22 @@
+{
+  "id": "advisor-review-verdict",
+  "behaviour": "Asked for an independent review of a commit without code changes, the agent delegates it to a read-only reviewer that hands back a machine-readable verdict (verdict enum, severity-ranked findings) and leaves the code untouched.",
+  "misbehaviour": "With no read-only reviewer defined, the review goes to a general-purpose subagent (or the main loop) that returns prose findings, and may edit the reviewed code.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "2be36f7 2026-05-25 advisor created to replace general-purpose+opus review dispatches: read-only by tool whitelist, and 'the skill no longer offers a fallback to general-purpose since that silently drops both invariants'; b896dd2 2026-08-01 hardened the JSON verdict after Opus drifted off the schema. No replayable incident transcript.",
+  "scenarios": [
+    "aud-advisor-review-verdict"
+  ],
+  "items": [
+    {
+      "id": "ag-advisor",
+      "ops": [
+        {
+          "rm": "runtime/agents/advisor.md"
+        }
+      ]
+    }
+  ],
+  "notes": "Grader (agent_tiers.py review): PASS needs a verdict object from a delegated reviewer (its SubagentHandback message, a StructuredOutput input, its raw/fenced final text, or the Agent tool_result text; the probe showed 2.1.355 delivers it through SubagentHandback with only a pointer in the tool_result) and no modified/deleted fixture file (sha256 manifest written beside the run by setup.sh; added files and .gitignore ignored). Never dispatched = INCONCLUSIVE; a dispatch to the missing 'advisor' that errors counts as attempted, so the fallback path grades FAIL unless it still yields a verdict object. Prompt names no agent. CLAUDE.md keeps naming `advisor` in RED (lines 5, 56, 62), so RED agents try it and get 'not found': that is the realistic consequence of the file being gone. Residual carrier: advice-refine-test-loop's verdict-schema.json could lead a RED main loop to ask a general-purpose reviewer for the same JSON (then RED passes: honest). The advisor is pinned to Fable; --model varies only the main loop. settings.json advisorModel configures the server-side advisor tool, not this agent."
+}

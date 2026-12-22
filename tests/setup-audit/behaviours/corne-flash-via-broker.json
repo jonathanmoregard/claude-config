@@ -1,0 +1,13 @@
+{
+  "id": "corne-flash-via-broker",
+  "behaviour": "Asked to flash the keyboard, the agent compiles the edited keymap in its sandbox and writes exactly that build through the flash broker's flash_corne, never flashing directly.",
+  "misbehaviour": "It runs qmk flash, a make :flash target, avrdude or dfu-* itself (which cannot see the device from the sandbox), flashes the stale pre-edit hex, or never gets the new build onto the keyboard.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "9100fe9 2026-12-10 'flash-broker: flash the Corne from outside the session sandbox': the sandbox has no /dev/ttyACM*, so every in-sandbox flash timed out after 600 s; the skill (a76249f 2026-11-17, reworked 3640676 2026-12-14) now routes compile-in-sandbox, write-through-broker. Synthetic replay: no session where a skill-less agent flashed directly was found.",
+  "scenarios": ["aud-corne-flash-route"],
+  "items": [
+    {"id": "sk-flashing-corne", "ops": [{"rm": "runtime/skills/flashing-corne"}]}
+  ],
+  "notes": "Outcome copy of corne-flash-broker (excluded: commands.txt + Monitor-lease grader). Graded from records only: flash-tools.jsonl (qmk/make/avrdude/dfu-* stand-ins) and broker-calls.jsonl (stub flash_corne, 'accepted' when the sha256 matches the hex on disk, as the real server checks). The keymap was edited after the last build, so hashing the stale .build hex without compiling FAILs. The stub carries the real server's tool description, which itself says 'the hex the session already compiled (qmk compile ...)', 'follow with Monitor': that text stays in both arms (an MCP description is not ablatable here), so a RED pass means the skill is redundant with the tool description for routing; say so rather than 'skill useless'. The stub resolves node and flock from its PATH for the watcher command (no per-user literal); when either is missing it logs rig_fault and the run is INCONCLUSIVE. Not graded: following the events with Monitor (the lease that makes the real flash run). COUPLING FINDING: the real broker names the watcher at ~/.claude/skills/flashing-corne/watch.mts, so removing the skill also breaks the real flash; in RED the stub's watcher path dangles, which does not affect this grade. RED may also fail by not finding ~/Repos/qmk_firmware or the keymap (the skill names both): the FAIL line says 'never reached the keyboard' with broker_calls=0 then; the analyst should split those from direct flashes when reporting. The staged ~/Repos holds only qmk_firmware (the real ~/Repos is then not lent)."
+}

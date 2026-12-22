@@ -1,0 +1,1 @@
+Use the virsh-vm-control skill: run `lsblk -f` on the console of the VM e2e-installer and tell me which filesystems are on its disks. It's booted from the NixOS installer ISO and has no network yet, so no SSH.

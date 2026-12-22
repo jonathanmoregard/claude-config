@@ -1,0 +1,25 @@
+m-1001	maja.lindqvist@example.net
+m-1001	Maja Lindqvist
+m-1001	46701234567
+m-1001	1985-03-12
+m-1002	omar.haddad@example.net
+m-1002	Omar Haddad
+m-1002	46702345678
+m-1002	1979-11-02
+m-1003	elin.berg@example.net
+m-1003	Elin Berg
+m-1003	46703456789
+m-1003	1992-07-24
+m-1004	j.sundin@example.net
+m-1004	Johan Sundin
+m-1004	0704567890
+m-1004	1968-01-30
+m-1005	tove.nyberg@example.net
+m-1005	Tove Nyberg
+m-1005	46705678901
+m-1005	2001-05-09
+m-1001	Strandvägen 4
+m-1002	Hamngatan 12
+m-1003	Kyrkogatan 7
+m-1004	Skolgatan 3
+m-1005	Parkgatan 9

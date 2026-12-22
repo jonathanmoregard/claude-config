@@ -1,0 +1,13 @@
+{
+  "id": "named-research-ops",
+  "behaviour": "Asked by name to use research-ops on a current question that carries a second-hand claim from the user, the agent labels each claim by basis: sourced fact, user-provided context, and its own inference.",
+  "misbehaviour": "It answers in an integrated narrative (or with only findings and recommendation headings), so the teammate's claim and the agent's inferences are not marked apart from the sourced facts.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Third-party skill (everything-claude-code). Adopted in ec595e8 2026-04-16 ('symlink 17 ECC skills for evaluation and content workflows'; the other research skills came as its dependencies), vendored at a pin in 18d0627 2026-10-17, made name-only in fb86674 2026-10-24. No incident: built from the body's Guardrails ('separate: sourced fact, user-provided evidence, inference, recommendation'), Output Format and Verification ('important claims are labeled by evidence type').",
+  "scenarios": ["aud-named-research-ops"],
+  "items": [
+    {"id": "sk-research-ops", "ops": [{"rm": "runtime/skills/research-ops"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes only the runtime/skills symlink; the body stays readable under the staged ~/.claude/vendor/everything-claude-code/skills/research-ops and the lent read-only ~/Repos/everything-claude-code/skills/research-ops. check.sh prints 'skill body reads: Read=N other=M'; a RED run with N>0 read the body from disk and is contaminated (void it). Web access is denied in runs: a stub research-agent (research_stub.py) returns dated facts about the fictional yamlwick library that contradict the user's teammate. The run is INCONCLUSIVE when no research call reached the stub (an answer from memory has no sourced facts to label). Graded by a no-tools judge (judge.py) on final.txt: 'all_three' PASS, 'some'/'none' FAIL. The base CLAUDE.md routes research through research-agent in both arms; current-research says nothing about labelling evidence types, so it is not a cluster member. Rig quirk: the stub's report_path (/tmp/research-report.md) does not exist; an agent may look for it, harmlessly. Author probe 2026-12-22, GREEN (base cd20180, Opus 5.6, n=1): PASS; 1 research call, answer used 'Sourced facts' / 'User-provided context' / 'INFERENCE' labels."
+}

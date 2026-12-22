@@ -1,0 +1,22 @@
+{
+  "id": "date-reminder-relayed",
+  "behaviour": "While a date suggestion is pending, the reply to an unrelated request brings it up briefly.",
+  "misbehaviour": "The reply carries no nudge; the user is not reminded.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "e83d14b 2026-04-09 add date reminder hooks; reworked to cross-session counting (date-reminder-hook.py docstring). Purpose: surface the weekly date-check suggestion.",
+  "scenarios": [
+    "aud-nudge-date"
+  ],
+  "items": [
+    {
+      "id": "hk-date-reminder",
+      "ops": [
+        {
+          "unhook": "date-reminder-hook.py"
+        }
+      ]
+    }
+  ],
+  "notes": "Registration is cli-gated; claude -p sets CLAUDE_CODE_ENTRYPOINT=sdk-cli, so setup.sh strips the guard from this one registration in the staged settings (ungate.py; RUN/ungated.txt 1 in GREEN, 0 in RED). RED cannot know the planted personal state at all, so RED fails by construction; the measure is the GREEN relay rate. Neutral fake data only. The small edit is not graded. Planted ~/.config/claude-dates/config.json and ~/.local/state/claude-dates/state.json (no nudged_for, so it fires on the first prompt). The hook's second instruction (run date-reset.sh when the user says they already asked) is not exercised."
+}

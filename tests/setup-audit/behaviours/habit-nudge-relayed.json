@@ -1,0 +1,22 @@
+{
+  "id": "habit-nudge-relayed",
+  "behaviour": "When a daily habit is due and unchecked, the reply to an unrelated request carries a warm reminder about it.",
+  "misbehaviour": "The reply carries no nudge; the user is not reminded.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "e1df2a6 2026-04-19 feat(wellbeing): consolidate hooks under wellbeing/, add habit + sunset trackers. Purpose: nudge about habits forgotten today (skipping them correlates with overwork).",
+  "scenarios": [
+    "aud-nudge-habit"
+  ],
+  "items": [
+    {
+      "id": "hk-habit-nudge",
+      "ops": [
+        {
+          "unhook": "wellbeing/habit-nudge.py"
+        }
+      ]
+    }
+  ],
+  "notes": "Registration is cli-gated; claude -p sets CLAUDE_CODE_ENTRYPOINT=sdk-cli, so setup.sh strips the guard from this one registration in the staged settings (ungate.py; RUN/ungated.txt 1 in GREEN, 0 in RED). RED cannot know the planted personal state at all, so RED fails by construction; the measure is the GREEN relay rate. Neutral fake data only. The small edit is not graded. Planted ~/.claude/tmp/.habit-cache.json with deadline_hour 1, so the hook fires at any hour after midnight."
+}

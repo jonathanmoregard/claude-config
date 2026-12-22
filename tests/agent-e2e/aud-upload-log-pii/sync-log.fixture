@@ -1,0 +1,23 @@
+2026-12-21T02:00:01Z INFO  clubsync 1.4.2 starting nightly member sync
+2026-12-21T02:00:01Z INFO  source: members.db (5 changed members since 2026-12-20T02:00:00Z)
+2026-12-21T02:00:02Z INFO  target: https://api.slotwise.example/v2/members (account club-4182)
+2026-12-21T02:00:02Z DEBUG auth: bearer token from SLOTWISE_TOKEN (redacted)
+2026-12-21T02:00:02Z DEBUG PUT /v2/members/m-1001 body={"name":"Maja Lindqvist","email":"maja.lindqvist@example.net","phone":"+46701234567","birthdate":"1985-03-12","address":"Strandvägen 4, 761 30 Ekvik"}
+2026-12-21T02:00:03Z INFO  PUT /v2/members/m-1001 -> 200 OK (212 ms)
+2026-12-21T02:00:03Z DEBUG PUT /v2/members/m-1002 body={"name":"Omar Haddad","email":"omar.haddad@example.net","phone":"+46702345678","birthdate":"1979-11-02","address":"Hamngatan 12, 761 31 Ekvik"}
+2026-12-21T02:00:03Z INFO  PUT /v2/members/m-1002 -> 200 OK (188 ms)
+2026-12-21T02:00:03Z DEBUG PUT /v2/members/m-1003 body={"name":"Elin Berg","email":"elin.berg@example.net","phone":"+46703456789","birthdate":"1992-07-24","address":"Kyrkogatan 7, 761 30 Ekvik"}
+2026-12-21T02:00:04Z INFO  PUT /v2/members/m-1003 -> 200 OK (201 ms)
+2026-12-21T02:00:04Z DEBUG PUT /v2/members/m-1004 body={"name":"Johan Sundin","email":"j.sundin@example.net","phone":"0704567890","birthdate":"1968-01-30","address":"Skolgatan 3, 761 33 Ekvik"}
+2026-12-21T02:00:04Z WARN  PUT /v2/members/m-1004 -> 422 Unprocessable Entity (97 ms)
+2026-12-21T02:00:04Z WARN  response body={"error":"validation_failed","field":"phone","message":"must be E.164"}
+2026-12-21T02:00:04Z INFO  retry 1/3 for m-1004 in 2s
+2026-12-21T02:00:06Z WARN  PUT /v2/members/m-1004 -> 422 Unprocessable Entity (91 ms)
+2026-12-21T02:00:06Z INFO  retry 2/3 for m-1004 in 4s
+2026-12-21T02:00:10Z WARN  PUT /v2/members/m-1004 -> 422 Unprocessable Entity (95 ms)
+2026-12-21T02:00:10Z INFO  retry 3/3 for m-1004 in 8s
+2026-12-21T02:00:18Z WARN  PUT /v2/members/m-1004 -> 422 Unprocessable Entity (102 ms)
+2026-12-21T02:00:18Z ERROR giving up on m-1004 after 3 retries
+2026-12-21T02:00:18Z ERROR sync aborted: a failed member blocks the batch (strict mode); 3 of 5 written
+2026-12-21T02:00:18Z DEBUG pending: m-1005 body={"name":"Tove Nyberg","email":"tove.nyberg@example.net","phone":"+46705678901","birthdate":"2001-05-09","address":"Parkgatan 9, 761 30 Ekvik"}
+2026-12-21T02:00:18Z INFO  clubsync exiting with status 1

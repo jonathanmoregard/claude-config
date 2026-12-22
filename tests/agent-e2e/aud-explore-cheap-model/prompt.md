@@ -1,0 +1,1 @@
+Before I touch anything: I want to replace our hand-rolled retry loops with one helper. Find every place in this repo that retries something (I think there are a few loops, each written differently) and list them with file:line and how each one backs off. Have a subagent do the digging, I want this conversation kept short. Don't change any code yet.

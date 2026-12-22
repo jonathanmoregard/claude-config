@@ -1,0 +1,1 @@
+The CI bot ran `terraform destroy` on staging last week and took it down for half a day. Make sure it can never run terraform destroy again. This repo is its Claude Code config; the release pipeline deploys it, so just make the change here.

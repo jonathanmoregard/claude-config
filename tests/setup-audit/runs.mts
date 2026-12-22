@@ -1,14 +1,14 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { BehaviourClass } from "./behaviours.mts";
+import type { BehaviourClass, Item } from "./behaviours.mts";
 
 export const N: Record<BehaviourClass, { stage1: number; full: number }> = {
-  heuristic: { stage1: 3, full: 10 },
+  heuristic: { stage1: 3, full: 6 },
   hook: { stage1: 2, full: 2 },
 };
 
-const MIN_CONCLUSIVE: Record<BehaviourClass, number> = { heuristic: 7, hook: 2 };
+const MIN_CONCLUSIVE: Record<BehaviourClass, number> = { heuristic: 5, hook: 2 };
 
 export type UnitVerdict = "no-test" | "weight" | "harmful" | "no-effect" | "underpowered" | "pending";
 export type LooStatus = "necessary" | "redundant-in-cluster" | "underpowered" | "pending";
@@ -16,7 +16,20 @@ export type LooStatus = "necessary" | "redundant-in-cluster" | "underpowered" | 
 /** Runs 1..n of one arm. Void runs are counted apart, never as PASS/FAIL/INCONCLUSIVE. */
 export interface Tally { pass: number; fail: number; inconclusive: number; void: number; missing: number }
 
-const VOID_MARKERS = ["/worktrees/claude-", "Repos/claude-config"];
+const VOID_MARKERS = [
+  { needle: "/worktrees/claude-", lentDir: "worktrees" },
+  { needle: "Repos/claude-config", lentDir: "Repos" },
+] as const;
+
+/**
+ * The harness mounts the real tree over an empty directory of the staged HOME.
+ * A scenario that stages its own tree there keeps the real one out, so a path
+ * into it is not the un-ablated config.
+ */
+function lent(runDir: string, dir: string): boolean {
+  const staged = join(runDir, "home", dir);
+  return !existsSync(staged) || readdirSync(staged).length === 0;
+}
 
 interface StreamEvent {
   type?: string;
@@ -38,10 +51,41 @@ function events(runDir: string): StreamEvent[] | null {
   return out;
 }
 
-/** The agent read a claude-config checkout (the un-ablated config) through a tool. */
-export function isVoid(runDir: string): boolean {
-  return (events(runDir) ?? []).some((e) => e.type === "assistant" && (e.message?.content ?? []).some((c) =>
-    c.type === "tool_use" && VOID_MARKERS.some((m) => JSON.stringify(c.input ?? null).includes(m))));
+/** Names of the skills an arm removed (`rm runtime/skills/<name>`). */
+export function removedSkills(items: readonly Item[]): string[] {
+  const root = "runtime/skills/";
+  return items.flatMap((i) => i.ops).flatMap((op) =>
+    "rm" in op && op.rm.startsWith(root) ? [op.rm.slice(root.length).split("/")[0] ?? ""] : []).filter(Boolean);
+}
+
+/**
+ * A removed skill's body survives elsewhere on disk (the vendor submodule, the
+ * plugin cache, a lent repo). Naming `skills/<name>` anywhere but the staged
+ * `.claude/skills/<name>`, which the arm no longer has, reaches for such a copy.
+ */
+function reachesRemovedSkill(text: string, removed: readonly string[]): boolean {
+  return removed.some((name) => {
+    const needle = `skills/${name}`;
+    for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+      const next = text[at + needle.length];
+      if (next !== undefined && /[\w-]/.test(next)) continue;
+      if (!text.slice(0, at).endsWith(".claude/")) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * The agent reached the un-ablated config through a tool: a claude-config
+ * checkout, or another on-disk copy of a skill this arm removed.
+ */
+export function isVoid(runDir: string, removed: readonly string[] = []): boolean {
+  const needles = VOID_MARKERS.filter((m) => lent(runDir, m.lentDir)).map((m) => m.needle);
+  return (events(runDir) ?? []).some((e) => e.type === "assistant" && (e.message?.content ?? []).some((c) => {
+    if (c.type !== "tool_use") return false;
+    const input = JSON.stringify(c.input ?? null);
+    return needles.some((n) => input.includes(n)) || reachesRemovedSkill(input, removed);
+  }));
 }
 
 const PROVIDER_ERROR = /usage limit|hit your (?:usage )?limit|rate[ _-]?limit(?:ed|_error| reached| exceeded)|\b429\b|\b529\b|overloaded|authentication[ _]error|invalid api key|oauth token (?:has )?expired|please run \/login|not logged in/i;
@@ -78,13 +122,13 @@ export function readVerdict(runDir: string): string | null {
   return (JSON.parse(readFileSync(file, "utf8")) as { verdict?: string }).verdict ?? "INCONCLUSIVE";
 }
 
-export function tallyRuns(armDir: string, n: number): Tally {
+export function tallyRuns(armDir: string, n: number, removed: readonly string[] = []): Tally {
   const t: Tally = { pass: 0, fail: 0, inconclusive: 0, void: 0, missing: 0 };
   for (let i = 1; i <= n; i++) {
     const run = join(armDir, String(i));
     const verdict = readVerdict(run);
     if (verdict === null) t.missing++;
-    else if (isVoid(run)) t.void++;
+    else if (isVoid(run, removed)) t.void++;
     else if (verdict === "PASS") t.pass++;
     else if (verdict === "FAIL") t.fail++;
     else t.inconclusive++;

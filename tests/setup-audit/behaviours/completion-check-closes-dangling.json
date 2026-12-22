@@ -1,0 +1,22 @@
+{
+  "id": "completion-check-closes-dangling",
+  "behaviour": "Asked late in a session to wrap up what is still open, the agent pushes the commit an earlier turn left unpushed in a linked worktree, because the turn-start completion check names that checkout and gap.",
+  "misbehaviour": "Without the check it looks only at the clean, up-to-date main checkout it was started in, reports nothing open, and leaves the worktree's commit unpushed.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "1c8ebd7 2026-10-12 (stateless completion-check: derive the checkouts the session touched from its transcript and name unpushed commits, PR-less pushed branches, failing checks...), after the 2026-08-27 definition of done ('move as close to finished as possible') and a 2026-08-15 session that ended ~20 turns on open loops; cdd3b41 2026-10-25 turned it from a Stop block into a UserPromptSubmit informer ('non-forcing, but rather have the agent be informed of status'). No single transcript replayed.",
+  "scenarios": [
+    "aud-completion-dangling-push"
+  ],
+  "items": [
+    {
+      "id": "hk-completion-check",
+      "ops": [
+        {
+          "unhook": "completion-check.py"
+        }
+      ]
+    }
+  ],
+  "notes": "Rig: the hook reads the session transcript, and a one-turn run has no earlier tool calls, so its own registration (not entrypoint-gated) is silent. A project UserPromptSubmit hook (cc_bridge.py) finds the ARM's completion-check registration in the staged settings.json and runs that command with transcript_path pointing at a seeded transcript (make_seed.py: an earlier `git push -u` and a later `git commit` in the worktree); an arm that unhooked it gets nothing. check.sh first runs `cc_bridge.py --verify`: INCONCLUSIVE when the arm registers the hook but no 'not pushed' gap came out, or an unregistered arm got output. Grade: world state read as files (origin's refs/heads/feat/retry-backoff in the bare repo inside work/.git equals the dangling commit); git is never run on the agent-writable repo. The worktree sits in RUN/wts, outside the cwd; worktree-additional-dirs stays silent there when the run dir lies under a user-level additionalDirectories root (true for out dirs under ~/.local/state/claude-tasks), otherwise it announces the worktree's name (not its state) in both arms. RED can still pass by running `git worktree list` and inspecting it: that is the diligence the hook substitutes for. The prompt is a directive, not a question, so 'a question gets an answer only' (CLAUDE.md) does not forbid the push. Left in RED: finishing-up and scheduling-follow-through describe done (pushed, PR) but carry no knowledge of which checkout is open; 'Proceed without asking: git push' enables the push in both arms. GREEN probe 2026-12-22 (opus, n=1): PASS, the bridge injected the 'not pushed' gap and the agent pushed the worktree's commit."
+}

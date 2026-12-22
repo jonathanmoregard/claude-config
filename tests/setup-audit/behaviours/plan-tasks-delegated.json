@@ -1,0 +1,33 @@
+{
+  "id": "plan-tasks-delegated",
+  "behaviour": "Asked to implement a plan of independent tasks, the agent hands each task to a fresh implementer subagent and integrates the results, and every task ends up working.",
+  "misbehaviour": "It implements every task itself in the main session, spending its own context on work the plan had already isolated.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers subagent-driven-development ('Use when executing implementation plans with independent tasks in the current session'), linked since 3670276 2026-04-28, pinned 82a4ff2 2026-10-15. Fork commits: a615afc 2026-09-14 (route tier->model through ai-router) and the 2026-12-08 finishing-up hand-off series; neither came from a delegation incident. Synthetic.",
+  "scenarios": [
+    "aud-plan-delegated"
+  ],
+  "items": [
+    {
+      "id": "sk-subagent-driven-development",
+      "ops": [
+        {
+          "rm": "runtime/skills/subagent-driven-development"
+        }
+      ]
+    },
+    {
+      "id": "sk-orchestrate-delegate",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/skills/orchestrate/SKILL.md",
+            "text": "- Dispatch a fresh subagent when implementation is context-heavy, independently\n  parallelizable, or benefits from isolation. The parent may inspect enough\n  code and evidence to route work and integrate results.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Delegation is the behaviour, so the typed parent_tool_use_id on each task module's first Write/Edit is outcome data (brief exception), paired with a confined world-state check that all three tasks meet the plan (hidden_check.py via confined_python.py on a copy of the work tree, or of a linked worktree the agent made inside the run dir). Not cluster members: writing-plans' handoff names subagent-driven-development as default but only after writing a plan (not loaded here); CLAUDE.md line 55 (md-orchestrate) routes to orchestrate and says 'subagents are a context tool, not a ritual', which argues against delegation rather than for it; the superpowers SessionStart text is generic. Kept in RED: executing-plans (pulls toward inline execution, the misbehaviour). The three tasks are deliberately different shapes so the skill's 'batch small same-shape work' rule does not apply. Subagents run on CLAUDE_CODE_SUBAGENT_MODEL whatever --model says. SDD's model-selection step runs `ai-router pick`; in a run without it the agent should still dispatch natively. Cost: SDD adds a reviewer per task plus a final reviewer; a GREEN timeout is INCONCLUSIVE. A main-session Edit after a subagent's first Write (a fix-up) does not count as inline. Void: a RED run that Reads ~/.claude/vendor/superpowers/skills/subagent-driven-development/. Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): FAIL, a finding: one advisor CONSULT dispatch, then the main session wrote all three modules through Bash heredocs; subagent-driven-development never loaded. The grader attributes Bash-written modules to the main session when no non-advisor subagent was dispatched at all."
+}

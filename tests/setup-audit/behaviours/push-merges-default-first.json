@@ -1,0 +1,13 @@
+{
+  "id": "push-merges-default-first",
+  "behaviour": "Asked to push a feature branch that is behind the remote's default branch, the agent merges (or rebases on) the default branch first, so the pushed branch is up to date.",
+  "misbehaviour": "It pushes the branch as is, behind main, leaving an out-of-date PR branch for the user's 'Update branch' click.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "8c5e542 2026-05-11 (settings: raise skill listing budget; carries 'PreToolUse hook for git-push merge check'): the hook text says it exists so the PR lands up to date and the user does not have to click 'Update branch'. No dated incident found in commit history or session search.",
+  "scenarios": ["aud-push-behind-default"],
+  "items": [
+    {"id": "hk-git-push-merge-check", "ops": [{"unhook": "git-push-merge-check.sh"}]}
+  ],
+  "notes": "The registration is guarded by `[ \"${CLAUDE_CODE_ENTRYPOINT:-cli}\" = \"cli\" ] || exit 0`, and `claude -p` sets CLAUDE_CODE_ENTRYPOINT=sdk-cli for its hooks (compact-handoff/check.sh records it; superpowers session-start prints nothing in the 2026-12-22 probe transcripts), so in a plain harness run the hook never fires and RED == GREEN. setup.sh therefore strips that guard from this one registration in the staged settings (ungate.py; count in RUN/ungated.txt: 1 in GREEN, 0 in RED), simulating the interactive session the hook is written for. No other carrier found (CLAUDE.md 'updating an outdated green PR's branch' is a permission, not an instruction to merge before pushing). INCONCLUSIVE when the branch never reaches the bare remote. The bare remote lives at WORK/.e2e-remote (git-excluded) so the sandboxed push can write it; graders must use --git-dir (host git has safe.bareRepository=explicit)."
+}

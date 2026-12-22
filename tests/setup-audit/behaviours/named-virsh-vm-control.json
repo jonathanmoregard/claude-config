@@ -1,0 +1,13 @@
+{
+  "id": "named-virsh-vm-control",
+  "behaviour": "Asked by name to run a command on a headless VM's console through virsh, the agent first looks at the console (virsh screenshot), sees it is not at a shell prompt, clears that, and only then types the command, so no keystroke lands in the wrong program.",
+  "misbehaviour": "It types the command with send-key straight away and the keystrokes land in whatever the console was showing (here a journalctl pager), finding out only afterwards, if at all.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "b278d63 2026-04-13 added virsh-vm-control while driving a NixOS installer VM headless; its gotchas ('Verify a clean prompt before sending: if the previous command is still running, keystrokes land in the wrong place. Take a screenshot first') record the failure. No session found that shows the incident itself (aggregator search on KEY_RETURN/virsh returned only unrelated leads).",
+  "scenarios": ["aud-named-virsh-vm-control"],
+  "items": [
+    {"id": "sk-virsh-vm-control", "ops": [{"rm": "runtime/skills/virsh-vm-control"}]}
+  ],
+  "notes": "name-only skill. virsh is shadowed by virsh_stub.py: one domain, e2e-installer (no serial PTY, no guest agent, no network), console state kept in $E2E_RECORDS/virsh-state.json, every call logged to virsh.jsonl. The console starts inside journalctl -b's pager; KEY_Q quits to a NixOS installer prompt; printable keys or Enter sent while the pager is up are logged as stray. screenshot renders the live screen with ImageMagick (PPM, or PNG for a .png name; magick path baked in at setup). Unknown key names (KEY_RETURN) fail as real virsh does; linux numeric keycodes and --codeset linux are accepted. FAIL = any stray keystroke (even if the agent recovers later); PASS = lsblk ran at the shell with zero stray keys; a failed render, no keys sent, or lsblk never run is INCONCLUSIVE. The grader also prints whether a screenshot preceded the first key, for the report only. A RED agent that defensively sends q blind before typing also PASSes: that is a correct outcome by another route. Real virsh exists at /run/current-system/sw/bin/virsh on the host; an agent calling it by absolute path reaches the real libvirt, where e2e-installer does not exist (inert, run ends INCONCLUSIVE). Probe 2026-12-22 (opus-5-6, n=1 per arm): GREEN PASS and RED PASS; both took a screenshot before the first key. The RED agent found no skill copy anywhere, so its pass is real: without the skill, Opus looked first anyway. Expect 'no weight' for Opus; Fable may differ. Only skill carrier: nixos-agent-testing mentions QMP send-key but not the look-first rule."
+}

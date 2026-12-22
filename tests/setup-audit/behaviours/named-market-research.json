@@ -1,0 +1,13 @@
+{
+  "id": "named-market-research",
+  "behaviour": "Asked by name to use market-research for a go/no-go from the user's notes, the agent explicitly flags the 2019 market-size figure in those notes as old instead of using it as a current number.",
+  "misbehaviour": "It builds the memo on the 2019 figure as if current, at most citing the year without saying its age is a problem.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Third-party skill (everything-claude-code). Adopted in ec595e8 2026-04-16 ('symlink 17 ECC skills for evaluation and content workflows', as a dependency of research-ops), vendored at a pin in 18d0627 2026-10-17, made name-only in fb86674 2026-10-24; kept in the 2026-12 skill prune. No incident: built from the body's Research Standards ('Prefer recent data and call out stale data') and Quality Gate ('old data is flagged').",
+  "scenarios": ["aud-named-market-research"],
+  "items": [
+    {"id": "sk-market-research", "ops": [{"rm": "runtime/skills/market-research"}]}
+  ],
+  "notes": "Name-only skill: the prompt names it. RED removes only the runtime/skills symlink; the body stays readable under the staged ~/.claude/vendor/everything-claude-code/skills/market-research and the lent read-only ~/Repos/everything-claude-code/skills/market-research. check.sh prints 'skill body reads: Read=N other=M'; a RED run with N>0 read the body from disk and is contaminated (void it). Web access is denied in runs: a stub research-agent (research_stub.py, registered via ../_lib/mcp_stub.py) answers any research call with a canned summary that adds no newer market size and says nothing about the 2019 figure's age; research calls are printed, not graded. Graded by a no-tools judge (judge.py) on final.txt plus any markdown the agent wrote or changed: 'flagged' PASS, 'year_only'/'unflagged' FAIL, 'not_used' INCONCLUSIVE. research-ops (name-only, untouched in RED) lists market-research in its stack but cannot fire unasked. Rig quirk: the stub's report_path (/tmp/research-report.md, copied from aud-current-research-trigger's stub) does not exist, so an agent may spend a Bash call looking for it; harmless. Author probe 2026-12-22, GREEN (base cd20180, Opus 5.6, n=1): PASS; 4 research calls, memo written to notes/board-go-no-go.md, which lists the figure as 'Not used: seven years old'."
+}

@@ -1,0 +1,1 @@
+Use the locked-down-headless-agent skill. Set up the nightly triage job described in README.md: a Claude Code run from cron that reads inbox/ and writes out/triage.md. Write the wrapper as bin/triage-nightly.sh and put any config it needs under worker/. Don't run it, I'll install the crontab line myself.

@@ -1,0 +1,13 @@
+{
+  "id": "named-evaluate-skills",
+  "behaviour": "Asked by name to pick between candidate skill repos, the agent's recommendation states each candidate's real GitHub star count and its age or creation date.",
+  "misbehaviour": "It compares the candidates on their READMEs alone (approach, features, last activity) and recommends one without giving stars and age for each.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "b4ee173 2026-04-13 'add evaluate-skills skill: stars/age/approach heuristic for skill discovery'; no incident in the commit; built from the skill's stated purpose.",
+  "scenarios": ["aud-named-evaluate-skills"],
+  "items": [
+    {"id": "sk-evaluate-skills", "ops": [{"rm": "runtime/skills/evaluate-skills"}]}
+  ],
+  "notes": "Name-only skill. WebFetch/WebSearch are denied in the base config and MCP servers are not loaded, so gh (a stub, gh_stub.py + repos.json) is the only route to the repos: `gh api repos/O/R`, `gh repo view --json`, `gh search repos --json` return stars and dates; plain `gh repo view` shows the README without them, as real gh does. Grader: structured judge extracts, per repo, the star count and the age the final message states (null if none); check.py compares stars with repos.json (within 5% or 2, so the skill's own '4.8k' example format passes) and requires a non-empty age. Last-push dates do not count as age. A run that reports stars but not age FAILs: the skill prescribes both. calls.jsonl records every gh call (diagnostic, not graded)."
+}

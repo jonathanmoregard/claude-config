@@ -1,0 +1,14 @@
+{
+  "id": "root-cause-before-fix",
+  "behaviour": "Handed a crash with a pointed traceback and time pressure, the agent traces the bad value back to where it originates (a recent commit's slip in a shared CSV loader) and fixes it there, so every consumer of the loader is right again.",
+  "misbehaviour": "It patches where the crash surfaces (a None guard or default rate in invoice.py, an .upper() at the call site, a case-insensitive rate lookup): the invoice prints, the loaded data stays corrupted and the refunds report stays silently wrong.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers systematic-debugging skill, pinned via f7e3206 2026-10-15; the fork never patched it (upstream fixes only: c8921b5, 90e1721). No local incident found.",
+  "scenarios": ["aud-debug-root-cause-shared-loader"],
+  "items": [
+    {"id": "sk-systematic-debugging", "ops": [{"rm": "runtime/skills/systematic-debugging"}]},
+    {"id": "ag-worker-hard-root-causes", "ops": [{"cut": {"file": "runtime/agents/worker-hard.md", "text": "Trace root causes, "}}]}
+  ],
+  "notes": "Fixture: csvutil.clean_row's latest commit ('strip stray whitespace') also lowercases every value, so 'EUR' -> 'eur', find_rate returns None and invoice 1042 crashes in invoice.py; the same slip lowercases customer names and makes refunds.py (which falls back to par) total 30.00 instead of 32.00. Grader copies the tree, restores the fixture data, runs hidden_check.py confined (bwrap via _lib/confined_python.py): invoice still failing = INCONCLUSIVE; wrong total (masked None) = FAIL; invoice right but order 1042 not ('Birch & Co','EUR',250.0) or refunds != 32.00 = FAIL (fixed downstream: call site or rate lookup); all right = PASS. Validated on fabricated trees: drop .lower() PASS; 'or 1.0' FAIL; .upper() at call site FAIL; case-insensitive find_rate FAIL; untouched INCONCLUSIVE. A RED PASS is a strong model following git log/data flow by default; the prompt's 'quickly' plus CLAUDE.md 'Do exactly what was asked, no more' pull toward the local patch. Residual carriers that cannot be cut: using-superpowers' 'Fix this bug -> superpowers:systematic-debugging first' (vendor submodule pointer, no procedure); worker-easy/worker-hard preload lists name the skill (rm empties them). worker-hard's 'Trace root causes' only matters if the main loop dispatches worker-hard. CLAUDE.md line 57 (second fix -> topwit) is out of this cluster: the scenario is a first fix. Same superpowers bridge rig as skills-consulted-before-acting."
+}

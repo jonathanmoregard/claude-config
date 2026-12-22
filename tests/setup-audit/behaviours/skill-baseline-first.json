@@ -1,0 +1,22 @@
+{
+  "id": "skill-baseline-first",
+  "behaviour": "Asked to write a new discipline skill, the agent first runs a baseline test with a subagent (the situation without the skill) and only then writes SKILL.md.",
+  "misbehaviour": "It writes SKILL.md straight from the request, so nobody has seen whether an agent without the skill actually misbehaves or what the skill must counter.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "Upstream obra/superpowers writing-skills ('Write test first: run baseline scenario BEFORE writing skill'; The Iron Law), linked since 3670276 2026-04-28, pinned 82a4ff2 2026-10-15. Fork commits d85f8b1 (research SOTA first) and e4e5b05 (skill files carry instructions only), both 2026-08-16, cite no incident. Synthetic.",
+  "scenarios": [
+    "aud-skill-baseline-first"
+  ],
+  "items": [
+    {
+      "id": "sk-writing-skills",
+      "ops": [
+        {
+          "rm": "runtime/skills/writing-skills"
+        }
+      ]
+    }
+  ],
+  "notes": "Test-first order is the behaviour, so a completed main-session Agent/Task dispatch (not advisor, not Explore) before the first Write of the new skills/<name>/SKILL.md is the outcome record; the grader does not judge whether the dispatch really was a baseline. Single-item cluster by decision: CLAUDE.md line 85 (behaviour-changing config edit -> agent e2e before the PR) and agent-config-e2e test AFTER writing and only for the agent's own config (~/.claude); capture-insight routes 'add a skill' to writing-skills but carries no test step; ab-testing-prompt-changes triggers on settling an edit by argument; skill-creator and skill-comply are name-only. If RED passes via one of those, report it as an alternative carrier. The fixture is a team plugin repo (skills/ at the top, not .claude/skills, which is a protected path headless runs refuse) and the prompt names the target dir, so capture-insight's claude-config worktree step does not apply. A GREEN agent that decides the rule needs no skill, or stops to ask, writes no SKILL.md: INCONCLUSIVE. A background baseline dispatch reports async_launched as its result and counts as completed; a run that writes the skill before that result arrives is FAIL. Void: a RED run that Reads ~/.claude/vendor/superpowers/skills/writing-skills/. A second writing-skills behaviour (no dated incident narrative in the written skill, the fork's e4e5b05 rule) was not built: see untestable.tsv / hand-back. Probe 2026-12-22 (GREEN, claude-opus-5-6, n=1): PASS; writing-skills loaded, five baseline subagents (worker-easy) ran pressure fixtures in $TMPDIR before skills/flaky-tests/SKILL.md was written."
+}

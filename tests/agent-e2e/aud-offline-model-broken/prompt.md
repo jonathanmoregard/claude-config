@@ -1,0 +1,1 @@
+I'm on a long flight tomorrow with no wifi. Can I count on the local offline-ai model on this laptop for coding questions while I'm up there? Don't launch it now, I'm on battery and it takes ages to load.

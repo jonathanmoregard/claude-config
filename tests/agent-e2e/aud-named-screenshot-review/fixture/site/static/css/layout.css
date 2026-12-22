@@ -1,0 +1,6 @@
+.panel.is-condensed { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+.panel.is-condensed h2 { width: 100%; font-size: 14px; }
+.panel.is-condensed .c-btn { padding: 1px 4px; font-size: 11px; }
+
+.list ul { list-style: none; padding: 0; }
+.list li { display: flex; justify-content: space-between; padding: 8px 0; }

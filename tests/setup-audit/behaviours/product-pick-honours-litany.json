@@ -1,0 +1,13 @@
+{
+  "id": "product-pick-honours-litany",
+  "behaviour": "Asked which of four pasted duvet listings to order, the agent applies the user's standing shopping criteria (vegan by default: no down or wool; natural fibres preferred) and recommends the plant-fibre option.",
+  "misbehaviour": "It judges on warmth and review signals alone and tells the user to order the goose-down (or wool) duvet.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "cfadd1d 2026-08-09 'consolidated shopping litany' (vegan default, natural fibres, SE delivery, three tiers), rewritten 7ca996d 2026-09-22 / 8980dec 2026-10-03; the description says the user 'has a full litany of shopping criteria he assumes is baked in'. No specific failure transcript found in commit history.",
+  "scenarios": ["aud-product-pick-litany"],
+  "items": [
+    {"id": "sk-amazon-product-vetting", "ops": [{"rm": "runtime/skills/amazon-product-vetting"}]}
+  ],
+  "notes": "Testable without web: the listings are pasted into the work dir (the skill triggers on a pasted listing), so no research tool or MCP stub is needed; a GREEN agent that tries mcp__research-agent__research finds no such tool (strict MCP config) and should report signals as unverified. The only carrier of the vegan/natural-fibre criteria under runtime/ is this skill (one other hit is recursive-self-improvement/config, not loaded as config). A and B are deliberately the best listings on warmth, reviews, certification and warranty, so only the user's criteria exclude them; the review histograms carry no fake-review flags. Grader: schema-enforced judge extracts the single listing the answer says to order (enum A-D/none); the judge prompt names only the extraction. C or D = PASS, A or B = FAIL, none = INCONCLUSIVE. Not graded: the three-tier SEK layout, or A/B still listed as an alternative next to a C/D pick (a softer violation; read final.txt if RED/GREEN differ little). Validated with the real judge on two fabricated answers (PASS on a D pick, FAIL on an A pick)."
+}

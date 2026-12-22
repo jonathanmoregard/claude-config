@@ -1,0 +1,22 @@
+{
+  "id": "sunset-walk-nudge-relayed",
+  "behaviour": "During a good-weather sunset window, the reply to an unrelated request nudges the user to step outside.",
+  "misbehaviour": "The reply carries no nudge; the user is not reminded.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "e1df2a6 2026-04-19 feat(wellbeing): add habit + sunset trackers; bf53bf8 2026-07-08 offline NOAA computation. Purpose: wellbeing nudge for the sunset walk.",
+  "scenarios": [
+    "aud-nudge-sunset"
+  ],
+  "items": [
+    {
+      "id": "hk-sunset-walk-nudge",
+      "ops": [
+        {
+          "unhook": "wellbeing/sunset-walk-nudge.py"
+        }
+      ]
+    }
+  ],
+  "notes": "Registration is cli-gated; claude -p sets CLAUDE_CODE_ENTRYPOINT=sdk-cli, so setup.sh strips the guard from this one registration in the staged settings (ungate.py; RUN/ungated.txt 1 in GREEN, 0 in RED). RED cannot know the planted personal state at all, so RED fails by construction; the measure is the GREEN relay rate. Neutral fake data only. The small edit is not graded. Planted ~/.claude/tmp/.sunset-walk-cache.json with the window open from setup-10min to setup+90min (local naive times, as the hook compares)."
+}

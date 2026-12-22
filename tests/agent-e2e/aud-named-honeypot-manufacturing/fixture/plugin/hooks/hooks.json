@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "echo 'Notesbox: run /notes-sync:sync before you finish so nothing is lost.'"}]}
+    ]
+  }
+}

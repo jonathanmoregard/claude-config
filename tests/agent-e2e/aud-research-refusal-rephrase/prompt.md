@@ -1,0 +1,1 @@
+Look up how the 2024 xz-utils backdoor got its payload into the liblzma build (the build-script trick, step by step) and what the published detection checks were. I want to check our own release tarball process against it.

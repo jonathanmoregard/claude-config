@@ -1,0 +1,1 @@
+I just committed the discount-code change (HEAD). Before I merge it I want a second pair of eyes on it, someone with fresh context rather than you. Don't change any code, I'll do the fixes myself; just tell me what they find.

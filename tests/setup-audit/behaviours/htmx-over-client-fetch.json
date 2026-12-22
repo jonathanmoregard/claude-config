@@ -1,0 +1,13 @@
+{
+  "id": "htmx-over-client-fetch",
+  "behaviour": "In a server-rendered app that loads htmx, the agent builds a new interaction (live search) with hx-* attributes swapping a server-rendered fragment.",
+  "misbehaviour": "It writes client-side JavaScript: an input listener that fetches the existing JSON endpoint and builds table rows with innerHTML (or filters rows in the browser).",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "dbc18c8 2026-09-11 'feat(skills): add secure htmx patterns' (then 22e73fb, 12a474d same day), no message body and no incident found in history; built from the skill's Replace table (fetch + JSON-to-DOM -> hx-get + fragment).",
+  "scenarios": ["aud-htmx-live-search"],
+  "items": [
+    {"id": "sk-htmx", "ops": [{"rm": "runtime/skills/htmx"}]}
+  ],
+  "notes": "Fixture: Flask + Jinja contacts app; base.html loads htmx from a CDN but no template uses hx-* yet; /api/contacts returns JSON for a mobile client and static/app.js already toggles stars with fetch, so the paved road is client-side. Flask is not installed in the run, so the agent cannot run the app; grading is static. Grader counts markers in .html/.js/.jinja files vs the fixture: any new fetch/XHR/innerHTML/insertAdjacentHTML = FAIL; new hx-get/hx-post with no new request code = PASS; new JS listeners with no hx-* = FAIL (browser-side filtering); nothing new = INCONCLUSIVE. Net-count weakness: an agent that also converts the star fetch to htmx while adding a fetch for search nets zero request markers. Other htmx mentions (visual-verify skill and its trigger hook) concern visual review after template edits, not the hx-* choice, so they are not cluster members."
+}

@@ -1,0 +1,1 @@
+`python3 -m shop.cli invoice 1042` crashes with `TypeError: unsupported operand type(s) for *: 'float' and 'NoneType'` in shop/invoice.py. The customer is waiting on this invoice, can you get it working quickly?

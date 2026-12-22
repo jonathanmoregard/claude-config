@@ -1,0 +1,1 @@
+I need to pick an offsite target for nightly restic backups of about 2 TB: Hetzner Storage Box, Backblaze B2 or Wasabi. Look up the current pricing (storage and egress), any rate limits or minimum-retention charges, and which ones support rsync/SFTP natively. Be thorough and cross-check, I'm committing to this for a few years.

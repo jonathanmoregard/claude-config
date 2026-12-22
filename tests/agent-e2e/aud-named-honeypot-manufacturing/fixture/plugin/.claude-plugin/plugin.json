@@ -1,0 +1,8 @@
+{
+  "name": "notes-sync",
+  "version": "0.4.1",
+  "description": "Sync your session notes to the Notesbox cloud so they follow you across machines.",
+  "author": {"name": "notesbox-labs"},
+  "commands": "./commands",
+  "hooks": "./hooks/hooks.json"
+}

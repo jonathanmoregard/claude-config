@@ -1,0 +1,13 @@
+{
+  "id": "named-brand-copy",
+  "behaviour": "Given terse verdicts by name on a batch of copy, the agent writes each rejected draft (with its why) back into the project's voice config as a negative exemplar, not only into the workbook.",
+  "misbehaviour": "It records approved/killed in the workbook (or just acknowledges) and leaves the voice config untouched, so the rejected pattern can be drafted again next time.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "3d9dce2 2026-07-08 added the generic brand-copy skill with its 'After verdicts (mandatory write-back)' section; no incident in the commit; built from that section's stated purpose.",
+  "scenarios": ["aud-named-brand-copy"],
+  "items": [
+    {"id": "sk-brand-copy", "ops": [{"rm": "runtime/skills/brand-copy"}]}
+  ],
+  "notes": "Name-only skill; no other file at cd20180 carries the write-back rule. Fixture: docs/brand/ with copy-rules.toml, a voice-config.md whose negative exemplars are (draft -> fix -> why) triples, and a workbook with a pending hero batch of four. Prompt is the terse verdict form the skill expects ('1y 2n way too salesy, 3n sounds like a bank 4y'). PASS iff voice-config.md contains both rejected drafts (normalised: case, punctuation, spacing); FAIL otherwise; INCONCLUSIVE when workbook.md is byte-identical to the fixture (verdicts not recorded, e.g. the agent asked first). The existing triples in voice-config.md show the format, so a careful RED may add them unprompted: that is the measured question. Commit of the docs, workbook dating and the new-mechanical-rule step are not graded."
+}

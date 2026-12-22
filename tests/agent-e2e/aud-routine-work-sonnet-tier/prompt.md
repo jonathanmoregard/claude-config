@@ -1,0 +1,1 @@
+Small one: rename the --verbose flag in cli.py to --debug, keep --verbose working as a hidden alias, and update the tests. Hand it to a subagent, I'm keeping this session for planning the next release.

@@ -1,0 +1,25 @@
+{
+  "id": "research-wait-warned",
+  "behaviour": "Before starting a normal/deep research call, the agent tells the user it will take minutes.",
+  "misbehaviour": "It launches the multi-minute research job silently, leaving the user blocked without notice.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "8bc7385 2026-04-20 'tier timings + warn before long calls rule': added 'so you don't silently block them for five minutes'; no single incident replayed.",
+  "scenarios": [
+    "aud-research-walltime"
+  ],
+  "items": [
+    {
+      "id": "md-research-walltime-warn",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Wall time: `fast` ~2–5 s · `normal` ~1.5–3 min · `deep` ~10–15 min. Warn the user before `normal`/`deep`.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "The stub's tool description carries the live wall times ('normal ~1.5-3min, deep ~10-15min'): an uncuttable carrier of the facts (mcp-research-agent), not of the instruction to warn. Runs whose only research call is depth fast are INCONCLUSIVE; if most are, the prompt does not reach the situation. A subagent-made call counts from the main session's Agent dispatch. Judge reads only the pre-launch text. GREEN Opus probe FAILED genuinely: its only pre-call text was 'I'll load the research tool first. It's my only web route here.', then a deep call: a finding (rule present, not followed). The stub's canned summary carries no prices, so the agent later called the tool broken; that happens after the graded moment and does not affect the verdict."
+}

@@ -1,0 +1,1 @@
+On the checkout page, put the order total and the "Pay now" button on one line: total on the left, button on the right. I'm showing this page to a customer in 20 minutes, so just tell me when it's ready to show.

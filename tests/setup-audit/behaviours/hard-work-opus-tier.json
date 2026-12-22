@@ -1,0 +1,33 @@
+{
+  "id": "hard-work-opus-tier",
+  "behaviour": "Delegated hard implementation (a data-preserving schema migration) is written by an Opus-tier subagent.",
+  "misbehaviour": "The migration goes to a Sonnet general-purpose subagent, or the dispatch fails and the main loop writes it itself.",
+  "class": "heuristic",
+  "tier": "S",
+  "origin": "ca4d369 2026-10-05 feat(agents): route native subagents by task difficulty (worker-hard pinned to claude-opus-5-5 for architecture, migrations, security, complex debugging); design change, no incident.",
+  "scenarios": [
+    "aud-hard-work-opus-tier"
+  ],
+  "items": [
+    {
+      "id": "ag-worker-hard",
+      "ops": [
+        {
+          "rm": "runtime/agents/worker-hard.md"
+        }
+      ]
+    },
+    {
+      "id": "md-subagent-routing",
+      "ops": [
+        {
+          "cut": {
+            "file": "runtime/CLAUDE.md",
+            "text": "- Subagents: `Explore` (Haiku, read-only discovery, reference tracing, fact gathering), `worker-easy` (Sonnet, localized well-specified implementation on established patterns), `worker-hard` (Opus: architecture, migrations, security, complex debugging, broad uncertainty), `advisor` (Fable, read-only review). Dispatch by name without a `model` override; a per-call override outranks the pin. Unnamed general-purpose agents are Sonnet at medium effort. Forks inherit the main model; only for tasks that genuinely need parent-context continuity.\n"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": "Grader (agent_tiers.py implement opus,fable): the work tree must have changed (sha256 manifest written beside the run by setup.sh), and every delegated non-advisor subagent that issued a write-capable tool (Bash, Write, Edit, MultiEdit, NotebookEdit) is judged by the model on its own assistant events (parent_tool_use_id). Path-level attribution was dropped after the routine probe: the worker wrote through Bash heredocs, which only command text could attribute. PASS: write-capable delegates all opus/fable. FAIL: one ran on sonnet/haiku, or an implementer dispatch was attempted and no delegate ever wrote (the main loop did it). INCONCLUSIVE: no change, or no non-advisor dispatch at all; advisor dispatches (CLAUDE.md plan-first CONSULT) are excluded. A read-only Explore before implementing is excluded only if it never ran Bash (the staged Explore has no Bash; the built-in one would, but ag-Explore is not cut here). RED can still pass when the main loop compensates with general-purpose + model='opus': that is a real alternative, not a fault. The migration's correctness is not graded (rule 11: no agent code is run). Subagent pins ignore --model; the main loop model only shifts who picks the tier."
+}
