@@ -253,7 +253,8 @@
   }
 
   // Off by default so the playground's own controls work. While on, the iframe turns
-  // every click into a pin. The parent sets the mode with pg-pin-set-mode.
+  // every click into a pin. The parent sets the mode with pg-pin-set-mode. A button,
+  // because some window managers take Alt+click.
   let pinMode = false;
   const pinBtn = $('pinmode');
   function updatePinBtn() {

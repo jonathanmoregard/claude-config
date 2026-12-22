@@ -450,8 +450,9 @@ reap_stale_started() {
 REFLECT_ARTIFACT_RETENTION_DAYS=14
 
 # reflect_artifact_gc — removes diagnostic files older than the bound; prints the
-# count. Detached workers only, like reap_stale_started. Regular files at depth 1
-# only. Never fatal.
+# count. Detached workers only, like reap_stale_started. Never fatal. Regular files
+# at depth 1 only: the name check below misses a REFLECT_LOG_DIR set to a parent of
+# REFLECT_ROOT, and a recursive sweep from there would delete old reflections.
 reflect_artifact_gc() {
   local mmin=$(( REFLECT_ARTIFACT_RETENTION_DAYS * 1440 ))
   local removed=0 d f

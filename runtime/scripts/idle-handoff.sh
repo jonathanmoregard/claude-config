@@ -469,11 +469,11 @@ candidate_cwd_is_control_plane() {
   # Enumerated at call time: FORK_SETTINGS_DIR is defined further down, and a
   # forward reference under `set -u` would abort the run.
   local -a control_plane_paths=(
-    "$REFLECT_ROOT"              # handoffs, sessions, manifests: what a fork executes
+    "$REFLECT_ROOT"              # reflections and their manifests
     "$IDLE_HANDOFF_STATE_DIR"    # fork ledger + failure backoff: what bounds spending
     "$IDLE_HANDOFF_LOG_DIR"      # the audit trail a human reads after the fact
     "$FORK_SETTINGS_DIR"         # the generated permission object of the NEXT fork
-    "$CLAUDE_SESSIONS_DIR"       # session handoffs and their cwd sidecars
+    "$CLAUDE_SESSIONS_DIR"       # handoffs, which a fork executes, and their cwd sidecars
     "$HOME/.claude"              # settings.json, hooks/, skills/, scripts/ — the harness
   )
   CONTROL_PLANE_CONFLICT=""
