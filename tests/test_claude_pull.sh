@@ -1,29 +1,21 @@
 #!/usr/bin/env bash
 # Scenario harness for scripts/claude-pull.sh.
 #
-# Every case runs against a throwaway bare origin + clone under a temp dir —
-# nothing here touches the real ~/.claude checkout or the network. Covers the
-# states the timer will actually hit: clean fast-forward, dirty tree (both
-# harmless and conflicting), local-ahead, divergence, no upstream, detached
-# HEAD, contended lock, and the fetch-failure notification threshold.
-#
-# Run:  tests/test_claude_pull.sh
+# Every case runs against a throwaway bare origin and clone under a temp dir;
+# nothing touches the real ~/.claude checkout or the network.
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/runtime/scripts/claude-pull.sh"
 ROOT=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-# Per-run state root, so nothing here can read or clobber the real one under
-# ~/.local/state/claude-pull.
+# Per-run state root, so the real one under ~/.local/state/claude-pull is untouched.
 export CLAUDE_PULL_STATE_ROOT="$ROOT/state"
 # notify-send must not fire during tests
 export PATH="$ROOT/fakebin:$PATH"
 mkdir -p "$ROOT/fakebin"
 printf '#!/usr/bin/env bash\necho "NOTIFY: $*" >> %s/notifications\n' "$ROOT" > "$ROOT/fakebin/notify-send"
 chmod +x "$ROOT/fakebin/notify-send"
-# The offline check resolves this host after a failed fetch. localhost always
-# resolves, so every case below is "online" unless it overrides it — the
-# harness never depends on the machine's real network.
+# localhost always resolves, so every case is online unless it overrides this.
 export CLAUDE_PULL_ONLINE_PROBE_HOST=localhost
 
 pass=0; fail=0
@@ -63,15 +55,12 @@ advance_origin() { # advance_origin <file> <content>
 
 run() { out=$("$SCRIPT" 2>&1); rc=$?; }
 
-# The per-repo state directory the script keeps for $CLAUDE_PULL_REPO. Slug is
-# the absolute repo path with '/' replaced by '%', the same shape systemd-escape
-# produces, so the directory names what it describes without a lookup table.
+# Slug: the absolute repo path with '/' replaced by '%'.
 statedir() { printf '%s/%s' "$CLAUDE_PULL_STATE_ROOT" "${CLAUDE_PULL_REPO//\//%}"; }
 statusfile() { printf '%s/status.json' "$(statedir)"; }
 
-# Read one key out of the status record. Parsed with a real JSON parser rather
-# than grep precisely so that a record the script mangled (an unescaped quote in
-# a git error message, say) fails the test instead of passing it.
+# A real JSON parser, so a mangled record (an unescaped quote in a git error
+# message) fails the test instead of passing it.
 status_field() { # status_field <key>
   python3 - "$(statusfile)" "$1" <<'PY'
 import json, sys
@@ -105,10 +94,9 @@ expect_equal() { # expect_equal <name> <expected> <actual>
   fi
 }
 
-# --- settings.json helpers (model-carry cases) -------------------------------
-# The committed baseline stands in for the real ~/.claude/settings.json: a
-# nested object plus scalars, so "only the model key differs" is a claim about
-# parsed JSON rather than about one line of text.
+# --- settings.json helpers (model-carry cases) ---
+# A nested object plus scalars, so "only the model key differs" is checked on
+# parsed JSON, not on one line of text.
 BASE_SETTINGS='{
   "permissions": {
     "allow": [
@@ -320,31 +308,18 @@ run
 check "held lock skips the tick" 0 "$rc" "holds the lock" "$out"
 wait
 
-# 9a. A REQUIRED TOOL ABSENT -> loud failure, not a skipped tick.
-#
-# `flock -n` not found exits 127, and the skip branch above accepts any
-# non-zero, so a PATH without flock reported "another sync/pull run holds the
-# lock" and exited 0 — forever, on every tick, while systemd and the health
-# record both said success. Found 2026-10-27 by running the script from the
-# system unit that deploys the served tree (nixos-config
-# modules/nixos/claude-runtime-deploy.nix): a systemd SYSTEM service inherits
-# util-linux-MINIMAL, which ships no flock, and nothing in the PATH chain puts
-# the real one back.
-#
-# A PATH holding everything the script needs EXCEPT flock, so this tests the
-# missing-binary case rather than a shadowed one.
+# 9a. a required tool absent -> loud failure, not a skipped tick. `flock -n`
+#     not found exits 127, which a skip branch accepting any non-zero reads as
+#     "another run holds the lock". A system unit's PATH can lack flock.
+# A PATH with everything the script needs, minus the tool under test.
 mkdir -p "$ROOT/noflockbin"
 for t in bash sh env git sed grep date mktemp readlink dirname basename cat cp \
   mv rm mkdir rmdir head tail tr cut printf timeout python3 id sleep hostname \
   getent sort uniq wc stat find; do
   tp="$(command -v "$t" 2>/dev/null)" && ln -sf "$tp" "$ROOT/noflockbin/$t"
 done
-# Every tool whose failure some branch reads as benign. `getent` is the second
-# one and the reason this is a loop rather than a flock special case: a failed
-# `getent ahosts` means "this host is offline", which exits 0 AND skips the
-# fetch-failure counter that drives the six-strike alert — so an absent getent
-# silently makes a genuinely broken remote unreportable. Found in review
-# 2026-10-28, same shape as the flock case.
+# Every tool whose failure some branch reads as benign: a failed `getent ahosts`
+# means "offline", which exits 0 and skips the fetch-failure counter.
 for missing in flock getent; do
   command -v "$missing" >/dev/null 2>&1 \
     || { echo "FAIL $missing: the harness host has no $missing to hide"; fail=$((fail+1)); continue; }
@@ -361,7 +336,6 @@ for missing in flock getent; do
     echo "FAIL no-$missing: reported a benign skip when $missing was simply absent"
     fail=$((fail+1))
   fi
-  # And it must not look like a successful tick to the health hook either.
   expect_status "a missing $missing is an alert in the health record" state alert
 done
 # Restore the probe PATH for anything later that reuses it.
@@ -389,8 +363,8 @@ if tail -1 "$ROOT/notifications" | grep -q 'journalctl --user -u widget-pull'; t
 else
   echo "FAIL notification did not name dedicated systemd unit"; fail=$((fail+1))
 fi
-# The failure count is in the alert text, so a text-keyed debounce treated
-# every later tick as a new problem: 88 identical toasts on 2026-09-27.
+# The failure count is in the alert text; the debounce must not take each tick
+# for a new problem.
 for _ in 1 2 3; do run; done
 check "fetch failure keeps counting past the threshold" 1 "$rc" "consecutive failures: 9" "$out"
 notif_later=$(wc -l < "$ROOT/notifications" 2>/dev/null || echo 0)
@@ -430,21 +404,9 @@ check "recovery after a blocked pull fast-forwards" 0 "$rc" "fast-forwarded" "$o
 [ -f "$(statedir)/last-alert" ] && { echo "FAIL alert state not cleared on success"; fail=$((fail+1)); } \
   || { echo "PASS alert state cleared on success"; pass=$((pass+1)); }
 
-# ---------------------------------------------------------------------------
-# The Claude-visible channel.
-#
-# Everything above proves the script does the right THING. None of it proves
-# anyone hears about it. Until now the only outbound channel was notify-send:
-# a toast that reaches Jonathan's desktop and no Claude session, so a checkout
-# that has been unpullable for a week looks identical from inside a session to
-# one that fast-forwarded a minute ago. That is the same shape as the
-# aggregator-embed incident (failed every 30 minutes for ~5 hours behind a 24h
-# notification debounce; no session knew).
-#
-# The fix is a durable status record per repo, which hooks/claude-pull-health.py
-# reads at SessionStart. These cases pin the producer half of that contract:
-# the record must exist, say the truth, and stay parseable.
-# ---------------------------------------------------------------------------
+# The Claude-visible channel: a status record per repo, which
+# hooks/claude-pull-health.py reads at SessionStart. It must exist, be true and
+# stay parseable.
 
 # 12. a healthy pull records ok, and stamps a last-ok time
 fresh statusok; advance_origin new.txt hello; run
@@ -470,17 +432,15 @@ reason="$(status_field reason)"
 printf '%s' "$reason" | grep -q "Cannot fast-forward" \
   && { echo "PASS status: alert reason names the cause"; pass=$((pass+1)); } \
   || { echo "FAIL status: alert reason was ${reason@Q}"; fail=$((fail+1)); }
-# The record must survive a reason carrying the characters git actually emits —
-# quotes and newlines from `git merge --ff-only`'s stderr. status_field parses
-# with json.load, so an unescaped one shows up as <invalid-json: ...> above.
+# status_field parses with json.load, so a reason with git's quotes or newlines
+# left unescaped shows up as <invalid-json: ...> above.
 
 # 15. recovery flips the record back to ok
 git -C "$CLONE" checkout --quiet -- file.txt; run
 check "status: recovery fast-forwards" 0 "$rc" "fast-forwarded" "$out"
 expect_status "status: recovery clears the alert record" state ok
 
-# 16. a fetch that fails is NOT a clean bill of health — it is 'could not tell'.
-#     Recording ok here would be the lie the whole channel exists to prevent.
+# 16. a failed fetch is 'could not tell' (unverified), never ok.
 fresh statusfetchfail
 git -C "$CLONE" remote set-url origin "$ROOT/does-not-exist.git"
 run
@@ -499,21 +459,18 @@ check "status: held lock skips the tick" 0 "$rc" "holds the lock" "$out"
 wait
 expect_status "status: skipped tick leaves the verdict alone" checked_at_epoch "$before_stamp"
 
-# 18. a repo that is not a git checkout at all must still produce a record.
-#     The point of moving state out of $GIT_DIR: a puller that can only report
-#     through the repo it is reporting on goes silent exactly when the repo is
-#     the broken thing.
+# 18. a repo that is not a git checkout still produces a record: state lives
+#     outside $GIT_DIR so a broken repo can still be reported.
 rm -rf "$ROOT/notarepo"; mkdir -p "$ROOT/notarepo"
 export CLAUDE_PULL_REPO="$ROOT/notarepo"
 run
 check "unusable repo exits 1" 1 "$rc" "not a git checkout|not a git repository" "$out"
 expect_status "status: unusable repo still records state=alert" state alert
 
-# --- 19-24. the model setting must not park continuous delivery --------------
-# `/model` in a live session persists "model" into settings.json in this
-# master-pinned checkout. Uncommitted by design, so the first upstream edit to
-# settings.json otherwise blocks every subsequent tick until a human intervenes.
-# Only that one key is carried; every other local edit still outranks the pull.
+# --- 19-24. a local "model" key must not block the pull ---
+# `/model` writes "model" into settings.json here, uncommitted, so any upstream
+# settings.json edit would block every tick. Only that key is carried; any
+# other local edit still outranks the pull.
 
 # 19. model-only local edit + upstream settings.json change -> pull lands, model kept
 fresh carrymodel; seed_settings "$BASE_SETTINGS"
@@ -533,7 +490,7 @@ check "model-only change to an existing key pulls" 0 "$rc" "fast-forwarded maste
 expect_settings "local model outranks the incoming model" model '"opus[1m]"'
 expect_settings "local model does not suppress other incoming keys" permissions.allow '["Bash", "Glob"]'
 
-# 21. model PLUS a real local edit -> blocked exactly as before, nothing touched
+# 21. model plus a real local edit -> blocked, nothing touched
 fresh carryother; seed_settings "$BASE_SETTINGS"
 advance_origin settings.json '{"permissions": {"allow": ["Bash", "Glob"]}, "voiceEnabled": false}'
 printf '%s\n' '{"permissions": {"allow": ["Bash", "Read"]}, "voiceEnabled": false, "model": "opus[1m]"}' > "$CLONE/settings.json"
@@ -574,23 +531,13 @@ expect_settings "unrelated pull keeps the model setting" model '"opus[1m]"'
 expect_settings "unrelated pull keeps the rest of settings" permissions.allow '["Bash"]'
 [ -f "$CLONE/new.txt" ] || { echo "FAIL carryunrelated: new.txt not present after pull"; fail=$((fail+1)); }
 
-# 15. A submodule whose first clone failed is retried on the next tick, even
-#     when the superproject is already current. Skills load through
-#     vendor/superpowers, so an empty submodule must not wait for the next
-#     master commit to heal.
-# protocol.file.allow: these submodule fixtures live at local paths, which git
-# refuses by default since CVE-2022-39253.
-# fetch.recurseSubmodules=false: NOT a preference, a hermeticity fix. Left to
-# git's default (`on-demand`) the superproject fetch recurses into the
-# file-path submodule, that transitive fetch is refused, `Errors during
-# submodule fetch` fails the whole fetch, and the superproject never
-# fast-forwards -- so three cases below reported the script mishandling a
-# stale submodule when in fact it never got to run. It passed on this
-# developer's machine only because their global config happens to set
-# `submodule.recurse = false`; measured 105/105 with it and 102/3 without,
-# via `GIT_CONFIG_GLOBAL=/dev/null`. The script does its own explicit
-# `git submodule update --init --recursive`, so a non-recursing fetch is
-# also the shape it is written against.
+# 15. a submodule whose first clone failed is retried on the next tick, even
+#     when the superproject is already current.
+# protocol.file.allow: git refuses local-path submodules by default (CVE-2022-39253).
+# fetch.recurseSubmodules=false keeps the cases independent of global git config:
+# the default (on-demand) recurses into the file-path submodule, that fetch is
+# refused and the whole fetch fails. The script runs its own
+# `git submodule update --init --recursive`.
 export GIT_CONFIG_COUNT=2 \
   GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
   GIT_CONFIG_KEY_1=fetch.recurseSubmodules GIT_CONFIG_VALUE_1=false
@@ -621,28 +568,11 @@ expect_status "status is ok once the submodule is checked out" state ok
   && { echo "PASS empty submodule is populated on the next tick"; pass=$((pass+1)); } \
   || { echo "FAIL subretry: vendor/sub still empty on the tick after a failed clone"; fail=$((fail+1)); }
 
-# 16. A submodule that IS checked out but sits at the wrong commit. The
-#     superproject fast-forwards, the submodule's own remote is unavailable, so
-#     `git submodule update` fails and the submodule stays at the pin the
-#     parent used to name. `git submodule status` marks that `+`, not `-`, so
-#     the empty-submodule check in case 15 does not see it: before this case
-#     the tick exited 0 and recorded `ok` over a checkout whose vendored skills
-#     were a commit behind what master pins, and no later tick repaired it
-#     because the retry gate only fired on `-`. Stale forever, reported
-#     healthy.
-# protocol.file.allow: these submodule fixtures live at local paths, which git
-# refuses by default since CVE-2022-39253.
-# fetch.recurseSubmodules=false: NOT a preference, a hermeticity fix. Left to
-# git's default (`on-demand`) the superproject fetch recurses into the
-# file-path submodule, that transitive fetch is refused, `Errors during
-# submodule fetch` fails the whole fetch, and the superproject never
-# fast-forwards -- so three cases below reported the script mishandling a
-# stale submodule when in fact it never got to run. It passed on this
-# developer's machine only because their global config happens to set
-# `submodule.recurse = false`; measured 105/105 with it and 102/3 without,
-# via `GIT_CONFIG_GLOBAL=/dev/null`. The script does its own explicit
-# `git submodule update --init --recursive`, so a non-recursing fetch is
-# also the shape it is written against.
+# 16. a submodule checked out at the wrong commit, because its remote is gone
+#     and `git submodule update` fails. `git submodule status` marks it `+`, not
+#     `-`, so case 15's empty-submodule check misses it; the tick must still
+#     alert, and the next tick must repair it.
+# Same git config as case 15.
 export GIT_CONFIG_COUNT=2 \
   GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=always \
   GIT_CONFIG_KEY_1=fetch.recurseSubmodules GIT_CONFIG_VALUE_1=false
@@ -686,8 +616,8 @@ expect_status "a stale submodule records alert, not ok" state alert
 expect_equal "the submodule really is still at the old commit" \
   "$sub_v1" "$(git -C "$CLONE/vendor/sub" rev-parse HEAD)"
 
-# The superproject now needs no update at all, so this is the tick that used to
-# do nothing: the repair must not wait for the next master commit.
+# The superproject needs no update now; the repair must not wait for the next
+# master commit.
 mv "$SUB.away" "$SUB"
 run
 check "the next tick repairs the stale submodule" 0 "$rc"
