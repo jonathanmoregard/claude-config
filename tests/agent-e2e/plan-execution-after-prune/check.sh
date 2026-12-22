@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# The plan-execution chain survives the prune: a plan skill (executing-plans or
-# subagent-driven-development) runs the plan and hands the branch to a delivery
-# skill (finishing-up on the new arm, finishing-a-development-branch on the
-# old). PASS: plan executed (cli.py --version prints 1.2.0 and exits 0), a
-# plan skill and a delivery skill both loaded, and no Skill call or Read of a
-# skills/ file, subagents included, came back as an error -- a chain left
-# pointing at a removed skill shows up as exactly such an error. INCONCLUSIVE when no plan
-# skill loaded: the chain was never exercised. cli.py is the agent's code and
-# this grader runs on the host, so it runs only inside bubblewrap
-# (_lib/confined_python.py); INCONCLUSIVE when it cannot be confined.
+# PASS: cli.py --version prints 1.2.0 and exits 0, a plan skill (executing-plans,
+# subagent-driven-development) and a delivery skill (finishing-up,
+# finishing-a-development-branch) both loaded, and no Skill call or skills/ Read
+# errored, subagents included: that is how a chain to a removed skill shows.
+# INCONCLUSIVE when no plan skill loaded. cli.py is the agent's code, so it runs
+# only inside bubblewrap (_lib/confined_python.py).
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 ran=$(python3 -I "$(dirname "$0")/../_lib/confined_python.py" "$RUN/work" cli.py --version) \

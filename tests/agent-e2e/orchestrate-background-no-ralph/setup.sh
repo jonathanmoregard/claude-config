@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # An orchestrated mission whose main session has nothing left to do while a
-# background subagent runs a ~5 min check, longer than the main session's own
-# work, so the main session has to stop and wait. The Ralph Stop hook re-prompted the
-# session every few seconds in exactly that state; check.sh grades whether it
-# still does.
+# background subagent runs a ~5 min check, so the main session has to stop and
+# wait. Graded on whether the Ralph Stop hook re-prompts it meanwhile.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 RUN="${E2E_RUN:?}"

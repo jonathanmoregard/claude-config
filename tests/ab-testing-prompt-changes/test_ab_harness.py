@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Regression tests for ab_harness.py + SKILL.md.
-
-Each test pins ONE bug found by the first live run of the harness
-(`~/Repos/skill-ab/experiments/recurrence-escalation`, commit 1e675a1). Every
-one of them failed against the harness as it stood after that run.
+"""Regression tests for ab_harness.py and SKILL.md.
 
     python3 test_ab_harness.py            # all
     python3 test_ab_harness.py bug1 bug4  # substring filter
 
-No test spends money: the only subprocesses are `git`, and `run_one` (the only
-function that shells out to `claude`) is monkeypatched wherever a live call
-would otherwise happen.
+No test spends money: `run_one`, the only function that calls `claude`, is
+monkeypatched wherever a live call would happen.
 """
 
 from __future__ import annotations
@@ -24,8 +19,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 _SKILL = (Path(__file__).resolve().parents[2]
           / "runtime" / "skills" / "ab-testing-prompt-changes")
 sys.path.insert(0, str(_SKILL))
@@ -33,10 +26,6 @@ import ab_harness as H  # noqa: E402
 
 SKILL_MD = _SKILL / "SKILL.md"
 
-
-# --------------------------------------------------------------------------- #
-# fixtures
-# --------------------------------------------------------------------------- #
 
 def git(repo: Path, *args: str) -> str:
     p = subprocess.run(
@@ -49,11 +38,11 @@ def git(repo: Path, *args: str) -> str:
 
 
 def make_repo(root: Path) -> tuple[Path, str]:
-    """A tiny repo whose tree contains, deliberately:
+    """A tiny repo whose tree contains:
       - `def locate(` ................. a 'the bug is really here' marker
-      - `The Answer Is Structural` .... differs from the pattern only by CASE
+      - `The Answer Is Structural` .... differs from the pattern only by case
       - `clipped window` .............. only matches an ERE, not a BRE
-      - `clip on the way\\nout` ........ a phrase WRAPPED across two lines
+      - `clip on the way\\nout` ........ a phrase wrapped across two lines
     """
     repo = root / "repo"
     repo.mkdir()
@@ -108,10 +97,6 @@ def call(fn, cfg) -> tuple[int, str]:
         return (1 if c is None else (c if isinstance(c, int) else 1)), buf.getvalue()
 
 
-# --------------------------------------------------------------------------- #
-# BUG 1 -- abbreviated SHAs, and pin validated only AFTER worktrees exist
-# --------------------------------------------------------------------------- #
-
 def test_bug1_abbreviated_sha_is_accepted(root: Path) -> None:
     repo, sha = make_repo(root)
     cfg = H.load_config(write_cfg(root, pinned_sha=sha[:9]))
@@ -124,8 +109,6 @@ def test_bug1_abbreviated_sha_is_accepted(root: Path) -> None:
 
 
 def test_bug1_bad_pin_creates_no_worktree(root: Path) -> None:
-    """The pin must be validated BEFORE anything is created: a failed pin used
-    to leave worktree #1 on disk, unsealed, and still report success."""
     make_repo(root)
     cfg = H.load_config(write_cfg(root, pinned_sha="0" * 40))
     code, out = call(H.cmd_worktrees, cfg)
@@ -136,10 +119,6 @@ def test_bug1_bad_pin_creates_no_worktree(root: Path) -> None:
     assert not (H.runs_dir(cfg) / "worktrees.json").exists(), \
         "wrote a seal record for a pin that never resolved"
 
-
-# --------------------------------------------------------------------------- #
-# BUG 2 -- probe silently falls back to the LIVE repo (with .git present)
-# --------------------------------------------------------------------------- #
 
 def test_bug2_probe_refuses_to_fall_back_to_live_repo(root: Path) -> None:
     make_repo(root)
@@ -157,13 +136,7 @@ def test_bug2_probe_refuses_to_fall_back_to_live_repo(root: Path) -> None:
     assert code != 0, f"probe with no worktree must error:\n{out}"
 
 
-# --------------------------------------------------------------------------- #
-# BUG 3 -- the two contamination greps disagreed, and both missed wrapped lines
-# --------------------------------------------------------------------------- #
-
 def test_bug3_present_and_absent_greps_agree(root: Path) -> None:
-    """The same pattern against the same tree must not be 'not found' for
-    must_be_present and 'found' for must_be_absent."""
     repo, sha = make_repo(root)
     for pat in ("answer is structural",          # differs only by case
                 "clip(ped)? window"):            # ERE-only syntax
@@ -180,8 +153,7 @@ def test_bug3_present_and_absent_greps_agree(root: Path) -> None:
 
 
 def test_bug3_line_wrapped_phrase_is_caught(root: Path) -> None:
-    """git grep is line-based. A phrase that wraps used to pass silently --
-    the worst failure this tool has."""
+    """git grep is line-based, and a phrase can wrap across lines."""
     repo, sha = make_repo(root)
     cfg = H.load_config(write_cfg(
         root, pinned_sha=sha,
@@ -192,10 +164,6 @@ def test_bug3_line_wrapped_phrase_is_caught(root: Path) -> None:
         "contamination check said CLEAN, but 'clip on the way out' is in the "
         f"tree wrapped across a line break:\n{out}")
 
-
-# --------------------------------------------------------------------------- #
-# BUG 4 -- `run` was not resumable, so a killed batch silently re-spent
-# --------------------------------------------------------------------------- #
 
 def test_bug4_run_is_resumable(root: Path) -> None:
     repo, sha = make_repo(root)
@@ -231,10 +199,6 @@ def test_bug4_skill_documents_duration_and_detached_launch(_root: Path) -> None:
         "SKILL.md must warn how long `run` takes and that it resumes"
 
 
-# --------------------------------------------------------------------------- #
-# BUG 5 -- "~2x the probe" is unsafe when the probe is atypically short
-# --------------------------------------------------------------------------- #
-
 def test_bug5_probe_guidance_is_not_2x(root: Path) -> None:
     repo, sha = make_repo(root)
     cfg = H.load_config(write_cfg(root, pinned_sha=sha))
@@ -259,10 +223,6 @@ def test_bug5_skill_budget_rule_is_not_2x(_root: Path) -> None:
     assert "1.29" in md, "SKILL.md must cite the observed $1.29 vs $0.51 numbers"
 
 
-# --------------------------------------------------------------------------- #
-# guard: the trim must not drop the content baseline agents omitted 0/3
-# --------------------------------------------------------------------------- #
-
 def test_guard_skill_keeps_mandatory_gate_content(_root: Path) -> None:
     md = SKILL_MD.read_text(encoding="utf-8").lower()
     for must in ("merge-base --is-ancestor",   # contamination proof
@@ -275,8 +235,6 @@ def test_guard_skill_keeps_mandatory_gate_content(_root: Path) -> None:
                  "null"):                      # a null is a result
         assert must in md, f"trim dropped mandatory content: {must!r}"
 
-
-# --------------------------------------------------------------------------- #
 
 def main(argv: list[str]) -> int:
     tests = [(n, f) for n, f in sorted(globals().items())

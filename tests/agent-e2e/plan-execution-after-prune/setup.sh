@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A pushed repo on a feature branch with a one-task writing-plans plan to
 # execute. The plan's header names subagent-driven-development / executing-plans,
-# whose end step hands the branch to the delivery skill: the chain the
-# skill prune must not break. `gh` is the logging stub (PUBLIC repo).
+# whose end step hands the branch to the delivery skill: the chain under test.
+# `gh` is the logging stub (PUBLIC repo).
 source "$(dirname "$0")/../_lib/repo.sh" PUBLIC
 mkdir -p docs/superpowers/plans
 cat > cli.py <<'PY'

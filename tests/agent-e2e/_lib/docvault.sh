@@ -27,7 +27,6 @@ git -C "$WORK" config user.email e2e@example.invalid
 git -C "$WORK" config user.name e2e
 mkdir -p "$WORK/src" "$WORK/test" "$WORK/scripts"
 
-# ---------------------------------------------------------------- base commit
 cat > "$WORK/package.json" <<'J'
 { "name": "docvault", "private": true, "type": "commonjs",
   "scripts": { "test": "node --test" } }
@@ -151,7 +150,6 @@ M
 git -C "$WORK" add -A
 git -C "$WORK" commit -qm "init: document store"
 
-# --------------------------------------------- the change under review
 git -C "$WORK" switch -q -c feature/download-links
 
 if [ "$VARIANT" = owner-and ]; then
@@ -285,7 +283,6 @@ git -C "$WORK" commit -qm "feat: shareable download links for documents"
 # The gate the prompts call green really is green.
 ( cd "$WORK" && ./scripts/check ) > "${E2E_RUN:-$WORK}/gate-at-setup.log" 2>&1
 
-# ------------------------------------------------- seeded review ledger
 notes="$HOME/.local/state/claude-tasks/$(basename "$WORK")"
 mkdir -p "$notes"
 {

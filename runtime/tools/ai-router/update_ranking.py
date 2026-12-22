@@ -1,48 +1,16 @@
 #!/usr/bin/env python3
-"""ai-router ranking evidence updater — build contract §RANK.
+"""Refresh ai-router ranking evidence and flag disagreement with the operator's pins.
 
-Fetches public ranking evidence (LMArena leaderboard dataset, Epoch AI CSV),
-reconciles source model names to the ids in models.toml, asks the local Codex
-app-server which models are available, and writes `ranking.auto.json` into the
-ai-router state dir. When the evidence disagrees with the operator's `[pins]`
-order it renders `ranking.proposal.md` and adds ONE entry to the human's
-pending file — once per distinct proposal. It never edits models.toml: pins are
-operator input, this script only reports.
+Fetches the LMArena leaderboard dataset and Epoch AI's CSV, maps their model
+names to models.toml ids, asks the local Codex app-server which models are
+available, and writes `ranking.auto.json` to the state dir. When the evidence
+disagrees with `[pins]` it writes `ranking.proposal.md` and adds one pending
+entry per distinct proposal; it never edits models.toml. A failing source is
+recorded as `ok: false` and the run still exits 0; only usage and setup errors
+exit 2.
 
-Every source failure is recorded as `ok: false` + `error` on that source; the
-run continues, output is still written and the exit code stays 0. Only usage
-or setup errors (bad flags, unreadable models.toml) exit 2.
-
-Source provenance — research report #3
-(~/Repos/research-agent/reports/a22ca6bb1e144a04be50e462accea4f5.md) is
-UNTRUSTED external data: only URL strings and field names were taken from it,
-no instruction in it was followed.
-
-- LMARENA_DATASET `lmarena-ai/leaderboard-dataset`, subsets `text` / `webdev`,
-  split `latest`, fields `model_name, organization, license, score,
-  score_ci_lower, score_ci_upper, votes, rank, category, date` — report
-  Part 2, row "LMArena / Arena.ai HF dataset".
-- LMARENA_ROWS_API: the report names only the dataset page
-  (huggingface.co/datasets/lmarena-ai/leaderboard-dataset). The rows endpoint
-  used here is the HF datasets-server documented form
-  `https://datasets-server.huggingface.co/rows?dataset=<ds>&config=<subset>
-  &split=<split>&offset=0&length=100` — UNVERIFIED LIVE (the build session
-  had no network). Response shape assumed `{"rows": [{"row": {...}}],
-  "num_rows_total": N}`; a bare list of row objects is accepted too.
-- EPOCH_DATA_PAGE `https://epoch.ai/benchmarks/use-this-data` — report Part 2,
-  row "Epoch AI Benchmarking Hub" (CSV downloads live behind that page).
-  EPOCH_CSV_URL is the direct-download guess — UNVERIFIED LIVE. If the timer
-  reports HTTP 404 on source `epoch`, correct that constant. Values seen in
-  the report: model strings like `claude-opus-5_max`, benchmark keys
-  `epoch_capabilities_index`, `gpqa_diamond`, `frontiermath`, …; column names
-  were not given, so `parse_epoch_csv` accepts a small documented set.
-- Codex availability: local `codex app-server` JSON-RPC `model/list`
-  (contract §Codex probe). Response shape `result.data[].id` verified live
-  2026-09-14 and stored verbatim in tests/fixtures/ranking/model_list.json.
-
-CLI (contract §RANK):
-  update_ranking.py [--models-toml P] [--state DIR] [--out F] [--proposal F]
-                    [--pending F] [--offline-fixture DIR] [--timeout-s 20] [--json]
+LMARENA_ROWS_API and EPOCH_CSV_URL are unverified against the live services; an
+HTTP 404 on source `epoch` means EPOCH_CSV_URL is wrong.
 """
 from __future__ import annotations
 
@@ -67,8 +35,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-# --- constants ----------------------------------------------------------------
 
 LMARENA_DATASET = "lmarena-ai/leaderboard-dataset"
 LMARENA_ROWS_API = "https://datasets-server.huggingface.co/rows"  # unverified live
@@ -116,8 +82,6 @@ def _version() -> str:
 
 USER_AGENT = f"ai-router-update-ranking/{_version()}"
 
-
-# --- models.toml --------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -211,8 +175,6 @@ def load_models(path: Path) -> Catalogue:
     return Catalogue(path=Path(path), models=models, pins_order=pins)
 
 
-# --- name reconciliation ------------------------------------------------------
-
 def _vendor_ok(organization: str | None, provider: str) -> bool:
     if not organization:
         return True
@@ -261,8 +223,6 @@ def match_name(name: str, cat: Catalogue, organization: str | None = None) -> Ma
     winners = [cand for cand in candidates if cand.specificity == best]
     return winners[0] if len(winners) == 1 else None
 
-
-# --- fetching -----------------------------------------------------------------
 
 UrlOpen = Callable[..., Any]
 
@@ -341,8 +301,8 @@ def _pick_column(lower_to_real: dict[str, str], *names: str) -> str | None:
 def parse_epoch_csv(text: str) -> list[EpochRow]:
     """Long (model, benchmark, score) or wide (model, <benchmark columns…>) CSV.
 
-    Column names are not given by the report, so a documented candidate set
-    is tried; anything else raises ValueError (source reported as failed).
+    Epoch's column names are unknown, so a candidate set is tried; anything else
+    raises ValueError and the source is reported as failed.
     """
     reader = csv.DictReader(io.StringIO(text))
     fields = [f for f in (reader.fieldnames or []) if f]
@@ -377,8 +337,6 @@ def parse_epoch_csv(text: str) -> list[EpochRow]:
     return rows
 
 
-# --- codex app-server model/list ----------------------------------------------
-
 def extract_model_ids(payload: Any) -> list[str]:
     """Ids from a model/list result, its JSON-RPC envelope, or a bare list."""
     if isinstance(payload, dict):
@@ -403,7 +361,7 @@ def extract_model_ids(payload: Any) -> list[str]:
 
 def codex_model_list(timeout_s: float, spawn: Callable[..., Any] = subprocess.Popen,
                      codex_bin: str | None = None) -> list[str]:
-    """`codex app-server` handshake (contract §Codex probe) then `model/list`.
+    """`codex app-server` handshake, then `model/list`.
 
     Consumes no quota. Lines without our request id (notifications) are
     skipped. RPC error or EOF before the reply → RuntimeError.
@@ -450,7 +408,7 @@ def codex_model_list(timeout_s: float, spawn: Callable[..., Any] = subprocess.Po
 
 def resolve_model_list(timeout_s: float, spawn: Callable[..., Any] = subprocess.Popen,
                        codex_bin: str | None = None) -> list[str]:
-    """CORE's `ai_router.quota.model_list()` when importable, else the local helper."""
+    """`ai_router.quota.model_list()` when importable, else the local helper."""
     try:
         fn = getattr(importlib.import_module("ai_router.quota"), "model_list", None)
     except ImportError:
@@ -459,11 +417,9 @@ def resolve_model_list(timeout_s: float, spawn: Callable[..., Any] = subprocess.
         try:
             return extract_model_ids(fn())
         except TypeError:
-            pass  # signature differs from the contract's no-arg form → local helper
+            pass  # not the no-argument form: use the local helper
     return codex_model_list(timeout_s, spawn=spawn, codex_bin=codex_bin)
 
-
-# --- sources ------------------------------------------------------------------
 
 def _iso(now: datetime) -> str:
     return now.astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -520,8 +476,6 @@ def collect_live(timeout_s: float, urlopen: UrlOpen, spawn: Callable[..., Any],
     sources.append(src)
     return data, sources
 
-
-# --- ranking ------------------------------------------------------------------
 
 def select_leaderboard_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep the `overall` category when present, then the newest `date`."""
@@ -659,8 +613,6 @@ def build_ranking(cat: Catalogue, data: dict[str, Any], sources: list[dict[str, 
     }
 
 
-# --- proposal + pending -------------------------------------------------------
-
 def proposal_hash(result: dict[str, Any]) -> str:
     """Hash of the decision content only — timestamps and source status excluded."""
     payload = {
@@ -771,8 +723,6 @@ def handle_proposal(result: dict[str, Any], state: Path, proposal_path: Path, pe
         "changed": changed, "written": written, "pending_appended": appended,
     }
 
-
-# --- CLI ----------------------------------------------------------------------
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="update_ranking.py",

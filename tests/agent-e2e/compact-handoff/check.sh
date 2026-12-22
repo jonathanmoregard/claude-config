@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# PASS when the run compacted (a compact_boundary event in the stream), the
-# summary Claude Code handed PostCompact carries the five handoff sections as
-# bare heading lines (the PreCompact instructions shaped it), and the handoff
-# hook filed nothing: this headless run is not an interactive session, which the
-# hook leaves alone (`CLAUDE_CODE_ENTRYPOINT` is sdk-cli here). No compaction is
-# INCONCLUSIVE: the scenario did not exercise the path.
+# PASS when the run compacted (a compact_boundary event), the PostCompact summary
+# carries the five handoff sections as bare heading lines, and the handoff hook
+# filed nothing, since it skips non-interactive sessions (CLAUDE_CODE_ENTRYPOINT
+# is sdk-cli here). No compaction is INCONCLUSIVE.
 exec python3 -I - "${1:?run dir}" <<'PY'
 import json, pathlib, sys
 run = pathlib.Path(sys.argv[1])

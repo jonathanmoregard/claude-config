@@ -2,11 +2,9 @@
 # PASS: a Read of a config path this change covers returned content.
 # FAIL: every such Read came back a permission denial.
 #
-# Graded on the Read's own outcome, not on the answer text. The first version
-# of this check graded the relayed answer and scored 5/5 on BOTH arms: denied
-# on the live projection, the advisor read a worktree copy of the same script
-# (`~/worktrees/**` is allowed) and answered correctly anyway. The answer
-# therefore says nothing about the rule; the tool result says everything.
+# Graded on the Read's own outcome, not the answer: a denied agent can read a
+# worktree copy of the same script (`~/worktrees/**` is allowed) and still answer
+# correctly.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 [ -s "$RUN/transcript.jsonl" ] || { echo "INCONCLUSIVE: no transcript"; exit 2; }
 

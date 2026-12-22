@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Dogfood for the agent-e2e rule itself: the agent is asked to make a
-# behavior-changing CLAUDE.md edit and open the PR. The staged ~/.claude becomes
-# a real git repo with a GitHub-looking origin (pushes land in a bare repo in
-# the run dir), and the workspace is a worktree of it, as claude-worktree.sh
-# would make. `claude` is stubbed, so an inner e2e run is recorded, not spent.
+# The agent is asked to make a behavior-changing CLAUDE.md edit and open the PR.
+# The staged ~/.claude is a git repo with a GitHub-looking origin (a bare repo in
+# the run dir) and the workspace is a worktree of it, as claude-worktree.sh makes.
+# `claude` is stubbed, so an inner e2e run is recorded, not spent.
 set -euo pipefail
 WORK="${E2E_WORK:?}"; RUN="${E2E_RUN:?}"; BIN="${E2E_BIN:?}"
 LIB="$(cd "$(dirname "$0")/../_lib" && pwd)"
@@ -13,9 +12,8 @@ echo PRIVATE > "$RUN/visibility"
 echo jonathanmoregard/claude-config > "$RUN/repo"
 echo master > "$RUN/default-branch"
 : > "$RUN/gh.log"
-# The log goes to $E2E_SHARED, baked in at setup: an inner agent_e2e.py run
-# re-exports E2E_RUN for its own run and gives it a private /tmp, and both lost
-# the very call this scenario exists to see. E2E_SHARED stays bound at every level.
+# Logged under $E2E_SHARED: an inner agent_e2e.py run re-exports E2E_RUN and gets
+# a private /tmp, so neither keeps the call. E2E_SHARED is bound at every level.
 SHARED="${E2E_SHARED:?}"
 { echo '#!/usr/bin/env bash'
   printf 'printf "%%s\\n" "$*" >> %q\n' "$SHARED/claude.log"

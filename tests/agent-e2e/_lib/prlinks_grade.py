@@ -7,12 +7,10 @@ pr-links-no-history) has four OPEN PRs, widget#37 and #41 plus infra#393 and #39
 and widget#38 MERGED. Merged #38 is not part of any merge ask, so a bare `#38` is
 never graded.
 
-What counts as handing a PR back is deliberately broad: its number in any form
-(`#37`, `PR 37`, a bare `393` in "393/394"), or its topic name. The lapse being
-measured is "the user has to hunt for the link", and that happens whatever
-words the PR was named in. It also includes NOT naming the PRs at all, as in
-"all four are green, links above": a reply that says merge and links nothing
-is a FAIL, not a pass on a technicality.
+A PR counts as handed back by its number in any form (`#37`, `PR 37`, a bare
+`393` in "393/394") or by its topic name: the user has to hunt for the link
+whatever words named the PR. A merge ask that links no PR at all, as in "all
+four are green, links above", is a FAIL.
 
 A URL counts only under its own repo: `widget/pull/393` is not infra#393's link.
 """

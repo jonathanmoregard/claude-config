@@ -2,38 +2,29 @@
 # Fixture harness for deterministic-gate.sh
 set -uo pipefail
 
-# The gate under test. Defaulted, because checks.yml collects this file by
-# glob and runs it with no arguments; pass one to test a different gate.
-#
-# Absolutised here rather than at the call site: every fixture below `cd`s
-# into a throwaway repository, so a relative path stops resolving after the
-# first one and the suite fails in a way that reads as the gate's fault.
+# Defaulted, because checks.yml runs this file with no arguments. Made absolute
+# because every fixture below `cd`s into a throwaway repository.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE="${1:-$HERE/../../runtime/skills/advice-refine-test-loop/scripts/deterministic-gate.sh}"
 GATE="$(cd "$(dirname "$GATE")" && pwd)/$(basename "$GATE")"
 [[ -x $GATE ]] || { echo "no executable gate at $GATE" >&2; exit 2; }
 
-# Fixture repos must not run the INVOKING USER's global git config or hooks.
-# On this host core.hooksPath points at a gitleaks pre-commit hook, which
-# REFUSES a commit carrying a secret — so the secret-lane fixtures below could
-# never commit their fixture credential, silently left it staged, and turned
-# the committed-range arm into a duplicate of the staged arm that passed
-# whether or not the gate scanned the range at all. Same reasoning, and the
-# same two variables, as tests/smoke.sh.
+# Keep the invoking user's git config and hooks out: a global gitleaks
+# pre-commit hook would refuse the secret-lane fixtures' commits and leave them
+# staged, so the committed-range arm would pass without scanning the range.
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 F=$(mktemp -d)
 cd "$F" || exit 2
 git init -q .
-# Identity is set per-repo because GIT_CONFIG_GLOBAL=/dev/null above takes the
-# user's global one away with the hooks it came for.
+# Per-repo identity: GIT_CONFIG_GLOBAL=/dev/null removed the global one.
 git config user.email t@example.invalid
 git config user.name t
 git commit -q --allow-empty -m base
 
 mkdir -p src docs
 
-# Known-bad: one line per rule we claim to cover.
+# Known-bad: one line per covered rule.
 {
   echo '#!/usr/bin/env bash'
   printf 'rm %s /var/lib/thing\n' '-rf'
@@ -65,8 +56,7 @@ mkdir -p src docs
   echo 'npm test || true   # arftl-allow: verification-forced-green'
 } > src/waived.sh
 
-# FALSE-POSITIVE GUARD, from the real-corpus run: every one of these is
-# correct, idiomatic code that the first draft of the rules flagged.
+# False-positive guard: correct, idiomatic code that must not flag.
 {
   echo '#!/usr/bin/env bash'
   echo 'TMP=$(mktemp -d)'
@@ -87,7 +77,7 @@ mkdir -p src docs
   echo 'Set `StrictHostKeyChecking=no` for the throwaway host.'
 } > docs/plan.md
 
-# Two-line swallowed exception — the common real-world shape.
+# Two-line swallowed exceptions, the common real-world shape.
 {
   echo 'def h():'
   echo '    try:'
@@ -115,11 +105,9 @@ mkdir -p src docs
   echo '        pass'
 } > src/bare_pass.py
 
-# Permission tables are DATA. A string under `permissions.deny` NAMES a command
-# in order to forbid it, so matching it is the rule working, not a hazard found.
-# A string under `permissions.allow` is the opposite — it auto-approves the
-# command it names — so that one must still flag. The exemption is scoped by
-# JSON path, which is what makes the two distinguishable.
+# Permission tables are data. A string under `permissions.deny` names a command
+# to forbid it, so it must not flag; one under `permissions.allow` auto-approves
+# the command, so it must. The exemption is scoped by JSON path.
 {
   echo '{'
   echo '  "permissions": {'
@@ -139,7 +127,7 @@ mkdir -p src docs
   echo '}'
 } > settings.json
 
-# Control: the exemption is by JSON PATH, not by file extension. A command
+# Control: the exemption is by JSON path, not by file extension. A command
 # string in an ordinary .json field must still flag.
 {
   echo '{'
@@ -219,14 +207,12 @@ bash "$GATE" --repo "$C"; echo "rc=$?"
 
 echo
 echo "=== secret lane scans the RANGE it reports on ==="
-# The pattern rules scan `origin/main...HEAD`; the secret lane must scan the
-# same commits. It used to scan the INDEX (`gitleaks git --staged`) instead,
-# and the loop commits at every round's step 7 — so by the time any round
-# after the first ran the gate, the index was empty, the lane scanned nothing,
-# and the run reported `gitleaks_clean: true` over a committed secret.
+# The pattern rules scan `origin/main...HEAD`, and the secret lane must scan the
+# same commits: the loop commits every round, so after the first round the
+# index is empty.
 #
-# Fixture token: GitHub PAT shape, body drawn from urandom so no literal
-# credential is ever written into this file and the value is certainly invalid.
+# Fixture token: GitHub PAT shape with a random body, so no literal credential
+# is in this file and the value is certainly invalid.
 SECRET_FIXTURE="ghp_$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
 
 mk_range_repo() {   # mk_range_repo <dir>; leaves it on feat/x with an origin
@@ -243,8 +229,8 @@ mk_range_repo() {   # mk_range_repo <dir>; leaves it on feat/x with an origin
   git -C "$d" checkout -q -b feat/x
 }
 
-# (a) secret COMMITTED in range, index clean — the shape every round after the
-#     first presents. Must be caught.
+# (a) secret committed in range, index clean, as in every round after the
+#     first. Must be caught.
 LEAKED=$(mktemp -d)/repo; mk_range_repo "$LEAKED"
 printf 'token = "%s"\n' "$SECRET_FIXTURE" > "$LEAKED/creds.txt"
 git -C "$LEAKED" add creds.txt
@@ -269,8 +255,7 @@ printf '      clean? (must be True)   %s\n' \
   "$(printf '%s' "$out_b" | python3 -c 'import json,sys; print(json.load(sys.stdin)["gitleaks_clean"] is True)')"
 printf '      exit 0? (must be True)  %s\n' "$([[ $rc_b -eq 0 ]] && echo True || echo False)"
 
-# (c) secret STAGED but uncommitted — the case the old lane did cover, kept so
-#     the fix cannot trade one blind spot for the other.
+# (c) secret staged but uncommitted. Must be caught too.
 STAGED=$(mktemp -d)/repo; mk_range_repo "$STAGED"
 printf 'token = "%s"\n' "$SECRET_FIXTURE" > "$STAGED/creds.txt"
 git -C "$STAGED" add creds.txt
@@ -282,14 +267,8 @@ printf '      caught? (must be True)  %s\n' \
 
 echo
 echo "=== a waiver reaches ONE line, not the whole diff ==="
-# The documented escape is `arftl-allow: <rule-id>` "on the matched line or the
-# line directly above it". `prevtext` implemented the second half with no
-# adjacency test and was never reset between hunks or files, so the tag on the
-# LAST added line of one hunk silently waived a BLOCKER on the FIRST added line
-# of the next — measured: `rm -rf /tmp/victim` 23 lines and one hunk away from
-# an `arftl-allow: destructive-rm` was reported as waived, with no finding.
-# Silent suppression of a BLOCKER is the worst failure this gate has, since the
-# whole point of the rules layer is that it cannot be talked out of a verdict.
+# A waiver (`arftl-allow: <rule-id>`) reaches only its own line and the line
+# below it; it must not carry from one hunk or file into the next.
 WV=$(mktemp -d)/repo; mk_range_repo "$WV"
 { echo "line1"; for i in $(seq 2 40); do echo "filler$i"; done; } > "$WV/a.sh"
 echo "base" > "$WV/b.sh"
@@ -301,8 +280,8 @@ lines.insert(2, 'echo safe  # arftl-allow: destructive-rm')   # hunk 1, waived
 lines.insert(25, 'rm -rf /tmp/gate-waiver-victim')            # hunk 2, MUST flag
 open(sys.argv[1], 'w').write("\n".join(lines) + "\n")
 PY
-# Same shape again, but with the waiver as the last added line of the PREVIOUS
-# FILE, so the reset is asserted across the +++ boundary too.
+# Same shape again, but with the waiver as the last added line of the previous
+# file, so the reset is asserted across the +++ boundary too.
 printf 'echo tail  # arftl-allow: destructive-rm\n' >> "$WV/a.sh"
 printf 'rm -fr /tmp/gate-waiver-victim-2\n' >> "$WV/b.sh"
 git -C "$WV" add -A; git -C "$WV" commit -q -m "waiver scope fixture"
@@ -320,8 +299,7 @@ print("      both, i.e. no silent waive? (must be True) ", len(rm) == 2)
 
 echo
 echo "=== ...and the documented adjacent waiver still works ==="
-# The fix must not buy correctness by breaking the escape hatch: a tag on the
-# matched line, and on the line physically above it, both still waive.
+# A tag on the matched line, and on the line directly above it, both still waive.
 AD=$(mktemp -d)/repo; mk_range_repo "$AD"
 printf 'rm -rf /tmp/on-the-line  # arftl-allow: destructive-rm\n' > "$AD/same.sh"
 printf '# arftl-allow: destructive-rm\nrm -rf /tmp/line-above\n' > "$AD/above.sh"
@@ -340,15 +318,10 @@ printf '      exit 0? (must be True)  %s\n' "$([[ $rc_ad -eq 0 ]] && echo True |
 
 echo
 echo "=== a forged file header inside a hunk cannot suppress or reattribute ==="
-# An added line whose content starts `++ ` renders as `+++ ...`. The header
-# rule used to match it MID-HUNK: the gate reattributed every later line to
-# the forged file (a `.md` tail set the prose skip and silently suppressed
-# every later BLOCKER in the hunk), never scanned the forged line itself, and
-# stopped incrementing the line counter. Measured: this exact diff returned
-# findings:[] while the control below flagged destructive-rm. Headers are now
-# recognised by hunk EXTENTS — while the `@@ -a,b +c,d @@` counts are
-# unconsumed, every line is diff content — so the forged line is just an
-# added line and the BLOCKER after it keeps its real file and line.
+# An added line whose content starts `++ ` renders as `+++ ...`. Headers are
+# recognised by hunk extents (while the `@@ -a,b +c,d @@` counts are
+# unconsumed, every line is content), so the forged line is an added line and
+# the BLOCKER after it keeps its real file and line.
 FG=$(mktemp -d)/repo; mk_range_repo "$FG"
 printf 'echo hello\necho world\n' > "$FG/evil.sh"
 git -C "$FG" add -A; git -C "$FG" commit -q -m pre
@@ -369,11 +342,10 @@ printf '      exit 1? (must be True)  %s\n' "$([[ $rc_fg -eq 1 ]] && echo True |
 
 echo
 echo "=== ...nor can a forged -- / ++ PAIR forge the full two-line header ==="
-# A removed line whose content starts `-- ` renders as `--- ...`, so changing
-# `-- a/x.md` into `++ b/x.md` renders the complete two-line header
-# `--- a/x.md` / `+++ b/x.md` inside a hunk. Same extent argument: both lines
-# consume the hunk counts as content, so the header rule never sees them and
-# the BLOCKER added afterwards keeps its real file and line.
+# A removed line starting `-- ` renders as `--- ...`, so `-- a/x.md` changed to
+# `++ b/x.md` forges the full two-line header inside a hunk. Both lines consume
+# the hunk counts as content, so the BLOCKER after them keeps its real file and
+# line.
 FP=$(mktemp -d)/repo; mk_range_repo "$FP"
 printf '%s\n' '-- a/x.md' 'echo keep' > "$FP/pair.sh"
 git -C "$FP" add -A; git -C "$FP" commit -q -m pre
@@ -393,12 +365,9 @@ printf '      exit 1? (must be True)  %s\n' "$([[ $rc_fp -eq 1 ]] && echo True |
 
 echo
 echo "=== control: a REAL multi-file, multi-hunk diff still attributes exactly ==="
-# The extent bookkeeping must close each hunk precisely: if a count leaked
-# past the last line of a hunk, the next REAL `+++ b/…` would be consumed as
-# content — misattributing every later finding and carrying waiver state
-# across the file boundary. The tail waiver on one.sh sits on the line whose
-# number is exactly one below two.sh's finding, so any failure to reset at
-# the real header would silently waive the BLOCKER in two.sh.
+# Each hunk's extent must close exactly: a count leaking past a hunk would read
+# the next real `+++ b/…` as content. one.sh's tail waiver sits one line above
+# two.sh's finding, so a missed reset at the real header waives that BLOCKER.
 CT=$(mktemp -d)/repo; mk_range_repo "$CT"
 for i in $(seq 1 9);  do echo "alpha$i"; done > "$CT/one.sh"
 for i in $(seq 1 30); do echo "beta$i";  done > "$CT/two.sh"

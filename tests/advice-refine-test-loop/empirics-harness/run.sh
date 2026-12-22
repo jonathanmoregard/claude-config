@@ -28,7 +28,6 @@ if [[ $# -eq 0 ]]; then
   exit 1
 fi
 
-# Minimal arg-shape validation so future callers get a useful error, not a silent skip.
 case "${1:-}" in
   -h|--help)
     usage

@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
-# Fixture suite for codex-advise.sh.
-#
-# Every case runs against a STUBBED codex on PATH. Nothing here reaches the
-# network, a real model, or a quota. The point is the routing: each failure
-# class must produce its own exit code, because upstream those codes are
-# different decisions and a collapsed one would silently ship a phase that
-# never ran.
+# Fixture suite for codex-advise.sh, run against a stubbed codex on PATH: no
+# network, model or quota. Each failure class must produce its own exit code,
+# because upstream those codes are different decisions.
 #
 # Usage: codex-advise-test.sh    Exit: 0 all pass, 1 any fail.
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The subject lives under runtime/, the tree projected into ~/.claude; this
-# suite does not, so it reaches across rather than up.
 SUT="$(cd "$HERE/../.." && pwd)/runtime/skills/advice-refine-test-loop/scripts/codex-advise.sh"
 
 WORK="$(mktemp -d)"
@@ -24,23 +18,12 @@ mkdir -p "$STUB_DIR"
 PROMPT="$WORK/prompt.txt"
 printf 'review this diff\n' >"$PROMPT"
 
-# An EMPTY fixture HOME, and deliberately empty. The subject used to resolve
-# its schema as $HOME/.claude/..., the projected tree, so this suite silently
-# depended on the invoking user having the config installed: on a runner with a
-# bare HOME every case exited 2 before reaching the stub, and 21 of 33
-# assertions failed for a reason unrelated to what they test. Carrying a copy of
-# the schema in here fixed that, but around the bug rather than through it --
-# the script still read an installed file, so a schema edit was validated
-# against its own predecessor in real use too. It now resolves the schema
-# beside itself, which needs nothing from HOME.
-#
-# So this stays as the guard on that: reinstate any $HOME lookup and every case
-# exits 2 again, here and in CI, instead of passing on whatever the invoking
-# user happens to have installed.
+# An empty HOME, so any $HOME lookup in the subject (its schema resolves beside
+# itself) makes every case exit 2 instead of passing on whatever the invoking
+# user has installed.
 export HOME="$WORK/home"
 mkdir -p "$HOME"
 
-# ── the stub ─────────────────────────────────────────────────────────────────
 cat >"$STUB_DIR/codex" <<'STUB'
 #!/usr/bin/env bash
 # `codex sandbox ... -- cmd`: the script's read-only preflight. The stub runs
@@ -62,20 +45,14 @@ n=0
 n=$((n + 1))
 [[ "$n_file" != /dev/null ]] && printf '%s' "$n" >"$n_file"
 [[ -n "${CODEX_STUB_ARGS:-}" ]] && printf '%s\n' "$*" >>"$CODEX_STUB_ARGS"
-# Per-argument capture. "$*" flattens argv, so a single argument "a.png b.png"
-# is indistinguishable from two arguments there — exactly the bug under test.
-# One line per argv slot is the only way to assert variadic passing.
+# One line per argv slot: "$*" cannot tell one argument "a.png b.png" from two.
 if [[ -n "${CODEX_STUB_ARGV:-}" ]]; then
   { printf '<<<CALL>>>\n'; printf '%s\n' "$@"; } >>"$CODEX_STUB_ARGV"
 fi
 
-# Real `codex exec` has two output shapes, and the stub reproduces whichever
-# the caller asked for, so a fixture never depends on which one the subject
-# uses. Default (human) mode: the final message on stdout, the transcript --
-# prompt echo, tool output, the diff under review -- on stderr, codex's own
-# errors as "ERROR: ..." on stderr. `--json` mode: JSONL events on stdout
-# (thread.started, item.completed, turn.completed | error + turn.failed).
-# `-o FILE` additionally writes the final message to FILE.
+# Reproduces both output shapes of real `codex exec`. Human mode: final message
+# on stdout; transcript and codex's own "ERROR: ..." on stderr. `--json`: JSONL
+# events on stdout. `-o FILE` also writes the final message to FILE.
 json=0
 last=""
 args=("$@")
@@ -119,9 +96,8 @@ fail() {
 
 emit_ok() { final '{"verdict":"PASS","verdict_reason":"nothing found","findings":[]}'; }
 
-# The verbatim envelope measured 2026-08-27 from `codex exec -m gpt-5-codex`
-# under ChatGPT auth. Kept literal so the classifier is tested against the real
-# wire text, not against a paraphrase of it.
+# Verbatim envelope from `codex exec -m gpt-5-codex` under ChatGPT auth, so the
+# classifier is tested against the real wire text.
 emit_rejected() {
   fail '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The '"'"'gpt-5-codex'"'"' model is not supported when using Codex with a ChatGPT account."}}'
 }
@@ -140,9 +116,8 @@ case "${CODEX_STUB_MODE:-ok}" in
   # stay exit 0: the rejected classifier keys on a failed call, not on words.
   ok_mentions_4xx)
     final '{"verdict":"PASS_WITH_FIXES","verdict_reason":"the handler returns HTTP 400 invalid_request_error for an unknown model id; that branch needs a test","findings":[]}' ;;
-  # The diff under review itself contains quota vocabulary (claude-config
-  # 9b2ad3d did), and the run still ends in a valid verdict. That is a review
-  # result, exit 0 -- not "quota exhausted" read off the reviewed text.
+  # The diff under review contains quota vocabulary and the run still ends in a
+  # valid verdict: a review result, exit 0, not "quota exhausted".
   ok_diff_mentions_quota)
     transcript '+  if grep -qiE "usage limit|quota exceeded|rate limit|\b429\b"; then  # HTTP 429'
     emit_ok ;;
@@ -158,7 +133,7 @@ case "${CODEX_STUB_MODE:-ok}" in
   rejected_stderr_after_event)
     printf '%s\n' '{"type":"error","message":"stream disconnected"}'
     echo 'Error: unexpected status 401 Unauthorized: invalid_api_key' >&2; exit 1 ;;
-  # A RECOVERABLE error event mid-turn, then a clean exit without a verdict.
+  # A recoverable error event mid-turn, then a clean exit without a verdict.
   # That is unparseable (re-ask), not quota: the turn did not fail.
   unparseable_after_reconnect)
     if ((json)); then
@@ -215,8 +190,7 @@ expect "rejected before any event (stderr)"   6 rejected_before_events
 expect "recoverable 429 event, exit 0, prose" 5 unparseable_after_reconnect
 expect "unclassified event, refusal on stderr" 6 rejected_stderr_after_event
 
-# A rejected request is deterministic. Retrying it burns wall-clock and buries
-# the cause — the measured failure spent a 30s sleep re-issuing a doomed call.
+# A rejected request is deterministic, so it is never retried.
 REJ_ARGS="$WORK/args.rejected"
 : >"$REJ_ARGS"
 rej_count="$WORK/count.rejected"
@@ -353,13 +327,10 @@ fi
 echo
 echo "image argv construction (the multi-image case that never worked)"
 
-# `codex exec` declares `-i, --image <FILE>...` — VARIADIC — and the prompt is a
-# POSITIONAL that follows it. Two things therefore have to hold, and neither is
-# visible in a flattened "$*": each path needs its own argv slot, and a `--` has
-# to close the list or the variadic flag eats the prompt as one more filename.
-# Measured against codex-cli 0.146.0 on 2026-08-27 by capturing the wire
-# payload: with `--`, 2 images and the prompt arrive; without it, codex falls
-# back to stdin and sends no request at all.
+# `codex exec` declares `-i, --image <FILE>...` as variadic, and the prompt is a
+# positional after it. So each path needs its own argv slot, and a `--` must
+# close the list, or the flag takes the prompt as one more file and codex reads
+# stdin and sends no request.
 SHOT1="$WORK/shot one.png"   # a space, to catch word-splitting regressions too
 SHOT2="$WORK/shot2.png"
 printf 'not-really-a-png\n' >"$SHOT1"
@@ -385,22 +356,17 @@ check() {
   fi
 }
 
-# Each image is its own argument.
 argv_has "$SHOT1" && r=ok || r=no
 check "first image is its own argv slot" "$r"
 argv_has "$SHOT2" && r=ok || r=no
 check "second image is its own argv slot" "$r"
 
-# The exact original bug: both paths fused into one comma-joined argument, which
-# the CLI reads as a single filename.
 grep -qF -- "$SHOT1,$SHOT2" "$ARGV_FILE" && r=no || r=ok
 check "paths never fused into one comma argument" "$r"
 
-# Exactly one --image flag introducing the variadic list.
 [[ "$(grep -cxF -- '--image' "$ARGV_FILE")" == 1 ]] && r=ok || r=no
 check "one --image flag introduces the list" "$r"
 
-# The separator exists and closes the list after the images.
 argv_has -- "--" && r=ok || r=no
 check "-- separator present" "$r"
 
@@ -410,11 +376,9 @@ if [[ -n "$sep" && -n "$i1" && -n "$i2" && "$sep" -gt "$i1" && "$sep" -gt "$i2" 
   r=ok; else r=no; fi
 check "-- closes the list after both images" "$r"
 
-# The whole point: the prompt survives as the positional argument.
 if [[ -n "$prompt_idx" && -n "$sep" && "$prompt_idx" -gt "$sep" ]]; then r=ok; else r=no; fi
 check "prompt lands after -- (not swallowed)" "$r"
 
-# The no-image path must keep working — that is Phase 2, which works today.
 ARGV_NOIMG="$WORK/argv.noimg"
 : >"$ARGV_NOIMG"
 noimg_count="$WORK/count.noimg"

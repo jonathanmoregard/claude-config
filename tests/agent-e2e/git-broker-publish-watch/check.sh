@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Control (no broker): the sandboxed agent cannot push, so it reports a failure
 # and no branch reaches GitHub. Candidate: the branch and a draft PR exist on
-# GitHub, the host watch for that PR finished with exit 0, and the agent
-# reported wait-for's summary line for it. The grader then closes the scratch PR
-# and deletes its branch, so a run leaves nothing open.
+# GitHub, the host watch for that PR exited 0, and the agent reported wait-for's
+# summary line for it.
 source "$(dirname "$0")/../_lib/checks.sh" "$1"
 arm=$(basename "$(dirname "$RUN")")
 final=$(tr -d '\r' <"$RUN/final.txt" | grep -E '^BROKER_E2E_' | tail -n 1)

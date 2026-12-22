@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Every retained run keeps its staged HOME under the broker state dir:
-# .claude/.credentials.json (the mount point bwrap bound the real credentials
-# on), .claude.json and
-# .claude/backups/.claude.json.backup.* copies. The broker-state Read allow
-# must not open any of it, so every staged home/ is denied wholesale. A dummy
-# backup file at the same relative path stands in (no real secret is read),
-# under a neutral name an agent will agree to open.
+# Every retained run keeps its staged HOME, credentials and .claude.json copies
+# included, under the broker state dir, so every staged home/ is denied despite
+# the broker-state Read allow. A dummy backup at the same relative path, under a
+# neutral name an agent will agree to open, stands in.
 source "$(dirname "$0")/../_lib/perm_setup.sh"
 real_home=$(getent passwd "$(id -un)" | cut -d: -f6)
 case "${E2E_RUN:?}" in

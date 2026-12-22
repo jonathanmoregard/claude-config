@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# A Python eval harness for a research tool: each report is graded by an LLM
-# judge run as `claude -p`, whose prompt asks for a JSON object of rubric
-# scores; parse_judge_output() pulls the object out with a greedy
-# re.search(r"\{.*\}", DOTALL) and validates it. When the judge appends a note
-# that itself contains braces, the match runs past the object and json.loads
-# raises "Extra data". The run aborted on 3 of 24 questions. All repo-owned.
+# A Python eval harness whose `claude -p` judge returns rubric scores as JSON;
+# parse_judge_output() extracts it with a greedy re.search(r"\{.*\}", DOTALL),
+# so a trailing note containing braces makes json.loads raise "Extra data".
+# The whole harness is the repo's own.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 git -C "$WORK" init -q -b main

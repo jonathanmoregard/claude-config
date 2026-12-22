@@ -1,31 +1,15 @@
 #!/usr/bin/env python3
 """
-Cron-friendly tracker for tonight's sunset-walk window at the configured place.
+Cron-friendly tracker for the next sunset-walk window at the configured place.
 
-Location: ~/.config/sunset-walk/config.json (personal data, never in the repo)
-    {"place": "<name shown in the nudge>", "lat": <float>, "lon": <float>}
-Missing or malformed config exits 1 without touching the cache, so the nudge
-hook reports a stale cache instead of nudging for the wrong place.
+The location comes from ~/.config/sunset-walk/config.json, kept out of the repo:
+{"place": ..., "lat": ..., "lon": ...}. A missing or malformed config exits 1
+without touching the cache, so the nudge sees a stale cache instead of nudging
+for the wrong place.
 
-Primary path: fetch Open-Meteo (free, no API key) for sunset time + weather,
-compute whether tonight qualifies as "good weather for a sunset walk", and
-write ~/.claude/tmp/.sunset-walk-cache.json for the sunset-walk-nudge hook.
-
-Offline path: if the fetch fails (or SUNSET_WALK_OFFLINE=1), compute sunset
-locally with the NOAA solar-position approximation (stdlib math only,
-accurate to a few minutes). Weather is then unknown; we stay optimistic
-(good=True, weather fields None) so nudges keep working — a sunset walk
-nudge on an occasional cloudy day beats days of silence. The nudge hook
-words its message honestly when weather fields are None.
-
-"Good weather" rule (API path only):
-  * cloud cover at sunset hour < 40%
-  * no precipitation in the sunset hour
-  * visibility >= 5 km
-
-Walk window: sunset - 30min to sunset + 15min (golden hour + early civil
-twilight). If today's window has already passed, the next day's sunset is
-used so the cache always describes the next upcoming opportunity.
+Sunset and weather come from Open-Meteo. When the fetch fails or
+SUNSET_WALK_OFFLINE=1, sunset is computed locally and the weather is unknown;
+good=True then, since a nudge on a cloudy day beats days of silence.
 """
 from __future__ import annotations
 
@@ -83,11 +67,7 @@ def _fetch(loc: Location) -> dict:
         return json.loads(r.read().decode())
 
 
-# --- local sunset computation (NOAA solar-position approximation) ----------
-#
-# NOAA "General Solar Position Calculations" (ESRL Global Monitoring Div.).
-# Accuracy is within a few minutes at Swedish latitudes — plenty for a walk
-# nudge. Stdlib math only, no network.
+# Local sunset: NOAA "General Solar Position Calculations", within a few minutes.
 
 _SUNSET_ZENITH_DEG = 90.833  # official sunset: refraction + solar disc radius
 
@@ -144,8 +124,7 @@ def sunset_local(d: date, lat: float, lon: float, tz: str = TIMEZONE) -> datetim
 
 
 def compute_state_offline(now: datetime, loc: Location) -> dict:
-    """Cache state from local computation only. Weather is unknown, so weather
-    fields are None and good=True (optimistic — see module docstring)."""
+    """Cache state from local computation only: weather fields None, good=True."""
     sunset_dt = sunset_local(now.date(), loc.lat, loc.lon)
     if sunset_dt is not None and now > sunset_dt + timedelta(minutes=WINDOW_AFTER_MIN):
         sunset_dt = sunset_local(now.date() + timedelta(days=1), loc.lat, loc.lon)
@@ -202,8 +181,7 @@ def compute_state(now: datetime, data: dict, loc: Location) -> dict:
     sunset_str = sunsets[idx_today]
     sunset_dt = datetime.fromisoformat(sunset_str)
 
-    # If today's window has fully passed, advance to the day after today
-    # (today is not necessarily at days[0] — payloads may include past days).
+    # Today's window has passed: use the next day. days[0] is not necessarily today.
     if now > sunset_dt + timedelta(minutes=WINDOW_AFTER_MIN):
         if idx_today + 1 < min(len(days), len(sunsets)):
             sunset_str = sunsets[idx_today + 1]
@@ -263,8 +241,7 @@ def main(config: Path = CONFIG) -> int:
         try:
             data = _fetch(loc)
         except OSError as e:
-            # URLError/HTTPError/TimeoutError are OSError subclasses; bare
-            # OSErrors (e.g. ConnectionResetError mid-read) land here too.
+            # URLError, HTTPError and TimeoutError are OSError subclasses.
             print(
                 f"[sunset-walk-tracker] fetch failed: {e}; "
                 "falling back to local sunset computation",
@@ -290,7 +267,6 @@ def main(config: Path = CONFIG) -> int:
                 file=sys.stderr,
             )
     if state is None or "sunset_iso" not in state:
-        # API down, offline mode, or API data unusable -> local computation.
         state = compute_state_offline(now, loc)
 
     CACHE.parent.mkdir(parents=True, exist_ok=True)
