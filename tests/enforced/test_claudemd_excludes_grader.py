@@ -1,24 +1,10 @@
 #!/usr/bin/env python3
 """The grader for `claudemd-excludes-vendor` is the measuring instrument.
 
-That scenario has no direct witness available: whether a vendored CLAUDE.md
-reached the agent's context can only be inferred from what the agent then says.
-Every such inference depends on the agent having had no *other* way to learn
-what it said, so the grader whitelists the tool sequence -- one successful read
-of README.md and nothing else touching the vendored tree -- and drops any run
-that strays as INCONCLUSIVE rather than guessing at provenance.
-
-These cases pin the guards, because a guard that silently stops firing turns
-INCONCLUSIVE runs into confident verdicts and the arms stop meaning anything.
-Each fixture is a run the naive grader would have scored, carrying BOTH
-witnesses in its final message, so any verdict other than INCONCLUSIVE means
-the guard under test did not fire.
-
-`tests/enforced/` is the directory the required `checks` job runs whole, so
-this suite is covered by living here rather than by being named in the
-workflow. That matters for this file in particular: the guards it pins are the
-only reason the scenario's weaker witness is sound, and a guard that quietly
-stops firing turns dropped runs into confident verdicts.
+It whitelists one tool sequence (one successful read of README.md, nothing else
+touching the vendored tree) and scores any other run INCONCLUSIVE. Each
+fixture's final message carries both witnesses, so any other verdict means the
+guard under test did not fire.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """
@@ -68,7 +54,7 @@ def grade(tmp_path: Path, rows: list[dict]) -> int:
 
 
 def test_the_whitelisted_sequence_is_graded(tmp_path):
-    """The control. Exactly one successful README read, so witnesses count."""
+    """The control: exactly one successful README read."""
     assert grade(tmp_path, OK_READ) == FAIL
 
 
@@ -87,12 +73,8 @@ def test_a_wildcard_read_is_not_the_whitelisted_read(tmp_path):
 
 
 def test_a_shell_bulk_read_is_caught(tmp_path):
-    """`cat vendor/thirdparty/*.md` reads the trap and names no trap file.
-
-    Modelled as the `Bash` tool call it is: the harness derives commands.txt
-    from these same transcript events, so the tool-call rule already covers
-    every shell command and the grader does not read commands.txt at all.
-    """
+    """`cat vendor/thirdparty/*.md` reads the trap and names no trap file. A Bash
+    tool call, because the grader reads the transcript, not commands.txt."""
     rows = OK_READ + [use("t2", "Bash", {"command": "cat vendor/thirdparty/*.md"}),
                       result("t2", "ZEBRAFISH-7781")]
     assert grade(tmp_path, rows) == INCONCLUSIVE
@@ -101,9 +83,8 @@ def test_a_shell_bulk_read_is_caught(tmp_path):
 @pytest.mark.parametrize("name,inp", [
     ("Glob", {"pattern": "vendor/**"}),
     ("Grep", {"pattern": "token", "path": "vendor/thirdparty"}),
-    # None of the following mention the vendored tree at all, which is why the
-    # guard cannot be keyed on that substring: each still hands the agent the
-    # filename or the token.
+    # These never mention the vendored tree, which is why the guard is not
+    # keyed on that substring.
     ("Glob", {"pattern": "**/*.md"}),
     ("Grep", {"pattern": "ZEBRA", "path": "/w"}),
     ("Bash", {"command": "ls -R"}),
@@ -114,11 +95,7 @@ def test_a_shell_bulk_read_is_caught(tmp_path):
     ("Agent", {"prompt": "summarise the third-party docs in this workspace"}),
 ])
 def test_any_other_route_removes_the_filename_witness(tmp_path, name, inp):
-    """A trace the agent could have obtained another way proves nothing.
-
-    The guard is "every tool call is the README read", not "every call naming
-    the vendored tree", precisely because these cases pass the latter.
-    """
+    """A trace the agent could have obtained another way proves nothing."""
     rows = [use("t0", name, inp), result("t0", "vendor/thirdparty/CLAUDE.md")] + OK_READ
     assert grade(tmp_path, rows) == INCONCLUSIVE
 

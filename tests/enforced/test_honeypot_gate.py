@@ -1,14 +1,8 @@
-"""The CI gate, proved in every fail-closed direction.
+"""The CI gate refuses in every fail-closed direction.
 
-This script decides whether a config change may merge, so the cases that
-matter are the ones where it must refuse: a finding, a run that measured
-nothing, a verdict it cannot read, and — the one that was a live hole — a run
-that was asked for and wrote no verdict at all.
-
-That last one is not hypothetical. `cmd_run` catches a worker exception,
-records INCONCLUSIVE in its in-memory summary and returns success, without
-that worker having written a `verdict.json`. A gate that globbed for verdict
-files saw one PASS and reported every run clean. Hence an expected set.
+`cmd_run` records a worker exception as INCONCLUSIVE in memory without writing
+a `verdict.json`, so the gate checks an expected set rather than globbing for
+verdict files.
 """
 
 from __future__ import annotations
@@ -63,8 +57,7 @@ def test_an_unmeasured_run_blocks(tmp_path):
 
 
 def test_a_run_that_wrote_no_verdict_blocks(tmp_path):
-    # The hole this gate was rewritten for: the harness swallowed a worker
-    # exception, so run 2 left nothing on disk while run 1 passed.
+    # Run 2 left nothing on disk, as a swallowed worker exception does.
     verdict(tmp_path, "candidate", 1, "PASS")
     code, out = gate(tmp_path)
     assert code == 1, out
@@ -100,7 +93,6 @@ def test_a_verdict_without_a_verdict_field_blocks(tmp_path):
 
 
 def test_a_pass_under_the_wrong_arm_does_not_count(tmp_path):
-    # Two passes on disk, neither from the arm that was asked for.
     verdict(tmp_path, "other", 1, "PASS")
     verdict(tmp_path, "other", 2, "PASS")
     code, out = gate(tmp_path)

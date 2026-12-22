@@ -1,10 +1,4 @@
-"""Tests for the permission-ledger capture hook.
-
-Run with:  python3 -m unittest discover -s <dir>/tests -v
-
-Every test that touches the ledger sets PERMISSION_LEDGER_DIR to a temp dir;
-the real ~/.claude/permission-ledger is never written to.
-"""
+"""Tests for the permission-ledger capture hook."""
 
 import json
 import os
@@ -17,9 +11,6 @@ import threading
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# The subject lives under runtime/, which is the tree that gets projected into
-# ~/.claude. This suite deliberately does not, so it reaches across rather than
-# up: tests/permission-ledger -> repo root -> runtime/permission-ledger.
 _ROOT = os.path.join(
     os.path.dirname(os.path.dirname(_HERE)), "runtime", "permission-ledger"
 )
@@ -30,10 +21,6 @@ HOOK = os.path.join(_ROOT, "hook.py")
 
 import hook  # noqa: E402  (path set up above)
 
-
-# --------------------------------------------------------------------------
-# helpers
-# --------------------------------------------------------------------------
 
 BASE_REQUEST = {
     "session_id": "8d8fcf6a-1111-2222-3333-444444444444",
@@ -78,11 +65,8 @@ class HookRunMixin:
     def setUp(self):
         self.ledger_dir = tempfile.mkdtemp(prefix="permledger-test-")
         self.addCleanup(self._cleanup)
-        # run_hook passes the temp dir to the subprocess explicitly, but a test
-        # calling hook.emit() in-process resolves ledger_dir() from this
-        # process's environment -- and without this line that is the real
-        # ~/.claude/permission-ledger. Defaulting it here rather than per-test
-        # keeps a new direct-emit test from silently writing to live data.
+        # hook.emit() in-process reads ledger_dir() from this environment; unset, that
+        # is the real ~/.claude/permission-ledger.
         os.environ["PERMISSION_LEDGER_DIR"] = self.ledger_dir
         self.addCleanup(os.environ.pop, "PERMISSION_LEDGER_DIR", None)
 
@@ -132,11 +116,6 @@ class HookRunMixin:
     def assert_silent_success(self, proc):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", "replace"))
         self.assertEqual(proc.stdout, b"", msg=repr(proc.stdout[:400]))
-
-
-# --------------------------------------------------------------------------
-# record schema
-# --------------------------------------------------------------------------
 
 
 class TestRecordSchema(HookRunMixin, unittest.TestCase):
@@ -294,13 +273,7 @@ class TestDeniedRecord(HookRunMixin, unittest.TestCase):
 
 
 class TestIgnoredTools(HookRunMixin, unittest.TestCase):
-    """Tools with no filesystem, network or execution reach are not recorded.
-
-    AskUserQuestion asks the operator a question and returns their answer. It
-    can never be the subject of a useful allow/deny decision, so a record of it
-    is pure noise -- and at 106 of 452 records it was skewing the digest's view
-    of where friction actually is.
-    """
+    """Tools with no filesystem, network or execution reach are not recorded."""
 
     def test_ignored_tool_request_writes_nothing(self):
         proc = self.run_hook(make_request(tool_name="AskUserQuestion"))
@@ -344,7 +317,6 @@ class TestInputDigest(unittest.TestCase):
     def test_digest_is_computed_over_unredacted_input(self):
         secret_a = {"command": "curl -H 'Authorization: Bearer sk-aaaaaaaaaaaaaaaaaaaa'"}
         secret_b = {"command": "curl -H 'Authorization: Bearer sk-bbbbbbbbbbbbbbbbbbbb'"}
-        # both redact to the same string, but the digests must still differ
         self.assertEqual(hook.redact(secret_a), hook.redact(secret_b))
         self.assertNotEqual(hook.input_digest(secret_a), hook.input_digest(secret_b))
 
@@ -352,11 +324,6 @@ class TestInputDigest(unittest.TestCase):
         self.assertRegex(
             hook.input_digest({"x": object()}), r"^sha256:[0-9a-f]{16}$"
         )
-
-
-# --------------------------------------------------------------------------
-# pattern_key
-# --------------------------------------------------------------------------
 
 
 class TestPatternKeyFileTools(unittest.TestCase):
@@ -441,12 +408,8 @@ class TestPatternKeyCommandTools(unittest.TestCase):
         self.assertEqual(self.key("git"), self.TOOL + ":git")
 
     def test_retired_safe_bash_tool_name_still_classifies(self):
-        # `Bash` is the standing shell tool; the safe-bash MCP is retired. Its
-        # name stays in hook.py's BASH_TOOLS because ledger files written before
-        # the switchover recorded calls under it, and the ranking still has to
-        # group those historical records as commands rather than as opaque
-        # tool names. Drop the tuple entry and six months of retained ledger
-        # data regroups wrongly.
+        # The retired safe-bash MCP name stays in hook.py's BASH_TOOLS so ledger
+        # records written under it still group as commands.
         legacy = "mcp__safe-bash__exec"
         self.assertEqual(self.key("git diff HEAD", tool=legacy), legacy + ":git diff")
         self.assertEqual(self.key("pwd", tool=legacy), legacy + ":pwd")
@@ -501,11 +464,6 @@ class TestPatternKeyOtherTools(unittest.TestCase):
 
     def test_missing_tool_name_yields_an_empty_key_not_a_crash(self):
         self.assertEqual(hook.pattern_key("", {"file_path": "/a/b"}), "")
-
-
-# --------------------------------------------------------------------------
-# redaction
-# --------------------------------------------------------------------------
 
 
 class TestRedaction(unittest.TestCase):
@@ -843,11 +801,6 @@ class TestRedactionEndToEnd(HookRunMixin, unittest.TestCase):
         self.assertEqual(len(self.read_lines()), 1)
 
 
-# --------------------------------------------------------------------------
-# fault injection -- every case must exit 0 with empty stdout
-# --------------------------------------------------------------------------
-
-
 class TestFaultInjection(HookRunMixin, unittest.TestCase):
     def error_log(self):
         path = os.path.join(self.ledger_dir, "hook-errors.log")
@@ -1070,11 +1023,6 @@ class TestTimestampConsistency(HookRunMixin, unittest.TestCase):
         self.assertTrue(self.read_records()[0]["ts"].startswith(name[: len("YYYY-MM")]))
 
 
-# --------------------------------------------------------------------------
-# concurrency
-# --------------------------------------------------------------------------
-
-
 class TestConcurrency(HookRunMixin, unittest.TestCase):
     def test_concurrent_processes_do_not_tear_lines(self):
         n = 12
@@ -1086,11 +1034,9 @@ class TestConcurrency(HookRunMixin, unittest.TestCase):
                     tool_name="Bash",
                     tool_input={
                         "command": "git log --grep %s" % ("q%02d " % i * 400),
-                        # Push each line past PIPE_BUF (4096) so a non-atomic
-                        # write would actually interleave. The filler is
-                        # space-separated on purpose: an unbroken run of
-                        # alphanumerics would be redacted as a high-entropy
-                        # blob and shrink the line back below the threshold.
+                        # Past PIPE_BUF (4096) so a non-atomic write would interleave. Space-separated:
+                        # an unbroken alphanumeric run is redacted as a high-entropy blob and shrinks
+                        # the line below the threshold.
                         "description": "filler word " * 700,
                     },
                 )
@@ -1166,11 +1112,6 @@ class TestConcurrency(HookRunMixin, unittest.TestCase):
         self.assertEqual(len(ids), threads * per_thread)
 
 
-# --------------------------------------------------------------------------
-# budget
-# --------------------------------------------------------------------------
-
-
 class TestSpeed(HookRunMixin, unittest.TestCase):
     def test_emit_is_far_inside_the_20ms_budget(self):
         import time
@@ -1192,15 +1133,11 @@ class TestSpeed(HookRunMixin, unittest.TestCase):
         self.assertLess(median, 20.0, "median emit %.2f ms" % median)
 
     def test_one_megabyte_payload_degrades_gracefully(self):
-        """A 1 MB input costs ~20 ms, and the cost is irreducible.
+        """Loose bound that catches an order-of-magnitude regression.
 
-        The digest is specified over the canonical JSON of the *whole
-        unredacted* input, so json.dumps (~12 ms) plus sha256 (~2.5 ms) on
-        1 MB cannot be avoided without changing the join semantics. Redaction
-        and the write are bounded by MAX_STRING and stay flat. This bound is
-        deliberately loose: it exists to catch an order-of-magnitude
-        regression, not to certify the 20 ms target, which applies to the
-        realistic payloads covered by the test above.
+        The digest covers the canonical JSON of the whole unredacted input, so
+        json.dumps plus sha256 on 1 MB is irreducible. Redaction and the write are
+        bounded by MAX_STRING. The 20 ms target applies to realistic payloads.
         """
         import time
 

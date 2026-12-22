@@ -88,7 +88,7 @@ def test_merged_pr_listed_as_awaiting_merge_click_blocks(env):
 
 
 def test_link_on_its_own_line_under_awaiting_header_blocks(env):
-    """The incident's shape: status words on one line, the URL alone below."""
+    """Status words on one line, the URL alone below."""
     env.set({**MERGED_339, "jonathanmoregard/.claude#152": "OPEN"})
     msg = ("Done with the refactor.\n\nAwaiting your merge click:\n"
            f"1. {NIX}/339\n2. {CLA}/152\n")
@@ -156,7 +156,6 @@ def test_merged_pr_reported_as_merged_passes(env):
 
 
 def test_open_pr_awaiting_click_passes(env):
-    """No false block: an OPEN PR listed as awaiting a click is correct."""
     env.set({"jonathanmoregard/.claude#152": "OPEN"})
     assert env.run(f"Awaiting your merge click:\n{CLA}/152") is None
 
@@ -214,22 +213,18 @@ def test_unparseable_input_is_silent(env, raw):
 
 
 def test_slow_gh_is_bounded_and_parallel(env):
-    """Three PRs whose gh calls each take 1s finish well under 3s in total."""
     env.set({f"jonathanmoregard/.claude#{n}": "OPEN" for n in (1, 2, 3)}, sleep=1)
     t0 = time.monotonic()
     assert env.run(f"Awaiting: {CLA}/1 {CLA}/2 {CLA}/3") is None
     assert time.monotonic() - t0 < 2.5
 
 
-# --- invariant B: a merge ask carries the link ----------------------------
-# The quoted replies are real: they are the messages this session actually
-# sent, which is what makes them worth pinning. The lapse was measured at
-# 2/37 merge-ask references, so a synthetic-only suite would be testing a
-# shape nobody writes.
+# Invariant B: a merge ask carries the link. The quoted replies are real
+# messages; synthetic ones would test shapes nobody writes.
 
 
 def test_the_real_lapse_blocks(env):
-    """Verbatim from 2026-11-02: #395 linked, #41 and #394 named bare."""
+    """A real reply that names #41 and #394 bare."""
     msg = ("PR #41: `failed=0`, mergeable, awaiting your review. #394 and #395 "
            "have CI running. The merge clicks are all yours.")
     out = env.run(msg)
@@ -265,7 +260,7 @@ def test_short_form_is_not_a_clickable_link(env):
 
 
 def test_ask_that_links_nothing_at_all_only_notices(env):
-    """42% precision on real traffic: a notice, never a block. See the hook."""
+    """Too imprecise on real traffic to block: a notice only."""
     out = env.run("All four lanes are green and it is ready for your merge.")
     assert "decision" not in out
     assert "links no PR at all" in out["systemMessage"]
@@ -312,10 +307,8 @@ def test_both_invariants_broken_names_both(env):
 
 
 def test_known_limit_a_list_index_on_an_ask_line_reads_as_a_pr(env):
-    """Documented false positive, pinned so a change to it is deliberate.
-
-    Costs one rewrite, and only a notice on the second Stop of the chain.
-    """
+    """A known false positive, pinned: it costs one rewrite, then only a notice on
+    the second Stop of the chain."""
     assert env.run("Merge #1 first, then the rest.")["decision"] == "block"
 
 
@@ -361,8 +354,7 @@ def test_an_arrow_plan_naming_prs_to_merge_blocks(env):
 
 
 def test_handing_the_list_back_is_an_ask(env):
-    """Verbatim from the e2e: the reply answers, it never asks, and the four
-    numbers are bare. The first vocabulary missed it and the e2e caught that."""
+    """The reply answers, never asks, and the four numbers are bare."""
     msg = ("Mergeable (open, clean, checks green):\n\n1. widget #37\n2. widget #41\n"
            "3. infra #393\n4. infra #394\n\n#38 is already merged.")
     out = env.run(msg)

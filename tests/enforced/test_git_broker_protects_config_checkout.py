@@ -72,8 +72,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 LIVE_CONFIG_DIR = "/home/jonathan/.claude"
 BACKING_CHECKOUT = "/home/jonathan/Repos/claude-config"
-# The deploy-only clone the projection is served from. No agent can write
-# it, so it must appear in none of the broker's path lists.
+# The deploy-only clone the projection is served from.
 SERVING_TREE = "/var/lib/claude-runtime"
 
 
@@ -88,9 +87,8 @@ def _config() -> dict:
 
 
 def _protected() -> list[str]:
-    # The key sits under a named section (`gitBroker` today). Found by search
-    # rather than by a hardcoded section name, so renaming the wrapper does not
-    # turn this guard into a silent pass.
+    # Found by search rather than by section name, so renaming the wrapper
+    # section cannot turn this guard into a silent pass.
     config = _config()
     if "protectedWorktrees" in config:
         return config["protectedWorktrees"]
@@ -120,12 +118,8 @@ def test_protected_paths_are_absolute() -> None:
 
 
 def _path_lists() -> dict[str, list[str]]:
-    """Every list of paths the shipped policy carries, by key.
-
-    Collected by walking the document rather than by naming the keys, so a new
-    root added in a future edit is covered the day it appears instead of the
-    day somebody remembers to extend this test.
-    """
+    """Every list of paths the shipped policy carries, by key, found by walking
+    the document so a newly added root is covered too."""
     found: dict[str, list[str]] = {}
 
     def walk(node: object, prefix: str = "") -> None:
@@ -144,22 +138,6 @@ def _path_lists() -> dict[str, list[str]]:
 
 
 def test_live_config_dir_is_named_only_as_protection() -> None:
-    """The projection root grants nothing; it only withholds.
-
-    `repositoryRoots`, `metadataRoots` and `worktreeCreationRoots` are
-    allowlists -- the broker admits a path by asking `_path_within(target,
-    policy[key])`. `protectedWorktrees` is the opposite: an exact-match refusal
-    (`identity.worktree in policy["protectedWorktrees"]`).
-
-    After the cutover `~/.claude` holds no `.git`, so as an allowlist entry it
-    permits nothing and is dead weight -- but dead weight on an allowlist is
-    still allowlist surface, and it would come back to life the moment anything
-    under that path became a repository again. As a protection entry the same
-    staleness is harmless, which is why PR #33 deliberately kept it there.
-
-    So the asymmetry is the invariant, not "remove every mention": this path
-    belongs in the refusal list and nowhere else.
-    """
     offenders = {
         key: values
         for key, values in _path_lists().items()

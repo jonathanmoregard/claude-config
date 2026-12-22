@@ -1,26 +1,13 @@
 #!/usr/bin/env python3
 """Runtime state must not default to a path inside `~/.claude`.
 
-WHAT IT GUARDS. The projection mounts `~/.claude` read-only, so code that
-defaults its state there writes nothing and fails with EROFS on the live host.
-Measured against the real `claude-runtime-links.service`: appending to
-`~/.claude/permission-ledger` through the projection returns "Read-only file
-system". Worse, a tracked directory that accumulates writes stays a real
-directory, which the links unit reports blocked rather than clobbering, so the
-projection never completes for that entry at all.
+The projection mounts `~/.claude` read-only, so state defaulting there fails
+with EROFS. Only defaults are checked; each subject's own suite tests its
+override.
 
-Every path checked here is a DEFAULT. Each subject still honours its explicit
-override, and the suite for that subject is what exercises the override; what
-this file pins is where the code writes when nobody overrides it, which is the
-only case the host runs.
-
-Paths are compared as declared, without resolving symlinks. Through the
-projection `~/.claude/permission-ledger` IS a symlink pointing out of
-`~/.claude`, so resolving first would report a path as safe at exactly the
-moment it stopped being writable.
-
-`tests/enforced/` is the directory the required `checks` job runs whole, which
-is where an invariant covering the whole runtime tree belongs.
+Paths are compared as declared: through the projection
+`~/.claude/permission-ledger` is a symlink out of `~/.claude`, so resolving
+would call a path safe exactly when it stopped being writable.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """

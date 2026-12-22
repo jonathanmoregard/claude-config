@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
 """Agent-facing prose must not tell an agent to branch off shared local main.
 
-The worktree policy is that a new branch is based on `origin/main` (or
-`origin/master`) after a fetch, so no automation depends on or advances the
-shared local branch. Scripts are checked by `tests/test_worktree_policy.sh`;
-this file checks the *instructions*, which is a separate failure: a skill that
-says `git worktree add -b feat/<slug> main` produces the wrong branch every
-time, and no script test can see it.
-
-Ported from nixos-config's `tests/base.nix`, which held this assertion for the
-four nixos-* skills while home-manager owned them. Those skills are real files
-in `runtime/skills/` now, so the check has to live here or it is lost -- and
-applying it to every skill rather than a named four is strictly better than
-what it replaces.
+A new branch is based on `origin/main` (or `origin/master`) after a fetch; a
+skill saying `git worktree add -b feat/<slug> main` produces the wrong branch
+every time. Scripts are checked by `tests/test_worktree_policy.sh`.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """
@@ -26,10 +17,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# `-b <branch> main` with `main`/`master` as a bare word: the start point is
-# the shared local branch. `origin/main` does not match, because the word is
-# preceded by `/` rather than whitespace -- which is the whole distinction
-# being enforced.
+# `-b <branch> main` with a bare `main`/`master` start point. `origin/main`
+# does not match because `/` precedes the word.
 STALE_BASE = re.compile(r"-b\s+\S+\s+(main|master)\b")
 
 
@@ -44,7 +33,7 @@ def agent_prose() -> list[Path]:
 
 
 def test_there_is_prose_to_check():
-    """Guard the guard: a glob that matches nothing passes every assertion."""
+    """A glob that matches nothing passes every assertion."""
     paths = agent_prose()
     assert len(paths) > 10, [str(p.relative_to(REPO_ROOT)) for p in paths]
 

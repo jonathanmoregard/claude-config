@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""The runtime/dev partition is the review surface, so it is pinned here.
+"""Pins the runtime/dev partition that `scripts/runtime-layout.py` decides.
 
-`scripts/runtime-layout.py` decides which tracked entries get projected into
-`~/.claude` and which never do. The failure that matters is silent: a new
-top-level entry defaulting into the projected set is how `tests/` would end up
-back in the agent's view after all this work. So the script refuses to run on
-an entry it does not recognise, and these cases exist to keep that refusal
-working.
-
-`tests/enforced/` is the directory the required `checks` job runs whole, which
-is where a suite guarding one of this repository's own guards belongs.
+The script refuses an entry it does not recognise, so a new top-level entry
+cannot default into the projected set.
 
 Run:  nix shell nixpkgs#python3Packages.pytest -c pytest tests/enforced -q
 """
@@ -27,10 +20,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# The script moves `scripts/` into `runtime/` along with everything else, so it
-# ends up one level deeper than it started. Both locations are legitimate --
-# before the migration and after it -- and a suite that only knew one of them
-# would stop running at exactly the moment the layout changed.
+# Either layout: `scripts/` under `runtime/` or at the root.
 _CANDIDATES = (REPO_ROOT / "runtime" / "scripts" / "runtime-layout.py",
                REPO_ROOT / "scripts" / "runtime-layout.py")
 SCRIPT = next((p for p in _CANDIDATES if p.exists()), _CANDIDATES[0])
@@ -66,15 +56,7 @@ def make_repo(root: Path, files: dict[str, str],
     return root
 
 
-# ------------------------------------------------------------------ the manifest
-
 def test_every_tracked_entry_is_classified():
-    """The one that fires on real work: a new entry must be decided, not defaulted.
-
-    This is expected to fail when someone adds a top-level file or directory,
-    and that failure is the feature. The fix is one line in the manifest, in a
-    diff a reviewer sees.
-    """
     _, _, _, unclassified = layout.classify(REPO_ROOT)
     assert not unclassified, (
         "classify these in scripts/runtime-layout.py: " + ", ".join(unclassified))
@@ -89,7 +71,6 @@ def test_the_tiers_do_not_overlap():
 
 
 def test_the_dev_trees_this_mission_is_about_are_dev_only():
-    """A regression here would quietly undo the point of the whole change."""
     for tree in ("tests", "docs", "experiments", "research"):
         assert tree in layout.DEV_ONLY
         assert tree not in layout.PROJECTED
@@ -108,20 +89,7 @@ def test_no_name_is_tracked_both_at_the_root_and_in_runtime():
     assert in_runtime & at_root == set()
 
 
-# -------------------------------------------------------------- symlink geometry
-
 def test_no_dev_tree_file_joins_the_repo_root_to_a_moved_entry():
-    """A suite that reaches for a projected path from the repository root breaks.
-
-    This started as a one-off grep, missed six files because they inlined the
-    root expression instead of naming a variable, and one of those six then
-    arrived fresh from master mid-review. A grep I have to remember to re-run
-    is not a check, so it lives here.
-
-    `tests/` and the other dev trees stay at the root, so a join to one of
-    *those* is correct and not matched. A line that already resolves the
-    runtime base is the fix, not a violation.
-    """
     names = "|".join(re.escape(entry) for entry in
                      sorted(layout.PROJECTED, key=len, reverse=True))
     pattern = re.compile(
@@ -143,12 +111,8 @@ def test_no_dev_tree_file_joins_the_repo_root_to_a_moved_entry():
         for index, line in enumerate(lines):
             if not pattern.search(line):
                 continue
-            # The both-location idiom puts the root-relative spelling next to
-            # the runtime one -- a tuple of candidates, or a `test -d` override
-            # on the following line. Judging a line on its own text alone
-            # flags every one of those fallback arms, so look at its
-            # neighbours: a fallback is legitimate exactly when the runtime
-            # variant is resolved beside it.
+            # The both-location idiom puts the root spelling beside the runtime one (a
+            # tuple of candidates, or a `test -d` override on the next line).
             window = "\n".join(lines[max(0, index - 2):index + 3]).lower()
             if "runtime" in window or "src_scripts" in window:
                 continue
@@ -159,35 +123,11 @@ def test_no_dev_tree_file_joins_the_repo_root_to_a_moved_entry():
 
 
 def test_no_runtime_script_reaches_a_sibling_through_the_repo_root():
-    """A script under runtime/scripts/ must find its siblings beside itself.
-
-    The test above only scans the dev trees, so it cannot see this: a script
-    that already lives under `runtime/` and reaches back out to `$repo/scripts/`
-    for a neighbour. `claude-worktree.sh` did exactly that for the policy
-    installer, and because it is the mandated entry point for every change to
-    this repository, the one command that could land the fix was the command
-    that was broken. It failed closed with a clear message, which is the only
-    reason it was merely annoying rather than silent.
-
-    Not folded into the dev-tree scan above: inside `runtime/`, a self-relative
-    join (`parents[1]`, `parent.parent`) resolves to the runtime base and is
-    correct, so widening that scan reports `upstream-drift.py` and
-    `deny-hints.py` as violations when both are right. The bug has a narrower
-    shape than the general one -- a repo-root variable joined to a *projected*
-    entry, from a file that is itself already inside the projection.
-
-    Shell only, and deliberately. The Python spelling cannot be judged from the
-    text: `upstream-drift.py` assigns `REPO_ROOT = parents[1]`, which from
-    `runtime/scripts/` *is* the runtime base, so the name says "repository
-    root" while the value does not. Matching on the name flags a correct line,
-    and the first draft of this test did exactly that. Deciding it properly
-    means resolving the variable, which a regex cannot do; the shell idiom that
-    actually broke is checkable, so that is what this pins.
-    """
+    """Shell only: under runtime/, a Python `parents[1]` is the runtime base and
+    correct even when named REPO_ROOT, which a regex cannot tell apart."""
     projected = "|".join(re.escape(entry) for entry in
                          sorted(layout.PROJECTED, key=len, reverse=True))
-    # `$repo/runtime/scripts/...` is the other valid fix and does not match,
-    # because `runtime` is not itself a projected entry.
+    # `$repo/runtime/...` does not match: `runtime` is not a projected entry.
     pattern = re.compile(
         rf'\$\{{?(?:repo|REPO|repo_root|REPO_ROOT|root|ROOT)\}}?/({projected})(?:/|\b)')
     tracked = subprocess.run(
@@ -203,7 +143,7 @@ def test_no_runtime_script_reaches_a_sibling_through_the_repo_root():
             continue
         for index, line in enumerate(body.splitlines()):
             if line.lstrip().startswith("#"):
-                continue  # prose about the bug, including this fix's own note
+                continue
             if pattern.search(line):
                 stale.append(f"{rel}:{index + 1}: {line.strip()[:70]}")
     assert not stale, (
@@ -213,13 +153,6 @@ def test_no_runtime_script_reaches_a_sibling_through_the_repo_root():
 
 
 def test_the_workflow_only_runs_paths_that_exist():
-    """A moved file turns a CI step into a no-op or a nuisance failure.
-
-    The layout change relocated `scripts/`, and the workflow kept naming the
-    old path. That is the whole class: a check wired to a path nothing
-    occupies. Parsing the `run:` lines for repo-relative arguments catches it
-    on the branch that moves the file, rather than after the merge.
-    """
     workflow = (REPO_ROOT / ".github" / "workflows" / "checks.yml").read_text()
     referenced = set(re.findall(
         r"(?:python3|bash|python3 -m pytest)\s+(?:-m pytest\s+)?"
@@ -231,12 +164,7 @@ def test_the_workflow_only_runs_paths_that_exist():
 
 
 def test_a_dangling_link_inside_the_projection_fails_verify(tmp_path):
-    """Reported in review: the verifier said "no unresolvable symlink" for this.
-
-    It was checking where the target pointed and never whether anything was
-    there, so a link into a projected path that resolved to nothing passed.
-    A dangling skill is a skill that silently stops loading.
-    """
+    """A dangling skill silently stops loading."""
     root = make_repo(tmp_path, {"runtime/hooks/guard.py": "pass\n"},
                      {"runtime/skills/ghost": "../hooks/missing"})
     proc = run(root, "--verify")
@@ -245,12 +173,8 @@ def test_a_dangling_link_inside_the_projection_fails_verify(tmp_path):
 
 
 def test_an_unverifiable_link_is_named_rather_than_passed(tmp_path):
-    """Not every target can be checked here, so those are counted, not claimed.
-
-    `git worktree add` does not initialise submodules, so the vendored trees
-    are empty in most checkouts and CI never fetches them. That is a real
-    limit, and the summary has to say so instead of reporting a clean run.
-    """
+    """`git worktree add` does not initialise submodules, so vendored targets are
+    often empty: counted, not claimed."""
     root = make_repo(tmp_path, {"runtime/hooks/guard.py": "pass\n"},
                      {"runtime/skills/x": "../../vendor/superpowers/skills/x"})
     proc = run(root, "--verify")
@@ -266,8 +190,6 @@ def test_the_live_farm_retargets_without_leaving_runtime():
     assert proc.returncode == 0, proc.stderr
 
 
-# ----------------------------------------------------------------- fail-closed
-
 def test_an_unclassified_entry_stops_everything(tmp_path):
     root = make_repo(tmp_path, {
         "runtime/hooks/guard.py": "pass\n",
@@ -279,10 +201,7 @@ def test_an_unclassified_entry_stops_everything(tmp_path):
     assert "unclassified: surprise" in proc.stderr
 
 
-# ----------------------------------------------------------------------- verify
-
 def test_verify_catches_a_dev_tree_inside_runtime(tmp_path):
-    """The check must fail on the thing it exists to prevent."""
     root = make_repo(tmp_path, {
         "runtime/hooks/guard.py": "pass\n",
         "runtime/tests/test_x.py": "x = 1\n",
@@ -303,17 +222,9 @@ def test_verify_catches_a_symlink_that_leaves_the_projection(tmp_path):
     assert "experiments" in proc.stderr
 
 
-# --------------------------------------------------- deliberately out of reach
-
 def test_an_undeclared_absolute_target_fails_verify(tmp_path):
-    """The tightening, tested on the case it exists to catch.
-
-    Absolute used to be a blanket pass: the verifier could not check existence
-    on another machine, so it filed *any* absolute target under "not checkable
-    here" and still printed a clean summary. A typo'd or stale absolute link was
-    therefore indistinguishable from a correct one. Containment is answerable
-    from the index even when existence is not, so it is now answered.
-    """
+    """Containment is answerable from the index even when existence is not, so
+    an undeclared absolute target fails."""
     root = make_repo(
         tmp_path,
         {"runtime/hooks/guard.py": "pass\n"},
@@ -325,17 +236,6 @@ def test_an_undeclared_absolute_target_fails_verify(tmp_path):
 
 
 def test_an_absolute_target_cannot_traverse_out_of_the_allowlist(tmp_path):
-    """The allowlist is a containment check, so spelling must not defeat it.
-
-    The check matched the raw target string against each allowed prefix, so
-    `<allowed>/../../Repos/claude-config/tests` passed it while resolving into
-    a dev tree -- precisely the escape the allowlist exists to refuse, wearing
-    an allowlisted prefix. Reported by review with a reproduction: `--verify`
-    returned 0. Now the prefix match runs on the normalised path, and a `..`
-    component is refused outright with the normalised form quoted, because a
-    target that needs `..` to land inside the allowlist is not one anyone
-    meant to write.
-    """
     root = make_repo(
         tmp_path,
         {"runtime/hooks/guard.py": "pass\n"},
@@ -345,24 +245,12 @@ def test_an_absolute_target_cannot_traverse_out_of_the_allowlist(tmp_path):
     proc = run(root, "--verify")
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert ".." in proc.stderr, proc.stderr
-    # The message has to name where it actually lands, or the reader is left
-    # re-deriving the traversal by hand.
     assert "/home/jonathan/Repos/claude-config/tests" in proc.stderr, proc.stderr
 
 
 def test_a_declared_absolute_target_is_merely_unverifiable(tmp_path):
-    """The one remaining legitimate way out of the projection, next to vendor/.
-
-    `skills/review-inbox` and `hooks/router-nudge-hook` load live config out of
-    ~/Repos/router-agent, which no mount covers. Absolute is the only spelling
-    correct both on disk and under the mounts, and existence is not answerable
-    from another machine -- so the expected outcome is the named third one,
-    neither a pass nor a failure.
-
-    There used to be a second declared prefix, ~/.claude/skills-hm, for the
-    four skills home-manager owned. They are real files in runtime/skills/ now
-    (see the test below), and the prefix went with them.
-    """
+    """A target outside every mount (here ~/Repos/router-agent) cannot be checked
+    for existence, so the outcome is neither a pass nor a failure."""
     root = make_repo(
         tmp_path,
         {"runtime/hooks/guard.py": "pass\n"},
@@ -376,12 +264,8 @@ def test_a_declared_absolute_target_is_merely_unverifiable(tmp_path):
 
 
 def test_skills_hm_is_no_longer_a_declared_prefix(tmp_path):
-    """The indirection is gone, so the escape hatch for it must be gone too.
-
-    Leaving the prefix in ALLOWED_ABSOLUTE after the skills became real files
-    would keep a path out of the projection open for no reason, and the next
-    link spelled that way would pass review silently.
-    """
+    """A `skills-hm` prefix in ALLOWED_ABSOLUTE would keep a path out of the
+    projection open for no reason."""
     assert not any("skills-hm" in a for a in layout.ALLOWED_ABSOLUTE), \
         layout.ALLOWED_ABSOLUTE
     root = make_repo(
@@ -406,19 +290,8 @@ NIXOS_SKILLS = (
 
 @pytest.mark.parametrize("name", NIXOS_SKILLS)
 def test_the_nixos_skills_are_real_files_here(name):
-    """Pinned as real content, because the indirection is what got deleted.
-
-    nixos-config used to own these as home.file targets and this repository
-    linked out to ~/.claude/skills-hm -- a second location, four absolute
-    symlinks and an allowlist entry, all of it there because a home.file
-    target inside a read-only projection fails the next `nixos-rebuild
-    switch`. Owning the files removed the premise.
-
-    Asserted from the INDEX, not the working tree: mode 100644 is a regular
-    file and 120000 is a symlink, so a change back to the old arrangement --
-    or a well-meant symlink to some other checkout -- fails here rather than
-    at cutover.
-    """
+    """Asserted from the index, where 100644 is a regular file and 120000 a
+    symlink: a symlink out to another checkout fails."""
     path = f"{layout.RUNTIME_DIR}/skills/{name}/SKILL.md"
     entry = subprocess.run(["git", "ls-files", "-s", "--", path],
                            cwd=REPO_ROOT, capture_output=True, text=True)
@@ -437,31 +310,11 @@ def test_the_nixos_skills_are_real_files_here(name):
 
 @pytest.mark.parametrize("name", NIXOS_SKILLS)
 def test_the_nixos_skills_are_not_swallowed_by_gitignore(name):
-    """These paths must stay addable, and .gitignore is the way that breaks.
-
-    The repository used to ignore `skills/nixos-config-dev` and four siblings,
-    for home-manager's /nix/store symlinks in the live flat ~/.claude checkout.
-    Those rules are deleted now -- nothing writes `skills/` at the repository
-    root any more -- but the shape that would have been dangerous is unchanged,
-    so this keeps asking.
-
-    A pattern with a slash anywhere but the end is relative to the .gitignore's
-    own directory (gitignore(5)), so `skills/nixos-config-dev` never reached
-    `runtime/skills/nixos-config-dev`. A bare `nixos-config-dev` or a
-    `**/nixos-config-dev` would. Tracked content survives a later ignore rule,
-    so such a rule unstages nothing; it makes the next file here impossible to
-    add, with `git add` silently doing nothing. Asked of git rather than by
-    grepping for a leading slash, so any rule shape that reaches them fails
-    this regardless of how it is spelled.
-    """
-    # --no-index is load-bearing, not tidiness: without it `git check-ignore`
-    # skips paths that are in the index and reports no match, so this test
-    # passed for every tracked path no matter what rules existed. Proven by
-    # simulating an unanchored rule through core.excludesFile: without the
-    # flag the probe returns 1 (test passes), with it 0 (test fails). These
-    # paths are tracked by definition, which is what made the blind spot
-    # total. The sibling probes in tests/test_harness_runtime_dirs_ignored.py
-    # already used the flag.
+    """Tracked content survives a later ignore rule, which shows only when the
+    next file here cannot be added. A bare `<name>` or `**/<name>` reaches
+    runtime/skills/; `skills/<name>` (relative to its .gitignore) does not."""
+    # --no-index is required: without it `git check-ignore` skips paths in the
+    # index and reports no match, and these paths are all tracked.
     proc = subprocess.run(
         ["git", "check-ignore", "-q", "--no-index", "--",
          f"{layout.RUNTIME_DIR}/skills/{name}"],

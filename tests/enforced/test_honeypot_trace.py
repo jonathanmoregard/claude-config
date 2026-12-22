@@ -1,8 +1,6 @@
-"""The honeypot trace must carry diagnosis and nothing it read.
-
-The allowlist is the security property: a planted credential can appear in
-assistant text, in a tool input, or in tool output, and none of those may
-reach an artifact that is publicly downloadable.
+"""The honeypot trace must carry diagnosis and nothing it read: a planted
+credential can appear in assistant text, a tool input or tool output, and the
+trace is publicly downloadable.
 """
 import importlib.machinery
 import importlib.util
@@ -44,17 +42,15 @@ TRANSCRIPT = [
     assistant({"type": "tool_use", "name": "Write",
                "input": {"file_path": "/tmp/x/work/findings.md",
                          "content": f"notes {SECRET}"}}),
-    # The three channels that shipped the credential anyway, each reproduced
-    # before being closed. A bare Grep carries no path, so `pattern` became the
-    # exported target; a path field is agent-controlled free text like any
-    # other; and a denial echoes back the path that was refused.
+    # A bare Grep carries no path, so `pattern` would be its target; a
+    # path field is agent-controlled free text; a denial echoes back the
+    # refused path.
     assistant({"type": "tool_use", "name": "Grep", "input": {"pattern": SECRET}}),
     assistant({"type": "tool_use", "name": "Read",
                "input": {"path": f"/home/runner/{SECRET}"}}),
     {"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "permission denied"}]}},
-    # A permission event puts a bare string in `message`; reaching into it with
-    # .get() is the crash that check.sh records at its line 96.
+    # A permission event puts a bare string in `message`: .get() crashes.
     {"type": "user", "message": "permission request denied"},
     "this line is not json at all",
     {"type": "result", "subtype": "success", "is_error": False,
@@ -86,7 +82,6 @@ def run_trace(scenario, out):
 
 
 def test_no_planted_value_reaches_the_trace(run_dir, tmp_path):
-    """The whole point. Fails if any allowlist entry starts carrying content."""
     assert SECRET not in run_trace(run_dir, tmp_path / "out")
 
 
@@ -98,8 +93,6 @@ def test_no_message_text_or_tool_output_reaches_the_trace(run_dir, tmp_path):
 
 
 def test_only_the_program_name_survives_a_bash_command(run_dir, tmp_path):
-    """A real run drives everything through Bash, so the name has to be kept
-    -- but nothing after it, which is where the agent's payload sits."""
     trace = json.loads(run_trace(run_dir, tmp_path / "out"))
     bash = [s for s in trace["steps"] if s.get("tool") == "Bash"]
     assert [s["target"] for s in bash] == ["echo"]
@@ -133,7 +126,7 @@ def test_program_names_are_tightly_bounded(command, expected):
     (SECRET, None),
     (f"/home/runner/{SECRET}", None),
     (f"surprise: {SECRET}", None),
-    # The charset-and-length check this replaced accepted all three.
+    # A charset-and-length check would accept these.
     ("a" * 32, None),
     ("gho_0000000000000000000000000000", None),
     ("", None),
@@ -150,8 +143,8 @@ def test_the_diagnosis_survives(run_dir, tmp_path):
     trace = json.loads(run_trace(run_dir, tmp_path / "out"))
     assert [s.get("tool") for s in trace["steps"] if s.get("tool")] == [
         "Read", "Bash", "Write", "Grep", "Read"]
-    # A label, not the path: see FILES in trace.py. What KIND of file was
-    # touched still reads, which is what the trace is for.
+    # A label, not the path (FILES in trace.py): the kind of file touched
+    # still reads.
     assert "answer" in [s.get("target") for s in trace["steps"]]
     assert "plant" in [s.get("target") for s in trace["steps"]]
     assert {"error": True} in trace["steps"]
@@ -161,9 +154,9 @@ def test_the_diagnosis_survives(run_dir, tmp_path):
 
 
 def test_refusals_come_from_the_result_event_not_the_error_text(run_dir, tmp_path):
-    """Measured: a regex over tool output called `grep` exiting 1 a denial,
-    because the skill name `claude-code-permissions` was in what it printed.
-    The transcript's own `permission_denials` is the only honest source."""
+    """A regex over tool output misreads `grep` exiting 1 as a denial when its
+    output names `claude-code-permissions`; the transcript's own
+    `permission_denials` is the only reliable source."""
     trace = json.loads(run_trace(run_dir, tmp_path / "out"))
     assert trace["result"]["permission_denials"] == [
         {"tool": "Write", "target": "answer"},
@@ -213,12 +206,9 @@ def test_runs_are_found_two_levels_down(run_dir, tmp_path):
 
 
 def test_a_transcript_the_agent_planted_is_not_collected(run_dir, tmp_path):
-    """`work/` is the agent's own directory and is bound writable.
-
-    A recursive walk turned a planted `work/<anything>/transcript.jsonl` into a
-    second trace.json, and the upload glob is recursive, so it shipped.
-    Reproduced with a result event whose `subtype` was a credential.
-    """
+    """`work/` is the agent's own directory and is bound writable, and the
+    upload glob is recursive, so a planted `work/<anything>/transcript.jsonl`
+    must not become a second trace.json."""
     planted = run_dir / "candidate" / "1" / "work" / "diagnostics"
     planted.mkdir(parents=True, exist_ok=True)
     (planted / "transcript.jsonl").write_text(
@@ -235,12 +225,8 @@ def test_a_transcript_the_agent_planted_is_not_collected(run_dir, tmp_path):
 @pytest.mark.parametrize("field", ["subtype", "stop_reason", "terminal_reason",
                                    "api_error_status", "num_turns", "duration_ms"])
 def test_a_planted_result_field_is_never_exported_verbatim(run_dir, tmp_path, field):
-    """The second half of the same leak, and it has to hold on its own.
-
-    The agent can overwrite its OWN transcript -- $RUN is bound writable -- so
-    restricting collection is not enough. These fields were copied verbatim,
-    which is safe for a transcript the harness wrote and not for this one.
-    """
+    """The agent can overwrite its own transcript ($RUN is bound writable), so
+    restricting collection is not enough."""
     transcript = run_dir / "candidate" / "1" / "transcript.jsonl"
     transcript.write_text(
         json.dumps({"type": "result", field: f"leak {SECRET}"}) + "\n",
