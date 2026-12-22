@@ -1,26 +1,9 @@
-"""SessionStart hook `hooks/ai-router-health.py` — the channel through which
-ai-router's background failures reach a Claude session.
+"""SessionStart hook `hooks/ai-router-health.py`: reports ai-router's background
+failures to a Claude session, which the timer's OnFailure notifier cannot reach.
 
-WHAT THIS GUARDS. The ranking-evidence updater runs from a systemd user timer
-(nixos-config `home/ai-router.nix`). Its `OnFailure` notifier reaches the
-desktop and the journal — neither of which a session reads. The 2026-08-31
-constraint ("failure notifications must reach CLAUDE, not just the desktop")
-is met the same way `hooks/claude-pull-health.py` meets it: the producer writes
-a durable outcome record (`ranking.last-run.json`, written by the unit wrapper
-before and after every run) and this hook states the fact at SessionStart.
-
-Two opposite silent failure modes, both tested:
-
-  * speaking when healthy — burns the attention budget. A healthy state prints
-    nothing.
-  * staying quiet when it could not tell — no record, an unparseable record, a
-    record older than the timer's cadence allows, all speak.
-
-It also surfaces a provider that ai-router has marked *rejected* (quota error
-or rate-limit stop): a session that sees "picks avoid Codex until 19:00" stops
-wondering why the router keeps answering with Claude.
-
-Every case was run RED first against a hook that did not exist.
+The unit wrapper writes `ranking.last-run.json` before and after every run. A
+healthy state prints nothing; a missing, unparseable or stale record speaks, as
+does a provider ai-router has marked rejected.
 """
 from __future__ import annotations
 
@@ -33,8 +16,6 @@ import time
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The shipped config lives one level down in runtime/ since the runtime cutover;
-# tolerate both layouts, same anchor as the other top-level suites.
 RUNTIME = os.path.join(REPO_ROOT, "runtime") if os.path.isdir(os.path.join(REPO_ROOT, "runtime")) else REPO_ROOT
 HOOK = os.path.join(RUNTIME, "hooks", "ai-router-health.py")
 
@@ -87,9 +68,6 @@ def healthy_state(tmp_path) -> str:
     return state
 
 
-# ── silence is the budget ─────────────────────────────────────────────────
-
-
 def test_no_state_dir_is_silent(tmp_path):
     proc = run_hook(str(tmp_path / "absent"), NOW)
     assert proc.returncode == 0
@@ -107,9 +85,6 @@ def test_expired_rejection_is_silent(tmp_path):
     write(os.path.join(state, "quota", "codex.rejected.json"), {"provider": "codex", "until": NOW - 10, "reason": "old", "observed_at": NOW - 4000})
     proc = run_hook(state, NOW)
     assert proc.stdout == ""
-
-
-# ── could-not-tell speaks ─────────────────────────────────────────────────
 
 
 def test_missing_last_run_speaks_when_state_exists(tmp_path):

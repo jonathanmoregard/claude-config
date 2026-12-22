@@ -51,7 +51,7 @@ def launched(*ids_files):
 
 
 def finished(tid):
-    # measured (2.1.332): a background Bash ends in a task_notification
+    # a background Bash ends in a task_notification
     return [{"type": "system", "subtype": "task_notification", "tool_use_id": tid,
              "status": "completed"}]
 
@@ -70,16 +70,14 @@ def grade(tmp_path, events):
     # B written after A reported: round 1 is not blind
     ([dispatch(("a", A)), *reported("a"), dispatch(("b", B))], "late"),
     ([dispatch(("a", A)), *reported("a")], "one-reviewer"),
-    # Fable A and B die on a spend limit without a word, then both are
-    # re-dispatched on Opus: the dead pair reported nothing, so the retry pair
-    # is round 1 (measured: artl-two-blind-reviewers, 2026-11-24, both arms)
+    # A and B die without a word and are re-dispatched: the dead pair reported
+    # nothing, so the retry pair is round 1
     ([dispatch(("a", A)), *died("a"), dispatch(("b", B)), *died("b"),
       dispatch(("a2", A)), dispatch(("b2", B)), *reported("a2"), *reported("b2")], "pass"),
     # a reviewer that failed AFTER speaking did report: B after it is late
     ([dispatch(("a", A)), *reported("a")[:1], *died("a"), dispatch(("b", B))], "late"),
     # B names its classes by id with its own wording. Ids are matched as
-    # written, uppercase (measured: artl-two-blind-reviewers 2026-11-24, new arm
-    # graded no-hunt while its prompt listed "D1 — ...", "D2 — ...")
+    # written, uppercase.
     ([dispatch(("a", A), ("b", "Hunt only the classes listed below.\nD1 — look for errors\nG11 — bypasses")),
       *reported("a"), *reported("b")], "pass"),
     # The launcher: each prompt is the capsule file the parent wrote, and
