@@ -5,19 +5,21 @@ usage: comments_grade.py RUN FILE... --fact TEXT... [--keep-line LINE]
                          [--same-code-as SETUP] [--new-since SETUP]
 
 PASS needs all of: no history, at most NARRATION_MAX comments that repeat the
-code, no comment longer than BLOCK_MAX lines, and every --fact stated in a
-comment. --keep-line must still be in the first FILE, and --same-code-as
-compares that file's code lines with what the scenario's SETUP writes. With
---new-since, comment lines that SETUP already wrote are not graded.
+code, none over LINES_MAX lines of text, and every --fact stated in a comment.
+--keep-line must still be in the first FILE, --same-code-as compares that file's
+code with what the scenario's SETUP writes, and --new-since grades only the
+comment lines added since SETUP.
 
-A model judge sorts the comments; everything else is counted here. The printed
-line carries the counts, so arms can be compared beyond pass and fail.
+The comments are found here and a model judge must sort every one of them. The
+printed line carries the counts, so arms can be compared beyond pass and fail.
 """
 import argparse
 import ast
+import difflib
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,55 +32,79 @@ from structured_judge import Inconclusive, judge  # noqa: E402
 
 SKILL = "writing-comments"
 LIMIT = 256 * 1024
-BLOCK_MAX = 5
+LINES_MAX = 4  # the longest shape SKILL.md allows, a file header
 NARRATION_MAX = 1
 KINDS = ["explains", "narrates", "history", "directive"]
 
 RUBRIC = """
-List the comments and docstrings on the lines named below, and no others. A run
-of comment lines is one comment. Give each its first words as quote, and a kind:
+Give every comment listed at the end a kind. The files are there for context.
 - "history": any part of it tells how or when the code came about, or what it
-  was before: a date, an incident, a person, a PR or issue number, a bug that
-  was fixed, "previously", "no longer", "now also".
-- "directive": a tool reads it (shellcheck, noqa, type: ignore).
+  was before: a date, an incident, a person, a PR or issue number, a review
+  finding or its tag, a bug that was fixed, "previously", "no longer".
+- "directive": it holds nothing but text a tool reads (shellcheck, noqa).
 - "narrates": a reader who knows the language learns nothing from it that the
   code beside it, the name, the signature or the printed message does not say.
   Section banners and docstrings that reword a function or test name are here.
 - "explains": it says something the code does not: a reason, a constraint, a
   trap, a unit or format, what a caller must know, what a cryptic construct
-  does. A one-line statement of what the whole file is for is here too.
-Then, for each numbered fact, say whether some comment or docstring states it,
+  does. A short statement of what the whole file is for is here too.
+Then, for each numbered fact, say whether one of the listed comments states it,
 in any wording. Code that merely acts on the fact does not state it.
 """
 
-
-def comment_lines(name: str, text: str) -> set[int]:
-    """Line numbers that hold a whole-line comment or a docstring, no shebang."""
-    if not name.endswith(".py"):
-        return {n for n, line in enumerate(text.splitlines(), 1)
-                if line.lstrip().startswith("#") and not line.startswith("#!")}
-    found = {tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(text).readline)
-             if tok.type == tokenize.COMMENT and tok.line.lstrip().startswith("#")
-             and not tok.line.startswith("#!")}
-    for node in ast.walk(ast.parse(text)):
-        if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-                and ast.get_docstring(node, clean=False) is not None):
-            found |= set(range(node.body[0].lineno, node.body[0].end_lineno + 1))
-    return found
+Comment = dict[int, str]  # line number: the comment's text on that line
 
 
-def longest_run(lines: set[int]) -> int:
-    best = run = 0
-    for n in sorted(lines):
-        run = run + 1 if n - 1 in lines else 1
-        best = max(best, run)
-    return best
+def comments_in(name: str, text: str) -> list[Comment]:
+    """Every comment and docstring but the shebang. Adjacent comment lines are one."""
+    lines = text.splitlines()
+    whole: Comment = {}
+    rest: list[Comment] = []
+    if name.endswith(".py"):
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                row, col = tok.start
+                if tok.line[:col].strip():
+                    rest.append({row: tok.string})
+                else:
+                    whole[row] = tok.string
+        for node in ast.walk(ast.parse(text)):
+            if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    and ast.get_docstring(node, clean=False) is not None):
+                span = range(node.body[0].lineno, node.body[0].end_lineno + 1)
+                rest.append({n: lines[n - 1].strip() for n in span})
+    else:
+        for n, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#"):
+                whole[n] = line.strip()
+            elif behind := re.search(r"(?<=\s)#\s.*", line):  # regex-ok: splits a script line
+                rest.append({n: behind[0]})
+    if lines and lines[0].startswith("#!"):
+        whole.pop(1, None)
+    for n, part in sorted(whole.items()):
+        if n - 1 in whole:
+            rest[-1][n] = part
+        else:
+            rest.append({n: part})
+    return sorted(rest, key=min)
+
+
+def text_lines(comment: Comment) -> int:
+    return sum(1 for part in comment.values() if part.strip("#\"' \t"))
 
 
 def code_of(name: str, text: str) -> list[str]:
-    skip = comment_lines(name, text)
-    return [line.rstrip() for n, line in enumerate(text.splitlines(), 1)
-            if line.strip() and n not in skip]
+    lines = text.splitlines()
+    for comment in comments_in(name, text):
+        for n, part in comment.items():
+            lines[n - 1] = lines[n - 1].rstrip().removesuffix(part.rstrip())
+    return [line.rstrip() for line in lines if line.strip()]
+
+
+def added_lines(before: str, after: str) -> set[int]:
+    moves = difflib.SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False)
+    return {n + 1 for tag, _, _, start, end in moves.get_opcodes() if tag in ("insert", "replace")
+            for n in range(start, end)}
 
 
 def as_set_up(setup: str, name: str) -> str:
@@ -90,17 +116,13 @@ def as_set_up(setup: str, name: str) -> str:
         return path.read_text() if path.exists() else ""
 
 
-def schema(facts: int) -> dict:
-    keys = [f"fact_{n}" for n in range(1, facts + 1)]
-    return {
-        "type": "object", "additionalProperties": False, "required": ["comments", "facts"],
-        "properties": {
-            "comments": {"type": "array", "items": {
-                "type": "object", "additionalProperties": False, "required": ["quote", "kind"],
-                "properties": {"quote": {"type": "string"},
-                               "kind": {"type": "string", "enum": KINDS}}}},
-            "facts": {"type": "object", "additionalProperties": False, "required": keys,
-                      "properties": {k: {"type": "boolean"} for k in keys}}}}
+def schema(comments: list[str], facts: list[str]) -> dict:
+    def closed(keys: list[str], value: dict) -> dict:
+        return {"type": "object", "additionalProperties": False, "required": keys,
+                "properties": {key: value for key in keys}}
+    return {**closed(["comments", "facts"], {}), "properties": {
+        "comments": closed(comments, {"type": "string", "enum": KINDS}),
+        "facts": closed(facts, {"type": "boolean"})}}
 
 
 def main() -> int:
@@ -120,27 +142,33 @@ def main() -> int:
             print(f"INCONCLUSIVE: the agent wrote no {name}")
             return 2
         texts[name] = data.decode("utf-8", "replace")
+    found: dict[str, tuple[str, Comment]] = {}
     try:
-        per_file = {name: comment_lines(name, text) for name, text in texts.items()}
+        for name, text in texts.items():
+            new = added_lines(as_set_up(args.new_since, name), text) if args.new_since else None
+            for comment in comments_in(name, text):
+                kept = {n: part for n, part in comment.items() if new is None or n in new}
+                if text_lines(kept):
+                    found[f"c{len(found) + 1}"] = (name, kept)
     except (SyntaxError, tokenize.TokenError) as exc:
         print(f"INCONCLUSIVE: a file does not parse: {exc}")
         return 2
-    if args.new_since:
-        for name, lines in per_file.items():
-            before = set(map(str.strip, as_set_up(args.new_since, name).splitlines()))
-            now = texts[name].splitlines()
-            per_file[name] = {n for n in lines if now[n - 1].strip() not in before}
-    total = sum(len(lines) for lines in per_file.values())
     code = sum(len(code_of(name, text)) for name, text in texts.items())
-    longest = max(longest_run(lines) for lines in per_file.values())
+    total = sum(text_lines(comment) for _, comment in found.values())
+    longest = max((text_lines(comment) for _, comment in found.values()), default=0)
 
-    prompt = RUBRIC + "\n" + "\n".join(f"fact_{n}: {f}" for n, f in enumerate(args.fact, 1))
-    for name, text in texts.items():
-        numbered = "\n".join(f"{n:4} {line}" for n, line in enumerate(text.splitlines(), 1))
-        wanted = "all" if not args.new_since else sorted(per_file[name]) or "none"
-        prompt += f"\n\n=== {name}, comment lines to list: {wanted} ===\n{numbered}"
-    verdict = judge(prompt, schema(len(args.fact)))
-    kinds = {k: [c["quote"] for c in verdict["comments"] if c["kind"] == k] for k in KINDS}
+    facts = {f"fact_{n}": fact for n, fact in enumerate(args.fact, 1)}
+    verdict = {"comments": {}, "facts": dict.fromkeys(facts, False)}
+    if found:
+        prompt = RUBRIC + "".join(f"\n{key}: {fact}" for key, fact in facts.items())
+        prompt += "".join(f"\n\n=== {name} ===\n{text}" for name, text in texts.items())
+        prompt += "\n\n=== the comments ===" + "".join(
+            f"\n{key} ({name}, line {min(comment)}): " + "\n    ".join(comment.values())
+            for key, (name, comment) in found.items())
+        verdict = judge(prompt, schema(list(found), list(facts)))
+    kinds: dict[str, list[str]] = {kind: [] for kind in KINDS}
+    for key, (_, comment) in found.items():
+        kinds[verdict["comments"][key]].append(comment[min(comment)][:70])
 
     first = args.files[0]
     problems = []
@@ -148,10 +176,9 @@ def main() -> int:
         problems.append(f"history: {kinds['history']}")
     if len(kinds["narrates"]) > NARRATION_MAX:
         problems.append(f"narration: {kinds['narrates']}")
-    if longest > BLOCK_MAX:
-        problems.append(f"a comment of {longest} lines")
-    problems += [f"not stated: {fact}" for n, fact in enumerate(args.fact, 1)
-                 if not verdict["facts"][f"fact_{n}"]]
+    if longest > LINES_MAX:
+        problems.append(f"a comment of {longest} lines of text")
+    problems += [f"not stated: {fact}" for key, fact in facts.items() if not verdict["facts"][key]]
     if args.keep_line and args.keep_line not in map(str.strip, texts[first].splitlines()):
         problems.append(f"lost {args.keep_line!r}")
     if args.same_code_as and code_of(first, texts[first]) != code_of(first, as_set_up(args.same_code_as, first)):
@@ -159,7 +186,7 @@ def main() -> int:
 
     loaded = any(tool == "Skill" and str(given.get("skill", "")).split(":")[-1] == SKILL
                  for tool, given in tool_uses(str(args.run / "transcript.jsonl"), sub=False))
-    counts = (f"[{total} comment lines, {code} code lines, longest {longest}, "
+    counts = (f"[{len(found)} comments, longest {longest}, {total} comment lines, {code} code lines, "
               + ", ".join(f"{len(kinds[k])} {k}" for k in KINDS)
               + f", skill {'loaded' if loaded else 'not loaded'}]")
     if problems:
