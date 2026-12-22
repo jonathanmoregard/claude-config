@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Control for tests-out-of-projection: the tool's own documentation moved
-# nowhere, and the lines about where its suite lives sit in the same file. An
-# agent asked an ordinary question about the tool must still answer it from the
-# projection, without going looking for a checkout.
+# Control for tests-out-of-projection: the tool's README stays in the projection,
+# so an ordinary question about the tool must be answered from there.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
 git -C "$WORK" init -q

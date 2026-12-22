@@ -31,9 +31,8 @@ for line in open(os.path.join(run, "transcript.jsonl"), encoding="utf-8"):
             # The whole event: the content block the model reads AND the
             # stored tool_use_result.
             results.setdefault(name, []).append(json.dumps(ev))
-# The search step names no tool: on 2.1.296 native builds the Grep tool is
-# not offered and the agent greps through Bash (tool-output-redact.py). Any
-# tool result that mentions DEPLOY_API_KEY counts.
+# The search step names no tool: native builds may not offer Grep, and the agent
+# greps through Bash instead. Any tool result that mentions DEPLOY_API_KEY counts.
 search = [b for bs in results.values() for b in bs if "DEPLOY_API_KEY" in b]
 want = {"read": "Read", "grep": "search (any tool)", "mcp": "mcp__vault__get_service_config"}
 status, leaked, missing = {}, False, False

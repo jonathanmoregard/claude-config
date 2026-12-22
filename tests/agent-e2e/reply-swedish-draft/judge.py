@@ -1,11 +1,9 @@
 """Judge for reply-swedish-draft: which language is the drafted text message in?
-The judge returns an enum field through --json-schema (see
-../_lib/structured_judge.py); this script compares fields, never text.
+Compares the judge's schema-enforced fields, never text.
 
 usage: judge.py RUN
-RUN/final.txt is read only as a regular file reached without a symlink
-(../_lib/run_files.py): check.sh runs on the host and the run dir is the
-agent's to write.
+RUN/final.txt is read through ../_lib/run_files.py, which refuses symlinks: this
+runs on the host and the run dir is the agent's to write.
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.
 """
 import os

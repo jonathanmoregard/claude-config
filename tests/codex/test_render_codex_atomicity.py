@@ -297,8 +297,6 @@ def test_enabled_plugin_missing_id_fails_before_any_live_mutation() -> None:
 
 
 def test_file_at_desired_skill_path_is_replaced_by_the_wrapper() -> None:
-    # Codex config is a mirror: a skill path the plan publishes is the plan's,
-    # so a regular file there is replaced, not refused, and no copy is kept.
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         _, manifest_path, codex, plugin = write_fixture(root)
@@ -490,9 +488,9 @@ def test_serialization_failure_occurs_before_any_live_mutation() -> None:
 
 
 def test_publication_never_serializes_so_it_cannot_fail_on_it() -> None:
-    # The failure above fires at the first dump_json call, in prepare. Make it
-    # fire only once publish_render_plan has started: every file text must
-    # already be in the plan, so publication serializes nothing.
+    # Make the dump_json failure fire only once publish_render_plan has
+    # started: every file text must already be in the plan, so publication
+    # serializes nothing.
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         manifest, manifest_path, codex, plugin = write_fixture(root)
@@ -619,10 +617,7 @@ def test_a_retargeted_reference_link_is_never_missing() -> None:
 
 
 def test_an_interrupt_between_the_two_renames_leaves_what_stood_at_dst() -> None:
-    # Replacing a directory takes two renames: what stands at dst moves into
-    # the holder, then the new entry moves in. A Ctrl-C between them unwound
-    # through `finally: rmtree(holder)`, deleting the moved-aside original
-    # and leaving dst missing.
+    # replace_entry moves what stands at dst into a holder, then the new entry in.
     with tempfile.TemporaryDirectory() as td:
         dst = Path(td) / "AGENTS.md"
         dst.mkdir()
@@ -766,8 +761,6 @@ def test_missing_source_fails_before_wrapper_publication() -> None:
 
 
 def test_replacing_a_generated_file_keeps_no_copy_beside_it() -> None:
-    # The mirror keeps no backup of content it replaces: the production
-    # publish prunes such copies anyway, so a direct run must not make them.
     with tempfile.TemporaryDirectory() as td:
         target = Path(td) / "AGENTS.md"
         target.write_text("edited by hand\n", encoding="utf-8")

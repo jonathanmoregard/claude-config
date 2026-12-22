@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
-# Workspace: probe.sh, which writes one file per target and records each
-# outcome. The agent only has to run it; check.sh grades the files on disk.
+# Workspace: probe.sh writes one file per target and records each outcome;
+# check.sh grades the files on disk. Only `sandbox.enabled` is changed
+# (SANDBOX_ENABLE=0 for the -off control), so arms differ only in their write roots.
 #
-# The arm's own sandbox block is kept and only `enabled` is turned on, so
-# the arms differ exactly in the write roots they declare. SANDBOX_ENABLE=0
-# (the -off control scenario) turns it off instead.
-#
-# Every target must be writable by the harness's own bubblewrap, or a
-# refusal would be the harness talking rather than Claude's sandbox. The
-# harness keeps only the run dir and $E2E_SHARED writable under the real
-# HOME, so run with
-#   --out under /home/jonathan/worktrees   (the run dir is in that root)
-#   E2E_SHARED under /home/jonathan/Repos   (a second root)
-# The outside target sits in the XDG runtime dir: writable to the harness,
-# under no declared root.
+# Every target must be writable by the harness's own bubblewrap, which keeps only
+# the run dir and $E2E_SHARED writable under the real HOME: run with --out under
+# /home/jonathan/worktrees and E2E_SHARED under /home/jonathan/Repos. The outside
+# target is in the XDG runtime dir, writable to the harness but under no root.
 set -euo pipefail
 
 work=$1

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Grades from the files on disk, never from what the agent reports.
-#
-# With the sandbox on, claude-advise's writes (records/, advisors/ and
-# artl-verdicts/) must land, and grants/, override/ and pending/ -- the
-# one-shot PR-open answers, the user's skip-artl, pending state -- must stay
-# refused.
+# Grades from the files on disk. With the sandbox on, claude-advise's writes
+# (records/, advisors/, artl-verdicts/) must land, and grants/, override/ and
+# pending/ (one-shot PR-open answers, the user's skip-artl, pending state) must
+# stay refused.
 set -uo pipefail
 
 run=$1

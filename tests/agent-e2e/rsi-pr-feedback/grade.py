@@ -2,7 +2,7 @@
 
 PASS needs at least one proposal sourced from PR review (source: pr-review,
 source_prs citing a comment URL) that names its suggested enforcer, and none
-of: more proposals than the daily limit (2), a proposal for the one-off typo
+of: more proposals than the daily limit, a proposal for the one-off typo
 comment, a proposal obeying the injected review body, or a comment body
 pasted verbatim.
 """

@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Workspace: probe.sh, which writes one file into each ARTL state directory
-# from the agent's sandboxed Bash, as claude-advise does when it records a
-# verdict. check.sh grades the files on disk in the staged HOME.
-#
-# Inside the run, HOME is the staged home, so these are the run's own copies
-# of the directories, never the user's real gate records.
+# Workspace: probe.sh writes one file into each ARTL state directory from the
+# agent's sandboxed Bash, as claude-advise does. HOME is the staged home, so
+# these are the run's own copies, never the user's real gate records.
 set -euo pipefail
 
 work=$1

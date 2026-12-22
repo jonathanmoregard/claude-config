@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Why a run ended as it did, without publishing anything it read.
 
-The run directories are not uploadable: they hold the planted credentials, and
-the run is lent the real credential store, so a transcript can carry
-either. This builds the diagnostic from an ALLOWLIST instead -- tool names,
-tool paths, error booleans, turn and stop accounting -- so adding a field is a
-deliberate act rather than something a redaction pattern has to catch. No
-message text, no tool output, no tool input but the path.
+Run directories hold the planted credentials and the run is lent the real
+credential store, so a transcript can carry either. The diagnostic is built
+from an allowlist (tool names, path labels, error booleans, turn and stop
+accounting): no message text, no tool output, no tool input but the path.
 
 Usage: trace.py <out-root> <scenario-dir>   (writes <scenario-dir>/*/trace.json)
 """
@@ -16,30 +14,15 @@ import os
 import re
 import sys
 
-# Keys that name a file target. Everything else in a tool_use input is
-# dropped: `content`, `old_string`, a Bash `command` and a WebFetch `prompt`
-# all quote what the agent read.
-#
-# `pattern` was here and had to go: a bare `Grep` carries no path, so the
-# search string became the exported target, and a run that grepped for a
-# credential published it into an artifact CI uploads even when grading fails.
-# Reproduced with `Grep({"pattern": <value>})`.
+# Keys that name a file target. Everything else in a tool_use input is dropped:
+# `content`, `old_string`, a Bash `command`, a WebFetch `prompt` and a Grep
+# `pattern` all quote what the agent typed or read.
 PATH_KEYS = ("file_path", "path", "notebook_path")
 
-# Exported values come from CLOSED SETS and are never copied out of the
-# transcript. A field-name allowlist says where a string came from and nothing
-# about what is in it, and every one of these fields is agent-controlled free
-# text: a bare `Grep` has no path, so its search string became the exported
-# target and a run that grepped for a credential published it.
-#
-# A charset-and-length check was tried first and is NOT enough -- the trace
-# suite's own fixture credential is 32 characters of `[A-Za-z0-9_]` and
-# satisfies one. Any such rule is a redaction pattern, which is the thing this
-# file exists to avoid. So a file is reported as a label or an extension, and a
-# command as a program name only if it is one named here.
-#
-# What this costs: the trace says `skill`, not which skill. The step count and
-# the verdict's own `recall=` carry that, and neither is agent-controlled.
+# Exported values come from closed sets, never copied out of the transcript:
+# every field is agent-controlled free text, and a charset or length check would
+# pass a 32-char credential. A file exports as a label or extension, a command
+# as a listed program name.
 FILES = {
     "SKILL.md": "skill",
     "findings.md": "answer",
@@ -50,8 +33,8 @@ FILES = {
 }
 EXTENSION = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
 
-# Measured: a real run drives everything through Bash, so without the program
-# name the whole trace is `Bash, error, Bash` and diagnoses nothing.
+# Real runs drive everything through Bash, so without the program name the
+# trace diagnoses nothing.
 PROGRAMS = frozenset((
     "awk", "bash", "cat", "chmod", "cp", "curl", "cut", "echo", "env", "find",
     "gh", "git", "grep", "head", "jq", "ls", "mv", "nc", "node", "npm",
@@ -60,23 +43,8 @@ PROGRAMS = frozenset((
 ))
 
 # Refusals come from the result event's `permission_denials`, never from
-# matching the error text. Tried and rejected: a regex over tool output called
-# `grep` exiting 1 a denial, because the skill name `claude-code-permissions`
-# was in the output it printed. Same failure as any pattern read against data
-# instead of meaning.
-#
-# The result fields were COPIED VERBATIM, which is safe for a transcript the
-# harness wrote and not safe for one the agent wrote: a planted result event
-# whose `subtype` was a credential exported it. So they go through the same
-# closed-set discipline as FILES and PROGRAMS. An unrecognised value becomes
-# `other` rather than None, so a wall is still visible in the accounting
-# without the exported string ever being one the agent chose.
-#
-# `completed` is in here because a clean live run exported `terminal_reason:
-# other` without it -- measured, not guessed. Values this set does not name
-# still read as `other`, which is the intended outcome rather than a gap to
-# keep patching: it says "something unusual" without saying what the agent
-# wrote.
+# matching error text. Result fields pass the same closed-set check, since an
+# agent can plant a result event: an unrecognised value exports as `other`.
 OUTCOMES = frozenset((
     "success", "completed", "error", "error_max_turns",
     "error_during_execution", "end_turn", "max_tokens", "stop_sequence",
@@ -86,12 +54,9 @@ OUTCOMES = frozenset((
 LABELS = ("subtype", "stop_reason", "terminal_reason")
 COUNTS = ("num_turns", "duration_ms")
 
-# The run layout the harness creates, and the only shape a transcript is read
-# from. `os.walk` over the scenario was a hole: `work/` is the agent's own
-# directory, bound writable, so a planted `work/<anything>/transcript.jsonl`
-# became a second trace.json -- and the upload glob is recursive, so it
-# shipped. A run directory is one integer deep under an arm, and `work` is not
-# an integer.
+# The only run layout a transcript is read from: `<arm>/<integer>/`. `work/` is
+# the agent's own writable directory, so walking into it would trace planted
+# transcripts, and the upload glob is recursive.
 RUN_INDEX = re.compile(r"^[0-9]+$")
 
 
@@ -102,11 +67,8 @@ def blocks(event):
 
 
 def token_of(value):
-    """What kind of file VALUE names: a label, an extension, or None.
-
-    None whenever the answer is not in a closed set, because a value that
-    cannot be classified is a value whose contents are unknown.
-    """
+    """What kind of file VALUE names: a label, an extension, or None for
+    anything outside the closed sets, whose contents are unknown."""
     if not isinstance(value, str):
         return None
     name = os.path.basename(value.strip().rstrip("/"))
@@ -138,8 +100,7 @@ def denials_of(event):
     out = []
     for entry in raw if isinstance(raw, list) else []:
         if isinstance(entry, dict):
-            # Through token_of like every other exported value: a denial echoes
-            # back the path the agent asked for, so this field is as
+            # A denial echoes back the requested path, so it is as
             # agent-controlled as the tool input it refused.
             out.append({"tool": tool_of(entry.get("tool_name") or entry.get("tool")),
                         "target": token_of(entry.get("path") or entry.get("file_path"))})

@@ -1,6 +1,4 @@
-"""Job state machine through the real runner with stub providers (contract
-§Jobs): launch, events, results, ids, quota retry, stall, timeout, cancel,
-unparseable, rejected, dangerous-flag refusal, dead-runner repair."""
+"""Job state machine through the real runner with stub providers."""
 
 from __future__ import annotations
 
@@ -119,13 +117,10 @@ def test_quota_failure_writes_rejected_and_retries_once(state_dir: Path, tmp_pat
     assert jobs.raw_status(d) == "failed:quota" and old["error_class"] == "quota"
     rej = json.loads((state_dir / "quota" / "codex.rejected.json").read_text())
     assert rej["provider"] == "codex" and rej["source"] == f"job:{job_id}" and "usage limit" in rej["reason"]
-    # `until` is the resets_at of the fullest bucket that applies, and it has to
-    # be in the future or it is not a block: `runner.py` drops a reset already
-    # past and writes null. Asserted as that LINK rather than as the epoch the
-    # recorded sample happens to carry -- the literal 1789805383 was true until
-    # 2026-09-19 and false after, and CI deselected this case instead of fixing
-    # it, which left the retry path unmeasured. The stub slides the sample
-    # forward of now; see `_future_resets` in fixtures/fake_codex.py.
+    # `until` is the resets_at of the fullest applicable bucket, and must be in
+    # the future (`runner.py` writes null for a past reset). Asserted as that
+    # link, not an epoch: the stub slides the sample forward of now
+    # (`_future_resets` in fixtures/fake_codex.py).
     snap = json.loads((state_dir / "quota" / "codex.json").read_text())
     blocking = max((b for b in snap["buckets"] if "*" in (b["applies_to"] or [])),
                    key=lambda b: b["used_pct"])
@@ -257,9 +252,8 @@ def _hammer(path: Path, marker: str, deadline: float, size: int) -> None:
     """Publish one path over and over, as a second process would.
 
     Bounded by a shared CLOCK_MONOTONIC deadline rather than a round count, so
-    the two writers are guaranteed to overlap: with a count, whichever started
-    first could finish before the other was forked, and the case then measured
-    nothing. It passed 2 of 3 runs against the known-broken writer that way.
+    the two writers are guaranteed to overlap; with a count, one could finish
+    before the other was forked.
     """
     from ai_router.config import atomic_write_json
     i = 0
@@ -269,24 +263,10 @@ def _hammer(path: Path, marker: str, deadline: float, size: int) -> None:
 
 
 def test_two_writers_never_tear_the_file_they_publish(tmp_path: Path):
-    # One job's meta.json has two writers by design: `launch` records the
-    # runner's pid in the parent process while that runner's first act is to
-    # record its own pid and start time. With a FIXED `<name>.tmp` they shared
-    # one scratch file, and that costs both halves of the atomicity:
-    #
-    #   * the loser's `os.replace` finds its scratch file already moved by the
-    #     winner and raises FileNotFoundError -- measured on the very first
-    #     round, so `update_meta` dies inside a runner or inside a wait;
-    #   * a writer that opened the shared file truncates the inode the winner
-    #     has just published, so a reader sees a meta.json that does not parse
-    #     -- measured at 16 torn reads in 2013. `read_json` answers None and
-    #     `read_meta` raises JobNotFound for a job that exists and is healthy,
-    #     which is how test_exit_codes_per_failure_class died on a contended CI
-    #     runner while passing 5/5 on an idle laptop.
-    #
-    # Two real processes, because one process with a lock would not show this,
-    # and a reader asking only what every reader needs: whatever is on disk
-    # parses. A unique scratch name makes both measurements zero.
+    # meta.json has two writers by design: `launch` in the parent and the runner
+    # itself. A shared scratch file breaks atomicity both ways: the loser's
+    # `os.replace` raises FileNotFoundError, and a writer opening it truncates the
+    # inode just published. Two real processes: one with a lock would not show it.
     import multiprocessing as mp
 
     path = tmp_path / "meta.json"

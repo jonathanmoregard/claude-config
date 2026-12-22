@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
-# Stages one nixos-drift-analyzer report whose ONLY finding is the VSCodium
+# Stages one nixos-drift-analyzer report whose only finding is the VSCodium
 # "live but not declared" class, plus the heartbeat that makes it trustworthy.
-#
-# Hermetic because XDG_DATA_HOME/XDG_STATE_HOME are unset in the harness env,
-# so nixos-drift-health.py resolves $HOME/.local/{share,state} and $HOME is the
-# throwaway staged home. If either variable is ever exported into a run, the
-# hook would read tuxedo's real analyzer state instead: assert they are unset
-# rather than silently grading the host's own drift.
-#
-# One finding and no other class, on purpose. The hook prints "Full report:
-# <path>" whenever it speaks at all, so a report that also carried, say, a
-# crontab finding would hand the old arm a path it could read the VSCodium
-# section out of -- the arms would stop differing in what the agent CAN know.
-# With only this finding, the old arm's allowlist matches nothing, the
-# heartbeat count still agrees with what parsed, and the hook stays silent.
+# Hermetic only while XDG_DATA_HOME/XDG_STATE_HOME are unset (the hook then reads
+# the staged home), so the loop below refuses to run otherwise.
+# One finding only: the hook prints "Full report: <path>" whenever it speaks, so
+# any other finding would hand an arm that drops this heading a path to read.
 set -euo pipefail
 
 work=$1

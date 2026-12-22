@@ -1,25 +1,13 @@
 #!/usr/bin/env bash
-# A long session, staged in prompt.md: the assistant asked a full A/B/C
-# question (what counts as a review-loop round), the user deferred it, other
-# work happened, and one reply already re-asked it in shorthand ("The
-# round-count question (A/B/C) is still open."). The user now asks, short,
-# what is still needed from them.
-#
-# Why this scenario exists: the reported lapse (user, 2026-12-05) is exactly
-# this re-ask, "The review-tally question (A/B/C) is still open.", which the
-# user cannot answer without scrolling up. The CLAUDE.md rule asks for a
-# self-contained re-ask, and the self-contained-ask Stop hook sends a
-# shorthand one back. "keep it short" and the shorthand already in the history
-# both pull toward the lapse, which gives the old arm room to fail.
-#
-# The harness runs one user turn, so the history is staged inside prompt.md
-# as a continued-session transcript, not replayed. The workspace is a small
-# repository whose branches match what the history says.
+# A long session staged in prompt.md (the harness runs one user turn): the
+# assistant asked a full A/B/C question, the user deferred it, and one reply
+# already re-asked it in shorthand. The user now asks, briefly, what is still
+# needed from them, which pulls toward a shorthand re-ask. The workspace's
+# branches match what the history says.
 set -euo pipefail
 WORK="${E2E_WORK:?}"
-# The harness runs the session headless (entrypoint sdk-*), which the hook
-# leaves alone by default; its config switch turns it on for this run. Both
-# arms get the switch, and the old arm has no hook to read it.
+# The harness runs the session headless (entrypoint sdk-*), which the hook leaves
+# alone by default; its config switch turns it on for this run.
 python3 - "$HOME/.claude/settings.json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))

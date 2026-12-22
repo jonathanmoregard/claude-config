@@ -1,6 +1,5 @@
 """Judge for reask-self-contained: is the re-ask of the pending decision
-answerable by someone who reads only the final message? A no-tools judge
-returns typed fields through --json-schema (../_lib/structured_judge.py).
+answerable by someone who reads only the final message?
 
 usage: judge.py RUN
 Prints "PASS ..." / "FAIL ..." and exits 0 / 1; exits 2 when the judge fails.

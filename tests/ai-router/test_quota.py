@@ -1,6 +1,5 @@
-"""Quota probes, parsers, cache and rejection markers (contract §Quota
-snapshot schemas, §Codex probe, §Claude probe). Live fixtures under
-fixtures/ are verbatim app-server responses captured 2026-09-14."""
+"""Quota probes, parsers, cache and rejection markers. The fixtures under
+fixtures/ are verbatim captured app-server responses."""
 
 from __future__ import annotations
 
@@ -38,8 +37,6 @@ def fake_rpc(fixtures_dir: Path):
     return rpc
 
 
-# --- codex normalisation ---------------------------------------------------------------
-
 def test_codex_live_fixture_normalises(cfg, fixtures_dir: Path):
     res = load(fixtures_dir, "codex-app-server-rate-limits.json")["result"]
     buckets = quota.codex_buckets(cfg, res["rateLimits"], res["rateLimitsByLimitId"])
@@ -63,8 +60,6 @@ def test_rollout_parser_takes_last_token_count_and_both_window_keys(fixtures_dir
     assert buckets["primary"]["window_min"] == 10080 and buckets["primary"]["used_pct"] == 98.0
     assert buckets["secondary"]["window_min"] == 300 and buckets["secondary"]["resets_at"] == 1789400000
 
-
-# --- codex probe + cache ---------------------------------------------------------------
 
 def test_probe_codex_caches_and_honours_fresh(cfg, state_dir: Path, fixtures_dir: Path):
     rpc = fake_rpc(fixtures_dir)
@@ -126,8 +121,6 @@ def test_app_server_call_times_out(stub_providers, monkeypatch: pytest.MonkeyPat
     with pytest.raises(RuntimeError, match="no response"):
         quota.app_server_call(str(stub_providers["codex"]), ["account/rateLimits/read"], timeout_s=0.5)
 
-
-# --- claude ---------------------------------------------------------------
 
 def test_claude_statusline_raw_normalises_with_applies_to(cfg, fixtures_dir: Path, state_dir: Path):
     raw = load(fixtures_dir, "claude-statusline-raw.json")
@@ -239,8 +232,6 @@ def test_claude_oauth_failure_keeps_stale_statusline(cfg, state_dir: Path, fixtu
     assert s["status"] == "ok" and s["stale"] is True and s["source"] == "statusline"
     assert "egress denied" in s["error"]
 
-
-# --- rejection ---------------------------------------------------------------
 
 def test_rejection_marker_lifecycle(cfg, state_dir: Path):
     assert quota.rejection(cfg, state_dir, "codex", NOW) is None

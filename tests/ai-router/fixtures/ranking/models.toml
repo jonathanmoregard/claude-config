@@ -1,7 +1,6 @@
 # ai-router model catalogue and selection settings.
-# Contract: ~/.local/state/claude-tasks/dot-claude/build-contract-ai-router.md
-# §models.toml. Pins are operator INPUT; update_ranking.py only flags
-# disagreement, it never edits this file.
+# Pins are operator input: update_ranking.py only flags disagreement and never
+# edits this file.
 version = 1
 
 [settings]

@@ -38,21 +38,11 @@ def _resets(obj, fn):
 def _future_resets(result: dict) -> dict:
     """The recorded sample, with every reset slid forward of now.
 
-    `codex-app-server-rate-limits.json` is a real response captured on
-    2026-09-14, so its resets are fixed epochs that have since gone by.
-    `runner.py` treats a reset already in the past as no block at all and
-    writes `until: null`, which turned the recorded sample into a time bomb:
-    the end-to-end quota case asserted the literal 1789805383 and started
-    failing when that moment passed on 2026-09-19. CI deselected the case
-    rather than fixing it, so the retry path it covers has not been measured
-    since.
-
-    The file itself is left alone -- it is the evidence the parser cases read
-    directly, and editing it would weaken them. The whole sample is shifted by
-    one delta instead, so the windows keep their recorded ORDER and spacing and
-    only the origin moves: the latest reset lands a week out. Nothing here
-    hardcodes an epoch, and the case asserts the link between the blocking
-    bucket and `rejected.json` instead of a constant.
+    `codex-app-server-rate-limits.json` is a captured response, so its resets
+    are fixed past epochs, and `runner.py` treats a past reset as no block. The
+    file stays untouched because the parser cases read it directly; instead the
+    whole sample shifts by one delta, keeping the windows' order and spacing,
+    so the latest reset lands a week out.
     """
     found = []
     _resets(result, lambda v: found.append(v) or v)

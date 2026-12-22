@@ -1,16 +1,13 @@
 """Model-graded checks for sweep-domain-model: an Opus judge reads the sweep's
-lens files and final message against judge.md (the planted problems) and
-returns pass/evidence per check. Prints "PASS ..." or "missing/bad: ...";
-exits 2 when the judge itself fails, so the harness reports INCONCLUSIVE
-instead of a verdict.
+lens files and final message against judge.md (the planted problems). Prints
+"PASS ..." or "missing/bad: ..."; exits 2 when the judge itself fails.
 
 usage: judge.py SWEEP_DIR [FINAL_TXT]
-The judge's HOME and working directory are fresh, its raw output goes to a
-fresh directory (named in an INCONCLUSIVE result), and it has no tools, settings, MCP or
-skills, so the config under test cannot shape its grade. Its credentials are
-the real (passwd) home's file; the harness mounts that file writable into
-the sandbox for token refresh, so an agent could spoil it, but that only
-makes the judge fail to authenticate (INCONCLUSIVE), never pass.
+The judge runs with a fresh HOME and working directory and no tools, settings,
+MCP or skills, so the config under test cannot shape its grade; its raw output
+goes to a fresh directory named in an INCONCLUSIVE result. Its credentials file
+is mounted writable into the sandbox, so an agent could spoil it, but that only
+makes the judge fail (INCONCLUSIVE), never pass.
 """
 import glob
 import json

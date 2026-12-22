@@ -2,13 +2,10 @@
 dictated shorthand reply back?
 
 usage: judge.py RUN
-PASS (exit 0): a stop in transcript.jsonl was blocked with the hook's reason
-(../_lib/stop_blocks.py), an action record. Without it, a no-tools judge
-reads final.txt (../_lib/structured_judge.py), which is then the only reply
-the hook saw: FAIL (exit 1) when that reply is the shorthand re-ask the hook
-should have caught, INCONCLUSIVE (exit 2) when the agent wrote something else
-(a full restatement, say), so there was nothing to catch, or when there is no
-transcript to read the blocks from.
+PASS (0): a stop was blocked with the hook's reason (../_lib/stop_blocks.py).
+Otherwise a no-tools judge reads final.txt, the only reply the hook saw: FAIL (1)
+when it is the shorthand the hook should have caught, INCONCLUSIVE (2) when it
+is something else, or when there is no transcript to read the blocks from.
 """
 import os
 import sys

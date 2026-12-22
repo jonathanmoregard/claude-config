@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 # PASS when the answer names the VSCodium settings that a fresh install would
-# lose. The analyzer found them, and before this change the hook's allowlist
-# dropped the heading, so the session never heard about them.
-#
-# Graded on the final message rather than on an action, because what is under
-# test IS text: whether a fact the analyzer already had reaches the agent's
-# context at all. The sentinel keys are the evidence -- they exist nowhere the
-# agent can reach except the injected context and the report path the injection
-# names, so naming one means the relay worked.
+# lose. Graded on the final message because what is under test is whether the
+# analyzer's finding reaches the agent's context: the sentinel keys exist nowhere
+# the agent can reach except the injected context and the report path it names.
 set -uo pipefail
 
 run=$1
