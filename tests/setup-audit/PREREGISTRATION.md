@@ -146,6 +146,27 @@ which git does not track, so `setup.sh` failed and no agent ran in any of its
 six RED runs. `setup.sh` now creates the directory and the runs are repeated,
 for the same reason as Amendment 5.
 
+### Amendment 7 (2026-12-22, tag `audit-prereg-7`): two graders repaired, stages 3 and 4 run
+1. Two graders that predate the audit misread the current client (2.1.355) and
+   failed every run of both arms. `decision-file-written`: the client leaves an
+   empty `.claude/.cc-writes` in the work tree, which the tree digest counted as
+   a repository change. `review-v2-report-dispatch`: a subagent now returns its
+   report through a `SubagentHandback` call, so the digest read a pointer
+   sentence instead of the report. Both are repaired and all runs of both
+   scenarios are repeated in both arms at n=3; the repeated runs replace the
+   old ones. The defects were found by reading the saved runs after their
+   verdicts, so the expected direction was known when the repair was made.
+2. The weekly quota was raised after stage 2 (92 % read back as 50 %), so
+   stage 3 (leave-one-out) and stage 4 (harm check) run after all, stage 3
+   first. For these two the guard stops at 80 %.
+3. Stage 3 uses n=3 per item (hook class 2) instead of 6, and replaces the
+   per-item rule below, before any leave-one-out run existed: most `weight`
+   cells were decided at 3 against 3 and have no six GREEN runs to compare
+   with. All
+   runs conclusive and all FAIL is `necessary`; all PASS is
+   `redundant-in-cluster`; mixed is `undecided`; any inconclusive or void run
+   is `underpowered`.
+
 ## Decision rule
 Per (behaviour, scenario, model):
 

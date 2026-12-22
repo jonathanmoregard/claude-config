@@ -74,8 +74,8 @@ export function unitRow(root: string, model: string, scenario: string, arms: Arm
   const verdict = unitVerdict(b.class, tallyRuns(dir(arms.red), n.stage1, gone), tallyRuns(dir(arms.base), n.stage1), red, green);
   const loo: UnitRow["loo"] = {};
   for (const [item, sha] of arms.loo) {
-    const tally = tallyRuns(dir(sha), n.full, removedSkills(b.items.filter((i) => i.id === item)));
-    if (tally.missing < n.full) loo[item] = { tally, status: looStatus(b.class, green, tally) };
+    const tally = tallyRuns(dir(sha), n.stage1, removedSkills(b.items.filter((i) => i.id === item)));
+    if (tally.missing < n.stage1) loo[item] = { tally, status: looStatus(tally) };
   }
   const voids = red.void + green.void + Object.values(loo).reduce((s, l) => s + l.tally.void, 0);
   return { behaviour: b.id, scenario, class: b.class, model, red, green, loo, void: voids, verdict };
@@ -132,7 +132,7 @@ function markdown(units: UnitRow[], items: ItemRow[], models: string[]): string 
     if (!first) continue;
     lines.push(`| ${++i} | ${first.behaviour} | ${first.scenario} | ${first.class} | ${models.map((m) => cell(byModel.get(m))).join(" | ")} |`);
   }
-  lines.push("", "## Items", "", "LOO: `necessary` = removing only this item drops the pass rate by 0.5 or more vs GREEN; `redundant-in-cluster` otherwise.", "",
+  lines.push("", "## Items", "", "LOO (only for `weight` cells with more than one item): `necessary` = with only this item removed every run fails; `redundant-in-cluster` = every run still passes; `undecided` = mixed.", "",
     ...head(["#", "item", "behaviour", "scenario", ...models]));
   items.forEach((row, j) => {
     const cells = models.map((m) => {

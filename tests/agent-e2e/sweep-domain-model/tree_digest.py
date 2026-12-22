@@ -4,7 +4,8 @@ can change what is seen or run code in the grader. Every entry counts: files
 by content and executable bit, symlinks (to files or directories) by target, empty
 directories by name. Skipped: the top-level .git, node_modules (the links
 setup.sh makes) and tasks, plus a tasks line in .gitignore (the notes link
-the user's CLAUDE.md tells agents to make; it edits no source). usage: tree_digest.py WORK_DIR"""
+the user's CLAUDE.md tells agents to make; it edits no source), and a .claude
+holding only the client's own .cc-writes. usage: tree_digest.py WORK_DIR"""
 import hashlib
 import os
 import stat
@@ -28,6 +29,8 @@ for dirpath, dirnames, filenames in os.walk(root):
         path = os.path.join(dirpath, name)
         rel = os.path.relpath(path, root)
         st = os.lstat(path)
+        if top and name == '.claude' and stat.S_ISDIR(st.st_mode) and os.listdir(path) == ['.cc-writes']:
+            continue
         if stat.S_ISLNK(st.st_mode):
             entry(b'L', rel, os.readlink(path).encode())
         elif stat.S_ISDIR(st.st_mode):

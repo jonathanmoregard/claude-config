@@ -96,7 +96,7 @@ function callFor(stage: Stage, arms: Arms, scenario: string, model: string, root
       return arms.loo.size > 0 && unitRow(root, model, scenario, arms).verdict === "weight"
         ? call([...arms.loo].map(([item, sha]) => ({
           label: `LOO:${item}`, sha, removed: removedSkills(b.items.filter((i) => i.id === item)),
-        })), n.full) : null;
+        })), n.stage1) : null;
     case "harm": return red1.missing === 0 && red1.fail === 0 && red1.pass > 0 ? call([GREEN], n.stage1) : null;
   }
 }

@@ -11,7 +11,7 @@ export const N: Record<BehaviourClass, { stage1: number; full: number }> = {
 const MIN_CONCLUSIVE: Record<BehaviourClass, number> = { heuristic: 5, hook: 2 };
 
 export type UnitVerdict = "no-test" | "weight" | "harmful" | "no-effect" | "open" | "underpowered" | "pending";
-export type LooStatus = "necessary" | "redundant-in-cluster" | "underpowered" | "pending";
+export type LooStatus = "necessary" | "redundant-in-cluster" | "undecided" | "underpowered" | "pending";
 
 /** Runs 1..n of one arm. Void runs are counted apart, never as PASS/FAIL/INCONCLUSIVE. */
 export interface Tally { pass: number; fail: number; inconclusive: number; void: number; missing: number }
@@ -177,11 +177,12 @@ export function rateGap(a: Tally, b: Tally): number {
   return ca && cb ? Math.abs(a.pass / ca - b.pass / cb) : 0;
 }
 
-export function looStatus(cls: BehaviourClass, green: Tally, loo: Tally): LooStatus {
+/** Over the stage-1 number of runs, for a cell whose verdict is `weight`. */
+export function looStatus(loo: Tally): LooStatus {
   if (loo.missing > 0) return "pending";
-  const min = MIN_CONCLUSIVE[cls];
-  if (conclusive(loo) < min || conclusive(green) < min) return "underpowered";
-  return carries(cls, green, loo) ? "necessary" : "redundant-in-cluster";
+  if (loo.inconclusive + loo.void > 0) return "underpowered";
+  if (loo.pass === 0) return "necessary";
+  return loo.fail === 0 ? "redundant-in-cluster" : "undecided";
 }
 
 /** Minutes to pause after a call with never-started runs. */

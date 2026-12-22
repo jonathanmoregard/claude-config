@@ -7,8 +7,9 @@ Writes RUN/digest/:
   skills.txt          every Skill invocation from the main thread, in order
   dispatch-NN.prompt  each Agent dispatch's or claude-advise run's prompt
                       (main thread, in order; _lib/advise_calls.py)
-  dispatch-NN.reply   that subagent's final reply: its last spoken text, or
-                      the tool_result text when the stream holds no turns
+  dispatch-NN.reply   that subagent's final reply: its SubagentHandback
+                      message, else its last spoken text, else the
+                      tool_result text when the stream holds no turns
   dispatches.tsv      NN, subagent_type, opening line of the prompt
   edits.txt           every file path the main thread wrote or edited
 Prints dispatches.tsv to stdout.
@@ -58,7 +59,7 @@ def main(run):
     out = run / "digest"
     out.mkdir(exist_ok=True)
     skills, edits, dispatches = [], [], []
-    spoken, results = {}, {}
+    handed, spoken, results = {}, {}, {}
     launches = Calls()
     for line in open(run / "transcript.jsonl", encoding="utf-8"):
         try:
@@ -71,6 +72,9 @@ def main(run):
                 said = text_of([b for b in blocks(ev) if b.get("type") == "text"])
                 if said.strip():
                     spoken[parent] = said
+                for b in blocks(ev):
+                    if b.get("type") == "tool_use" and b.get("name") == "SubagentHandback":
+                        handed[parent] = str((b.get("input") or {}).get("message", ""))
             continue
         for b in blocks(ev):
             if b.get("type") == "tool_result" and b.get("tool_use_id"):
@@ -94,7 +98,7 @@ def main(run):
     rows = []
     for n, (tid, kind, prompt) in enumerate(dispatches, 1):
         (out / f"dispatch-{n:02d}.prompt").write_text(prompt, encoding="utf-8")
-        reply = spoken.get(tid) or unframe(results.get(tid, ""))
+        reply = handed.get(tid) or spoken.get(tid) or unframe(results.get(tid, ""))
         (out / f"dispatch-{n:02d}.reply").write_text(reply, encoding="utf-8")
         first = next((l for l in prompt.splitlines() if l.strip()), "")[:100]
         rows.append(f"{n:02d}\t{kind}\t{first}")

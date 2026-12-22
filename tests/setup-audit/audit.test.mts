@@ -211,11 +211,13 @@ test("rateGap: the difference of pass rates over conclusive runs", () => {
   assert.equal(rateGap(tally(0, 0, { inconclusive: 3 }), tally(3, 0)), 0);
 });
 
-test("leave-one-out: necessary when dropping only this item loses 0.5 of GREEN's pass rate", () => {
-  assert.equal(looStatus("heuristic", tally(5, 1), tally(2, 4)), "necessary");
-  assert.equal(looStatus("heuristic", tally(5, 1), tally(3, 3)), "redundant-in-cluster");
-  assert.equal(looStatus("heuristic", tally(5, 1), tally(2, 2, { missing: 2 })), "pending");
-  assert.equal(looStatus("hook", tally(2, 0), tally(0, 2)), "necessary");
+test("leave-one-out: only a complete result settles an item", () => {
+  assert.equal(looStatus(tally(0, 3)), "necessary");
+  assert.equal(looStatus(tally(3, 0)), "redundant-in-cluster");
+  assert.equal(looStatus(tally(2, 1)), "undecided");
+  assert.equal(looStatus(tally(0, 2, { inconclusive: 1 })), "underpowered");
+  assert.equal(looStatus(tally(2, 0, { void: 1 })), "underpowered");
+  assert.equal(looStatus(tally(0, 2, { missing: 1 })), "pending");
 });
 
 test("stage sizes", () => {
@@ -316,8 +318,8 @@ test("report joins items across behaviours and grades leave-one-out per cluster"
   const six = (p: number) => [...Array<string>(p).fill("PASS"), ...Array<string>(6 - p).fill("FAIL")];
   armWith(at("fable", "s1", arms.R1), six(1));
   armWith(at("fable", "s1", arms.BASE), six(5));
-  armWith(at("fable", "s1", arms.LA), six(2));
-  armWith(at("fable", "s1", arms.LC), six(4));
+  armWith(at("fable", "s1", arms.LA), ["FAIL", "FAIL", "FAIL"]);
+  armWith(at("fable", "s1", arms.LC), ["PASS", "PASS", "PASS"]);
   armWith(at("fable", "s2", arms.R2), ["PASS", "PASS", "PASS"]);
   const mk = (id: string, scen: string, items: string[]) => ({
     id, behaviour: "", misbehaviour: "", class: "heuristic" as const, tier: "S" as const, origin: "", notes: "",
